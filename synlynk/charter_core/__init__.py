@@ -1,13 +1,24 @@
-"""Extraction-ready Charter v3.0 core: schema, strict-YAML parsing, structural validation.
+"""Extraction-ready Charter v3.0 core.
 
-Zero synlynk-package imports by design (standalone-extraction-readiness constraint,
-docs/superpowers/specs/2026-11-24-charter-v3-schema-design.md).
+The package intentionally contains no imports from the wider ``synlynk``
+package so it can be extracted as a standalone schema/validation library.
 """
-from synlynk.charter_core.yaml_subset import parse_yaml, dump_yaml  # noqa: F401
-from synlynk.charter_core.schema import (  # noqa: F401
+
+from synlynk.charter_core.schema import (
     CHARTER_V3_REQUIRED_BLOCKS,
+    VALID_AUTONOMY_LEVELS,
     VALID_OPERATIONS,
     VALID_TRANSPORTS,
-    VALID_AUTONOMY_LEVELS,
     validate_structure,
 )
+from synlynk.charter_core.yaml_subset import dump_yaml, parse_yaml
+
+__all__ = [
+    "CHARTER_V3_REQUIRED_BLOCKS",
+    "VALID_AUTONOMY_LEVELS",
+    "VALID_OPERATIONS",
+    "VALID_TRANSPORTS",
+    "validate_structure",
+    "dump_yaml",
+    "parse_yaml",
+]
