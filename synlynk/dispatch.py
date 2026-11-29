@@ -23,6 +23,7 @@ from synlynk._constants import (
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
     HARNESS_CAPABILITY_BASELINES,
     _CODEX_NETWORK_PERMISSION,
+    augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
 from synlynk.harness_adapters.base import PermissionEnforcementError
@@ -259,6 +260,110 @@ def _read_local_threshold(config_path=".synlynk/workspace.json") -> float:
         return 0.5
 
 
+def _eligible_harnesses_for_task_type(task_type: str, config_path: str = ".synlynk/policy.json") -> list[str]:
+    """Read the primary + fallback harness list for a task_type from policy.json.
+
+    Returns [] if policy.json is missing, malformed, or the task_type has no
+    entry — callers must fall back to _read_local_fallback() in that case.
+    """
+    try:
+        with open(config_path) as handle:
+            policy = json.load(handle)
+        allocation = policy["overrides"]["dev_authority"]["task_allocation"].get(task_type)
+        if not allocation:
+            return []
+        harnesses = [allocation["harness"]] + list(allocation.get("fallback", []))
+        return [h for h in harnesses if h != "local"]
+    except Exception:
+        return []
+
+
+def _filter_review_collision_harnesses(
+    eligible_harnesses: Sequence[str],
+    *,
+    task_type: Optional[str],
+    task: str,
+    db_conn,
+    role: Optional[str] = None,
+) -> list[str]:
+    """Remove the PR implementer from a review router candidate pool.
+
+    Cross-harness review is a pre-routing constraint: the implementer's
+    harness must never reach ``LiveQueryRouter`` as a review candidate. The
+    implementation identity is resolved from the same dispatch provenance
+    used by the merge gate, with a native-session cost row as a fallback.
+    Missing or ambiguous provenance is deliberately non-blocking here; the
+    existing merge gate remains authoritative when the review is submitted.
+    """
+    if task_type not in {"review", "pr_review"} and role != "pm":
+        return list(eligible_harnesses)
+
+    excluded = set()
+    try:
+        from synlynk.db import (
+            _implementation_identity_from_native_cost_entry,
+            _implementation_job_from_branch,
+            _job_execution_identity,
+        )
+
+        for pr_number in _explicit_pr_numbers(task):
+            job_id = _implementation_job_from_branch(db_conn, pr_number)
+            identity = _job_execution_identity(db_conn, job_id) if job_id else (None, None)
+            if not any(identity):
+                identity = _implementation_identity_from_native_cost_entry(db_conn, pr_number)
+            harness = identity[0]
+            if harness:
+                excluded.add(harness.strip().lower())
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return list(eligible_harnesses)
+
+    return [harness for harness in eligible_harnesses if harness.strip().lower() not in excluded]
+
+
+def _filter_dispatch_harnesses(
+    harnesses: list[str],
+    *,
+    task: str = "",
+    task_type: Optional[str] = None,
+    requires: Optional[list] = None,
+    grants: Optional[list] = None,
+    revokes: Optional[list] = None,
+    requires_gh_write: bool = False,
+) -> list[str]:
+    """Remove candidates that cannot physically satisfy this dispatch.
+
+    Policy eligibility is a learned/routing pool, not a capability grant. Do
+    this static capability gate before the pool reaches ``LiveQueryRouter`` so
+    an incapable harness cannot win round-robin selection and fail later.
+    """
+    from synlynk.capability_probe import (
+        CAP_GH_WRITE,
+        evaluate_harness_capabilities,
+        infer_task_required_capabilities,
+    )
+
+    required = infer_task_required_capabilities(
+        task=task,
+        task_type=task_type,
+        requires=requires,
+        requires_gh_write=requires_gh_write,
+    )
+    baselines_map = _pkg("HARNESS_CAPABILITY_BASELINES", HARNESS_CAPABILITY_BASELINES)
+    filtered = []
+    for harness in harnesses:
+        baseline = baselines_map.get(harness, {})
+        # GitHub-write capability is a hard baseline fact; grants may widen
+        # tool permissions but cannot make an unavailable harness available.
+        if CAP_GH_WRITE in required and not baseline.get("can_gh_write", False):
+            continue
+        evaluation = evaluate_harness_capabilities(
+            harness, required, grants=grants, revokes=revokes
+        )
+        if evaluation.allowed:
+            filtered.append(harness)
+    return filtered
+
+
 # Last auto-routing fallback, consumed by the CLI when it records the job.
 # Overwritten on the next fallback. Never changes the harness that was chosen.
 _pending_routing_fallback: Optional[dict] = None
@@ -338,7 +443,46 @@ def _resolve_dispatch_agent(
     if requested_agent is not None and requested_agent != "auto":
         return requested_agent
 
-    fallback = _read_local_fallback(config_path)
+    eligible = _eligible_harnesses_for_task_type(task_type)
+    eligible = _filter_review_collision_harnesses(
+        eligible,
+        task_type=task_type,
+        task=task,
+        db_conn=db,
+        role=role,
+    )
+    policy_eligible = list(eligible)
+    eligible = _filter_dispatch_harnesses(
+        eligible,
+        task=task,
+        task_type=task_type,
+        requires_gh_write=requires_gh_write,
+    )
+    if not eligible and policy_eligible:
+        from synlynk.capability_probe import NoCapableHarnessError
+
+        raise NoCapableHarnessError(
+            f"Dispatch failed: no eligible harness can satisfy task {task!r}"
+        )
+    if len(eligible) > 1:
+        from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
+        router = LiveQueryRouter()
+        fallback = router.select(eligible, task_type, db)
+        if (
+            router.last_selection.get("sub_floor")
+            and (requires_gh_write or task_type in SUB_FLOOR_GUARDED_TASK_TYPES)
+        ):
+            from synlynk.routing import sub_floor_exploration_mode
+
+            if sub_floor_exploration_mode() == "enforce":
+                raise RuntimeError(
+                    "sub-floor exploration requires human approval before dispatch "
+                    f"of {task_type!r} via {fallback!r}"
+                )
+    elif eligible:
+        fallback = eligible[0]
+    else:
+        fallback = _read_local_fallback(config_path)
     # Preserve established auto-routing for callers that have not explicitly
     # opted a task into the graduated pilot. The Local Pilot is an additive,
     # narrow cohort; it must not redefine the legacy `auto` contract.
@@ -1516,6 +1660,8 @@ def _build_subprocess_env(
     allowed = set(_ENV_ALLOWLIST_BASE) | set(baseline.get("env_passthrough", []))
     proc_env = {k: v for k, v in os.environ.items() if k in allowed}
     proc_env.update(overrides.get("env", {}))
+    if "PATH" not in overrides.get("env", {}):
+        proc_env["PATH"] = augment_path_for_harnesses(proc_env.get("PATH"))
 
     for var in baseline.get("headless_contract", {}).get("env_vars_required", []):
         if "=" in var:
@@ -2184,6 +2330,7 @@ _GOVERNS_LINKAGE_WARNING = (
     "GOVERNS linkage missing — dispatch proceeding, but this will hard-fail once #1990 ships"
 )
 _UNSUPPLIED = object()
+_FTUE_FIRST_WIN_STORY_ID = "story-ftue-firstwin"
 
 
 def _governs_linkage_resolvable(
@@ -2599,6 +2746,9 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         if more_count > 0:
             rendered_files += f"          +{more_count} more\n"
         files_line += rendered_files
+    from synlynk.report_cmd import report_hint
+
+    report_line = f"{report_hint(job_id)}\n"
     load_config_fn = _pkg("load_config")
     config = load_config_fn() if load_config_fn else {}
     if is_fenced_command("jobs", config):
@@ -2625,6 +2775,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
             f"{files_line}"
             f"{task_line}"
             f"{task_sha_line}"
+            f"{report_line}"
             f"---------------------------------\n"
         )
     return (
@@ -2640,6 +2791,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         f"{files_line}"
         f"{task_line}"
         f"{task_sha_line}"
+        f"{report_line}"
         f"---------------------------------\n"
     )
 
@@ -3060,6 +3212,12 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
                 )
         except Exception:
             # Keep legacy workspaces dispatchable before agent-store adoption.
+            pass
+        try:
+            from synlynk.bearings import inject_bearings_block
+            if context_text:
+                context_text = inject_bearings_block(context_text)
+        except Exception:
             pass
     if not full_context and context_text:
         tokens_est = len(context_text) // 4
@@ -4158,6 +4316,41 @@ def _preflight_dispatch(
                 "reason": f"Flag {f!r} is invalid for agent '{harness_name}' (LIVE-1 class error)",
             }
 
+    if harness_name in HARNESS_CAPABILITY_BASELINES:
+        try:
+            from synlynk.harness_manifest import _cli_version_hash, discover_and_validate
+
+            manifest_path = os.path.join(".synlynk", "harnesses", f"{harness_name}.json")
+            if not os.path.exists(manifest_path):
+                discover_and_validate(harness_name)
+            else:
+                with open(manifest_path) as f:
+                    manifest = json.load(f)
+                current_hash = _cli_version_hash(baseline.get("cli", harness_name))
+                if manifest.get("cli_version_hash") != current_hash and not force_agent:
+                    return {
+                        "passed": False,
+                        "sentinel": "HARNESS_MANIFEST_REVALIDATION_FAILED",
+                        "reason": (
+                            f"{harness_name}'s CLI version changed since its manifest was "
+                            f"written (manifest={manifest.get('cli_version_hash')}, "
+                            f"current={current_hash}); re-run `synlynk harness probe "
+                            f"--harness {harness_name} --discover` or pass --force-harness."
+                        ),
+                    }
+                if manifest.get("cli_version_hash") != current_hash and force_agent:
+                    discover_and_validate(harness_name)
+        except ValueError:
+            # Billing-config failures from discover_and_validate surface through
+            # the same manifest-check sentinel rather than crashing preflight.
+            return {
+                "passed": False,
+                "sentinel": "HARNESS_MANIFEST_REVALIDATION_FAILED",
+                "reason": f"{harness_name}'s manifest could not be (re)validated; see HARNESS_BILLING_CONFIG_INVALID.",
+            }
+        except Exception:
+            pass
+
     if isinstance(flags_spec, dict):
         valid_flags = list(flags_spec.get("valid_flags", []))
         required_flags = list(flags_spec.get("required_flags", []))
@@ -4287,11 +4480,36 @@ def _preflight_dispatch(
         pr=pr,
         task=_task_hint or "",
     )
+    from synlynk.policy_gates import gate_mode
+
+    governs_mode = gate_mode("governs_authority", "require_linked_goal_mode")
+
+    # The FTUE launch supplies a synthetic story marker for the first win, which
+    # is deliberately not persisted or validated as a governed story.
+    if caller_story_id == _FTUE_FIRST_WIN_STORY_ID:
+        return {"passed": True, "sentinel": None, "reason": None}
+
     if _task_hint and not linkage_resolvable:
+        if governs_mode == "enforce":
+            _reason = (
+                "Dispatch rejected: task is not linked to a GOVERNS story, issue, or PR. "
+                "Link with --story <id>, --issue <num>, or --pr <num>."
+            )
+            write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+            write_alert(
+                "ERROR",
+                "GOVERNS_LINKAGE_MISSING",
+                _reason,
+                os.path.join(".synlynk", "sentinel.md"),
+            )
+            return {
+                "passed": False,
+                "sentinel": "GOVERNS_LINKAGE_MISSING",
+                "reason": _reason,
+            }
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
-        from synlynk.policy_gates import gate_mode
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
@@ -4299,7 +4517,7 @@ def _preflight_dispatch(
             # A missing story or goal still fails closed.
             if (
                 governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
-                and gate_mode("governs_authority", "require_linked_goal_mode") == "observe"
+                and governs_mode == "observe"
             ):
                 print(
                     "  ⚠ [OBSERVE MODE — not blocking] "
@@ -4554,6 +4772,7 @@ def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=Non
 def dispatch_agent(agent: str, task: str, story_id: str = None,
                    agent_id: str = None,
                    force_agent: bool = False,
+                   allow_reroute: bool = False,
                    context_mode: str = None,
                    cycle: str = "work",
                    skip_preflight: bool = False,
@@ -4746,6 +4965,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     probed_agent = take_probed_dispatch_harness()
     initial_agent = agent
     agent = request.agent
+    if agent != initial_agent and initial_agent == "local" and not allow_reroute and not force_agent:
+        raise RuntimeError(
+            f"Refusing silent reroute from local to {agent}: pass --allow-reroute "
+            f"to opt in, or --force-harness local to pin it."
+        )
     if local_pilot_requested and agent == "local" and not local_pilot_receipt:
         raise RuntimeError(
             "Local Pilot dispatch refused: local execution requires a valid admitted "
@@ -5546,13 +5770,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                             discipline, phase = row[0], row[1]
                         if discipline and phase:
                             rows = conn.execute(
-                                """SELECT cost_entries.input_tokens, cost_entries.output_tokens
-                                   FROM cost_entries
-                                   JOIN stories ON cost_entries.story_id = stories.story_id
+                                """SELECT cost_entries_effective.input_tokens, cost_entries_effective.output_tokens
+                                   FROM cost_entries_effective
+                                   JOIN stories ON cost_entries_effective.story_id = stories.story_id
                                    WHERE stories.discipline = ?
                                      AND stories.phase = ?
-                                     AND cost_entries.cost_source IN ('actual', 'estimated_token_rate')
-                                   ORDER BY cost_entries.id DESC
+                                     AND cost_entries_effective.cost_source IN ('actual', 'estimated_token_rate')
+                                   ORDER BY cost_entries_effective.id DESC
                                    LIMIT ?""",
                                 (discipline, phase, 20),
                             ).fetchall()
