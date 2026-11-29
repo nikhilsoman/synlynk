@@ -281,6 +281,12 @@ def _run_maintainer_triage_pass() -> None:
         pass
 
 
+def _poll_proposal_comments_pass(conn=None) -> None:
+    from synlynk.tpm_sweep import poll_and_process_proposal_comments
+
+    poll_and_process_proposal_comments(conn=conn)
+
+
 def _autonomy_pass(conn=None) -> None:
     """Backlog bookkeeping (always) + capability-aware scheduling (mode-gated).
 
@@ -298,6 +304,7 @@ def _autonomy_pass(conn=None) -> None:
         ("triage_backlog", lambda: triage_backlog(db_conn=conn)),
         ("auto_promote_backlog", lambda: auto_promote_backlog(db_conn=conn)),
         ("maintainer_triage", lambda: _run_maintainer_triage_pass()),
+        ("proposal_comments", lambda: _poll_proposal_comments_pass(conn=conn)),
     ):
         try:
             stage_fn()
