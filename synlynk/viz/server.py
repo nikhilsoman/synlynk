@@ -3,6 +3,7 @@ import html
 import json
 import os
 import re
+import sqlite3
 import sys
 import threading
 import time
@@ -40,6 +41,14 @@ def save_viz_note(notes_path, payload: dict) -> dict:
     notes_path.write_text(json.dumps(notes, indent=2))
     return {"ok": True}
 
+
+def capture_vizor_intent(payload: dict, conn=None) -> dict:
+    from synlynk.intent import capture_intent
+    return capture_intent(
+        (payload or {}).get("text"), source="vizor",
+        context=(payload or {}).get("context"), conn=conn,
+    )
+
 class VizorHandler(http.server.SimpleHTTPRequestHandler):
     """Serves viz-cache/ and handles Vizor POST routes."""
 
@@ -73,8 +82,42 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
     def _send_json_ok(self, payload: dict):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.end_headers()
         self.wfile.write(json.dumps(payload).encode("utf-8"))
+
+    def _resolve_workspace_repo_path(self, path: str) -> str:
+        """Resolve a scoped API path to its registered workspace repository."""
+        scoped_repo_path = getattr(self, "_workspace_repo_path", None)
+        if scoped_repo_path:
+            return scoped_repo_path
+        slug = None
+        if path.startswith("/w/"):
+            slug = path.split("/", 3)[2]
+        elif path.endswith("/api/board") or path.endswith("/api/roadmap_studio"):
+            # The daemon's static workspace router rewrites /w/<slug>/... to
+            # /<slug>/... before delegating to this handler.
+            prefix = path.rsplit("/api/", 1)[0].strip("/")
+            if prefix and "/" not in prefix:
+                slug = prefix
+        if slug:
+            try:
+                from synlynk.vizor_daemon import _registered_workspaces
+
+                entry = _registered_workspaces().get(slug) or {}
+                if entry.get("repo_path"):
+                    return entry["repo_path"]
+            except Exception:
+                pass
+        try:
+            from synlynk.vizor_daemon import _registered_workspaces
+
+            workspaces = _registered_workspaces()
+            if "synlynk" in workspaces and workspaces["synlynk"].get("repo_path"):
+                return workspaces["synlynk"]["repo_path"]
+        except Exception:
+            pass
+        return "."
 
     def do_GET(self):
         from urllib.parse import urlparse, parse_qs
@@ -243,17 +286,27 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_ok(matrix)
             return
 
-        if path == "/api/board":
+        if path == "/api/board" or path.endswith("/api/board"):
             from synlynk.board import board_data
             filters = parse_qs(parsed.query)
             try:
                 payload = board_data(
+                    repo_path=self._resolve_workspace_repo_path(path),
                     repo_id=(filters.get("repo_id") or [None])[0],
                     type_id=(filters.get("type_id") or [None])[0],
                     goal_id=(filters.get("goal_id") or [None])[0],
                 )
-            except FileNotFoundError:
+            except (FileNotFoundError, sqlite3.OperationalError):
                 payload = {"identity_slug": "", "cards": [], "filters": {"repos": [], "types": [], "goals": []}}
+            self._send_json_ok(payload)
+            return
+
+        if path == "/api/roadmap_studio" or path.endswith("/api/roadmap_studio"):
+            from synlynk.roadmap_studio import studio_data
+            try:
+                payload = studio_data(repo_path=self._resolve_workspace_repo_path(path))
+            except (FileNotFoundError, sqlite3.OperationalError):
+                payload = {"tickets": [], "backlog": []}
             self._send_json_ok(payload)
             return
 
@@ -261,7 +314,7 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_OPTIONS(self):
         clean_path = self.path.split("?")[0]
-        valid_paths = ("/note", "/dispatch", "/approve", "/kill", "/architect-map/view-pref", "/roles/create", "/worktrees/clean", "/tools/install", "/api/tools/install", "/api/board/status", "/api/board/stage", "/graph/refresh", "/api/graph/refresh", "/api/v1/graph/refresh")
+        valid_paths = ("/note", "/dispatch", "/approve", "/kill", "/architect-map/view-pref", "/roles/create", "/roles/charter/update", "/worktrees/clean", "/tools/install", "/api/tools/install", "/api/intent/capture", "/api/board/status", "/api/board/stage", "/graph/refresh", "/api/graph/refresh", "/api/v1/graph/refresh", "/api/roadmap_studio/approve", "/api/roadmap_studio/hold", "/api/roadmap_studio/revise", "/api/roadmap_studio/drop", "/api/roadmap_studio/reorder", "/api/roadmap_studio/pin")
         if clean_path not in valid_paths and not clean_path.endswith("/api/graph/refresh") and not clean_path.endswith("/api/tools/install"):
             self.send_error(404)
             return
@@ -284,6 +337,8 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_view_pref_request()
         elif clean_path == "/roles/create":
             self._handle_role_create_request()
+        elif clean_path == "/roles/charter/update":
+            self._handle_charter_update_request()
         elif clean_path == "/worktrees/clean":
             self._handle_worktree_clean_request()
         elif clean_path in ("/tools/install", "/api/tools/install") or clean_path.endswith("/api/tools/install"):
@@ -294,8 +349,22 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_onboarding_topology_confirm(clean_path)
         elif clean_path == "/api/board/status" or clean_path.endswith("/api/board/status"):
             self._handle_board_status_request()
+        elif clean_path == "/api/intent/capture" or clean_path.endswith("/api/intent/capture"):
+            self._handle_intent_capture_request(clean_path)
         elif clean_path == "/api/board/stage" or clean_path.endswith("/api/board/stage"):
             self._handle_board_stage_request()
+        elif clean_path == "/api/roadmap_studio/approve" or clean_path.endswith("/api/roadmap_studio/approve"):
+            self._handle_roadmap_studio_approve_request()
+        elif clean_path == "/api/roadmap_studio/hold" or clean_path.endswith("/api/roadmap_studio/hold"):
+            self._handle_roadmap_studio_hold_request()
+        elif clean_path == "/api/roadmap_studio/revise" or clean_path.endswith("/api/roadmap_studio/revise"):
+            self._handle_roadmap_studio_revise_request()
+        elif clean_path == "/api/roadmap_studio/drop" or clean_path.endswith("/api/roadmap_studio/drop"):
+            self._handle_roadmap_studio_drop_request()
+        elif clean_path == "/api/roadmap_studio/reorder" or clean_path.endswith("/api/roadmap_studio/reorder"):
+            self._handle_roadmap_studio_reorder_request()
+        elif clean_path == "/api/roadmap_studio/pin" or clean_path.endswith("/api/roadmap_studio/pin"):
+            self._handle_roadmap_studio_pin_request()
         elif clean_path in ("/graph/refresh", "/api/graph/refresh", "/api/v1/graph/refresh") or clean_path.endswith("/api/graph/refresh"):
             self._handle_graph_refresh_request()
         else:
@@ -507,6 +576,120 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             return
         self._send_json_ok(result)
 
+    def _handle_roadmap_studio_approve_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import approve_ticket
+            result = approve_ticket(payload.get("ticket_id"), repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_roadmap_studio_hold_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import hold_ticket
+            result = hold_ticket(payload.get("ticket_id"), repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_roadmap_studio_revise_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import revise_ticket
+            result = revise_ticket(payload.get("ticket_id"), payload.get("instructions", ""), repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_roadmap_studio_drop_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import drop_story
+            result = drop_story(payload.get("story_id"), repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_roadmap_studio_reorder_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import reorder_stories
+            result = reorder_stories(payload.get("ticket_id"), payload.get("ordered_story_ids") or [], repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_roadmap_studio_pin_request(self):
+        try:
+            payload = self._read_json_body()
+            from synlynk.roadmap_studio import pin_story
+            result = pin_story(payload.get("ticket_id"), payload.get("story_id"), repo_path=self._resolve_workspace_repo_path(self.path))
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
+            self.send_error(400, str(exc) or "Invalid JSON")
+            return
+        except KeyError as exc:
+            self.send_error(404, str(exc))
+            return
+        except FileNotFoundError as exc:
+            self.send_error(404, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
     def _handle_tool_install_request(self):
         from urllib.parse import parse_qs
         from synlynk.tool_installer import install_tool
@@ -616,7 +799,9 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                 f"Own work assigned to the {role} role.\n"
             )
         agent_store.register_agent(agent_id, [{"kind": "role_slug", "value": role}])
-        agent_store.propose_charter_revision(agent_id, charter, actor="vizor", parent_revision=0)
+        agent_store.propose_charter_revision(
+            agent_id, charter, actor="vizor", parent_revision=0, actor_type="human",
+        )
         return {"ok": True, "agent_id": agent_id}
 
     def _handle_role_create_request(self):
@@ -632,6 +817,65 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             return
         self._send_json_ok(result)
 
+    def _handle_charter_update(self, payload: dict) -> dict:
+        """Apply an edited field onto an existing charter and write a new revision.
+
+        Only the free-text body sections the BAU editor exposes (mandate ->
+        Instructions section body) are supported in this first cut; structural
+        frontmatter fields (role, durability) are not editable here — that
+        remains a CLI-only / role-lifecycle (Phase 3) operation.
+        """
+        from synlynk import agent_store
+
+        agent_id = str(payload.get("agent_id") or "").strip()
+        if not agent_id:
+            return {"ok": False, "error": "agent_id required"}
+        try:
+            parent_revision = int(payload.get("parent_revision"))
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "parent_revision must be an integer"}
+        mandate = str(payload.get("mandate") or "").strip()
+        if not mandate:
+            return {"ok": False, "error": "mandate must not be empty"}
+
+        content, current_revision = agent_store.read_charter(agent_id)
+        if current_revision != parent_revision:
+            return {
+                "ok": False,
+                "error": f"conflict: charter has moved to revision {current_revision}, "
+                         f"reload before editing",
+            }
+
+        header = "## Instructions"
+        if header not in content:
+            return {"ok": False, "error": "charter has no Instructions section to update"}
+        before, _, after = content.partition(header)
+        next_header_idx = after.find("\n## ")
+        rest = after[next_header_idx:] if next_header_idx != -1 else ""
+        new_content = f"{before}{header}\n\n{mandate}\n{rest}"
+
+        try:
+            new_revision = agent_store.propose_charter_revision(
+                agent_id, new_content, actor="vizor", parent_revision=parent_revision,
+                actor_type="human",
+            )
+        except agent_store.RevisionConflictError as exc:
+            return {"ok": False, "error": f"conflict: {exc}"}
+        return {"ok": True, "revision": new_revision}
+
+    def _handle_charter_update_request(self):
+        try:
+            payload = self._read_json_body()
+        except (json.JSONDecodeError, TypeError, ValueError):
+            self.send_error(400, "Invalid JSON")
+            return
+        try:
+            result = self._handle_charter_update(payload)
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok(result)
+
     def _handle_note_request(self):
         try:
             note = self._read_json_body()
@@ -641,6 +885,17 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
         try:
             result = save_viz_note(_pkg().VIZ_NOTES_PATH, note)
         except ValueError as exc:
+            self.send_error(400, str(exc))
+            return
+        self._send_json_ok(result)
+
+    def _handle_intent_capture_request(self, path):
+        try:
+            payload = self._read_json_body()
+            context = dict(payload.get("context") or {})
+            context.setdefault("repo_path", self._resolve_workspace_repo_path(path))
+            result = capture_vizor_intent({**payload, "context": context})
+        except (json.JSONDecodeError, TypeError, ValueError) as exc:
             self.send_error(400, str(exc))
             return
         self._send_json_ok(result)
@@ -777,7 +1032,7 @@ def _serve_until_stopped(server: http.server.HTTPServer) -> None:
     try:
         while True:
             time.sleep(3600)
-    except KeyboardInterrupt:
+    except (KeyboardInterrupt, EOFError):
         pass
     finally:
         server.shutdown()
@@ -797,13 +1052,24 @@ def _ftue_prompts(config: dict) -> dict:
     if vizor.get("ftue_done"):
         return config
     print("\n✦ synlynk viz — first setup\n")
-    if sys.stdin.isatty():
-        has_ux = input("  Does this project have user-facing UX? (y/n) ").strip().lower() == "y"
-        vizor["second_view"] = "journeys" if has_ux else "tube"
-        notify = input("  Enable browser notifications? (y/n) ").strip().lower() == "y"
-        vizor["notify_on_refresh"] = notify
-        interval_raw = input("  Auto-refresh interval? (15 / 30 / off) [off] ").strip() or "off"
-        vizor["refresh_interval_minutes"] = 0 if interval_raw == "off" else int(interval_raw)
+    is_interactive = False
+    try:
+        is_interactive = sys.stdin.isatty()
+    except Exception:
+        is_interactive = False
+
+    if is_interactive:
+        try:
+            has_ux = input("  Does this project have user-facing UX? (y/n) ").strip().lower() == "y"
+            vizor["second_view"] = "journeys" if has_ux else "tube"
+            notify = input("  Enable browser notifications? (y/n) ").strip().lower() == "y"
+            vizor["notify_on_refresh"] = notify
+            interval_raw = input("  Auto-refresh interval? (15 / 30 / off) [off] ").strip() or "off"
+            vizor["refresh_interval_minutes"] = 0 if interval_raw == "off" else int(interval_raw)
+        except (EOFError, KeyboardInterrupt):
+            vizor["second_view"] = "tube"
+            vizor["notify_on_refresh"] = False
+            vizor["refresh_interval_minutes"] = 0
     else:
         vizor["second_view"] = "tube"
         vizor["notify_on_refresh"] = False
@@ -920,6 +1186,22 @@ def cmd_viz(args) -> None:
         from synlynk.product_store import identity_slug_from_config
         from synlynk.wave6 import hosted_vizor_placeholder
         print(json.dumps(hosted_vizor_placeholder(identity_slug_from_config(".")), indent=2))
+        return
+
+    if getattr(args, "serve", False):
+        port = getattr(args, "port", None) or vizor_daemon._read_port() or _pkg().DEFAULT_PORT
+        slug = _pkg()._current_workspace_slug()
+        try:
+            server = _pkg()._start_server(port)
+        except OSError as exc:
+            print(f"  ✗ Failed to bind Vizor server on port {port}: {exc}")
+            return
+        url = f"http://localhost:{port}/w/{slug}/overview.html"
+        print(f"  ✓ Vizor serving at {url} (Ctrl+C to stop)")
+        try:
+            _pkg()._serve_until_stopped(server)
+        except (KeyboardInterrupt, EOFError):
+            pass
         return
 
     if getattr(args, "ensure", False):

@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
+from contextlib import contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -21,7 +22,7 @@ __version__ = VERSION
 _IS_TESTING = "pytest" in sys.modules or any("pytest" in str(arg) for arg in sys.argv)
 _FAST_CLI = not _IS_TESTING and (
     os.environ.get("SYNLYNK_CLI_ENTRYPOINT") == "1" or (
-        os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py"}
+        os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py", "cli.py"}
         or (os.path.basename(sys.argv[0]) == "__main__.py" and "synlynk" in str(sys.argv[0]))
     ) or any(flag in sys.argv[1:] for flag in ("-h", "--help", "--version"))
 )
@@ -104,10 +105,6 @@ def _load_legacy_imports():
     globals()["cmd_ecosystem_status"] = _importlib.import_module("synlynk.status").cmd_status
     globals()["cmd_viz"] = _importlib.import_module("synlynk.viz").cmd_viz
     globals()["cmd_schedule"] = _importlib.import_module("synlynk.scheduler").cmd_schedule
-    globals()["main"], globals()["cmd_watch"] = (
-        _importlib.import_module("synlynk.cli").main,
-        _importlib.import_module("synlynk.cli").cmd_watch,
-    )
     db = _importlib.import_module("synlynk.db")
     globals().update({
         name: value
@@ -125,6 +122,11 @@ def main(argv=None):
         if run_fast_command(cli_tokens) is True:
             return None
     return _importlib.import_module("synlynk.cli").main(argv)
+
+
+def cmd_watch(*args, **kwargs):
+    """Lazy compatibility entry point for watch command."""
+    return _importlib.import_module("synlynk.cli").cmd_watch(*args, **kwargs)
 
 
 def __getattr__(name):
@@ -465,6 +467,29 @@ def _migrate_db_with_schema_retry(conn: _sqlite3.Connection) -> None:
                 pass
 
 
+@contextmanager
+def _database_bootstrap_lock(db_path: str):
+    """Serialize WAL setup and schema bootstrap for one database file."""
+    lock_path = f"{db_path}.bootstrap.lock"
+    handle = open(lock_path, "a+")
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        yield
+    finally:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError):
+            pass
+        handle.close()
+
+
 def migrate_cost_entries_for_compaction(db_path: str) -> None:
     conn = _sqlite3.connect(db_path)
     try:
@@ -552,8 +577,8 @@ def _get_db(
 
         parent = os.path.dirname(path) or "."
         if os.path.exists(path):
-            fd = os.open(path, os.O_RDWR)
-            os.close(fd)
+            if not (os.access(path, os.R_OK) and os.access(path, os.W_OK)):
+                raise PermissionError(f"[Errno 13] Permission denied: {path!r}")
             return
 
         # A new database has no file to open yet.  Probe the parent directory
@@ -634,9 +659,10 @@ def _get_db(
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("ROLLBACK")
             from synlynk.wal_ledger import ensure_wal_pragmas
-            ensure_wal_pragmas(conn)
-            if migrate:
-                _migrate_db_with_schema_retry(conn)
+            with _database_bootstrap_lock(path):
+                ensure_wal_pragmas(conn)
+                if migrate:
+                    _migrate_db_with_schema_retry(conn)
             if migrate and not _IS_TESTING and os.path.abspath(path) == os.path.abspath(DB_PATH):
                 from synlynk.product_store import identity_slug_from_config
                 from synlynk.state_registry import ensure_registered_product, identity_metadata, product_identity
@@ -2920,6 +2946,7 @@ def cmd_release(
     check_docs: bool = False,
     pr_mode: bool = False,
     waive: Optional[list] = None,
+    auto_publish: bool = False,
 ) -> None:
     """Cut a named release: bump version, prepend CHANGELOG.md, write blog stub, print checklist."""
     import datetime
@@ -3219,8 +3246,15 @@ merged: YYYY-MM-DD (or status: open)
     print("    - [x] GitHub README synchronized")
     print(f"    - [{'x' if ceremony_res.website_updated else ' '}] Synlynk.com website (website/) updated for release")
     print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
-    print(f"[ ] git tag v{next_version} && git push --tags")
-    print(f"[ ] gh release create v{next_version}")
+    if auto_publish and not dry_run:
+        from synlynk.release_sop import create_and_push_git_tag, publish_github_release
+        tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
+        print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
+        gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
+        print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
+    else:
+        print(f"[ ] git tag v{next_version} && git push --tags")
+        print(f"[ ] gh release create v{next_version}")
     if dry_run:
         print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
     else:
@@ -3430,8 +3464,13 @@ def init(force: bool = False, agents: list = None,
          org: str = None, repo: str = None, project_id: str = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
          replace_generated_docs: bool = False,
-         non_interactive: bool = False) -> None:
+         non_interactive: bool = False,
+         require_git: bool = False) -> None:
     """Progressive wizard: semantic scan → harness discovery → doc bootstrap → nudge."""
+
+    from synlynk.wizard import ensure_safe_init_cwd
+
+    ensure_safe_init_cwd(require_git=require_git)
 
     # An explicit non-interactive flag always uses defaults.  Otherwise keep
     # prompting even when stdin is not a TTY: callers and tests may provide a
@@ -3446,7 +3485,7 @@ def init(force: bool = False, agents: list = None,
 
     # ── Step 1: Detect existing state ──────────────────────────────────────
     _print_step(1, "Scanning repository")
-    synlynk_exists = os.path.exists(".synlynk")
+    synlynk_exists = os.path.exists(".synlynk/config.json") or os.path.exists(".synlynk/workspace.json")
     if synlynk_exists and not force:
         print(f"  {_YELLOW}⚠ .synlynk/ already exists.{_RESET} "
               "Use --force to reinitialise.\n  Updating agent files only.")
@@ -3694,6 +3733,8 @@ def init(force: bool = False, agents: list = None,
                   f"← runs {agent_names} in parallel")
     print(f"\n  Background Supervision:")
     print(f"    {_CYAN}synlynk daemon --install-service{_RESET}  ← supervise daemon across reboots (launchd/systemd)")
+    print(f"\n  Native Session Cost Capture:")
+    print(f"    {_CYAN}synlynk doctor --fix{_RESET}  ← install Stop/SessionEnd hooks in ~/.claude/settings.json")
     print(f"\n  Next: {_DIM}synlynk status  ·  synlynk jobs  ·  synlynk dispatch --help{_RESET}\n")
 
 # --- module extractions (backwards compat) ---

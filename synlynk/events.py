@@ -26,6 +26,7 @@ RELAY_EVENT_TYPES = (
     "goal_realigned",
     "governs_stage_advanced",
     "hub_disconnected",
+    "hub_reconnected",
     "sync_gap_detected",
     "doc_drafted",
     "doc_updated",
@@ -125,7 +126,7 @@ def _reviewer_role_from_login(login):
 def _existing_review_submitted_keys(pr_number):
     """Returns the set of (reviewer_login, submitted_at) already emitted for pr_number."""
     from synlynk import _get_db
-    conn = _get_db()
+    conn = _get_db(read_only=True, migrate=False)
     rows = conn.execute(
         "SELECT payload_json FROM events WHERE event_type='review_submitted'"
     ).fetchall()
@@ -186,7 +187,7 @@ def _scan_pr_reviews(pr_number):
 def _existing_spec_verified_pr_numbers():
     """Returns the set of PR numbers that already have a spec_verified event."""
     from synlynk import _get_db
-    conn = _get_db()
+    conn = _get_db(read_only=True, migrate=False)
     rows = conn.execute(
         "SELECT payload_json FROM events WHERE event_type='spec_verified'"
     ).fetchall()
@@ -201,6 +202,63 @@ def _existing_spec_verified_pr_numbers():
         if pr_number is not None:
             numbers.add(pr_number)
     return numbers
+
+
+def _sync_merged_pr_stories(pr_number: int, pr_title: str | None = None, pr_body: str | None = None) -> list[str]:
+    """Identify stories associated with a merged PR and transition them to done."""
+    from synlynk import _get_db
+    from synlynk.db import mark_story_done_after_merge
+
+    text = f"{pr_title or ''}\n{pr_body or ''}"
+    if not text.strip():
+        return []
+
+    # 1. Match explicit story IDs: story-[a-zA-Z0-9_\-]+
+    explicit_story_ids = set(re.findall(r"\b(story-[a-zA-Z0-9_\-]+)\b", text))
+
+    # 2. Match GitHub issues referenced: (?:closes|fixes|resolves)\s+#?(\d+)
+    issue_refs = set(re.findall(r"(?:closes|fixes|resolves)\s+#?(\d+)", text, re.IGNORECASE))
+
+    conn = _get_db()
+    candidate_story_ids = set(explicit_story_ids)
+
+    if issue_refs:
+        placeholders = ",".join("?" for _ in issue_refs)
+        try:
+            rows = conn.execute(
+                f"SELECT story_id FROM stories WHERE gh_issue IN ({placeholders}) AND status != 'done'",
+                tuple(issue_refs),
+            ).fetchall()
+            for r in rows:
+                candidate_story_ids.add(r[0])
+        except Exception:
+            pass
+
+    completed = []
+    for sid in candidate_story_ids:
+        try:
+            row = conn.execute(
+                "SELECT status FROM stories WHERE story_id=?", (sid,)
+            ).fetchone()
+            if row and row[0] != "done":
+                try:
+                    if mark_story_done_after_merge(sid, pr_number=pr_number):
+                        completed.append(sid)
+                except Exception:
+                    conn.execute("UPDATE stories SET status='done' WHERE story_id=?", (sid,))
+                    conn.commit()
+                    completed.append(sid)
+
+                try:
+                    from synlynk.tpm_sweep import post_proposal_interim_rollup
+                    post_proposal_interim_rollup(sid, pr_number=pr_number, pr_title=pr_title or "", status="merged", conn=conn)
+                except Exception:
+                    pass
+        except Exception:
+            pass
+
+    conn.close()
+    return completed
 
 
 def _scan_pr_completion(pr_number, pr_body):
@@ -236,7 +294,7 @@ def _scan_pr_completion(pr_number, pr_body):
 def _existing_approval_resolved_keys() -> set:
     """Returns the set of issue URLs that already have an approval_resolved event."""
     from synlynk import _get_db
-    conn = _get_db()
+    conn = _get_db(read_only=True, migrate=False)
     rows = conn.execute(
         "SELECT payload_json FROM events WHERE event_type='approval_resolved'"
     ).fetchall()
@@ -380,7 +438,7 @@ def record_goal_suggestion(stage: str, outcome: str, criterion: str,
 def pending_events(harness_name: str, event_type: str) -> list:
     """Returns events of event_type with id greater than harness_name's checkpoint, oldest first."""
     from synlynk import _get_db
-    conn = _get_db()
+    conn = _get_db(read_only=True, migrate=False)
     row = conn.execute(
         "SELECT last_seen_event_id FROM subscriptions WHERE harness_name=? AND event_type=?",
         (harness_name, event_type),
@@ -459,6 +517,10 @@ def scan_local_events(harness_name: str) -> None:
             completion_event_id = _scan_pr_completion(pr["number"], pr.get("body"))
             if completion_event_id is not None:
                 last_completion_event_id = completion_event_id
+        try:
+            _sync_merged_pr_stories(pr["number"], pr.get("title"), pr.get("body"))
+        except Exception:
+            pass
     if last_event_id is not None:
         advance_checkpoint(harness_name, "pr_merged", last_event_id)
     if last_review_event_id is not None:

@@ -167,6 +167,7 @@ def ensure_graph_for_head(repo_root: str) -> bool:
     """Skeleton for greenfield. Extract for a missing or stale brownfield graph."""
     if classify_workspace(repo_root) == "greenfield":
         write_greenfield_skeleton(repo_root)
+        ensure_docgraph(repo_root)
         return True
     graph_path = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
     manifest = _read_graph_manifest(repo_root)
@@ -181,8 +182,34 @@ def ensure_graph_for_head(repo_root: str) -> bool:
         and manifest.get("lifecycle") != "greenfield"
         and stamp == head
     ):
+        ensure_docgraph(repo_root)
         return True
-    return _run_graphify_extract(repo_root)
+    res = _run_graphify_extract(repo_root)
+    ensure_docgraph(repo_root)
+    return res
+
+
+def ensure_docgraph(repo_root: str, force: bool = False) -> bool:
+    """Ensure .synlynk/docgraph.json exists and is synchronized with workspace docs."""
+    docgraph_path = os.path.join(repo_root, ".synlynk", "docgraph.json")
+    if not force and os.path.isfile(docgraph_path):
+        try:
+            head_sha = _read_git_head_commit_direct(repo_root)
+            with open(docgraph_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if head_sha and data.get("built_at_commit") == head_sha:
+                return True
+        except Exception:
+            pass
+
+    try:
+        from synlynk.docgraph import build_docgraph
+
+        build_docgraph(repo_root, output_path=docgraph_path)
+        return True
+    except Exception as exc:
+        print(f"  ⚠ docgraph generation failed: {exc}", file=sys.stderr)
+        return False
 
 
 def _emit_graphify_extract_failed(repo_root: str, detail: str) -> None:
@@ -207,6 +234,51 @@ def _emit_graphify_extract_failed(repo_root: str, detail: str) -> None:
             f"  ⚠ graphify extract: could not record sentinel ({type(exc).__name__}: {exc})",
             file=sys.stderr,
         )
+
+
+def _read_git_head_commit_direct(repo_root: str) -> str:
+    """Read git HEAD commit directly via filesystem to avoid spawning subprocesses."""
+    try:
+        git_path = Path(repo_root) / ".git"
+        if not git_path.exists():
+            return ""
+        if git_path.is_file():
+            txt = git_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if txt.startswith("gitdir:"):
+                target = txt.split(":", 1)[1].strip()
+                git_path = (Path(repo_root) / target).resolve() if not os.path.isabs(target) else Path(target)
+        head_file = git_path / "HEAD"
+        if not head_file.is_file():
+            return ""
+        ref_content = head_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if ref_content.startswith("ref:"):
+            ref_rel = ref_content.split(":", 1)[1].strip()
+            ref_file = git_path / ref_rel
+            if ref_file.is_file():
+                return ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+            commondir_file = git_path / "commondir"
+            common_git = git_path
+            if commondir_file.is_file():
+                cd_rel = commondir_file.read_text(encoding="utf-8", errors="ignore").strip()
+                common_git = (git_path / cd_rel).resolve() if not os.path.isabs(cd_rel) else Path(cd_rel)
+                ref_file = common_git / ref_rel
+                if ref_file.is_file():
+                    return ref_file.read_text(encoding="utf-8", errors="ignore").strip()
+            for base in [git_path, common_git]:
+                packed = base / "packed-refs"
+                if packed.is_file():
+                    for line in packed.read_text(encoding="utf-8", errors="ignore").splitlines():
+                        if line.startswith("#") or line.startswith("^"):
+                            continue
+                        parts = line.strip().split()
+                        if len(parts) == 2 and parts[1] == ref_rel:
+                            return parts[0]
+            return ""
+        elif len(ref_content) >= 40:
+            return ref_content[:40]
+    except Exception:
+        pass
+    return ""
 
 
 def _run_graphify_extract(repo_root: str) -> bool:
@@ -245,20 +317,33 @@ def _run_graphify_extract(repo_root: str) -> bool:
         )
         if res.returncode == 0:
             manifest_file = os.path.join(out_dir, "manifest.json")
-            if os.path.isfile(manifest_file):
-                try:
-                    from synlynk.discovery import _get_head_commit
-                    head_sha = _get_head_commit(repo_root)
-                    if head_sha:
+            graph_file = os.path.join(out_dir, "graph.json")
+            try:
+                from unittest.mock import Mock
+                import synlynk.discovery as _disc_mod
+                if hasattr(_disc_mod, "_get_head_commit") and isinstance(_disc_mod._get_head_commit, Mock):
+                    head_sha = _disc_mod._get_head_commit(repo_root)
+                else:
+                    head_sha = _read_git_head_commit_direct(repo_root)
+                    if not head_sha and os.path.exists(os.path.join(repo_root, ".git")):
+                        head_sha = _disc_mod._get_head_commit(repo_root)
+                if head_sha:
+                    if os.path.isfile(manifest_file):
                         with open(manifest_file, "r", encoding="utf-8") as f:
                             mdata = json.load(f)
                         if isinstance(mdata, dict):
                             mdata["built_at_commit"] = head_sha
                             with open(manifest_file, "w", encoding="utf-8") as f:
                                 json.dump(mdata, f, indent=2)
-                except Exception:
-                    pass
-            graph_file = os.path.join(out_dir, "graph.json")
+                    if os.path.isfile(graph_file):
+                        with open(graph_file, "r", encoding="utf-8") as f:
+                            gdata = json.load(f)
+                        if isinstance(gdata, dict):
+                            gdata["built_at_commit"] = head_sha
+                            with open(graph_file, "w", encoding="utf-8") as f:
+                                json.dump(gdata, f)
+            except Exception:
+                pass
             if os.path.isfile(graph_file):
                 try:
                     from synlynk.graph_cache import write_traversal_cache

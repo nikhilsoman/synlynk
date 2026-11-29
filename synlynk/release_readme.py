@@ -235,9 +235,12 @@ def _is_readme_modified_in_pr(root: str) -> bool:
     A failed diff check is treated conservatively as modified so PR mode never
     weakens validation when the base ref is unavailable.
     """
-    # Push and tag events set GITHUB_BASE_REF to an empty string. os.environ.get
-    # returns that empty string instead of the default, and `origin/` is not a ref.
-    base_branch = (os.environ.get("GITHUB_BASE_REF") or "main").strip() or "main"
+    # Push and tag events set GITHUB_BASE_REF to an empty string. Those events do
+    # not have a PR base to compare against, so do not infer origin/main.
+    base_branch = os.environ.get("GITHUB_BASE_REF")
+    if base_branch is not None and not base_branch.strip():
+        return False
+    base_branch = (base_branch or "main").strip()
     base_ref = f"origin/{base_branch}"
     try:
         result = subprocess.run(
@@ -587,13 +590,14 @@ def sync_readme_for_release(
             r"\*\*v\d+\.\d+\.\d+:\*\*[^\n]*",
             f"**v{ver_clean}:** {hero_summary}",
             content,
+            count=1,
         )
 
     if COMMANDS_START in content and COMMANDS_END in content:
-        generated = _generated_command_section().strip()
-        prefix = content.split(COMMANDS_START)[0] + COMMANDS_START + "\n"
-        suffix = "\n" + COMMANDS_END + content.split(COMMANDS_END)[1]
-        content = prefix + generated + suffix
+        pattern = re.compile(
+            re.escape(COMMANDS_START) + r".*?" + re.escape(COMMANDS_END), re.DOTALL
+        )
+        content = pattern.sub(_generated_command_section().strip(), content)
 
     with open(readme_path, "w", encoding="utf-8") as f:
         f.write(content)

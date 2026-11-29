@@ -67,6 +67,20 @@ def _pointer(story: dict, repo_names: dict[str, str]) -> Optional[dict]:
             "id": story.get("source_ref"),
             "container": repo_names.get(str(story.get("repo_id")), ""),
         }
+    if not pointer and story.get("gh_issue"):
+        container = repo_names.get(str(story.get("repo_id")), "")
+        if not container:
+            try:
+                from synlynk import load_config
+                cfg = load_config()
+                container = cfg.get("github_repo") or cfg.get("repo") or ""
+            except Exception:
+                container = ""
+        pointer = {
+            "tracker": "github",
+            "id": str(story.get("gh_issue")),
+            "container": container,
+        }
     if not pointer:
         return None
     tracker = str(pointer.get("tracker") or pointer.get("surface") or "").strip().lower()
@@ -92,6 +106,56 @@ def _open_product_db(
     conn = _get_db(db_path=str(Path(path)), read_only=read_only, migrate=migrate and not read_only)
     conn.row_factory = sqlite3.Row
     return conn, slug
+
+
+def _build_goal_cards(conn: sqlite3.Connection, story_rows: list, goal_id: Optional[str] = None) -> list:
+    """Query active living goals to populate the 'goal' stage on GOVERNS boards."""
+    goal_cols = _columns(conn, "goals")
+    goal_cards = []
+    if not {"goal_id", "outcome"}.issubset(goal_cols):
+        return goal_cards
+
+    g_cols = ["goal_id", "outcome"]
+    for col in ("criterion", "status", "kind", "created_at"):
+        if col in goal_cols:
+            g_cols.append(col)
+    where_clause = " WHERE status = 'active'" if "status" in goal_cols else ""
+    try:
+        g_rows = conn.execute(f"SELECT {', '.join(g_cols)} FROM goals{where_clause}").fetchall()
+    except Exception:
+        g_rows = []
+
+    # Story counts per goal
+    story_counts: dict = {}
+    for r in story_rows:
+        r_dict = dict(r) if not isinstance(r, dict) else r
+        gid = r_dict.get("goal_id")
+        if gid:
+            story_counts[gid] = story_counts.get(gid, 0) + 1
+
+    for grow in g_rows:
+        gdict = dict(grow)
+        gid = gdict["goal_id"]
+        if goal_id and gid != goal_id:
+            continue
+        gcard = {
+            "story_id": gid,
+            "title": gdict.get("outcome") or gid,
+            "status": "ready" if story_counts.get(gid, 0) > 0 else "open",
+            "governs_stage": "goal",
+            "stage": "goal",
+            "repo_id": None,
+            "repo_name": "Living Goal",
+            "type_id": gdict.get("kind") or "feature",
+            "goal_id": gid,
+            "is_goal": True,
+            "criterion": gdict.get("criterion") or "",
+            "linked_stories_count": story_counts.get(gid, 0),
+            "tracker": None,
+            "pr_url": None,
+        }
+        goal_cards.append(gcard)
+    return goal_cards
 
 
 def board_data(
@@ -136,16 +200,27 @@ def board_data(
             item["repo_name"] = repo_names.get(str(item.get("repo_id")), item.get("repo_id"))
             item["tracker"] = _pointer(item, repo_names)
             item["pr_url"] = None
-            if item.get("pr_number") and item.get("repo_id") in repo_names:
-                nwo = repo_names[item["repo_id"]]
+            if item.get("pr_number"):
+                nwo = repo_names.get(str(item.get("repo_id")), "")
+                if not nwo:
+                    try:
+                        from synlynk import load_config
+                        cfg = load_config()
+                        nwo = cfg.get("github_repo") or cfg.get("repo") or ""
+                    except Exception:
+                        nwo = ""
                 if _NWO_RE.fullmatch(nwo):
                     item["pr_url"] = f"https://github.com/{nwo}/pull/{quote(str(item['pr_number']), safe='.-_:')}"
             cards.append(item)
+
+        # Query active living goals to populate the 'goal' stage
+        goal_cards = _build_goal_cards(conn, rows, goal_id=goal_id)
+        cards = goal_cards + cards
         all_rows = [dict(row) for row in rows]
         filters = {
             "repos": sorted({row.get("repo_id") for row in all_rows if row.get("repo_id")}),
             "types": sorted({row.get("type_id") for row in all_rows if row.get("type_id")}),
-            "goals": sorted({row.get("goal_id") for row in all_rows if row.get("goal_id")}),
+            "goals": sorted({row.get("goal_id") for row in all_rows if row.get("goal_id")} | {g["goal_id"] for g in goal_cards}),
         }
         return {
             "identity_slug": slug,
@@ -256,7 +331,8 @@ def board_data_for_context(
             params.append(goal_id)
 
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        query = f"SELECT * FROM stories {where} ORDER BY id DESC"
+        order_col = "id" if "id" in story_cols else ("created_at" if "created_at" in story_cols else "story_id")
+        query = f"SELECT * FROM stories {where} ORDER BY {order_col} DESC"
         rows = conn.execute(query, params).fetchall()
 
         cards = []
@@ -291,6 +367,12 @@ def board_data_for_context(
                 "pr_url": None,
             })
 
+        goal_cards = _build_goal_cards(conn, rows, goal_id=goal_id)
+        cards = goal_cards + cards
+        for g in goal_cards:
+            if g.get("goal_id"):
+                goals.add(g["goal_id"])
+
         return {
             "identity_slug": ctx.slug,
             "cards": cards,
@@ -300,6 +382,7 @@ def board_data_for_context(
                 "goals": sorted(list(goals)),
             },
             "statuses": list(BOARD_STATUSES),
+            "governs_stages": list(GOVERNS_STAGES),
             "governs_stages": list(GOVERNS_STAGES),
         }
     finally:

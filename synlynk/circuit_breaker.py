@@ -291,13 +291,16 @@ def evaluate_job_circuit_breaker(
     job["cost_usd"] = cost_usd
 
     # 7. Write critical Sentinel Alert
+    from synlynk.report_cmd import report_hint
+
     sentinel_file = sentinel_path or ".synlynk/sentinel.md"
     _write_sentinel_alert(
         "CRITICAL",
         "TOKEN_CIRCUIT_BREAKER_TRIPPED",
         f"Job {job.get('id')} on agent '{job.get('agent')}' tripped the in-flight "
         f"circuit breaker ({reason}); process cleanup "
-        f"{'verified' if killed else 'remains unverified'}.",
+        f"{'verified' if killed else 'remains unverified'}. "
+        f"{report_hint(job.get('id'))}",
         sentinel_file,
     )
     if not killed:
@@ -308,6 +311,19 @@ def evaluate_job_circuit_breaker(
             f"({kill_method}); operator follow-up is required.",
             sentinel_file,
         )
+
+    # Automatic Sentinel-owned demotion (Binding Amendment 3)
+    agent_id = job.get("agent")
+    if agent_id:
+        try:
+            from synlynk.autonomy import demote_agent_autonomy
+            demote_agent_autonomy(
+                agent_id,
+                reason=f"TOKEN_CIRCUIT_BREAKER_TRIPPED: {reason}",
+                tripped_by="sentinel",
+            )
+        except Exception:
+            pass
 
     # 8. Structured Telemetry
     log_telemetry_event({
