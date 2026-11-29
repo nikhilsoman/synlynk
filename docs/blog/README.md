@@ -327,6 +327,13 @@ A post-mortem / build diary documenting the design choices, strategic pivots, an
 | [275](./275-prTBD-first-win-loop-wiring.md) | PR #TBD — Making the First Win Reach S10 | TBD | 2026-10-15 |
 | [280](./280-prTBD-v0.25.3.md) | v0.25.3 — Muse Readiness and Capacity-Routing Evidence | [#TBD](https://github.com/nikhilsoman/synlynk/pull/TBD) | 2026-10-24 |
 | [281](./281-pr5018-v0.26.8.md) | PR #5018 — v0.26.8: Harness Context Compaction Protocol | [#5018](https://github.com/nikhilsoman/synlynk/pull/5018) | 2026-11-01 |
+| [282](./282-prTBD-v0.28.1.md) | PR #TBD — v0.28.1 Release | [#TBD](https://github.com/nikhilsoman/synlynk/pull/TBD) | 2026-11-06 |
+| [283](./283-prTBD-v0.28.2.md) | PR #TBD — v0.28.2 Release | [#TBD](https://github.com/nikhilsoman/synlynk/pull/TBD) | 2026-11-06 |
+| [99999](./v0.29.0-hacker-news-announcement.md) | Launch HN: Synlynk (v0.29.0 Dev Preview) — The Full-Stack Builder Harness | [#5165](https://github.com/nikhilsoman/synlynk/pull/5165) | 2026-11-07 |
+| [284](./284-prTBD-v0.30.0.md) | v0.30.0 Milestone Retrospective: Fleet Expansion & Agent Studio | [#5192](https://github.com/nikhilsoman/synlynk/pull/5192) | 2026-11-10 |
+| [285](./285-v0.31.0-milestone-retrospective.md) | v0.31.0 Milestone Retrospective: Autonomous Fleet Governance & Universal Archetypes | [#5195](https://github.com/nikhilsoman/synlynk/pull/5195) | 2026-11-10 |
+| [286](./286-prTBD-v0.38.2.md) | Milestone v0.38.2: Intent Capture Primitive & Remote DR Operations | [#5382](https://github.com/nikhilsoman/synlynk/pull/5382) | 2026-11-19 |
+| [287](./287-prTBD-v0.38.3.md) | Milestone v0.38.3: Harness Parity Phase 3: Live Routing & Manifest Mechanics | [#5395](https://github.com/nikhilsoman/synlynk/pull/5395) | 2026-11-20 |
 
 ## Per-PR Post Template
 

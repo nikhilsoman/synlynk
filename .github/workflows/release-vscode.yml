@@ -23,7 +23,9 @@ jobs:
           node-version: 20
 
       - name: Install dependencies
-        run: npm ci || npm install
+        # clients/vscode has devDependencies and no lockfile. npm ci exits
+        # EUSAGE in that case (gh:#2648). npm install is the committed path.
+        run: npm install
         working-directory: clients/vscode
 
       - name: Run test suite
@@ -31,7 +33,7 @@ jobs:
 
       - name: Verify zero production dependencies
         run: |
-          dependency_count=$(node -e "const pkg = require('./clients/vscode/package.json'); console.log(Object.keys(pkg.dependencies || {}).length)")
+          dependency_count=$(node -e "const pkg = require('./package.json'); console.log(Object.keys(pkg.dependencies || {}).length)")
           if [ "$dependency_count" -ne 0 ]; then
             echo "ERROR: Production dependencies must be 0, found $dependency_count"
             exit 1
@@ -44,6 +46,7 @@ jobs:
 
       - name: Publish to Visual Studio Marketplace
         if: env.VSCE_PAT != ''
+        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Visual Studio Marketplace..."
@@ -54,6 +57,7 @@ jobs:
 
       - name: Publish to Open VSX Registry
         if: env.OVSX_PAT != ''
+        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Open VSX Registry..."
@@ -63,6 +67,7 @@ jobs:
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
       - name: Upload VSIX release artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: synlynk-vscode-release-vsix

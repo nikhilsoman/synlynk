@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import re
 import shutil
@@ -38,6 +39,12 @@ def _gh_pr_changed_files(pr_number) -> list:
     from synlynk.qa_gate import _gh_pr_changed_files as changed_files
 
     return changed_files(pr_number)
+
+
+def check_pr_roadmap_gate(*args, **kwargs) -> dict:
+    from synlynk.pr_check import check_pr_roadmap_gate as check_gate
+
+    return check_gate(*args, **kwargs)
 
 
 def _is_github_remote() -> bool:
@@ -98,7 +105,7 @@ def _job_execution_identity(conn, job_id: str) -> tuple[str | None, str | None]:
     row = conn.execute(
         """SELECT COALESCE(NULLIF(ce.harness, ''), NULLIF(dj.harness, ''), NULLIF(ce.agent, ''), NULLIF(dj.agent, '')),
                   COALESCE(NULLIF(ce.model, ''), NULLIF(dj.resolved_model, ''), NULLIF(dj.requested_model, ''))
-             FROM cost_entries ce
+             FROM cost_entries_effective ce
              LEFT JOIN daemon_jobs dj ON dj.job_id = ce.job_id
             WHERE ce.job_id=?
             ORDER BY ce.id DESC LIMIT 1""",
@@ -209,7 +216,7 @@ def _native_cost_entry_identity(
     rows = conn.execute(
         f"""SELECT COALESCE(NULLIF(harness, ''), NULLIF(agent, '')),
                          NULLIF(model, '')
-             FROM cost_entries
+             FROM cost_entries_effective
             WHERE pr_number=?
               AND job_id IS NULL
               {role_sql}
@@ -223,14 +230,34 @@ def _implementation_identity_from_native_cost_entry(
     conn, pr_number: int
 ) -> tuple[str | None, str | None]:
     """Resolve implementation identity recorded by a native session."""
-    return _native_cost_entry_identity(conn, pr_number, reviewer=False)
+    ident = _native_cost_entry_identity(conn, pr_number, reviewer=False)
+    if ident != (None, None):
+        return ident
+    try:
+        from synlynk.native_capture import linked_session_identity
+        linked = linked_session_identity(conn, pr_number, "implementer")
+        if linked:
+            return linked
+    except Exception:
+        pass
+    return (None, None)
 
 
 def _review_identity_from_native_cost_entry(
     conn, pr_number: int
 ) -> tuple[str | None, str | None]:
     """Resolve reviewer identity recorded by a native session."""
-    return _native_cost_entry_identity(conn, pr_number, reviewer=True)
+    ident = _native_cost_entry_identity(conn, pr_number, reviewer=True)
+    if ident != (None, None):
+        return ident
+    try:
+        from synlynk.native_capture import linked_session_identity
+        linked = linked_session_identity(conn, pr_number, "reviewer")
+        if linked:
+            return linked
+    except Exception:
+        pass
+    return (None, None)
 
 
 def _review_job_for_pr(conn, pr_number: int):
@@ -352,7 +379,7 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
 
     rows = conn.execute(
         """SELECT DISTINCT ce.job_id, ce.story_id
-            FROM cost_entries ce
+            FROM cost_entries_effective ce
              JOIN daemon_jobs dj ON dj.job_id=ce.job_id
             WHERE ce.story_id=?
             ORDER BY ce.id DESC""",
@@ -370,7 +397,7 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     implementation = conn.execute(
         """SELECT DISTINCT ce.job_id
              FROM capability_ratings cr
-             JOIN cost_entries ce ON ce.story_id=cr.story_id
+             JOIN cost_entries_effective ce ON ce.story_id=cr.story_id
             LEFT JOIN daemon_jobs dj ON dj.job_id=ce.job_id
             WHERE cr.pr_number=?
             ORDER BY ce.id DESC""",
@@ -382,7 +409,7 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         return False, f"ambiguous implementation job provenance for PR #{pr_number}"
     if not implementation_job_id:
         exact = conn.execute(
-            """SELECT DISTINCT ce.job_id FROM cost_entries ce JOIN daemon_jobs dj ON dj.job_id=ce.job_id
+            """SELECT DISTINCT ce.job_id FROM cost_entries_effective ce JOIN daemon_jobs dj ON dj.job_id=ce.job_id
                 WHERE ce.pr_number=? ORDER BY ce.id""",
             (pr_number,),
         ).fetchall()
@@ -426,6 +453,12 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         return False, (
             f"implementing and reviewing jobs use the same harness+model "
             f"({implementing_identity[0]} / {implementing_identity[1]})"
+        )
+    if implementing_identity[0] == reviewing_identity[0]:
+        return False, (
+            f"implementing and reviewing jobs use the same harness "
+            f"({implementing_identity[0]}); cross-harness review requires "
+            "a different harness even when the model differs"
         )
     source = (
         _job_provenance_source(conn, implementation_job_id)
@@ -954,6 +987,13 @@ def _migrate_onboarding_sessions(conn: sqlite3.Connection) -> None:
     conn.executescript(ONBOARDING_SESSIONS_SCHEMA)
 
 
+def _migrate_greenfield_sessions(conn: sqlite3.Connection) -> None:
+    """Create the greenfield session ledger when it is missing (v0.28.5)."""
+    from synlynk.db_schema import GREENFIELD_SESSIONS_SCHEMA
+
+    conn.executescript(GREENFIELD_SESSIONS_SCHEMA)
+
+
 def _run_harness_rename_migration(conn) -> None:
     """Rename agent-named harness schema objects from Plan A of #786."""
     cols = {row[1] for row in conn.execute("PRAGMA table_info(harness_records)")}
@@ -1389,8 +1429,11 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                     "ALTER TABLE job_terminal_decision "
                     "ADD COLUMN effect_state TEXT NOT NULL DEFAULT 'unknown'"
                 )
-            except sqlite3.OperationalError:
-                pass
+            except sqlite3.OperationalError as exc:
+                logging.getLogger("synlynk").warning(
+                    "Failed to add job_terminal_decision.effect_state: %s", exc
+                )
+                raise
         if "type_id" not in daemon_job_cols:
             try:
                 conn.execute("ALTER TABLE daemon_jobs ADD COLUMN type_id TEXT")
@@ -1863,8 +1906,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 cache_read_tokens INTEGER,
                 story_id          TEXT REFERENCES stories(story_id),
                 type_id           TEXT,
-                epic_id           INTEGER REFERENCES roadmap_arcs(id),
-                phase_id          INTEGER REFERENCES roadmap_phases(id),
+                epic_id           INTEGER,
+                phase_id          INTEGER,
                 total_cost_usd    REAL,
                 api_equivalent_usd REAL,
                 actual_usd        REAL,
@@ -1879,7 +1922,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 context_mode      TEXT,
                 turn_usage_json   TEXT,
                 session_id        TEXT REFERENCES sessions(session_id),
-                pr_number         INTEGER
+                pr_number         INTEGER,
+                requested_harness TEXT
             );
             CREATE TABLE IF NOT EXISTS remediation_actions (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1979,8 +2023,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
         cost_cols = {row[1] for row in conn.execute("PRAGMA table_info(cost_entries)")}
         for col, typedef in [
             ("story_id", "TEXT REFERENCES stories(story_id)"),
-            ("epic_id", "INTEGER REFERENCES roadmap_arcs(id)"),
-            ("phase_id", "INTEGER REFERENCES roadmap_phases(id)"),
+            ("epic_id", "INTEGER"),
+            ("phase_id", "INTEGER"),
         ]:
             if col not in cost_cols:
                 try:
@@ -2008,8 +2052,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                     cache_read_tokens INTEGER,
                     story_id          TEXT REFERENCES stories(story_id),
                     type_id           TEXT,
-                    epic_id           INTEGER REFERENCES roadmap_arcs(id),
-                    phase_id          INTEGER REFERENCES roadmap_phases(id),
+                    epic_id           INTEGER,
+                    phase_id          INTEGER,
                     total_cost_usd    REAL,
                     api_equivalent_usd REAL,
                     actual_usd        REAL,
@@ -2152,6 +2196,19 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
             conn.execute("ALTER TABLE stories ADD COLUMN gh_issue TEXT")
         except Exception:
             pass
+        try:
+            conn.execute("ALTER TABLE stories ADD COLUMN summary TEXT")
+        except Exception:
+            pass
+        from synlynk.story_summary import derive_story_summary
+        for story_id, title, summary in conn.execute(
+            "SELECT story_id, title, summary FROM stories "
+            "WHERE summary IS NULL OR trim(summary) = ''"
+        ):
+            conn.execute(
+                "UPDATE stories SET summary=? WHERE story_id=?",
+                (derive_story_summary(title or ""), story_id),
+            )
         conn.commit()
         # v0.9.2: token budget columns on stories
         for _col, _typedef in [("estimated_tokens", "INTEGER"), ("actual_tokens", "INTEGER")]:
@@ -2203,6 +2260,14 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
             "CREATE INDEX IF NOT EXISTS idx_harness_reservations_harness "
             "ON harness_reservations(harness, status)"
         )
+        reservation_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(harness_reservations)")
+        }
+        if reservation_cols and "track" not in reservation_cols:
+            try:
+                conn.execute("ALTER TABLE harness_reservations ADD COLUMN track TEXT")
+            except sqlite3.OperationalError:
+                pass
         quota_cols = {row[1] for row in conn.execute("PRAGMA table_info(harness_quotas)")}
         if quota_cols and "unit" not in quota_cols:
             try:
@@ -2344,6 +2409,15 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
     # compaction event (e.g. "checkpoint", "pack") that produced it, if any.
     _add_column_if_missing(conn, table="cost_entries", column="compaction_event_type", definition="TEXT")
 
+    # This repair must remain outside the legacy schema-version gate: live
+    # databases can be marked current despite missing this additive column.
+    _add_column_if_missing(
+        conn,
+        table="job_terminal_decision",
+        column="effect_state",
+        definition="TEXT NOT NULL DEFAULT 'unknown'",
+    )
+
     # Keep this repair outside the schema-version gate.  A database can have
     # already reached the current version while a prior migration stopped
     # before adding this column (or while the schema was bootstrapped by an
@@ -2374,7 +2448,7 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
         conn,
         table="goals",
         column="phase_id",
-        definition="INTEGER REFERENCES roadmap_phases(id)",
+        definition="INTEGER",
     )
     _add_column_if_missing(
         conn,
@@ -2388,8 +2462,39 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
         column="placement_reason",
         definition="TEXT",
     )
+    _add_column_if_missing(
+        conn,
+        table="goals",
+        column="arc_version",
+        definition="TEXT",
+    )
+    _add_column_if_missing(
+        conn,
+        table="goals",
+        column="phase_title",
+        definition="TEXT",
+    )
+    _add_column_if_missing(
+        conn,
+        table="goals",
+        column="roadmap_priority",
+        definition="TEXT",
+    )
+    _add_column_if_missing(
+        conn,
+        table="goals",
+        column="story_id",
+        definition="TEXT",
+    )
+    _add_column_if_missing(
+        conn,
+        table="goals",
+        column="notes",
+        definition="TEXT",
+    )
 
     _migrate_onboarding_sessions(conn)
+    _migrate_greenfield_sessions(conn)
     conn.commit()
 
 
@@ -2407,7 +2512,11 @@ def _add_column_if_missing(
     SQLite reports the losing operation as ``duplicate column name``; that
     specific result means the requested repair is already complete.
     """
-    columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+    try:
+        res = conn.execute(f"PRAGMA table_info({table})")
+        columns = {row[1] for row in res}
+    except Exception:
+        return
     if column in columns:
         return
     try:
@@ -2419,11 +2528,155 @@ def _add_column_if_missing(
         conn.commit()
 
 
+def _rebuild_table_strip_roadmap_fks(conn: sqlite3.Connection, table_name: str) -> bool:
+    """Safely rebuild a table using SQLite's 12-step procedure to remove FKs to roadmap_phases or roadmap_arcs."""
+    row = conn.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?",
+        (table_name,),
+    ).fetchone()
+    if not row or not row[0]:
+        return False
+
+    orig_sql = row[0]
+    if "roadmap_phases" not in orig_sql and "roadmap_arcs" not in orig_sql:
+        return False
+
+    # Check if table has explicit foreign key references to roadmap_phases or roadmap_arcs
+    fk_list = conn.execute(f"PRAGMA foreign_key_list({table_name})").fetchall()
+    has_fk = any(fk[2] in ("roadmap_phases", "roadmap_arcs") for fk in fk_list)
+    if not has_fk and "REFERENCES roadmap_phases" not in orig_sql and "REFERENCES roadmap_arcs" not in orig_sql:
+        return False
+
+    index_sqls = [
+        r[0]
+        for r in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL",
+            (table_name,),
+        )
+    ]
+
+    tmp_table = f"_{table_name}_rebuild_tmp"
+    conn.execute(f'DROP TABLE IF EXISTS "{tmp_table}"')
+
+    # Replace table name in CREATE TABLE statement
+    new_sql = re.sub(
+        rf'\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`\']?{re.escape(table_name)}["`\']?',
+        f'CREATE TABLE "{tmp_table}"',
+        orig_sql,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+
+    # Strip column-level REFERENCES to roadmap_phases or roadmap_arcs
+    new_sql = re.sub(
+        r'\bREFERENCES\s+(?:roadmap_phases|roadmap_arcs)(?:\s*\([^)]*\))?(?:\s+ON\s+(?:DELETE|UPDATE)\s+[A-Za-z]+)*(?:\s+(?:NOT\s+)?DEFERRABLE(?:\s+INITIALLY\s+[A-Za-z]+)?)?',
+        '',
+        new_sql,
+        flags=re.IGNORECASE,
+    )
+
+    # Strip table-level FOREIGN KEY constraints targeting roadmap_phases or roadmap_arcs
+    new_sql = re.sub(
+        r'(?:CONSTRAINT\s+\w+\s+)?FOREIGN\s+KEY\s*\([^)]*\)\s+REFERENCES\s+(?:roadmap_phases|roadmap_arcs)[^,)]*',
+        '',
+        new_sql,
+        flags=re.IGNORECASE,
+    )
+
+    # Clean up double commas or commas before closing parenthesis
+    new_sql = re.sub(r',\s*,', ',', new_sql)
+    new_sql = re.sub(r',\s*\)', ')', new_sql)
+
+    conn.execute(new_sql)
+
+    cols = [r[1] for r in conn.execute(f"PRAGMA table_info({table_name})")]
+    quoted_cols = ", ".join(f'"{c}"' for c in cols)
+    conn.execute(f'INSERT INTO "{tmp_table}" ({quoted_cols}) SELECT {quoted_cols} FROM "{table_name}"')
+    conn.execute(f'DROP TABLE "{table_name}"')
+    conn.execute(f'ALTER TABLE "{tmp_table}" RENAME TO "{table_name}"')
+
+    for idx_sql in index_sqls:
+        conn.execute(idx_sql)
+
+    return True
+
+
+def _migrate_remove_roadmap_foreign_keys(conn: sqlite3.Connection) -> None:
+    """Safely drop legacy FK references to roadmap_arcs and roadmap_phases without losing data.
+
+    Uses SQLite's 12-step table-rebuild procedure to avoid ALTER TABLE DROP COLUMN
+    trigger validation errors (gh:#5274 / LIVE-32).
+    """
+    conn.commit()
+    fk_res = conn.execute("PRAGMA foreign_keys").fetchone()
+    fk_on = bool(fk_res and fk_res[0])
+    if fk_on:
+        conn.execute("PRAGMA foreign_keys = OFF")
+
+    try:
+        view_triggers = [
+            "trg_roadmap_phases_update",
+            "trg_roadmap_phases_insert",
+            "trg_roadmap_phases_delete",
+            "trg_roadmap_arcs_insert",
+            "trg_roadmap_arcs_update",
+            "trg_roadmap_arcs_delete",
+        ]
+        for trg in view_triggers:
+            conn.execute(f"DROP TRIGGER IF EXISTS {trg}")
+
+        _rebuild_table_strip_roadmap_fks(conn, "goals")
+        _rebuild_table_strip_roadmap_fks(conn, "cost_entries")
+
+        row_phases = conn.execute("SELECT type FROM sqlite_master WHERE name = 'roadmap_phases'").fetchone()
+        row_arcs = conn.execute("SELECT type FROM sqlite_master WHERE name = 'roadmap_arcs'").fetchone()
+        if (row_phases and row_phases[0] == "view") and (row_arcs and row_arcs[0] == "view"):
+            from synlynk.db_schema import _ROADMAP_TRIGGERS
+            conn.executescript(_ROADMAP_TRIGGERS)
+
+        conn.commit()
+    finally:
+        if fk_on:
+            conn.execute("PRAGMA foreign_keys = ON")
+
+
 def _migrate_db(conn: sqlite3.Connection) -> None:
     """Thin entry point: legacy versions 1-15, then the versioned runner
     for version 16+. See synlynk/migrations/runner.py."""
     _run_legacy_migration_and_repairs(conn)
     run_pending_migrations(conn)
+    _migrate_archetype_schema(conn)
+    from synlynk.db_schema import ensure_cost_entries_effective_view, ensure_derived_roadmap_views
+    ensure_derived_roadmap_views(conn)
+    ensure_cost_entries_effective_view(conn)
+
+
+def _migrate_archetype_schema(conn: sqlite3.Connection) -> None:
+    """Install the additive archetype substrate on old and fresh databases."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS workspace_agents (
+            agent_id TEXT PRIMARY KEY,
+            workspace_id TEXT NOT NULL
+        )"""
+    )
+
+    from synlynk.archetypes import ensure_archetype_schema
+
+    ensure_archetype_schema(conn)
+    for column, definition in (
+        ("role", "TEXT"),
+        ("archetype_id", "TEXT REFERENCES agent_archetypes(archetype_id)"),
+        ("secondary_hat", "TEXT REFERENCES agent_archetypes(archetype_id)"),
+        ("sfia_disciplines", "TEXT"),
+        ("autonomy_level", "TEXT NOT NULL DEFAULT 'L1_ADVISORY'"),
+        ("domain_autonomy_caps", "TEXT"),
+    ):
+        _add_column_if_missing(
+            conn,
+            table="workspace_agents",
+            column=column,
+            definition=definition,
+        )
 
 
 _VALID_COST_SOURCES = {
@@ -2480,6 +2733,7 @@ def _insert_cost_row(
     total_cost_usd: float = 0.0,
     notes: str = None,
     story_id: str = None,
+    type_id: str = None,
     epic_id: int = None,
     phase_id: int = None,
     estimate_basis: str = None,
@@ -2496,6 +2750,7 @@ def _insert_cost_row(
     decision_revision: int = None,
     turn_breakdown=None,
     compaction_event_type: str = None,
+    requested_harness: str = None,
     db_path: str = None,
 ) -> None:
     """Insert or update a cost_entries row through the single sanctioned path."""
@@ -2514,6 +2769,8 @@ def _insert_cost_row(
     try:
         harness_val = harness or agent
         agent_val = agent or harness
+        if requested_harness is None:
+            requested_harness = harness_val
 
         # Estimate-vs-actual drift tracking (v0.26.9): pull the pre-dispatch
         # token estimate from the harness_reservations row this job opened
@@ -2571,6 +2828,27 @@ def _insert_cost_row(
             except Exception:
                 pass
 
+        if type_id is None and job_id:
+            try:
+                type_row = conn.execute(
+                    "SELECT type_id FROM daemon_jobs WHERE job_id=?",
+                    (job_id,),
+                ).fetchone()
+                if type_row and type_row[0]:
+                    type_id = type_row[0]
+            except Exception:
+                pass
+        if type_id is None and story_id:
+            try:
+                type_row = conn.execute(
+                    "SELECT type_id FROM stories WHERE story_id=?",
+                    (story_id,),
+                ).fetchone()
+                if type_row and type_row[0]:
+                    type_id = type_row[0]
+            except Exception:
+                pass
+
         if epic_id is None and phase_id is None and story_id:
             try:
                 p_row = conn.execute(
@@ -2614,12 +2892,11 @@ def _insert_cost_row(
                 pass
         if job_id is not None:
             existing = conn.execute(
-                "SELECT id FROM cost_entries WHERE job_id=?",
+                "SELECT id FROM cost_entries_effective WHERE job_id=?",
                 (job_id,),
             ).fetchone()
             if existing:
-                conn.execute(
-                    """UPDATE cost_entries SET
+                update_sql = """UPDATE cost_entries SET
                         session_date=?,
                         agent=?,
                         harness=COALESCE(?, harness),
@@ -2636,6 +2913,7 @@ def _insert_cost_row(
                         payment_mode=?,
                         notes=?,
                         story_id=?,
+                        type_id=COALESCE(?, type_id),
                         epic_id=?,
                         phase_id=?,
                         dispatch_context=COALESCE(?, dispatch_context),
@@ -2648,8 +2926,9 @@ def _insert_cost_row(
                         ,estimated_output_tokens=COALESCE(estimated_output_tokens, ?)
                         ,estimated_cost_usd=COALESCE(estimated_cost_usd, ?)
                         ,compaction_event_type=COALESCE(?, compaction_event_type)
-                    WHERE job_id=?""",
-                    (
+                        ,requested_harness=COALESCE(?, requested_harness)
+                    WHERE job_id=?"""
+                update_params = (
                         session_date,
                         agent_val,
                         harness_val,
@@ -2666,6 +2945,7 @@ def _insert_cost_row(
                         payment_mode,
                         notes,
                         story_id,
+                        type_id,
                         epic_id,
                         phase_id,
                         dispatch_context,
@@ -2678,9 +2958,17 @@ def _insert_cost_row(
                         estimated_output_tokens,
                         estimated_cost_usd,
                         compaction_event_type,
+                        requested_harness,
                         job_id,
-                    ),
                 )
+                try:
+                    conn.execute(update_sql, update_params)
+                except sqlite3.OperationalError as exc:
+                    if "has no column named requested_harness" in str(exc).lower():
+                        _add_column_if_missing(conn, table="cost_entries", column="requested_harness", definition="TEXT")
+                        conn.execute(update_sql, update_params)
+                    else:
+                        raise
                 conn.commit()
                 _maybe_alert_cost_estimate_drift(
                     conn, job_id=job_id, harness=harness_val,
@@ -2688,13 +2976,12 @@ def _insert_cost_row(
                     estimated_cost_usd=estimated_cost_usd,
                 )
                 return
-        conn.execute(
-            """INSERT INTO cost_entries
+        insert_sql = """INSERT INTO cost_entries
                 (session_date, agent, harness, agent_role, model, input_tokens, output_tokens, cache_read_tokens,
-                 cost_source, estimate_basis, total_cost_usd, api_equivalent_usd, actual_usd, payment_mode, notes, story_id, epic_id, phase_id, job_id, dispatch_context, context_mode, session_id, pr_number, decision_revision, turn_usage_json,
-                 estimated_input_tokens, estimated_output_tokens, estimated_cost_usd, compaction_event_type)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (
+                 cost_source, estimate_basis, total_cost_usd, api_equivalent_usd, actual_usd, payment_mode, notes, story_id, type_id, epic_id, phase_id, job_id, dispatch_context, context_mode, session_id, pr_number, decision_revision, turn_usage_json,
+                 estimated_input_tokens, estimated_output_tokens, estimated_cost_usd, compaction_event_type, requested_harness)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+        insert_params = (
                 session_date,
                 agent_val,
                 harness_val,
@@ -2711,6 +2998,7 @@ def _insert_cost_row(
                 payment_mode,
                 notes,
                 story_id,
+                type_id,
                 epic_id,
                 phase_id,
                 job_id,
@@ -2724,8 +3012,16 @@ def _insert_cost_row(
                 estimated_output_tokens,
                 estimated_cost_usd,
                 compaction_event_type,
-            ),
+                requested_harness,
         )
+        try:
+            conn.execute(insert_sql, insert_params)
+        except sqlite3.OperationalError as exc:
+            if "has no column named requested_harness" in str(exc).lower():
+                _add_column_if_missing(conn, table="cost_entries", column="requested_harness", definition="TEXT")
+                conn.execute(insert_sql, insert_params)
+            else:
+                raise
         conn.commit()
         _maybe_alert_cost_estimate_drift(
             conn, job_id=job_id, harness=harness_val,
@@ -2734,6 +3030,12 @@ def _insert_cost_row(
         )
     finally:
         conn.close()
+
+
+def repoint_cost_entries_phase_id(conn: sqlite3.Connection, old_phase_id: int, new_goal_id: int) -> int:
+    """Repoint cost_entries.phase_id from a legacy phase id to a goal id."""
+    res = conn.execute("UPDATE cost_entries SET phase_id = ? WHERE phase_id = ?", (new_goal_id, old_phase_id))
+    return res.rowcount
 
 
 def get_costs_by_harness(conn: sqlite3.Connection = None) -> dict[str, float]:
@@ -2748,7 +3050,7 @@ def get_costs_by_harness(conn: sqlite3.Connection = None) -> dict[str, float]:
         rows = conn.execute(
             "SELECT COALESCE(NULLIF(harness, ''), NULLIF(agent, ''), 'unknown'), "
             "SUM(COALESCE(total_cost_usd, 0.0)) "
-            "FROM cost_entries "
+            "FROM cost_entries_effective "
             "GROUP BY COALESCE(NULLIF(harness, ''), NULLIF(agent, ''), 'unknown')"
         ).fetchall()
         return {r[0]: round(float(r[1] or 0.0), 4) for r in rows}
@@ -2769,7 +3071,7 @@ def get_costs_by_agent_role(conn: sqlite3.Connection = None) -> dict[str, float]
         rows = conn.execute(
             "SELECT COALESCE(NULLIF(agent_role, ''), 'unattributed'), "
             "SUM(COALESCE(total_cost_usd, 0.0)) "
-            "FROM cost_entries "
+            "FROM cost_entries_effective "
             "GROUP BY COALESCE(NULLIF(agent_role, ''), 'unattributed')"
         ).fetchall()
         return {r[0]: round(float(r[1] or 0.0), 4) for r in rows}
@@ -2848,7 +3150,7 @@ def _migrate_import(docs_dir: str, dry_run: bool = False) -> None:
                         "INSERT OR IGNORE INTO roadmap_arcs (version, title, status, goal_id) VALUES (?,?,?,?)",
                         (a["version"], a["title"], a["status"], a.get("goal_id")),
                     )
-                    if getattr(cursor, "rowcount", 0) > 0:
+                    if getattr(cursor, "rowcount", 0) > 0 or conn.execute("SELECT 1 FROM roadmap_arcs WHERE version=?", (a["version"],)).fetchone():
                         inserted_counts["roadmap_arcs"] += 1
                 except Exception as e:
                     print(f"  ⚠ roadmap arc skipped: {e}")
@@ -2868,7 +3170,7 @@ def _migrate_import(docs_dir: str, dry_run: bool = False) -> None:
                         "(arc_version, phase_title, status, priority) VALUES (?,?,?,?)",
                         (p["arc_version"], p["phase_title"], p["status"], p["priority"]),
                     )
-                    if getattr(cursor, "rowcount", 0) > 0:
+                    if getattr(cursor, "rowcount", 0) > 0 or conn.execute("SELECT 1 FROM roadmap_phases WHERE arc_version=? AND phase_title=?", (p["arc_version"], p["phase_title"])).fetchone():
                         inserted_counts["roadmap_phases"] += 1
                 except Exception as e:
                     print(f"  ⚠ roadmap phase skipped: {e}")
@@ -2887,7 +3189,7 @@ def _migrate_import(docs_dir: str, dry_run: bool = False) -> None:
                     # Legacy cost rows have no stable unique key (job_id is null).
                     # Match a prior import by the flat-file fingerprint fields.
                     existing = conn.execute(
-                        "SELECT 1 FROM cost_entries "
+                        "SELECT 1 FROM cost_entries_effective "
                         "WHERE session_date=? AND IFNULL(agent,'')=IFNULL(?, '') "
                         "AND IFNULL(model,'')=IFNULL(?, '') "
                         "AND IFNULL(input_tokens, -1)=IFNULL(?, -1) "
@@ -3144,6 +3446,10 @@ def cmd_migrate(dry_run: bool = False, recover: bool = False, setup_dr: bool = F
     db_path_for_rollback = DB_PATH
     if os.path.commonpath([abs_db_path, cwd]) == cwd:
         db_path_for_rollback = os.path.relpath(abs_db_path, cwd)
+    docs_dir_for_rollback = docs_dir
+    abs_docs_dir = os.path.abspath(docs_dir)
+    if os.path.commonpath([abs_docs_dir, cwd]) == cwd:
+        docs_dir_for_rollback = os.path.relpath(abs_docs_dir, cwd)
     untracked_paths = [
         db_path_for_rollback,
         f"{db_path_for_rollback}-wal",
@@ -3151,7 +3457,7 @@ def cmd_migrate(dry_run: bool = False, recover: bool = False, setup_dr: bool = F
         f"{db_path_for_rollback}-journal",
         backup_dir,
         sentinel,
-        docs_dir,
+        docs_dir_for_rollback,
     ]
 
     try:
@@ -3174,9 +3480,9 @@ def cmd_migrate(dry_run: bool = False, recover: bool = False, setup_dr: bool = F
             _migrate_dr_mirror(backup_dir)
 
             subprocess.run(
-                ["git", "rm", "--cached", "-r", "--quiet", raw_docs_dir],
+                ["git", "rm", "--cached", "-r", "--quiet", "--ignore-unmatch", raw_docs_dir],
                 cwd=project_root,
-                check=True,
+                check=False,
                 stderr=subprocess.DEVNULL,
             )
             print(f"  ✓ git rm --cached {raw_docs_dir}/")
@@ -3214,6 +3520,15 @@ def cmd_migrate(dry_run: bool = False, recover: bool = False, setup_dr: bool = F
                 check=True,
             )
             print("  ✓ Committed")
+            # Lock generated 4-docs in workspace docs dir to prevent manual drift
+            for fname in ("todo.md", "roadmap.md", "memory.md", "costs.md"):
+                doc_path = os.path.join(docs_dir, fname)
+                if os.path.exists(doc_path):
+                    try:
+                        os.chmod(doc_path, 0o444)
+                    except Exception:
+                        pass
+            print("  ✓ Locked generated 4-docs (read-only projections)")
     except MigrationImportError:
         raise SystemExit(1)
 
@@ -3420,8 +3735,33 @@ def _write_generated_project_doc(filename: str, content: str) -> None:
             reconciled_content = _reconcile(path, content)
             from synlynk.regen_guard import check_regen_write_guard
             check_regen_write_guard(path, reconciled_content, source_path=DB_PATH)
+
+            # Dual-lock support: if the file is locked read-only, temporarily unlock to write
+            was_locked = False
+            if os.path.exists(path):
+                mode = os.stat(path).st_mode
+                if not (mode & 0o200):  # owner write bit not set
+                    was_locked = True
+                    try:
+                        os.chmod(path, mode | 0o200 | 0o020)
+                    except Exception:
+                        pass
+
             with open(path, "w") as fh:
                 fh.write(reconciled_content)
+
+            # Re-lock if the file was previously locked, or if this is the workspace docs_dir in a migrated repo
+            is_workspace_doc = False
+            if docs_dir:
+                try:
+                    is_workspace_doc = os.path.realpath(path) == os.path.realpath(os.path.join(docs_dir, filename))
+                except Exception:
+                    pass
+            if was_locked or (_is_migrated() and is_workspace_doc):
+                try:
+                    os.chmod(path, 0o444)
+                except Exception:
+                    pass
         except (OSError, PermissionError):
             continue
     if _is_migrated():
@@ -3449,8 +3789,6 @@ def _generate_todo_md() -> None:
             return
 
     conn = _get_db()
-    active_arcs = ("v1.0.0-preview", "v1.1.0")
-    active_goals = ("goal-eacab0dc", "goal-20bb3987", "goal-aa48c456")
     rows = conn.execute(
         """
         SELECT s.story_id, s.title, s.engg_domain, s.status, s.created_at,
@@ -3459,23 +3797,25 @@ def _generate_todo_md() -> None:
                    SELECT 1 FROM roadmap_phases rp
                    JOIN roadmap_arcs ra ON ra.version=rp.arc_version
                    WHERE rp.story_id=s.story_id
-                     AND rp.arc_version IN (?, ?)
                      AND ra.status IN ('in_progress', 'active', 'ready')
                      AND s.status IN ('in_progress', 'claimed', 'ready')
                  ) THEN 0
-                 WHEN s.goal_id IN (?, ?, ?)
-                   OR EXISTS (
-                     SELECT 1 FROM goal_contributions gc
-                     WHERE gc.story_id=s.story_id
-                       AND gc.goal_id IN (?, ?, ?)
-                   ) THEN 1
+                 WHEN EXISTS (
+                   SELECT 1 FROM goals g
+                   WHERE (g.goal_id = s.goal_id
+                          OR EXISTS (
+                            SELECT 1 FROM goal_contributions gc
+                            WHERE gc.story_id=s.story_id AND gc.goal_id = g.goal_id
+                          ))
+                     AND g.status IN ('active', 'in_progress')
+                     AND (g.placement_status = 'placed' OR g.kind = 'feature')
+                 ) THEN 1
                  ELSE 2
                END AS priority_group
         FROM stories s
         WHERE s.archived_at IS NULL
         ORDER BY priority_group ASC, s.created_at DESC, s.story_id ASC
-        """,
-        (*active_arcs, *active_goals, *active_goals),
+        """
     ).fetchall()
     conn.close()
 
@@ -3603,11 +3943,28 @@ def _detect_hand_edit(filename: str) -> str | None:
     if not os.path.exists(file_path):
         return None
 
+    workspace_root = os.path.abspath(os.getcwd())
+    docs_dir = _resolved_docs_dir() if "_resolved_docs_dir" in globals() else _docs_dir()
+
+    # Per gh:#2653 / #4705, if a generated doc is ignored in git, state.db is the sole authority
+    if docs_dir:
+        docs_file = os.path.join(docs_dir, filename)
+        try:
+            ig = subprocess.run(
+                ["git", "check-ignore", "-q", "--", docs_file],
+                cwd=workspace_root,
+                capture_output=True,
+                check=False,
+            )
+            if ig.returncode == 0:
+                return None
+        except Exception:
+            pass
+
     with open(file_path) as f:
         working_tree_content = f.read()
 
     committed_blob = None
-    workspace_root = os.path.abspath(os.getcwd())
     while True:
         if os.path.exists(os.path.join(workspace_root, ".git")):
             rel_path = os.path.relpath(file_path, workspace_root).replace(os.sep, "/")
@@ -3630,6 +3987,26 @@ def _detect_hand_edit(filename: str) -> str | None:
 
     if committed_blob is not None and working_tree_content == committed_blob:
         return None
+
+    # If the migrated copy differs or is not in git HEAD, check if the workspace
+    # docs_dir copy (e.g. project-docs/filename) matches git HEAD.
+    if docs_dir:
+        docs_file = os.path.join(docs_dir, filename)
+        if os.path.exists(docs_file):
+            try:
+                rel_docs = os.path.relpath(docs_file, workspace_root).replace(os.sep, "/")
+                p = subprocess.run(
+                    ["git", "show", f"HEAD:{rel_docs}"],
+                    cwd=workspace_root,
+                    capture_output=True,
+                    text=True,
+                )
+                if p.returncode == 0:
+                    with open(docs_file) as f:
+                        if f.read() == p.stdout:
+                            return None
+            except Exception:
+                pass
 
     generator_name = _GENERATORS_BY_FILENAME.get(filename)
     generator = globals().get(generator_name)
@@ -3730,10 +4107,10 @@ def _try_sync_arc_by_version(version: str) -> None:
         owner, repo = resolve_owner_repo()
         conn = _get_db()
         row = conn.execute(
-            "SELECT id FROM roadmap_arcs WHERE version=?", (version,)
+            "SELECT arc_uid FROM roadmap_arcs WHERE version=?", (version,)
         ).fetchone()
         if row:
-            sync_arc(conn, arc_id=row[0], owner=owner, repo=repo)
+            sync_arc(conn, arc_uid=row[0], owner=owner, repo=repo)
     except Exception:
         pass
     finally:
@@ -3751,16 +4128,15 @@ def _try_sync_story(story_id: str) -> None:
     try:
         owner, repo = resolve_owner_repo()
         conn = _get_db()
-        phase = conn.execute(
-            "SELECT arc_version FROM roadmap_phases WHERE story_id=?", (story_id,)
-        ).fetchone()
+        from synlynk.gh_sync import story_arc_version
+        arc_ver = story_arc_version(conn, story_id)
         milestone_number = None
-        if phase:
+        if arc_ver:
             mapped = conn.execute(
                 "SELECT gm.github_number FROM github_sync_map gm "
-                "JOIN roadmap_arcs ra ON ra.id = CAST(gm.entity_id AS INTEGER) "
+                "JOIN roadmap_arcs ra ON ra.arc_uid = gm.entity_id "
                 "WHERE gm.entity_type='roadmap_arc' AND ra.version=?",
-                (phase[0],),
+                (arc_ver,),
             ).fetchone()
             milestone_number = mapped[0] if mapped else None
         sync_story(
@@ -3789,7 +4165,7 @@ def _generate_costs_md() -> None:
     conn = _get_db()
     cursor = conn.execute(
         "SELECT session_date, agent, model, input_tokens, output_tokens, "
-        "total_cost_usd, cost_source, story_id, notes, api_equivalent_usd, actual_usd, payment_mode FROM cost_entries ORDER BY id ASC"
+        "total_cost_usd, cost_source, story_id, notes, api_equivalent_usd, actual_usd, payment_mode FROM cost_entries_effective ORDER BY id ASC"
     )
     rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
     conn.close()
@@ -3824,7 +4200,7 @@ def _generate_costs_md() -> None:
     config = load_config()
     billing = config.get("harness_billing", {})
     conn2 = _get_db()
-    c2 = conn2.execute("SELECT agent, SUM(actual_usd), SUM(api_equivalent_usd) FROM cost_entries WHERE payment_mode='subscription' GROUP BY agent")
+    c2 = conn2.execute("SELECT agent, SUM(actual_usd), SUM(api_equivalent_usd) FROM cost_entries_effective WHERE payment_mode='subscription' GROUP BY agent")
     sub_data = {r[0]: {"actual": r[1] or 0.0, "api": r[2] or 0.0} for r in c2.fetchall()} if hasattr(c2, "fetchall") else {}
     conn2.close()
 
@@ -4031,7 +4407,8 @@ def _write_decision_record_md(decision_id: str) -> str:
 
 def cmd_decision_record(decision_id: str, topic: str, date: str, panel: list,
                          inputs: dict, synthesis: str, decision_text: str,
-                         goal_id: str = None, story_id: str = None) -> str:
+                         goal_id: str = None, story_id: str = None,
+                         arc: str = None, phase: str = None, priority: int = None) -> str:
     """Insert a decision row into state.db, then write through to the flat file pair."""
     from synlynk import _dr_sync, _get_db, _is_migrated
     from synlynk.team import _sign_capability_rating
@@ -4092,6 +4469,19 @@ def cmd_decision_record(decision_id: str, topic: str, date: str, panel: list,
             (decision_id, topic, date, json.dumps(panel), "approved", json.dumps(inputs),
              synthesis, decision_text, signature)
         )
+    if goal_id and (arc or phase):
+        try:
+            conn.execute(
+                "UPDATE goals SET "
+                "arc_version = COALESCE(?, arc_version), "
+                "phase_title = COALESCE(?, phase_title), "
+                "roadmap_priority = COALESCE(?, roadmap_priority), "
+                "placement_status = 'placed' "
+                "WHERE goal_id = ? OR id = CAST(? AS INTEGER)",
+                (arc, phase, priority, goal_id, goal_id)
+            )
+        except Exception:
+            pass
     conn.commit()
     conn.close()
 
@@ -4256,12 +4646,18 @@ def cmd_roadmap_add(
     phase_title: str = None,
     priority: str = None,
     story_id: str = None,
+    goal_id: str = None,
     role: str = "pm",
 ) -> None:
     """Add or update a roadmap arc, or a phase within an existing arc.
 
     If phase_title is None: create/update the arc row identified by `version`.
     If phase_title is set: add a phase to the arc `version` (which must already exist).
+
+    goal_id: link the arc to an existing (or to-be-created) goal_id instead of letting
+    the roadmap_arcs view's INSTEAD OF INSERT trigger fabricate a synthetic
+    'arc-goal-<hex>' shadow goal. On an existing arc, retargets it onto goal_id
+    (unplacing whatever other goal previously claimed this arc_version). See gh:#5373.
     """
     from synlynk import _GREEN, _RESET, _get_db
     from synlynk.policy import check_authority
@@ -4282,11 +4678,29 @@ def cmd_roadmap_add(
                     "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, notes=? WHERE version=?",
                     (title, status, target_date, notes, version),
                 )
+                if goal_id:
+                    current_goal = conn.execute(
+                        "SELECT goal_id FROM roadmap_arcs WHERE version=?", (version,)
+                    ).fetchone()
+                    if current_goal and current_goal[0] != goal_id:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO goals (goal_id, outcome, criterion, kind) VALUES (?, ?, ?, ?)",
+                            (goal_id, title or version, "Outcome for " + version, "feature"),
+                        )
+                        conn.execute(
+                            "UPDATE goals SET arc_version=NULL, placement_status='unplaced' "
+                            "WHERE arc_version=? AND goal_id != ?",
+                            (version, goal_id),
+                        )
+                        conn.execute(
+                            "UPDATE goals SET arc_version=?, placement_status='placed' WHERE goal_id=?",
+                            (version, goal_id),
+                        )
             else:
                 conn.execute(
-                    "INSERT INTO roadmap_arcs (version, title, status, target_date, notes) "
-                    "VALUES (?, ?, ?, ?, ?)",
-                    (version, title, status, target_date, notes),
+                    "INSERT INTO roadmap_arcs (version, title, status, target_date, notes, goal_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (version, title, status, target_date, notes, goal_id),
                 )
         else:
             if not arc_row:
@@ -4399,6 +4813,28 @@ def cmd_roadmap_update(
     print(f"  {_GREEN}✓{_RESET} Roadmap phase updated — ID {row[0]} ({new_arc}): {new_title}")
 
 
+def cmd_roadmap_check() -> int:
+    """Report decision, goal, and roadmap-arc drift without changing state."""
+    from synlynk import _get_db
+    from synlynk.roadmap_drift import classify_roadmap_drift, find_roadmap_drift
+
+    conn = _get_db()
+    try:
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    status, detail = classify_roadmap_drift(findings)
+    if status == "pass":
+        print(f"  ✓ {detail}")
+        return 0
+
+    print(f"  ⚠ roadmap drift detected ({len(findings)} finding(s)):")
+    for finding in findings:
+        print(f"    - [{finding['kind']}] {finding['detail']}")
+    return 1
+
+
 def cmd_story_list() -> None:
     """Prints all stories in state.db."""
     from synlynk import _get_db
@@ -4458,10 +4894,13 @@ def cmd_story_ready(story_id, all_stories: bool = False) -> None:
         "UPDATE roadmap_phases SET status='in_progress' WHERE story_id=? AND status='planned'",
         (story_id,),
     )
+    has_phase = phase_cur.rowcount > 0 or bool(
+        conn.execute("SELECT 1 FROM goals WHERE story_id=?", (story_id,)).fetchone()
+    )
     conn.commit()
     _record_goal_link_status(conn, story_id)
     conn.close()
-    if phase_cur.rowcount:
+    if has_phase:
         _generate_roadmap_md()
     print(f"  {_GREEN}✓{_RESET} Story {story_id} marked ready")
 
@@ -4546,6 +4985,9 @@ def cmd_story_done(story_id: str, conn=None) -> None:
         "UPDATE roadmap_phases SET status='done' WHERE story_id=? AND status != 'done'",
         (story_id,),
     )
+    has_phase = phase_result.rowcount > 0 or bool(
+        conn.execute("SELECT 1 FROM goals WHERE story_id=?", (story_id,)).fetchone()
+    )
     conn.commit()
     try:
         _remove_active_claim(story_id)
@@ -4560,7 +5002,7 @@ def cmd_story_done(story_id: str, conn=None) -> None:
     if owns_conn:
         conn.close()
     goal_ids.extend(g[0] for g in secondary if g[0] not in goal_ids)
-    if phase_result.rowcount:
+    if has_phase:
         _generate_roadmap_md()
     try:
         _try_sync_story(story_id)
@@ -4581,6 +5023,7 @@ def cmd_story_update(
     title: Optional[str] = None,
     role: Optional[str] = None,
     phase: Optional[str] = None,
+    umbrella: Optional[bool] = None,
     override: bool = False,
     harness: Optional[str] = None,
     duration_seconds: int = 2700,
@@ -4679,12 +5122,118 @@ def cmd_story_update(
         if phase is not None:
             updates.append("phase=?")
             params.append(phase)
+        if umbrella is not None:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(stories)").fetchall()}
+            if "umbrella" in cols:
+                updates.append("umbrella=?")
+                params.append(1 if umbrella else 0)
         if updates:
             params.append(story_id)
             conn.execute(f"UPDATE stories SET {', '.join(updates)} WHERE story_id=?", params)
             conn.commit()
 
         print(f"  {_GREEN}✓{_RESET} Story {story_id} updated successfully")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_story_depend(story_id: str, depends_on_story_id: str, conn=None) -> int:
+    """Record that story_id depends on depends_on_story_id."""
+    from synlynk import _GREEN, _RED, _RESET, _get_db
+
+    if story_id == depends_on_story_id:
+        print(f"  {_RED}✗{_RESET} Self-dependency rejected: {story_id} cannot depend on itself.")
+        return 1
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS story_dependencies (
+                story_id            TEXT NOT NULL,
+                depends_on_story_id TEXT NOT NULL,
+                PRIMARY KEY (story_id, depends_on_story_id)
+            )"""
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO story_dependencies (story_id, depends_on_story_id) VALUES (?, ?)",
+            (story_id, depends_on_story_id),
+        )
+        conn.commit()
+        print(f"  {_GREEN}✓{_RESET} Dependency recorded: {story_id} depends on {depends_on_story_id}")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_release_split_approve(goal_id: str, phase: str, role: str = "pm", repo_path: str = ".", conn=None) -> int:
+    """Approve mid-phase release split for an oversized phase (pm role only)."""
+    from synlynk import _GREEN, _RED, _RESET, _get_db
+    from synlynk.policy import check_authority
+
+    auth = check_authority("release_split_approve", role=role, repo_path=repo_path)
+    if not auth.allowed:
+        print(f"  {_RED}✗{_RESET} Authority denied: role {role!r} is not authorized to approve release splits per policy.json.")
+        return 1
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS release_split_approvals (
+                goal_id     TEXT NOT NULL,
+                phase       TEXT NOT NULL,
+                approved_by TEXT,
+                approved_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (goal_id, phase)
+            )"""
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO release_split_approvals (goal_id, phase, approved_by, approved_at) VALUES (?, ?, ?, datetime('now'))",
+            (goal_id, phase, role),
+        )
+        conn.commit()
+        print(f"  {_GREEN}✓{_RESET} Approved release split for goal {goal_id} phase {phase} (by {role})")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_goal_packaging(goal_id: str, independent_phases: bool, conn=None) -> int:
+    """Configure goal packaging flags (e.g. independent_phases)."""
+    from synlynk import _GREEN, _RESET, _get_db
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS goal_packaging_flags (
+                goal_id            TEXT PRIMARY KEY,
+                independent_phases INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        val = 1 if independent_phases else 0
+        conn.execute(
+            "INSERT INTO goal_packaging_flags (goal_id, independent_phases) VALUES (?, ?) "
+            "ON CONFLICT(goal_id) DO UPDATE SET independent_phases=excluded.independent_phases",
+            (goal_id, val),
+        )
+        conn.commit()
+        status_label = "enabled" if independent_phases else "disabled"
+        print(f"  {_GREEN}✓{_RESET} Independent phases {status_label} for goal {goal_id}")
         return 0
     finally:
         if owns_conn:
@@ -5210,6 +5759,7 @@ def cmd_cost_log(
     tokens_in: int,
     tokens_out: int,
     story_id: str = None,
+    task_type: str = None,
     job_id: str = None,
     pr: int = None,
     note: str = None,
@@ -5276,6 +5826,7 @@ def cmd_cost_log(
         total_cost_usd=est_cost,
         notes=note,
         story_id=story_id,
+        type_id=task_type,
         api_equivalent_usd=payment_value.api_equivalent_usd,
         actual_usd=payment_value.actual_usd,
         payment_mode=payment_value.mode,
@@ -5463,6 +6014,51 @@ def cmd_audit_docs(json_output: bool = False, fix: bool = False) -> list:
 
     return findings
 
+def _pr_check_degraded(pr_number, exc: BaseException) -> None:
+    """Run the GitHub CI gate when the canonical ledger cannot be opened.
+
+    gh:#2573. A review sandbox may be denied the host ledger. That must not
+    open a fallback database. A red qa gate still blocks. Ledger-backed
+    gates are skipped and named, because they cannot be evaluated.
+    """
+    from synlynk import _GREEN, _RESET
+
+    print(
+        "\n  ⚠ [PR CHECK DEGRADED] canonical state DB unavailable; "
+        "ledger-backed gates were not evaluated. "
+        "No fallback ledger was opened."
+    )
+    print(f"  {exc}\n")
+    if not _is_github_remote():
+        print(
+            "  🚫 [PR CHECK BLOCKED] GitHub remote is not available, "
+            "so CI cannot be checked without the ledger.\n"
+        )
+        raise SystemExit(1)
+    resolved = _current_pr_number(pr_number=pr_number)
+    if resolved is None:
+        print(
+            "\n  🚫 [PR CHECK BLOCKED] no PR number, cannot verify CI "
+            "without the ledger.\n"
+            "  synlynk pr check --pr <number>\n"
+        )
+        raise SystemExit(1)
+    owner, repo = detect_remote_owner_repo()
+    if not owner or not repo:
+        print("  🚫 [PR CHECK BLOCKED] could not resolve the GitHub repo.\n")
+        raise SystemExit(1)
+    gate = qa_gate_verdict(owner, repo, pr_number=resolved)
+    if gate.get("verdict") == "red":
+        print(f"\n  🚫 [PR CHECK BLOCKED] qa gate is red: {gate.get('reason')}")
+        print("  This is qa's block-only merge gate (CI matrix + sentinel health)\n")
+        raise SystemExit(1)
+    print(f"  {_GREEN}✓{_RESET} qa gate green — {gate.get('reason')}")
+    print(
+        "  Ledger gates skipped: GOVERNS linkage, cross-harness review, "
+        "unknown model versions.\n"
+    )
+
+
 def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
     """Hard-blocks merge if any capability_ratings row has model_version='unknown'
     or if --impact-attested fails.
@@ -5479,6 +6075,23 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             raise SystemExit(1)
         print(f"  {_GREEN}✓{_RESET} Impact attestation passed — {res.get('message')}")
 
+    from synlynk.pr_check import check_pr_spec_gate
+    spec_gate_res = check_pr_spec_gate(repo_root=".", pr_number=pr_number)
+    if not spec_gate_res.get("passed"):
+        print(f"\n  🚫 [PR CHECK BLOCKED] Spec lint gate failed: {spec_gate_res.get('error')}\n")
+        for finding in spec_gate_res.get("findings", []):
+            sev = finding.get("severity", "ERROR")
+            fpath = finding.get("file", "")
+            fline = finding.get("line", 1)
+            fmsg = finding.get("message", "")
+            frule = finding.get("rule", "")
+            print(f"    - [{sev}] [{frule}] {fpath}:{fline} — {fmsg}")
+        print("\n  Specs modified in PR must conform to the constitutional contract (dec-9b41a7c3).")
+        print("  Run: synlynk spec lint [spec_file] to diagnose and fix.\n")
+        raise SystemExit(1)
+    if spec_gate_res.get("specs_checked"):
+        print(f"  {_GREEN}✓{_RESET} Spec gate passed — {spec_gate_res.get('message')}")
+
     detect_hand_edit = globals().get("_detect_hand_edit")
     if callable(detect_hand_edit):
         for fname in ("todo.md", "roadmap.md", "memory.md", "costs.md"):
@@ -5486,7 +6099,13 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             if warning is not None:
                 print(warning)
 
-    conn = _get_db()
+    try:
+        conn = _get_db()
+    except RuntimeError as exc:
+        if "canonical state DB unavailable" not in str(exc):
+            raise
+        _pr_check_degraded(pr_number, exc)
+        return
     if _is_github_remote():
         pr_number = _current_pr_number(pr_number=pr_number)
         if pr_number is None:
@@ -5525,6 +6144,46 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             raise SystemExit(1)
     else:
         print(f"  {_GREEN}✓{_RESET} GOVERNS linkage passed — {governs_eval.message}")
+
+    roadmap_gate_res = check_pr_roadmap_gate(
+        conn,
+        repo_root=".",
+        pr_number=pr_number,
+    )
+    if roadmap_gate_res.get("triggered"):
+        roadmap_eval = _evaluate_gate(
+            conn,
+            pr_number=pr_number,
+            gate="roadmap_drift",
+            mode_key="require_linked_goal_mode",
+            verdict=(
+                ("pass", roadmap_gate_res["message"])
+                if roadmap_gate_res.get("passed")
+                else ("warn", roadmap_gate_res["message"])
+            ),
+            policy_section="governs_authority",
+        )
+        if roadmap_eval.verdict != "pass":
+            label = (
+                "🚫 [PR CHECK BLOCKED]"
+                if roadmap_eval.should_block
+                else "⚠ [PR CHECK]"
+            )
+            print(f"\n  {label} roadmap drift detected: {roadmap_eval.message}")
+            print("  Review with: synlynk roadmap check\n")
+            if roadmap_eval.should_block:
+                conn.close()
+                raise SystemExit(1)
+        else:
+            print(
+                f"  {_GREEN}✓{_RESET} Roadmap drift check passed — "
+                f"{roadmap_eval.message}"
+            )
+    else:
+        print(
+            f"  {_GREEN}✓{_RESET} Roadmap drift check skipped — "
+            f"{roadmap_gate_res.get('message')}"
+        )
 
     if _is_github_remote():
         owner, repo = detect_remote_owner_repo()
