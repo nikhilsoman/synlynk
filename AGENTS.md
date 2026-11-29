@@ -2,6 +2,7 @@
 # synlynk Codex Instructions
 
 ## Identity & Attribution
+<!-- constitution: law-1 -->
 - **Engine:** openai-codex
 - **Commit trailer:** `Co-Authored-By: Codex <noreply@openai.com>`
 - **Branch prefix:** `feat/codex/` or `fix/codex/`
@@ -29,6 +30,7 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
 # Harness Instructions (synlynk-managed — do not edit)
 
 ## PR Review Discipline
+<!-- constitution: law-2 -->
 1. Assign a non-authoring agent to review the PR.
 2. From within the PR's own checked-out worktree/branch, the reviewer must run `synlynk pr check` so it can auto-detect the PR via git/gh context.
 3. The reviewer alone must merge the PR.
@@ -40,6 +42,7 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
 **Merge authority is enforced from `.synlynk/policy.json` (`merge_authority`)** — a reviewer must run `synlynk policy check-merge --role <role>` before `gh pr merge`; a non-zero exit means do not merge.
 
 ## Multi-Task & Multi-Goal Series Tracking Protocol
+<!-- constitution: intent-invariant -->
 1. **Parent GitHub Issue Mandate:** Every multi-task, multi-goal series or epic must have a dedicated parent tracking issue created on GitHub prior to or immediately upon kickoff.
 2. **Standard Structure:** The parent issue body must lead with:
    - **Intent:** The high-level strategic driver and rationale.
@@ -73,6 +76,9 @@ task, not the Agent (role) doing the work
 | implement / test / css / templates / content / subpages | Agy | implement, test, css, templates, content, subpages |
 | implement / test / canvas / js / infra | Grok | implement, test, canvas, js, infra |
 | implement / test / refactor / cli-plumbing | Codex | implement, test, refactor, cli-plumbing |
+
+**Live routing note:** the table above is the binding eligibility/default authority for every task type. When a dispatch resolves `agent="auto"` and the task does not route to `local`, `synlynk/routing.py`'s `LiveQueryRouter` picks among the table's primary harness + its `fallback` list for that task type, ranked by live `capability_ratings`/`cost_entries` data once a harness×task_type pair reaches 5 samples; below that floor it round-robins across the same eligible set instead of defaulting to one hardcoded harness. This changes *which eligible harness* auto-dispatch picks — it never adds or removes a harness from a task type's eligibility, which stays governed by this table.
+
 Do not start a task outside your role column without explicit approval from Claude.
 
 **GitHub write routing (#426):** Route any task that requires GitHub write actions to **Codex by default**, then Grok, Claude, and Agy (measured 2026-10-14, `capability_ratings` 14-day `AVG(quality)`, n≥5: codex 9.04 n=410, grok 8.55 n=176, claude 8.19 n=170, agy 7.58 n=89; local n=2 and muse n=1 excluded). `_GH_WRITE_HARNESS_PRIORITY` is `("codex", "grok", "claude", "agy")`. The pre-2026-10-04 heuristic that omitted Codex and listed Grok last is retired (PR #1271, job `job-836e13a4`).
@@ -104,8 +110,10 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 - Valid: -c --model --sandbox
 - Invalid (do not use): --dangerously-bypass-approvals-and-sandbox --dangerously-skip-permissions --print --approval-policy
 ## Network Dependencies
+<!-- constitution: law-0 -->
 - None required
 ## Cost Visibility
+<!-- constitution: law-3 -->
 1. Log estimated_cost in the job context header before dispatch.
 2. Check `synlynk status` for current burn rate.
 3. Confirm all work is captured via telemetry and manual/PM work is logged via `synlynk cost log`.
