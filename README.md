@@ -6,13 +6,29 @@
 <p align="center"><a href="https://synlynk.com">synlynk.com</a></p>
 
 <p align="center">
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-5764%20collected-brightgreen" alt="Tests"></a>
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.37.0-blue" alt="Version"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-6253%20collected-brightgreen" alt="Tests"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.39.6-blue" alt="Version"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/python-3.9%2B-blue" alt="Python"></a>
 </p>
 
 Synlynk is a neutral control plane that routes coding tasks across AI vendors and local models, then proves the result. The Python CLI injects scoped project context into every dispatch, uses empirical harness allocation only after a harness has at least five completed, merged jobs for the relevant task type, and follows the documented interim policy until then. See the [empirical capability policy](docs/blog/244-chore-empirical-capability-policy.md) and [routing policy](.synlynk/policy.json). Synlynk also tracks costs and hallucination loops. A shared `project-docs/` directory keeps every tool in sync: Claude Code, Codex, and AGY all read the same context, decisions, and progress.
+
+**v0.39.6:** Maintainer Full Autonomy & Proposal Studio — Role-aware action registry with typed FieldSpec controls, evidence-weighted proximal selection with tier provenance, automated triage/burndown/sweep wake cycles with GitHub Actions scheduler, Slack notification gates, and generalized multi-source Proposal Studio with live status lanes (#5510, #5552–#5568).
+
+**v0.39.5:** Solo-Harness Review-Gate Matrix Testbed — Deterministic reproduction and regression coverage for solo-harness review-gate identity matrix (#5355, #5531).
+
+**v0.39.4:** Goal-Cohesive Release Packaging — Pure goal release planner grouping PRs by goal, release packaging schema with dependency invariants, and TPM sweep integration (#5525, #5530–#5538).
+
+**v0.39.3:** Native-Session Cost Capture & Cost-Ledger Gap Fixes — Native session cost capture, session-hook dispatcher, backfill, and acceptance suite (#5519–#5528).
+
+**v0.39.1:** Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration — Native Hetzner Cloud Runner Driver (`synlynk/runners/hetzner.py`), dual-mode `synlynk swarm lease` CLI with direct BYOT and hosted relay execution, triple-layer scale-to-zero watchdogs, and GitHub Actions workflow template (#5464).
+
+**v0.39.0:** Hardened FTUE, Vizor HUD, Bug-Report Intake & Core Data Integrity — Bulletproof First-Time User Experience and Vizor HUD (#5413/#5426-#5437), public bug-report intake with flight recorder (#5419), standalone ecosystem suite across 5 packages (`tokenprice`, `tokentrail`, `worktree-lease`, `harness-spec`, `token-breaker`), and 4 core data integrity liability remediations (#5462, #5463).
+
+**v0.38.3:** Harness Parity Phase 3: Live Routing & Manifest Mechanics — Live 14-day rolling capability router with rotation fallbacks (#5369, #5395), autonomous harness manifest schema validation and onboard/probe CLI mechanics, CLI-version preflight rediscovery, fail-closed local harness gates, and requested harness dual-ledger attribution.
+
+**v0.38.0:** FinOps Dual-Ledger Telemetry & Autonomous Daemon Resilience — Decoupled autonomous heal and TPM wake loops, guarded role authority checks, full post-release SOP automation, and dual-ledger token calibration (#5328, #5331, #5333).
 
 **v0.37.0:** Autonomous Operations & Universal Governance — Fail-closed preflight GOVERNS enforcement gate (#5119, #1990), continuous loop goal health verification, zero-mutation FTUE & Claude gateway passthrough (#5297–#5299), and workspace registry pruning (#5305).
 
@@ -148,6 +164,7 @@ Commands are grouped by where you'll reach for them in a typical project lifecyc
 - `synlynk scan`
 - `synlynk join`
 - `synlynk governs`
+- `synlynk report`
 - `synlynk preflight`
 - `synlynk status`
 - `synlynk watch`
@@ -155,5 +172,4 @@ Commands are grouped by where you'll reach for them in a typical project lifecyc
 
 Full command reference: [docs/reference/commands.md](docs/reference/commands.md)
 
-<!-- commands:end -->
 <!-- commands:end -->

@@ -1014,6 +1014,10 @@ def _daemon_install_service(daemon_instance) -> None:
         return result
 
     try:
+        from synlynk._constants import augment_path_for_harnesses
+
+        service_path = augment_path_for_harnesses(os.environ.get("PATH"))
+
         if sys.platform == "darwin":
             launchagents_dir = os.path.join(home, "Library", "LaunchAgents")
             os.makedirs(launchagents_dir, exist_ok=True)
@@ -1044,6 +1048,8 @@ def _daemon_install_service(daemon_instance) -> None:
                       <string>{workspace_root}</string>
                       <key>SYNLYNK_AUTONOMOUS</key>
                       <string>1</string>
+                      <key>PATH</key>
+                      <string>{service_path}</string>
                     </dict>
                     <key>RunAtLoad</key>
                     <true/>
@@ -1090,6 +1096,7 @@ def _daemon_install_service(daemon_instance) -> None:
                 ExecStart={python_path} -m synlynk daemon run
                 Environment=SYNLYNK_DAEMON_WORKSPACE_ROOT={workspace_root}
                 Environment=SYNLYNK_AUTONOMOUS=1
+                Environment=PATH={service_path}
                 Restart=on-failure
                 RestartSec=30
 
@@ -1373,14 +1380,34 @@ class SynlynkDaemon(WatchDaemon):
 
     def _autonomous_tick(self) -> None:
         """Run one bounded heal/TPM pass and leave an SRE heartbeat."""
+        errors = []
         try:
             from synlynk.heal import cmd_heal
-            from synlynk.tpm_sweep import run_tpm_wake_cycle
             cmd_heal(batch_size=1, auto_merge=False)
-            run_tpm_wake_cycle()
-            log_telemetry_event({"event": "sre_heartbeat", "status": "ok", "component": "autonomous_loop"})
         except Exception as exc:
-            log_telemetry_event({"event": "sre_heartbeat", "status": "degraded", "component": "autonomous_loop", "error": str(exc)})
+            errors.append(f"cmd_heal: {exc}")
+            _traceback.print_exc()
+
+        try:
+            from synlynk.tpm_sweep import run_tpm_wake_cycle
+            run_tpm_wake_cycle()
+        except Exception as exc:
+            errors.append(f"tpm_wake: {exc}")
+            _traceback.print_exc()
+
+        if errors:
+            log_telemetry_event({
+                "event": "sre_heartbeat",
+                "status": "degraded",
+                "component": "autonomous_loop",
+                "error": "; ".join(errors),
+            })
+        else:
+            log_telemetry_event({
+                "event": "sre_heartbeat",
+                "status": "ok",
+                "component": "autonomous_loop",
+            })
 
     def _run_capability_watch_tick(self, config: dict) -> None:
         """Run due capability checks from the daemon cadence.
