@@ -520,7 +520,7 @@ def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -717,8 +717,9 @@ def test_dispatch_agent_gh_write_resolves_explicit_role_flag(tmp_path, isolated_
 
     captured = {}
 
-    def fake_build_env(agent, overrides, requires_gh_write, story_id, agent_role=None):
+    def fake_build_env(agent, overrides, requires_gh_write, story_id, agent_role=None, worktree_path=None):
         captured["agent_role"] = agent_role
+        captured["worktree_path"] = worktree_path
         return {}, None
 
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", fake_build_env)
@@ -1259,7 +1260,7 @@ def test_doctor_wizard_offers_fix_menu_on_tc2_failure(tmp_path, isolated_db, mon
     monkeypatch.setattr("synlynk.doctor.HARNESS_CAPABILITY_BASELINES", patched_baselines)
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True, "requires_pty": False})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": False, "failed_flags": ["--bad-flag"]})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": False, "failed_flags": ["--bad-flag"]})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(synlynk, "_run_tc5", lambda files: {"passed": True, "missing": {}})
@@ -1307,7 +1308,7 @@ def test_doctor_tc5_fix_uses_targeted_repair(monkeypatch, tmp_path, isolated_db)
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -5845,6 +5846,7 @@ def test_preflight_blocks_invalid_flag():
 
 
 def test_preflight_blocks_unreachable_endpoint(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     import socket
     import sqlite3
     import synlynk as sl
@@ -8100,6 +8102,7 @@ def test_install_service_macos(project_dir, monkeypatch):
     assert plistlib.loads(plist.encode())["KeepAlive"] is True
     assert plistlib.loads(plist.encode())["ThrottleInterval"] == 30
     assert plistlib.loads(plist.encode())["EnvironmentVariables"]["SYNLYNK_AUTONOMOUS"] == "1"
+    assert "PATH" in plistlib.loads(plist.encode())["EnvironmentVariables"]
     assert calls == [
         (["launchctl", "unload", str(plist_path)], {"check": False, "capture_output": True}),
         (["launchctl", "load", "-w", str(plist_path)], {"check": False}),
@@ -8145,6 +8148,7 @@ def test_install_service_linux(project_dir, monkeypatch):
     assert "ExecStart=/usr/bin/python3 -m synlynk daemon run" in unit
     assert "SYNLYNK_DAEMON_WORKSPACE_ROOT=" in unit
     assert "Environment=SYNLYNK_AUTONOMOUS=1" in unit
+    assert "Environment=PATH=" in unit
     assert "Restart=on-failure" in unit
     assert "RestartSec=30" in unit
     assert calls[0][0] == ["systemctl", "--user", "enable", "--now", "synlynk-daemon"]

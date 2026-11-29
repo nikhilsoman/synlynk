@@ -11,6 +11,7 @@
 !.synlynk/social_drafts.json
 !.synlynk/models.json
 !.synlynk/charters/
+!.synlynk/capability_registry/
 __pycache__/
 *.pyc
 .DS_Store
@@ -26,7 +27,15 @@ bin/statusline.py
 project-docs/handoff-note.md
 .aider*
 node_modules/
+**/node_modules/
 state.db*
+**/state.db*
+*.db
+*.db-wal
+*.db-shm
+*.db*bak
+*.bak
+.env.local*
 /build/
 /dist/
 graphify-out/

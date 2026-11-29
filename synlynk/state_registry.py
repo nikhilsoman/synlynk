@@ -65,7 +65,7 @@ def _read_unlocked(path: Path) -> dict:
             return {"version": REGISTRY_VERSION, "products": {}}
         payload = json.loads(path.read_text(encoding="utf-8"))
     except PermissionError:
-        return {"version": REGISTRY_VERSION, "products": {}}
+        return {"version": REGISTRY_VERSION, "products": {}, "_permission_denied": True}
     except (OSError, json.JSONDecodeError) as exc:
         raise StateRegistryError(f"state registry is unreadable: {path}: {exc}") from exc
     if not isinstance(payload, dict) or payload.get("version") != REGISTRY_VERSION:
@@ -157,7 +157,10 @@ def canonical_path(
         # product has no DB to copy or masquerade as, so it may bootstrap at
         # its deterministic product path.  Existing unregistered files remain
         # fail-closed and must be explicitly inventoried/reconciled.
-        if allow_unregistered_existing and fallback.expanduser().resolve().exists():
+        if (
+            (allow_unregistered_existing or payload.get("_permission_denied"))
+            and fallback.expanduser().resolve().exists()
+        ):
             return fallback.expanduser().resolve()
         if not fallback.expanduser().resolve().exists():
             return fallback
@@ -237,6 +240,34 @@ def update_registered_product(slug: str, **updates: object) -> dict:
         payload["products"][slug] = entry
         _write_unlocked(registry, payload)
         return entry
+
+
+def prune_dead_products(*, dry_run: bool = False) -> list[str]:
+    """Remove registry entries whose recorded repository no longer exists."""
+    registry = registry_path()
+    with registry_lock(registry):
+        payload = _read_unlocked(registry)
+        dead_slugs = sorted(
+            slug
+            for slug, entry in payload["products"].items()
+            if isinstance(entry, dict)
+            and entry.get("repo_path")
+            and not os.path.exists(str(entry["repo_path"]))
+        )
+        if not dry_run and dead_slugs:
+            for slug in dead_slugs:
+                del payload["products"][slug]
+            _write_unlocked(registry, payload)
+    return dead_slugs
+
+
+def cmd_registry_prune(*, dry_run: bool = False) -> int:
+    """Prune dead repository registrations and print a confirmation count."""
+    dead_slugs = prune_dead_products(dry_run=dry_run)
+    action = "Would prune" if dry_run else "Pruned"
+    noun = "entry" if len(dead_slugs) == 1 else "entries"
+    print(f"{action} {len(dead_slugs)} dead registry {noun}.")
+    return 0
 
 
 def identity_metadata(conn, *, product_id: str, mode: str, path: Path) -> None:

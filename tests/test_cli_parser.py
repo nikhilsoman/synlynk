@@ -41,6 +41,19 @@ def test_cost_log_parser_accepts_role_and_pr():
     assert args.model == "claude-sonnet-4-6"
 
 
+def test_cost_log_parser_accepts_task_type():
+    parser = cli_mod.build_parser()
+    args = parser.parse_args([
+        "cost", "log",
+        "--harness", "claude",
+        "--tokens-in", "10",
+        "--tokens-out", "5",
+        "--task-type", "review",
+    ])
+
+    assert args.task_type == "review"
+
+
 def test_dispatch_parser_accepts_issue_flag():
     from synlynk.cli import build_parser
 
@@ -95,6 +108,13 @@ def test_start_command_parses():
     args = parser.parse_args(["start"])
 
     assert args.command == "start"
+
+
+def test_registry_prune_parser_accepts_dry_run():
+    parser = cli_mod.build_parser()
+    args = parser.parse_args(["registry", "prune", "--dry-run"])
+
+    assert (args.command, args.registry_action, args.dry_run) == ("registry", "prune", True)
 
 
 def test_type_seed_and_identity_pack_parse():

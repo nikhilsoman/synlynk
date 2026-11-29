@@ -23,6 +23,7 @@ from synlynk._constants import (
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
     HARNESS_CAPABILITY_BASELINES,
     _CODEX_NETWORK_PERMISSION,
+    augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
 from synlynk.harness_adapters.base import PermissionEnforcementError
@@ -259,6 +260,110 @@ def _read_local_threshold(config_path=".synlynk/workspace.json") -> float:
         return 0.5
 
 
+def _eligible_harnesses_for_task_type(task_type: str, config_path: str = ".synlynk/policy.json") -> list[str]:
+    """Read the primary + fallback harness list for a task_type from policy.json.
+
+    Returns [] if policy.json is missing, malformed, or the task_type has no
+    entry — callers must fall back to _read_local_fallback() in that case.
+    """
+    try:
+        with open(config_path) as handle:
+            policy = json.load(handle)
+        allocation = policy["overrides"]["dev_authority"]["task_allocation"].get(task_type)
+        if not allocation:
+            return []
+        harnesses = [allocation["harness"]] + list(allocation.get("fallback", []))
+        return [h for h in harnesses if h != "local"]
+    except Exception:
+        return []
+
+
+def _filter_review_collision_harnesses(
+    eligible_harnesses: Sequence[str],
+    *,
+    task_type: Optional[str],
+    task: str,
+    db_conn,
+    role: Optional[str] = None,
+) -> list[str]:
+    """Remove the PR implementer from a review router candidate pool.
+
+    Cross-harness review is a pre-routing constraint: the implementer's
+    harness must never reach ``LiveQueryRouter`` as a review candidate. The
+    implementation identity is resolved from the same dispatch provenance
+    used by the merge gate, with a native-session cost row as a fallback.
+    Missing or ambiguous provenance is deliberately non-blocking here; the
+    existing merge gate remains authoritative when the review is submitted.
+    """
+    if task_type not in {"review", "pr_review"} and role != "pm":
+        return list(eligible_harnesses)
+
+    excluded = set()
+    try:
+        from synlynk.db import (
+            _implementation_identity_from_native_cost_entry,
+            _implementation_job_from_branch,
+            _job_execution_identity,
+        )
+
+        for pr_number in _explicit_pr_numbers(task):
+            job_id = _implementation_job_from_branch(db_conn, pr_number)
+            identity = _job_execution_identity(db_conn, job_id) if job_id else (None, None)
+            if not any(identity):
+                identity = _implementation_identity_from_native_cost_entry(db_conn, pr_number)
+            harness = identity[0]
+            if harness:
+                excluded.add(harness.strip().lower())
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return list(eligible_harnesses)
+
+    return [harness for harness in eligible_harnesses if harness.strip().lower() not in excluded]
+
+
+def _filter_dispatch_harnesses(
+    harnesses: list[str],
+    *,
+    task: str = "",
+    task_type: Optional[str] = None,
+    requires: Optional[list] = None,
+    grants: Optional[list] = None,
+    revokes: Optional[list] = None,
+    requires_gh_write: bool = False,
+) -> list[str]:
+    """Remove candidates that cannot physically satisfy this dispatch.
+
+    Policy eligibility is a learned/routing pool, not a capability grant. Do
+    this static capability gate before the pool reaches ``LiveQueryRouter`` so
+    an incapable harness cannot win round-robin selection and fail later.
+    """
+    from synlynk.capability_probe import (
+        CAP_GH_WRITE,
+        evaluate_harness_capabilities,
+        infer_task_required_capabilities,
+    )
+
+    required = infer_task_required_capabilities(
+        task=task,
+        task_type=task_type,
+        requires=requires,
+        requires_gh_write=requires_gh_write,
+    )
+    baselines_map = _pkg("HARNESS_CAPABILITY_BASELINES", HARNESS_CAPABILITY_BASELINES)
+    filtered = []
+    for harness in harnesses:
+        baseline = baselines_map.get(harness, {})
+        # GitHub-write capability is a hard baseline fact; grants may widen
+        # tool permissions but cannot make an unavailable harness available.
+        if CAP_GH_WRITE in required and not baseline.get("can_gh_write", False):
+            continue
+        evaluation = evaluate_harness_capabilities(
+            harness, required, grants=grants, revokes=revokes
+        )
+        if evaluation.allowed:
+            filtered.append(harness)
+    return filtered
+
+
 # Last auto-routing fallback, consumed by the CLI when it records the job.
 # Overwritten on the next fallback. Never changes the harness that was chosen.
 _pending_routing_fallback: Optional[dict] = None
@@ -338,7 +443,46 @@ def _resolve_dispatch_agent(
     if requested_agent is not None and requested_agent != "auto":
         return requested_agent
 
-    fallback = _read_local_fallback(config_path)
+    eligible = _eligible_harnesses_for_task_type(task_type)
+    eligible = _filter_review_collision_harnesses(
+        eligible,
+        task_type=task_type,
+        task=task,
+        db_conn=db,
+        role=role,
+    )
+    policy_eligible = list(eligible)
+    eligible = _filter_dispatch_harnesses(
+        eligible,
+        task=task,
+        task_type=task_type,
+        requires_gh_write=requires_gh_write,
+    )
+    if not eligible and policy_eligible:
+        from synlynk.capability_probe import NoCapableHarnessError
+
+        raise NoCapableHarnessError(
+            f"Dispatch failed: no eligible harness can satisfy task {task!r}"
+        )
+    if len(eligible) > 1:
+        from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
+        router = LiveQueryRouter()
+        fallback = router.select(eligible, task_type, db)
+        if (
+            router.last_selection.get("sub_floor")
+            and (requires_gh_write or task_type in SUB_FLOOR_GUARDED_TASK_TYPES)
+        ):
+            from synlynk.routing import sub_floor_exploration_mode
+
+            if sub_floor_exploration_mode() == "enforce":
+                raise RuntimeError(
+                    "sub-floor exploration requires human approval before dispatch "
+                    f"of {task_type!r} via {fallback!r}"
+                )
+    elif eligible:
+        fallback = eligible[0]
+    else:
+        fallback = _read_local_fallback(config_path)
     # Preserve established auto-routing for callers that have not explicitly
     # opted a task into the graduated pilot. The Local Pilot is an additive,
     # narrow cohort; it must not redefine the legacy `auto` contract.
@@ -1344,6 +1488,22 @@ _ENV_ALLOWLIST_BASE = [
 ]
 
 
+def _worktree_pythonpath(worktree_path: str | None) -> str | None:
+    """Return the worktree root when it contains the synlynk package.
+
+    The global launcher imports ``synlynk`` from whatever editable install
+    last rewrote user site-packages. That install can point at a deleted job
+    worktree (gh:#2442, gh:#2483). A dispatched job must import the checkout
+    it is reviewing, and it must not inherit the operator's PYTHONPATH.
+    """
+    if not worktree_path:
+        return None
+    init = os.path.join(worktree_path, "synlynk", "__init__.py")
+    if os.path.isfile(init):
+        return os.path.abspath(worktree_path)
+    return None
+
+
 def get_worktree_epoch(worktree_path: str) -> str:
     """Returns the Unix timestamp of HEAD commit in the worktree for reproducible builds (#1349)."""
     if worktree_path and os.path.exists(worktree_path):
@@ -1500,6 +1660,8 @@ def _build_subprocess_env(
     allowed = set(_ENV_ALLOWLIST_BASE) | set(baseline.get("env_passthrough", []))
     proc_env = {k: v for k, v in os.environ.items() if k in allowed}
     proc_env.update(overrides.get("env", {}))
+    if "PATH" not in overrides.get("env", {}):
+        proc_env["PATH"] = augment_path_for_harnesses(proc_env.get("PATH"))
 
     for var in baseline.get("headless_contract", {}).get("env_vars_required", []):
         if "=" in var:
@@ -1558,6 +1720,9 @@ def _build_subprocess_env(
     resolved_role = agent_role or _role_for_story(story_id)
     if resolved_role:
         proc_env["SYNLYNK_GH_ROLE"] = resolved_role
+    pythonpath = _worktree_pythonpath(worktree_path)
+    if pythonpath:
+        proc_env["PYTHONPATH"] = pythonpath
     return proc_env, shim_dir
 
 
@@ -2165,6 +2330,7 @@ _GOVERNS_LINKAGE_WARNING = (
     "GOVERNS linkage missing — dispatch proceeding, but this will hard-fail once #1990 ships"
 )
 _UNSUPPLIED = object()
+_FTUE_FIRST_WIN_STORY_ID = "story-ftue-firstwin"
 
 
 def _governs_linkage_resolvable(
@@ -2216,21 +2382,42 @@ def _resolve_gh_write_target(
     issue: Optional[int],
     kind: Optional[str],
     requires_gh_write: bool,
+    expect: Optional[str] = None,
 ) -> tuple[Optional[str], str, Optional[str]]:
     """Resolve ``(gh_write_target, kind, cross_branch_pr)``.
 
     ``--issue`` associates the dispatch (GOVERNS). When the task names a
-    different pull request, that PR is the verification target. ``cross_branch_pr``
-    is set when the named PR is an existing PR rather than a PR this job's own
-    branch is about to open, so the completion oracle can read that PR instead
-    of the local worktree diff.
+    different pull request, that PR is the verification target for a review or
+    merge. A comment or close stays on the object named by that verb.
+    ``cross_branch_pr`` is set when the named PR is an existing PR rather than
+    a PR this job's own branch is about to open, so the completion oracle can
+    read that PR instead of the local worktree diff.
     """
     resolved_kind = kind or "issue"
     if not requires_gh_write:
         return None, resolved_kind, None
 
-    pr_numbers = _explicit_pr_numbers(task)
     issue_number = int(issue) if issue is not None else None
+    # A comment or close must not inherit a PR that the prompt only mentions
+    # as context (gh:#2309, job-965cb726 / job-e9ec7d3e).
+    if _has_unnegated(_CLOSE_TASK_RE, task or ""):
+        anchored = _anchored_effect_target(task, "closed", issue_number, resolved_kind)
+        if anchored is not None:
+            prefix, number = anchored
+            return f"{prefix}:{number}", prefix, None
+        if issue_number is not None:
+            prefix = "pr" if resolved_kind == "pr" else "issue"
+            return f"{prefix}:{issue_number}", prefix, None
+    elif (expect or _gh_write_expectation(task)) == "comment_posted":
+        anchored = _anchored_effect_target(task, "comment_posted", issue_number, resolved_kind)
+        if anchored is not None:
+            prefix, number = anchored
+            return f"{prefix}:{number}", prefix, None
+        if issue_number is not None:
+            prefix = "pr" if resolved_kind == "pr" else "issue"
+            return f"{prefix}:{issue_number}", prefix, None
+
+    pr_numbers = _explicit_pr_numbers(task)
     distinct = [number for number in pr_numbers if issue_number is None or number != issue_number]
     number: Optional[int] = None
     if distinct:
@@ -2273,6 +2460,76 @@ _CLOSE_TASK_RE = re.compile(
     r"\b(?:gh\s+)?(?:pr|issue)\s+(?:close|reopen)\b|\bclose\s+(?:issue|ticket|pr|#\d+)\b",
     re.IGNORECASE,
 )
+_COMMENT_TARGET_RE = re.compile(
+    r"\bcomment\s+on\s+(?:the\s+|parent\s+)?"
+    r"(?:(?P<kind>issue|pr|pull\s+request)\s+)?#(?P<num>\d+)\b",
+    re.IGNORECASE,
+)
+_CLOSE_TARGET_RE = re.compile(
+    r"\b(?:gh\s+)?(?P<cli>pr|issue)\s+close\s+#?(?P<cli_num>\d+)\b"
+    r"|\bclose\s+(?:(?P<kind>issue|ticket|pr|pull\s+request)\s+)?#(?P<num>\d+)\b",
+    re.IGNORECASE,
+)
+
+
+def _phrase_is_negated(text: str, start: int) -> bool:
+    """True when the phrase at *start* is preceded by "not" or "don't"."""
+    window = (text or "")[max(0, start - 16):start]
+    return bool(re.search(r"\b(?:not|don't|dont)\s+$", window, re.IGNORECASE))
+
+
+def _has_unnegated(pattern: re.Pattern, text: str) -> bool:
+    for match in pattern.finditer(text or ""):
+        if not _phrase_is_negated(text or "", match.start()):
+            return True
+    return False
+
+
+def _ref_prefix(
+    number: int,
+    kind_word: Optional[str],
+    issue_number: Optional[int],
+    passed_kind: str,
+    task: str,
+) -> str:
+    word = (kind_word or "").lower()
+    if word in ("pr", "pull request"):
+        return "pr"
+    if word in ("issue", "ticket"):
+        return "issue"
+    if issue_number is not None and int(number) == int(issue_number):
+        return "pr" if passed_kind == "pr" else "issue"
+    if re.search(rf"\b(?:pull\s+request|pr)\s*#?\s*{int(number)}\b", task or "", re.IGNORECASE):
+        return "pr"
+    return "issue"
+
+
+def _anchored_effect_target(
+    task: str,
+    effect: str,
+    issue_number: Optional[int],
+    passed_kind: str,
+) -> Optional[tuple[str, int]]:
+    """Return ``(prefix, number)`` for the object a comment or close verb names."""
+    text = task or ""
+    if effect == "comment_posted":
+        for match in _COMMENT_TARGET_RE.finditer(text):
+            if _phrase_is_negated(text, match.start()):
+                continue
+            number = int(match.group("num"))
+            return _ref_prefix(number, match.group("kind"), issue_number, passed_kind, text), number
+        return None
+    for match in _CLOSE_TARGET_RE.finditer(text):
+        if _phrase_is_negated(text, match.start()):
+            continue
+        if match.group("cli_num"):
+            number = int(match.group("cli_num"))
+            kind_word = match.group("cli")
+        else:
+            number = int(match.group("num"))
+            kind_word = match.group("kind")
+        return _ref_prefix(number, kind_word, issue_number, passed_kind, text), number
+    return None
 
 
 def _gh_write_expectation(task: str, task_type: str = None, target: Optional[str] = None) -> str:
@@ -2286,10 +2543,12 @@ def _gh_write_expectation(task: str, task_type: str = None, target: Optional[str
         return "merged"
     if _task_opens_pr(text):
         return "pr_open"
+    # Close wins over a comment posted in the same instruction. "Do not close"
+    # does not count, and "closed #N" narrative does not match this verb.
+    if _has_unnegated(_CLOSE_TASK_RE, text):
+        return "closed"
     if _COMMENT_TASK_RE.search(text):
         return "comment_posted"
-    if _CLOSE_TASK_RE.search(text):
-        return "closed"
     if target and target.startswith("issue:"):
         return "comment_posted"
     # Preserve the historical contract for explicitly targeted legacy writes.
@@ -2364,6 +2623,55 @@ _GITHUB_MCP_CANCELLATION_MARKERS = (
 )
 
 
+def _log_is_provider_quota_exhausted(log_text: Optional[str]) -> bool:
+    """True when a harness log shows a provider credit or quota rejection.
+
+    A bare HTTP 429 is not enough: job logs mention that status for unrelated
+    retries. The Agy credit failure names RESOURCE_EXHAUSTED or the credit
+    balance sentence (gh:#5012).
+    """
+    lowered = (log_text or "").lower()
+    return (
+        "resource_exhausted" in lowered
+        or "credits balance is too low" in lowered
+        or "your ai credits balance" in lowered
+    )
+
+
+def _record_provider_quota_exhaustion(agent: str) -> None:
+    """Zero the 5h window after an observed provider rejection.
+
+    The next preflight then defers instead of starting another job against
+    the same empty pool. A ledger failure must not hide the job summary.
+    """
+    if not agent:
+        return
+    try:
+        from synlynk.quota import _force_exhaust_quota
+
+        get_db = _pkg("_get_db")
+        if not get_db:
+            return
+        conn = get_db()
+        try:
+            _force_exhaust_quota(conn, agent, "5h")
+        finally:
+            conn.close()
+    except Exception:
+        return
+
+
+def _begin_immediate(conn) -> bool:
+    """Take the write lock so the quota check and reservation commit together."""
+    try:
+        if conn.in_transaction:
+            conn.commit()
+        conn.execute("BEGIN IMMEDIATE")
+        return True
+    except sqlite3.OperationalError:
+        return False
+
+
 def _has_github_mcp_cancellation(log_text: Optional[str]) -> bool:
     """Return whether a job log records a cancelled GitHub MCP write.
 
@@ -2391,7 +2699,23 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
     """Formats the structured completion summary for a finished job."""
     files_touched = sorted(set(files_touched or []))
     story_label = story_id or "-"
+    provider_rejected = (
+        exit_code not in (0, None)
+        and _log_is_provider_quota_exhausted(log_text)
+    )
     exit_code = -1 if exit_code is None else exit_code
+    if status_label is None and provider_rejected:
+        if files_touched:
+            status_label = f"QUOTA_EXHAUSTED (partial work, {len(files_touched)} files)"
+            note = note or (
+                "provider credit or quota pool rejected the job; "
+                "touched files in the worktree are partial and unusable"
+            )
+        else:
+            status_label = "QUOTA_EXHAUSTED (no files written)"
+            note = note or (
+                "provider credit or quota pool rejected the job before any file was written"
+            )
     status_label = status_label or ("OK (exit 0)" if exit_code == 0 else f"FAILED (exit {exit_code})")
     if exit_code == 0 and _has_github_mcp_cancellation(log_text):
         status_label = f"{status_label} — GH WRITE CANCELLED"
@@ -2422,6 +2746,9 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         if more_count > 0:
             rendered_files += f"          +{more_count} more\n"
         files_line += rendered_files
+    from synlynk.report_cmd import report_hint
+
+    report_line = f"{report_hint(job_id)}\n"
     load_config_fn = _pkg("load_config")
     config = load_config_fn() if load_config_fn else {}
     if is_fenced_command("jobs", config):
@@ -2448,6 +2775,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
             f"{files_line}"
             f"{task_line}"
             f"{task_sha_line}"
+            f"{report_line}"
             f"---------------------------------\n"
         )
     return (
@@ -2463,6 +2791,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         f"{files_line}"
         f"{task_line}"
         f"{task_sha_line}"
+        f"{report_line}"
         f"---------------------------------\n"
     )
 
@@ -2490,6 +2819,8 @@ def _write_job_summary(job_id: str, agent: str, story_id: Optional[str],
         suite_result=suite_result, task_sha256=task_sha256, task_preview=task_preview,
         log_text=log_text,
     )
+    if exit_code not in (None, 0) and _log_is_provider_quota_exhausted(log_text):
+        _record_provider_quota_exhaustion(agent)
     summary_path = _job_summary_path(job_id)
     existing_summary = None
     if os.path.exists(summary_path):
@@ -2563,13 +2894,13 @@ _PR_REVIEW_RETRY_GUARD = (
     "second cycle, stop retrying and report back for escalation.\n\n"
 )
 
-# A present graph is stale once HEAD has moved more than this many commits
-# past the commit recorded at extract time (#2140). Missing graphs still
-# refresh immediately. When that distance cannot be measured, file age is
-# the fallback so a graph with no built_at_commit cannot stay silent forever.
-_GRAPH_STALE_COMMIT_THRESHOLD = 25
+# A present graph is stale once HEAD has moved past the commit recorded at extract
+# time. Zero-drift invariant ensures dispatch context is always synchronized to current HEAD.
+_GRAPH_STALE_COMMIT_THRESHOLD = 0
 _GRAPH_STALE_MTIME_SECONDS = 7 * 24 * 60 * 60
 _CONTEXT_BUILD_SENTINEL_CODE = "CONTEXT_BUILD_DEGRADED"
+_CONTEXT_BUDGET_EXCEEDED_CODE = "CONTEXT_BUDGET_EXCEEDED"
+
 
 
 def _read_graph_built_at_commit(repo_root: str) -> str:
@@ -2667,6 +2998,32 @@ def _warn_context_build_failure(step: str, reason: str, repo_root: str) -> None:
             f"({type(exc).__name__}: {exc})",
             file=sys.stderr,
         )
+
+
+def _warn_context_budget_exceeded(tokens: int, limit: int, repo_root: str) -> None:
+    """Log a budget exceeded warning and record a sentinel alert."""
+    message = (
+        f"dispatch context payload ({tokens} tokens) exceeds standard budget ({limit} tokens). "
+        "Use --full-context to bypass the budget limit."
+    )
+    print(f"  ⚠ context budget: {message}", file=sys.stderr)
+    sentinel_path = os.path.join(repo_root, ".synlynk", "sentinel.md")
+    try:
+        from synlynk.sentinel import _write_sentinel_alert
+
+        _write_sentinel_alert(
+            "WARN",
+            _CONTEXT_BUDGET_EXCEEDED_CODE,
+            message,
+            sentinel_path=sentinel_path,
+        )
+    except Exception as exc:
+        print(
+            f"  ⚠ context budget: could not record sentinel alert "
+            f"({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+
 
 
 # Verbose pytest output is resent as cache-hit input on every later tool
@@ -2797,7 +3154,8 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
                               task_sha256: Optional[str] = None,
                               instruction_file: Optional[str] = None,
                               role: Optional[str] = None,
-                              *, requires_gh_write: bool = False) -> str:
+                              *, requires_gh_write: bool = False,
+                              full_context: bool = False) -> str:
     """Returns a prompt formatted for the agent's preferred input style."""
     requires_gh_write = bool(
         requires_gh_write or _task_requires_gh_write(task)
@@ -2825,8 +3183,15 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
                 repo_root,
             )
     try:
-        from synlynk.pack import synthesize_context_pack
-        pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
+        if full_context:
+            from synlynk.pack import synthesize_context_pack
+            pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
+        else:
+            from synlynk.pack import synthesize_sub3k_context_pack
+            pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
+            if not pack_text:
+                from synlynk.pack import synthesize_context_pack
+                pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
             context_text = f"{context_text}\n\n{pack_text}" if context_text else pack_text
     except Exception as exc:
@@ -2848,6 +3213,16 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
         except Exception:
             # Keep legacy workspaces dispatchable before agent-store adoption.
             pass
+        try:
+            from synlynk.bearings import inject_bearings_block
+            if context_text:
+                context_text = inject_bearings_block(context_text)
+        except Exception:
+            pass
+    if not full_context and context_text:
+        tokens_est = len(context_text) // 4
+        if tokens_est > 3000:
+            _warn_context_budget_exceeded(tokens_est, 3000, repo_root)
     story_ref = f"\n\n## Story / Task Reference\nStory ID: {story_id}" if story_id else ""
     gh_write_instruction = ""
     if requires_gh_write:
@@ -3941,6 +4316,41 @@ def _preflight_dispatch(
                 "reason": f"Flag {f!r} is invalid for agent '{harness_name}' (LIVE-1 class error)",
             }
 
+    if harness_name in HARNESS_CAPABILITY_BASELINES:
+        try:
+            from synlynk.harness_manifest import _cli_version_hash, discover_and_validate
+
+            manifest_path = os.path.join(".synlynk", "harnesses", f"{harness_name}.json")
+            if not os.path.exists(manifest_path):
+                discover_and_validate(harness_name)
+            else:
+                with open(manifest_path) as f:
+                    manifest = json.load(f)
+                current_hash = _cli_version_hash(baseline.get("cli", harness_name))
+                if manifest.get("cli_version_hash") != current_hash and not force_agent:
+                    return {
+                        "passed": False,
+                        "sentinel": "HARNESS_MANIFEST_REVALIDATION_FAILED",
+                        "reason": (
+                            f"{harness_name}'s CLI version changed since its manifest was "
+                            f"written (manifest={manifest.get('cli_version_hash')}, "
+                            f"current={current_hash}); re-run `synlynk harness probe "
+                            f"--harness {harness_name} --discover` or pass --force-harness."
+                        ),
+                    }
+                if manifest.get("cli_version_hash") != current_hash and force_agent:
+                    discover_and_validate(harness_name)
+        except ValueError:
+            # Billing-config failures from discover_and_validate surface through
+            # the same manifest-check sentinel rather than crashing preflight.
+            return {
+                "passed": False,
+                "sentinel": "HARNESS_MANIFEST_REVALIDATION_FAILED",
+                "reason": f"{harness_name}'s manifest could not be (re)validated; see HARNESS_BILLING_CONFIG_INVALID.",
+            }
+        except Exception:
+            pass
+
     if isinstance(flags_spec, dict):
         valid_flags = list(flags_spec.get("valid_flags", []))
         required_flags = list(flags_spec.get("required_flags", []))
@@ -4070,14 +4480,51 @@ def _preflight_dispatch(
         pr=pr,
         task=_task_hint or "",
     )
+    from synlynk.policy_gates import gate_mode
+
+    governs_mode = gate_mode("governs_authority", "require_linked_goal_mode")
+
+    # The FTUE launch supplies a synthetic story marker for the first win, which
+    # is deliberately not persisted or validated as a governed story.
+    if caller_story_id == _FTUE_FIRST_WIN_STORY_ID:
+        return {"passed": True, "sentinel": None, "reason": None}
+
     if _task_hint and not linkage_resolvable:
+        if governs_mode == "enforce":
+            _reason = (
+                "Dispatch rejected: task is not linked to a GOVERNS story, issue, or PR. "
+                "Link with --story <id>, --issue <num>, or --pr <num>."
+            )
+            write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+            write_alert(
+                "ERROR",
+                "GOVERNS_LINKAGE_MISSING",
+                _reason,
+                os.path.join(".synlynk", "sentinel.md"),
+            )
+            return {
+                "passed": False,
+                "sentinel": "GOVERNS_LINKAGE_MISSING",
+                "reason": _reason,
+            }
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
-            return governs_gate
+            # gh:#5020 — an unplaced phase follows require_linked_goal_mode.
+            # A missing story or goal still fails closed.
+            if (
+                governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
+                and governs_mode == "observe"
+            ):
+                print(
+                    "  ⚠ [OBSERVE MODE — not blocking] "
+                    f"{governs_gate.get('reason')}"
+                )
+            else:
+                return governs_gate
 
     return {"passed": True, "sentinel": None, "reason": None}
 
@@ -4099,11 +4546,19 @@ def take_probed_dispatch_harness() -> Optional[str]:
 
 
 def _capability_reroute_message(initial_agent: str, resolved_agent: str, probed_agent: Optional[str]) -> str:
-    """Name the harness that failed the capability check, not the CLI argument.
+    """Name why the CLI harness was not the one that ran.
 
     Cold-start routing can substitute `local` before the gate runs (gh:#2048).
-    The reroute line must blame that substituted candidate.
+    That line must blame the substituted candidate when the probe rejects it.
+    Story routing can also select a different capable harness (gh:#5011).
+    That line must not claim the CLI harness failed the capability probe.
     """
+    if probed_agent and probed_agent != initial_agent and probed_agent == resolved_agent:
+        return (
+            f"  ↪ rerouted '{initial_agent}' -> '{resolved_agent}' "
+            f"(routing selected '{resolved_agent}'; the capability probe "
+            f"did not reject '{initial_agent}')"
+        )
     blamed = probed_agent or initial_agent
     if blamed == resolved_agent:
         blamed = initial_agent
@@ -4317,6 +4772,7 @@ def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=Non
 def dispatch_agent(agent: str, task: str, story_id: str = None,
                    agent_id: str = None,
                    force_agent: bool = False,
+                   allow_reroute: bool = False,
                    context_mode: str = None,
                    cycle: str = "work",
                    skip_preflight: bool = False,
@@ -4349,7 +4805,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    routing_fallback: Optional[dict] = None,
                    local_pilot_receipt: Optional[dict] = None,
                    local_pilot_requested: bool = False,
-                   override: bool = False) -> dict:
+                   override: bool = False,
+                   full_context: bool = False) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -4508,6 +4965,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     probed_agent = take_probed_dispatch_harness()
     initial_agent = agent
     agent = request.agent
+    if agent != initial_agent and initial_agent == "local" and not allow_reroute and not force_agent:
+        raise RuntimeError(
+            f"Refusing silent reroute from local to {agent}: pass --allow-reroute "
+            f"to opt in, or --force-harness local to pin it."
+        )
     if local_pilot_requested and agent == "local" and not local_pilot_receipt:
         raise RuntimeError(
             "Local Pilot dispatch refused: local execution requires a valid admitted "
@@ -4790,12 +5252,20 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 _est_tokens * cached_multiplier_fn(agent, model, dconn)
             ))
 
-        quota_status_fn = _pkg("_quota_status_for_agent")
-        qstatus = (
-            quota_status_fn(dconn, agent, estimated_tokens=_weighted_est_tokens)
-            if quota_status_fn
-            else {"status": "unknown", "degraded": True}
-        )
+        from synlynk.quota import provider_pool_preflight
+
+        began_quota_txn = _begin_immediate(dconn)
+        try:
+            qstatus = provider_pool_preflight(
+                dconn, agent, model, _weighted_est_tokens
+            )
+        except Exception:
+            if began_quota_txn:
+                try:
+                    dconn.rollback()
+                except sqlite3.Error:
+                    pass
+            raise
 
         if qstatus.get("status") == "exhausted":
             reset_at = None
@@ -4806,14 +5276,19 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                         reset_at = _r["reset_at"]
                         break
             now_iso = time.strftime("%Y-%m-%dT%H:%M:%S")
+            blocked_reason = (
+                "credit_pool_exhausted"
+                if qstatus.get("reason") == "credit_pool_exhausted"
+                else "quota_exhausted"
+            )
             existing_job = dconn.execute(
                 "SELECT 1 FROM daemon_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
             if existing_job:
                 dconn.execute(
                     "UPDATE daemon_jobs SET status='queued', "
-                    "blocked_reason='quota_exhausted' WHERE job_id=?",
-                    (job_id,),
+                    "blocked_reason=? WHERE job_id=?",
+                    (blocked_reason, job_id),
                 )
             else:
                 dconn.execute(
@@ -4821,7 +5296,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     "priority, depends_on, enqueued_at, blocked_reason) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (job_id, agent, task, story_id, "queued", 5, "[]", now_iso,
-                     "quota_exhausted"),
+                     blocked_reason),
                 )
             dconn.commit()
             if owns_dconn and dconn is not None:
@@ -4848,14 +5323,27 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 (job_id,),
             ).fetchone()
             if not existing_reservation:
-                open_reservation_fn(
-                    dconn,
-                    agent,
-                    _weighted_est_tokens,
-                    scope=_scope,
-                    scope_id=os.environ.get("SYNLYNK_SCHEDULE_RUN_ID"),
-                    job_id=job_id,
-                )
+                try:
+                    open_reservation_fn(
+                        dconn,
+                        agent,
+                        _weighted_est_tokens,
+                        scope=_scope,
+                        scope_id=os.environ.get("SYNLYNK_SCHEDULE_RUN_ID"),
+                        job_id=job_id,
+                        track=qstatus.get("track"),
+                    )
+                except TypeError:
+                    open_reservation_fn(
+                        dconn,
+                        agent,
+                        _weighted_est_tokens,
+                        scope=_scope,
+                        scope_id=os.environ.get("SYNLYNK_SCHEDULE_RUN_ID"),
+                        job_id=job_id,
+                    )
+        if began_quota_txn and dconn.in_transaction:
+            dconn.commit()
 
     # Captured before ad-hoc story synthesis. story-adhoc-* is not GOVERNS linkage.
     caller_story_id = story_id
@@ -5240,6 +5728,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             instruction_file=instruction_file,
             role=resolved_agent_role,
             requires_gh_write=requires_gh_write,
+            full_context=full_context,
         )
     except TypeError:
         prompt = format_prompt(agent, context_text, story_id or "", task, file_section, verify_section)
@@ -5281,13 +5770,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                             discipline, phase = row[0], row[1]
                         if discipline and phase:
                             rows = conn.execute(
-                                """SELECT cost_entries.input_tokens, cost_entries.output_tokens
-                                   FROM cost_entries
-                                   JOIN stories ON cost_entries.story_id = stories.story_id
+                                """SELECT cost_entries_effective.input_tokens, cost_entries_effective.output_tokens
+                                   FROM cost_entries_effective
+                                   JOIN stories ON cost_entries_effective.story_id = stories.story_id
                                    WHERE stories.discipline = ?
                                      AND stories.phase = ?
-                                     AND cost_entries.cost_source IN ('actual', 'estimated_token_rate')
-                                   ORDER BY cost_entries.id DESC
+                                     AND cost_entries_effective.cost_source IN ('actual', 'estimated_token_rate')
+                                   ORDER BY cost_entries_effective.id DESC
                                    LIMIT ?""",
                                 (discipline, phase, 20),
                             ).fetchall()
@@ -5344,6 +5833,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         requires_gh_write,
         story_id,
         agent_role=resolved_agent_role,
+        worktree_path=worktree_path,
     )
     parent_job_id = (
         os.environ.get("SYNLYNK_JOB_ID")
@@ -5363,13 +5853,16 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     gh_write_author_value = None
     gh_write_expect_value = None
     cross_branch_pr_value = None
+    expect_hint = gh_write_expect or _gh_write_expectation(task, task_type)
     gh_write_target_value, _resolved_kind, cross_branch_pr_value = _resolve_gh_write_target(
-        task, issue, gh_write_target_kind, requires_gh_write,
+        task, issue, gh_write_target_kind, requires_gh_write, expect=expect_hint,
     )
     if requires_gh_write and gh_write_target_value is not None:
         gh_write_role = resolved_agent_role or _role_for_story(story_id)
         gh_write_author_value = _resolve_dispatch_gh_bot_login(gh_write_role)
-        gh_write_expect_value = gh_write_expect or _gh_write_expectation(task, task_type, target=gh_write_target_value)
+        gh_write_expect_value = gh_write_expect or _gh_write_expectation(
+            task, task_type, target=gh_write_target_value,
+        )
     gh_write_expect_for_job = gh_write_expect or gh_write_expect_value or "closed"
 
     local_slot_claimed = False
@@ -5813,6 +6306,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 "cleanup_deadline_at": "TEXT",
                 "process_state": "TEXT NOT NULL DEFAULT 'unknown'",
             })
+            if session_id and dconn is not None:
+                try:
+                    s_exists = dconn.execute("SELECT 1 FROM sessions WHERE session_id=?", (session_id,)).fetchone()
+                    if not s_exists:
+                        session_id = None
+                except Exception:
+                    session_id = None
             existing = dconn.execute(
                 "SELECT 1 FROM daemon_jobs WHERE job_id=?", (job_id,)
             ).fetchone()

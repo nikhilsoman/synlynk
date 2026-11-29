@@ -21,6 +21,13 @@ ROLLBACK_DIR = os.path.join(".synlynk", "rollback")
 MANIFEST_PATH = os.path.join(ROLLBACK_DIR, "last.json")
 ARCHIVE_DIR = os.path.join(ROLLBACK_DIR, "archive")
 
+_BOLD = "\033[1m"
+_GREEN = "\033[32m"
+_YELLOW = "\033[33m"
+_CYAN = "\033[36m"
+_DIM = "\033[2m"
+_RESET = "\033[0m"
+
 
 def _new_op_id() -> str:
     return uuid.uuid4().hex[:8]
@@ -30,7 +37,7 @@ def _dest_for(backup_dir: str, path: str) -> Path:
     """Map a (possibly absolute) source path onto a location inside backup_dir."""
     normalized = str(path)
     if os.path.isabs(normalized):
-        normalized = normalized.lstrip(os.sep)
+        normalized = os.path.splitdrive(normalized)[1].lstrip(os.sep)
     return Path(backup_dir) / normalized
 
 
@@ -107,6 +114,92 @@ def _git_dirty() -> bool:
     return bool(result.stdout.strip())
 
 
+def _operation_owned(path: str, outputs: list) -> bool:
+    """Return whether ``path`` is an operation output or the rollback backup."""
+    norm = os.path.normpath(path)
+    rollback_dir = os.path.normpath(os.path.join(".synlynk", "rollback"))
+    if norm == rollback_dir or norm.startswith(rollback_dir + os.sep):
+        return True
+    return any(norm == output or norm.startswith(output + os.sep) for output in outputs)
+
+
+def _dir_contains_owned(path: str, outputs: list) -> bool:
+    """Return whether a collapsed status directory holds an owned path."""
+    norm = os.path.normpath(path)
+    if _operation_owned(norm, outputs):
+        return True
+    rollback_dir = os.path.normpath(os.path.join(".synlynk", "rollback"))
+    if (
+        (rollback_dir == norm or rollback_dir.startswith(norm + os.sep))
+        and os.path.isdir(rollback_dir)
+    ):
+        return True
+    return any(
+        output == norm or output.startswith(norm + os.sep)
+        for output in outputs
+    )
+
+
+def _dir_contains_harness_temp_path(path: str) -> bool:
+    """Return whether a collapsed status directory contains harness temp files."""
+    for dirpath, dirnames, _filenames in os.walk(path):
+        if _is_harness_temp_path(dirpath):
+            return True
+        if any(_is_harness_temp_path(os.path.join(dirpath, name)) for name in dirnames):
+            return True
+    return False
+
+
+def _expand_owned_directory(path: str, outputs: list) -> list:
+    """List stashable children of a directory that also holds owned paths.
+
+    ``git status`` reports an untracked directory as one line, for example
+    ``?? .synlynk/``. Stashing that directory also stashes the operation's
+    outputs and the rollback backup created inside it. Those files are
+    recreated during the operation, and ``git stash pop`` then refuses to
+    restore them.
+    """
+    kept = []
+    for dirpath, dirnames, filenames in os.walk(path):
+        dirnames[:] = [
+            name for name in dirnames
+            if not _operation_owned(os.path.join(dirpath, name), outputs)
+        ]
+        for name in filenames:
+            full = os.path.normpath(os.path.join(dirpath, name))
+            if _operation_owned(full, outputs):
+                continue
+            if full.endswith(("-shm", "-wal", ".lock")):
+                continue
+            if os.path.basename(full).startswith(".sentinel-"):
+                continue
+            if _is_harness_temp_path(full):
+                continue
+            if os.path.exists(full):
+                kept.append(full)
+    return kept
+
+
+def _is_harness_temp_path(path: str) -> bool:
+    """Check if a path is under an ephemeral harness temp directory.
+
+    Harness discovery and execution processes (codex, agy, grok, claude)
+    write temporary files to directories like .codex/tmp/, .agy/tmp/, etc.
+    These should not be stashed as they conflict when restored.
+    """
+    norm = os.path.normpath(path)
+    harness_temp_patterns = (
+        ".codex/tmp/",
+        ".agy/tmp/",
+        ".grok/tmp/",
+        ".claude/tmp/",
+    )
+    return any(
+        norm == pattern.rstrip("/") or norm.startswith(pattern)
+        for pattern in harness_temp_patterns
+    )
+
+
 def _stash_paths(untracked_paths: list) -> list:
     """Return dirty paths except files owned by the operation.
 
@@ -128,25 +221,36 @@ def _stash_paths(untracked_paths: list) -> list:
         if " -> " in path:
             path = path.rsplit(" -> ", 1)[-1]
         path = os.path.normpath(path)
-        if any(path == output or path.startswith(output + os.sep) for output in outputs):
+        if _operation_owned(path, outputs):
             continue
         # SQLite creates these transient sidecars while a database is open.
         # They can disappear between `git status` and `git stash`, which makes
         # an explicit pathspec fail with "does not match index".
-        if path.endswith(("-shm", "-wal")):
+        if path.endswith(("-shm", "-wal", ".lock")):
             continue
         # Sentinel alerts are written through a temporary `.sentinel-*` file
         # before being atomically renamed into place.  The temporary file can
         # disappear between `git status` and `git stash` for the same reason.
         if os.path.basename(path).startswith(".sentinel-"):
             continue
+        # Harness temp directories contain ephemeral probe/cache files that
+        # conflict when restoring the stash after the operation completes.
+        if _is_harness_temp_path(path):
+            continue
         # A missing untracked path may have disappeared before we invoke
         # stash.  Keep missing tracked paths, especially deletions, in the
         # pathspec so the stash can preserve them across a rollback.
         if not os.path.exists(path) and status == "??":
             continue
-        if path not in paths:
-            paths.append(path)
+        entries = [path]
+        if os.path.isdir(path) and (
+            _dir_contains_owned(path, outputs)
+            or _dir_contains_harness_temp_path(path)
+        ):
+            entries = _expand_owned_directory(path, outputs)
+        for entry in entries:
+            if entry not in paths:
+                paths.append(entry)
     return paths
 
 
@@ -169,19 +273,28 @@ def _stash_dirty_paths(stash_ref: str, untracked_paths: list) -> None:
             )
 
 
-def _pop_stash(stash_ref: str) -> None:
+def _pop_stash(stash_ref: str, op_type: Optional[str] = None, fatal: bool = True) -> None:
+    """Pop stash by ref. If fatal=False and op_type is 'init', print warning instead of raising."""
     listing = subprocess.run(["git", "stash", "list"], capture_output=True, text=True)
-    if listing is None:
+    if listing is None or listing.returncode != 0:
         return
     for line in listing.stdout.splitlines():
         if stash_ref in line:
             stash_id = line.split(":", 1)[0]
-            popped = subprocess.run(["git", "stash", "pop", stash_id])
-            if popped is not None and popped.returncode != 0:
-                print(
-                    f"  ⚠ git stash pop failed for {stash_id} — resolve conflicts "
-                    f"manually, then run: git stash drop {stash_id}"
-                )
+            popped = subprocess.run(
+                ["git", "stash", "pop", stash_id],
+                capture_output=True,
+                text=True,
+            )
+            if popped.returncode != 0:
+                detail = (popped.stderr or popped.stdout or "").strip()
+                error_msg = f"git stash pop failed for {stash_id}: {detail}"
+                if not fatal and op_type == "init":
+                    print(f"  {_YELLOW}⚠ {error_msg}{_RESET}")
+                    print(f"  {_DIM}Your working tree state may be incomplete. "
+                          f"Run 'git status' to verify and 'synlynk rollback --last' to restore if needed.{_RESET}")
+                else:
+                    raise RuntimeError(error_msg)
             break
 
 
@@ -189,12 +302,18 @@ def restore_leg1(manifest: dict) -> None:
     sha = manifest.get("checkpoint_sha")
     if sha:
         subprocess.run(["git", "reset", "--hard", sha], check=True)
+    pop_error = None
     stash_ref = manifest.get("stash_ref")
     if stash_ref:
-        _pop_stash(stash_ref)
+        try:
+            _pop_stash(stash_ref)
+        except RuntimeError as exc:
+            pop_error = exc
     if manifest.get("backup_dir"):
         _restore_paths(manifest["backup_dir"], manifest.get("untracked_paths", []))
     _archive_manifest(manifest)
+    if pop_error is not None:
+        raise pop_error
 
 
 @contextlib.contextmanager
@@ -245,12 +364,15 @@ def rollback_checkpoint(op_type: str, untracked_paths: Optional[list] = None):
     _write_manifest(manifest)
     try:
         yield manifest
-    except BaseException:
-        restore_leg1(manifest)
+    except BaseException as exc:
+        try:
+            restore_leg1(manifest)
+        except Exception as restore_exc:
+            raise restore_exc from exc
         raise
     else:
         if stash_ref:
-            _pop_stash(stash_ref)
+            _pop_stash(stash_ref, op_type=op_type, fatal=(op_type != "init"))
 
 
 _SCRIPT_INSTALL_PATHS = ("~/.synlynk/bin", "~/.synlynk/lib")

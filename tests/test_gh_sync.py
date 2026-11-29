@@ -174,12 +174,17 @@ def _sync_arc_create_args(tmp_path, monkeypatch, target_date):
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
         "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
-        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN)"
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
     )
     conn.execute(
         "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
         "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
         "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_uid_aliases ("
+        "old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL, "
+        "reason TEXT NOT NULL)"
     )
     conn.execute(
         "CREATE TABLE roadmap_phases ("
@@ -188,9 +193,10 @@ def _sync_arc_create_args(tmp_path, monkeypatch, target_date):
     conn.execute(
         "CREATE TABLE cost_entries (actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
     )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
     conn.execute(
         "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', "
-        "'planned', ?, NULL, 1)",
+        "'planned', ?, NULL, 1, 'arc-u1')",
         (target_date,),
     )
     conn.commit()
@@ -204,7 +210,7 @@ def _sync_arc_create_args(tmp_path, monkeypatch, target_date):
         return {"number": 99, "node_id": "MI_abc"}
 
     monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
-    gh_sync.sync_arc(conn, arc_id=1, owner="o", repo="r")
+    gh_sync.sync_arc(conn, arc_uid="arc-u1", owner="o", repo="r")
     conn.close()
     return created["args"]
 
@@ -228,6 +234,46 @@ def test_sync_arc_omits_due_on_when_target_date_is_none(tmp_path, monkeypatch):
     assert not any(arg.startswith("-fdue_on=") for arg in args)
 
 
+def test_sync_arc_does_not_crash_when_arc_version_group_arc_uid_diverged(tmp_path, monkeypatch):
+    """gh:#5443/LIVE-34 item 3: when an arc_version group's goals carry >1 distinct
+    arc_uid, the roadmap_arcs view's arc_uid column is NULL for that group (per the
+    CASE expression in db_schema.py), but is_milestone_eligible stays 1 -- so any
+    caller that queries roadmap_arcs and passes its arc_uid straight into sync_arc
+    can pass None. sync_arc must skip cleanly instead of crashing with
+    TypeError: cannot unpack non-iterable NoneType object.
+    """
+    import synlynk
+    from synlynk import gh_sync
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+
+    conn = synlynk._get_db()
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, arc_uid, placement_status) "
+        "VALUES ('g1', 'o1', 'c1', 'active', 'v3.0.0', 'arc-one', 'placed')"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, arc_uid, placement_status) "
+        "VALUES ('g2', 'o2', 'c2', 'active', 'v3.0.0', 'arc-two', 'placed')"
+    )
+    conn.commit()
+
+    # Sanity-check the setup actually produced divergence (arc_uid is NULL for
+    # the 'v3.0.0' group), matching db_schema.py's CASE WHEN COUNT(DISTINCT
+    # arc_uid)=1 THEN MIN(arc_uid) ELSE NULL END expression.
+    row = conn.execute(
+        "SELECT arc_uid, is_milestone_eligible FROM roadmap_arcs WHERE version='v3.0.0'"
+    ).fetchone()
+    assert row == (None, 1)
+
+    # Should return cleanly (skip), not raise.
+    gh_sync.sync_arc(conn, arc_uid=None, owner="o", repo="r", role="pm")
+
+    conn.close()
+
+
 def test_render_arc_description_includes_notes_then_agenda(tmp_path):
     import sqlite3
 
@@ -236,7 +282,7 @@ def test_render_arc_description_includes_notes_then_agenda(tmp_path):
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
         "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
-        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN)"
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
     )
     conn.execute(
         "CREATE TABLE roadmap_phases ("
@@ -245,16 +291,17 @@ def test_render_arc_description_includes_notes_then_agenda(tmp_path):
     conn.execute(
         "CREATE TABLE cost_entries (actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
     )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
     conn.execute(
         "INSERT INTO roadmap_arcs VALUES (1, 'v0.26.7', 'Jantt', 'planned', NULL, "
-        "'Pitch paragraph.\\n\\n## Investigation\\nSkinny payloads first.', 1)"
+        "'Pitch paragraph.\\n\\n## Investigation\\nSkinny payloads first.', 1, 'arc-jantt')"
     )
     conn.execute(
         "INSERT INTO roadmap_phases (arc_version, phase_title, status) "
         "VALUES ('v0.26.7', 'Skinny view-scoped payloads (#2671)', 'planned')"
     )
     conn.commit()
-    text = gh_sync._render_arc_description(conn, 1)
+    text = gh_sync._render_arc_description(conn, "arc-jantt")
     conn.close()
     assert text.startswith("Pitch paragraph.")
     assert "## Investigation" in text
@@ -270,12 +317,17 @@ def test_sync_arc_creates_milestone_when_absent(tmp_path, monkeypatch):
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
         "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
-        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN)"
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
     )
     conn.execute(
         "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
         "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
         "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_uid_aliases ("
+        "old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL, "
+        "reason TEXT NOT NULL)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS roadmap_phases ("
@@ -285,8 +337,9 @@ def test_sync_arc_creates_milestone_when_absent(tmp_path, monkeypatch):
         "CREATE TABLE IF NOT EXISTS cost_entries ("
         "actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
     )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
     conn.execute(
-        "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', 'planned', NULL, NULL, 1)"
+        "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', 'planned', NULL, NULL, 1, 'arc-first')"
     )
     conn.commit()
 
@@ -300,10 +353,10 @@ def test_sync_arc_creates_milestone_when_absent(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
 
-    gh_sync.sync_arc(conn, arc_id=1, owner="o", repo="r")
+    gh_sync.sync_arc(conn, arc_uid="arc-first", owner="o", repo="r")
 
     mapped = conn.execute(
-        "SELECT github_number FROM github_sync_map WHERE entity_type='roadmap_arc' AND entity_id='1'"
+        "SELECT github_number FROM github_sync_map WHERE entity_type='roadmap_arc' AND entity_id='arc-first'"
     ).fetchone()
     assert mapped == (99,)
     create_calls = [c for c in calls if "--method" in c and "POST" in c]
@@ -323,12 +376,17 @@ def test_sync_arc_adopts_existing_milestone_by_title_instead_of_posting(
         """
         CREATE TABLE roadmap_arcs (
             id INTEGER PRIMARY KEY, version TEXT, title TEXT, status TEXT,
-            target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN
+            target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT
         );
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE github_sync_map (
             entity_type TEXT, entity_id TEXT, github_number INTEGER,
             github_node_id TEXT, content_hash TEXT, last_synced_at TEXT,
             PRIMARY KEY (entity_type, entity_id)
+        );
+        CREATE TABLE roadmap_uid_aliases (
+            old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL,
+            reason TEXT NOT NULL
         );
         CREATE TABLE roadmap_phases (
             id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT, status TEXT
@@ -336,8 +394,9 @@ def test_sync_arc_adopts_existing_milestone_by_title_instead_of_posting(
         CREATE TABLE cost_entries (
             actual_usd REAL, estimate_basis TEXT, epic_id INTEGER
         );
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         INSERT INTO roadmap_arcs
-        VALUES (47, 'v0.26.0', 'Existing release', 'planned', NULL, NULL, 1);
+        VALUES (47, 'v0.26.0', 'Existing release', 'planned', NULL, NULL, 1, 'arc-47');
         """
     )
     conn.commit()
@@ -351,7 +410,7 @@ def test_sync_arc_adopts_existing_milestone_by_title_instead_of_posting(
 
     monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
 
-    gh_sync.sync_arc(conn, arc_id=47, owner="o", repo="r", role="qa")
+    gh_sync.sync_arc(conn, arc_uid="arc-47", owner="o", repo="r", role="qa")
 
     write_calls = [call for call in calls if "--method" in call and "GET" not in call]
     assert len(write_calls) == 1
@@ -359,7 +418,7 @@ def test_sync_arc_adopts_existing_milestone_by_title_instead_of_posting(
     assert not any("POST" in call for call in calls)
     mapped = conn.execute(
         "SELECT github_number, github_node_id FROM github_sync_map "
-        "WHERE entity_type='roadmap_arc' AND entity_id='47'"
+        "WHERE entity_type='roadmap_arc' AND entity_id='arc-47'"
     ).fetchone()
     assert mapped == (26, "MI_existing")
     conn.close()
@@ -375,12 +434,16 @@ def test_sync_arc_still_posts_when_no_existing_milestone_matches(tmp_path, monke
         """
         CREATE TABLE roadmap_arcs (
             id INTEGER PRIMARY KEY, version TEXT, title TEXT, status TEXT,
-            target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN
+            target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT
         );
         CREATE TABLE github_sync_map (
             entity_type TEXT, entity_id TEXT, github_number INTEGER,
             github_node_id TEXT, content_hash TEXT, last_synced_at TEXT,
             PRIMARY KEY (entity_type, entity_id)
+        );
+        CREATE TABLE roadmap_uid_aliases (
+            old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL,
+            reason TEXT NOT NULL
         );
         CREATE TABLE roadmap_phases (
             id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT, status TEXT
@@ -388,8 +451,9 @@ def test_sync_arc_still_posts_when_no_existing_milestone_matches(tmp_path, monke
         CREATE TABLE cost_entries (
             actual_usd REAL, estimate_basis TEXT, epic_id INTEGER
         );
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         INSERT INTO roadmap_arcs
-        VALUES (47, 'v0.26.0', 'New release', 'planned', NULL, NULL, 1);
+        VALUES (47, 'v0.26.0', 'New release', 'planned', NULL, NULL, 1, 'arc-47');
         """
     )
     conn.commit()
@@ -403,7 +467,7 @@ def test_sync_arc_still_posts_when_no_existing_milestone_matches(tmp_path, monke
 
     monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
 
-    gh_sync.sync_arc(conn, arc_id=47, owner="o", repo="r")
+    gh_sync.sync_arc(conn, arc_uid="arc-47", owner="o", repo="r")
 
     post_calls = [call for call in calls if "POST" in call]
     assert len(post_calls) == 1
@@ -411,7 +475,7 @@ def test_sync_arc_still_posts_when_no_existing_milestone_matches(tmp_path, monke
     assert not any("PATCH" in call for call in calls)
     mapped = conn.execute(
         "SELECT github_number FROM github_sync_map "
-        "WHERE entity_type='roadmap_arc' AND entity_id='47'"
+        "WHERE entity_type='roadmap_arc' AND entity_id='arc-47'"
     ).fetchone()
     assert mapped == (99,)
     conn.close()
@@ -425,12 +489,17 @@ def test_sync_arc_skips_patch_when_content_hash_unchanged(tmp_path, monkeypatch)
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
         "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
-        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN)"
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
     )
     conn.execute(
         "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
         "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
         "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_uid_aliases ("
+        "old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL, "
+        "reason TEXT NOT NULL)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS roadmap_phases ("
@@ -440,13 +509,14 @@ def test_sync_arc_skips_patch_when_content_hash_unchanged(tmp_path, monkeypatch)
         "CREATE TABLE IF NOT EXISTS cost_entries ("
         "actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
     )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
     conn.execute(
-        "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', 'planned', NULL, NULL, 1)"
+        "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', 'planned', NULL, NULL, 1, 'arc-u1')"
     )
-    fields = gh_sync._arc_sync_fields(conn, arc_id=1)
+    fields = gh_sync._arc_sync_fields(conn, arc_uid="arc-u1")
     existing_hash = gh_sync._content_hash(fields)
     conn.execute(
-        "INSERT INTO github_sync_map VALUES ('roadmap_arc', '1', 99, 'MI_abc', ?, datetime('now'))",
+        "INSERT INTO github_sync_map VALUES ('roadmap_arc', 'arc-u1', 99, 'MI_abc', ?, datetime('now'))",
         (existing_hash,),
     )
     conn.commit()
@@ -459,9 +529,95 @@ def test_sync_arc_skips_patch_when_content_hash_unchanged(tmp_path, monkeypatch)
 
     monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
 
-    gh_sync.sync_arc(conn, arc_id=1, owner="o", repo="r")
+    gh_sync.sync_arc(conn, arc_uid="arc-u1", owner="o", repo="r")
 
     assert calls == []  # no API calls at all -- nothing changed
+    conn.close()
+
+
+def _mapped_arc_connection(tmp_path):
+    import sqlite3
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_uid_aliases ("
+        "old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL, "
+        "reason TEXT NOT NULL)"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_phases ("
+        "id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT, status TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE cost_entries (actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
+    )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
+    conn.execute(
+        "INSERT INTO roadmap_arcs VALUES "
+        "(1, 'v1.0.0', 'First release', 'planned', NULL, 'Updated notes', 1, 'arc-u1')"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map VALUES "
+        "('roadmap_arc', 'arc-u1', 99, 'MI_abc', 'stale-hash', datetime('now'))"
+    )
+    conn.commit()
+    return conn
+
+
+def test_sync_arc_warns_and_skips_patch_when_mapped_title_has_drifted(
+    tmp_path, monkeypatch, capsys
+):
+    from synlynk import gh_sync
+
+    conn = _mapped_arc_connection(tmp_path)
+    calls = []
+
+    def fake_gh_api_json(args, **kwargs):
+        calls.append(args)
+        assert args[1:3] == ["--method", "GET"]
+        return {"number": 99, "node_id": "MI_wrong", "title": "v0.9.0"}
+
+    monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
+
+    gh_sync.sync_arc(conn, arc_uid="arc-u1", owner="o", repo="r")
+
+    assert len(calls) == 1
+    assert not any("PATCH" in call for call in calls)
+    warning = capsys.readouterr().err
+    assert "arc-u1" in warning
+    assert "v1.0.0" in warning
+    assert "v0.9.0" in warning
+    conn.close()
+
+
+def test_sync_arc_patches_when_mapped_live_title_matches(tmp_path, monkeypatch):
+    from synlynk import gh_sync
+
+    conn = _mapped_arc_connection(tmp_path)
+    calls = []
+
+    def fake_gh_api_json(args, **kwargs):
+        calls.append(args)
+        if args[1:3] == ["--method", "GET"]:
+            return {"number": 99, "node_id": "MI_abc", "title": "v1.0.0"}
+        return {"number": 99, "node_id": "MI_abc", "title": "v1.0.0"}
+
+    monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
+
+    gh_sync.sync_arc(conn, arc_uid="arc-u1", owner="o", repo="r")
+
+    assert len(calls) == 2
+    assert calls[0][1:3] == ["--method", "GET"]
+    assert calls[1][1:3] == ["--method", "PATCH"]
     conn.close()
 
 
@@ -473,12 +629,17 @@ def test_sync_arc_noop_when_not_milestone_eligible(tmp_path, monkeypatch):
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
         "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
-        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN)"
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
     )
     conn.execute(
         "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
         "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
         "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_uid_aliases ("
+        "old_uid TEXT PRIMARY KEY, new_uid TEXT NOT NULL, uid_kind TEXT NOT NULL, "
+        "reason TEXT NOT NULL)"
     )
     conn.execute(
         "CREATE TABLE IF NOT EXISTS roadmap_phases ("
@@ -488,15 +649,16 @@ def test_sync_arc_noop_when_not_milestone_eligible(tmp_path, monkeypatch):
         "CREATE TABLE IF NOT EXISTS cost_entries ("
         "actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
     )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
     conn.execute(
-        "INSERT INTO roadmap_arcs VALUES (2, 'Future Expansions', NULL, 'planned', NULL, NULL, 0)"
+        "INSERT INTO roadmap_arcs VALUES (2, 'Future Expansions', NULL, 'planned', NULL, NULL, 0, 'arc-future')"
     )
     conn.commit()
 
     calls = []
     monkeypatch.setattr(gh_sync, "_gh_api_json", lambda args, **kw: calls.append(args))
 
-    gh_sync.sync_arc(conn, arc_id=2, owner="o", repo="r")
+    gh_sync.sync_arc(conn, arc_uid="arc-future", owner="o", repo="r")
 
     assert calls == []
     conn.close()
@@ -509,14 +671,17 @@ def test_sync_story_creates_issue_with_footer(tmp_path, monkeypatch):
 
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute(
-        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, gh_issue TEXT)"
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, "
+        "gh_issue TEXT, summary TEXT)"
     )
     conn.execute(
         "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
         "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
         "PRIMARY KEY (entity_type, entity_id))"
     )
-    conn.execute("INSERT INTO stories VALUES ('story-abc', 'Core cluster', 'open', NULL)")
+    conn.execute(
+        "INSERT INTO stories VALUES ('story-abc', 'Core cluster', 'open', NULL, 'Core cluster')"
+    )
     conn.commit()
 
     created = {}
@@ -547,8 +712,12 @@ def test_story_sync_fields_preserves_short_title_and_full_body(tmp_path):
     from synlynk.gh_sync import _story_sync_fields
 
     conn = sqlite3.connect(tmp_path / "state.db")
-    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT)")
-    conn.execute("INSERT INTO stories VALUES ('story-short', 'Short title', 'open')")
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, summary TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO stories VALUES ('story-short', 'Short title', 'open', 'Short title')"
+    )
 
     fields = _story_sync_fields(conn, "story-short")
 
@@ -564,8 +733,13 @@ def test_story_sync_fields_uses_only_stripped_first_line_for_issue_title(tmp_pat
 
     raw_title = "  First line  \nSecond line\n\nFourth line"
     conn = sqlite3.connect(tmp_path / "state.db")
-    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT)")
-    conn.execute("INSERT INTO stories VALUES ('story-multiline', ?, 'open')", (raw_title,))
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, summary TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO stories VALUES ('story-multiline', ?, 'open', 'First line')",
+        (raw_title,),
+    )
 
     fields = _story_sync_fields(conn, "story-multiline")
 
@@ -576,22 +750,80 @@ def test_story_sync_fields_uses_only_stripped_first_line_for_issue_title(tmp_pat
     conn.close()
 
 
-def test_story_sync_fields_truncates_long_issue_title_but_not_body(tmp_path):
+def test_story_sync_fields_uses_summary_and_keeps_the_prompt_in_the_body(tmp_path):
     import sqlite3
 
     from synlynk.gh_sync import _story_sync_fields
 
-    raw_title = "x" * 121
+    raw_title = "Implement Task 9. " + ("x" * 200)
     conn = sqlite3.connect(tmp_path / "state.db")
-    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT)")
-    conn.execute("INSERT INTO stories VALUES ('story-long', ?, 'done')", (raw_title,))
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, summary TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO stories VALUES ('story-long', ?, 'done', 'Task 9: rollback dry run')",
+        (raw_title,),
+    )
 
     fields = _story_sync_fields(conn, "story-long")
 
-    assert fields["title"] == "x" * 117 + "..."
-    assert len(fields["title"]) == 120
+    assert fields["title"] == "Task 9: rollback dry run"
+    assert "..." not in fields["title"]
     assert fields["state"] == "closed"
     assert fields["body"] == f"{raw_title}\n\n<!-- synlynk:story_id=story-long -->"
+    conn.close()
+
+
+def test_story_sync_fields_refuses_a_missing_summary(tmp_path):
+    import sqlite3
+
+    import pytest
+
+    from synlynk.gh_sync import _story_sync_fields
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, summary TEXT)"
+    )
+    conn.execute("INSERT INTO stories VALUES ('story-nosum', 'A long prompt', 'open', '')")
+
+    with pytest.raises(ValueError, match="no summary"):
+        _story_sync_fields(conn, "story-nosum")
+    conn.close()
+
+
+def test_sync_story_closes_a_done_story_with_a_follow_up_patch(tmp_path, monkeypatch):
+    import sqlite3
+
+    from synlynk import gh_sync
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, status TEXT, "
+        "gh_issue TEXT, summary TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "INSERT INTO stories VALUES ('story-done', 'full prompt', 'done', NULL, 'Ship the gate')"
+    )
+    calls = []
+
+    def fake_gh_api_json(args, **kwargs):
+        calls.append(args)
+        if "POST" in args:
+            return {"number": 9, "node_id": "I_9"}
+        return {"node_id": "I_9"}
+
+    monkeypatch.setattr(gh_sync, "_gh_api_json", fake_gh_api_json)
+    gh_sync.sync_story(conn, story_id="story-done", owner="o", repo="r", milestone_number=None)
+
+    create = calls[0]
+    assert not any(part.startswith("-fstate=") for part in create)
+    assert any(part == "-fstate=closed" for part in calls[1])
     conn.close()
 
 
