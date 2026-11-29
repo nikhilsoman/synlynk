@@ -9,6 +9,375 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.39.6] - 2026-11-26
+### Added
+- feat(viz): generalize Roadmap Studio into multi-source Proposal Studio (#5568)
+- feat(viz): generic Role Operations Panel for Agent Studio + Overview widget (#5567)
+- feat(cli): add 'synlynk maintainer wake' subcommand (#5564)
+- feat(maintainer): gate a Slack push on promotion via notify_slack setting (#5563)
+- feat(maintainer): register fence-hint contributor for pending proposals (#5562)
+- feat(maintainer): wire run_maintainer_wake_cycle into scheduler triage pass (#5561)
+- feat(maintainer): run_maintainer_wake_cycle acts on triage/burndown/sweep findings (#5560)
+- feat(maintainer): evidence-weighted proximal selection with tier provenance (#5559)
+- feat(maintainer): role-aware action registry with typed FieldSpec (#5558)
+### Fixed
+- fix(onboarding): add maintainer to GitHub App identity roles_info (#5566)
+### Changed
+- ci: add nightly + manual GitHub Actions trigger for Maintainer's wake cycle (#5565)
+- refactor(maintainer): cluster_open_issues and is_issue_remediated read taxonomy from config (#5557)
+
+---
+
+## [v0.39.1] - 2026-11-24
+### Added
+- **Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration (#5360, PR #5464):**
+  - Native stdlib-only REST client `HetznerRunnerDriver` in `synlynk/runners/hetzner.py` supporting dynamic cloud server provisioning (`cpx21`, `cpx31`, `cpx51`, `cax41`).
+  - Dual-mode `synlynk swarm lease` CLI supporting Direct BYOT and Hosted Centralized Relay Dispatch.
+  - Scale-to-zero triple-layer watchdogs (idle timeout, dead-agent watchdog, and max-duration circuit-breaker).
+  - GitHub Actions orchestrator workflow template `.github/workflows/swarm-lease.yml`.
+
+---
+
+## [v0.39.0] - 2026-11-23
+### Added
+- **Hardened FTUE Wizard & Vizor HUD (#5413, #5302, PRs #5426, #5428, #5430, #5432, #5436, #5437):**
+  - Zero-harness OpenRouter BYOK fallback in Screen 1 when 0 CLIs are on PATH (`story-ftue-01`).
+  - Multi-digit index picker and repo scan in `synlynk/wizard.py` (`story-ftue-02`).
+  - CWD guards refusing init in tool checkouts (`story-ftue-03`).
+  - Atomic workspace commitment preserving configured workspace name with zero disk writes on failed dispatch (`story-ftue-04`).
+  - Personal edition bypass of GOVERNS enforce with synthetic first-win story bypass (`story-ftue-05`).
+  - Universal proxy env passthrough and self-healing tool `synlynk onboard repair` (`story-ftue-06`).
+- **Bug-Report Intake & Flight Recorder (#5419, PRs #5427, #5429, #5431):**
+  - Canonical allowlist bundle collector in `synlynk/report_bundle.py` with schema hashing and fingerprinting.
+  - Ring-buffer flight recorder in `synlynk/flight_recorder.py` (`.synlynk/flight.jsonl`).
+  - Interactive preview and whole-body secret scan in `synlynk/report_scan.py`.
+- **Standalone Modular Ecosystem Suite & Law 3 Tier 3 Promotion (PR #5463):**
+  - 5 standalone, zero-dependency packages in `packages/`: `tokenprice`, `tokentrail`, `worktree-lease`, `harness-spec`, `token-breaker`.
+  - Promoted Constitutional Law 3 to `DeliveryTier.INJECTED` with cost provenance gates.
+- **Core Data Integrity Remediations (PR #5462):**
+  - Pre-drop preservation in `synlynk/db_schema.py` auto-inserting unplaced legacy arcs/phases into `goals` (gh:#5443).
+  - Story arc version resolution in `synlynk/gh_sync.py` and `synlynk/gh_sync_backfill.py` resolving milestones across multi-story arcs (gh:#5434).
+  - Cascading timeout and terminal error transitions in `synlynk/jobs.py`.
+  - Scheduler replay atomic reservation constraint in `synlynk/scheduler.py`.
+
+---
+
+## [v0.38.3] - 2026-11-20
+### Added
+- **Harness Parity Phase 3: Live Routing & Manifest Mechanics (#5369, #5389, PR #5395):**
+  - Live query routing engine (`synlynk/routing.py`, `LiveQueryRouter`) ranking eligible execution harnesses using a 14-day rolling window of empirical capability ratings and cost history, falling back to rotation state (`m0035_routing_rotation_state`).
+  - Autonomous harness manifest schema and validation subsystem (`synlynk/harness_manifest.py`) discovering and attesting version hashes, execution contracts, tool support, and billing models.
+  - New CLI commands `synlynk harness onboard` and `synlynk harness probe` for dynamic harness introspection.
+  - Automated CLI-version-hash preflight rediscovery during dispatch, sentinel site audits, and fail-closed gates for local harness rerouting (`--allow-reroute`).
+  - Attribution threading and database migration `m0036_requested_harness_attribution` recording `requested_harness` alongside executing harness in `cost_entries` and `capability_ratings`.
+- **Goal-Aware Release Packaging & Plan Mining (#5372, PR #5392):**
+  - Uncapped top-level task mining in `synlynk/backlog.py` (`mine_specs_and_decisions()`), extracting full atomic task plans from specification headers.
+  - Goal-aware release proposal packaging (`_resolve_packaging_target()` in `synlynk/tpm_sweep.py`) clustering up to 12 active constituent stories under strategic roadmap arcs per decisions `dec-fcec4295` and `dec-db39a676`.
+
+### Fixed
+- **Billing & Verification Safeguards (PR #5395, PR #5369):**
+  - Fixed Muse billing rate lookup falling back to subscription defaults under standard configuration.
+  - Hardened concurrent SQLite schema updates (`_add_column_if_missing`) against thread-contention locks.
+  - Fixed roadmap drift verification on pull requests lacking decision record modifications.
+
+---
+
+## [v0.38.2] - 2026-11-19
+### Added
+- **Intent Capture Primitive (#5247, PR #5382):**
+  - Foundational intent capture primitive in `synlynk/intent.py` supporting semantic matching across goals, stories, roadmap phases, docgraph, and impact AST graph (`story-intent-cap`).
+  - Added CLI commands `synlynk intent capture "<text>"` and `synlynk intent list` in `synlynk/cli.py`.
+  - Added authenticated Vizor endpoint `POST /api/intent/capture` in `synlynk/viz/write_routes.py` and "Flag as Intent" card action in `synlynk/viz/chrome.py`.
+  - Integrated GitHub issue and free-text comment polling into `run_tpm_wake_cycle()` in `synlynk/tpm_sweep.py`.
+- **Remote Operations & Disaster Recovery (#5127, #5131, PRs #5377, #5378):**
+  - Autonomous DR restore verification script for remote node environments (`story-18c543ac`, PR #5377).
+  - GitHub Actions trigger workflow for remote node on EC2 ephemeral host (`story-9069164d`, PR #5378).
+
+### Fixed
+- **Harness Review & Discovery Governance (#5370, PRs #5364, #5376):**
+  - Solo-harness-account carve-out preventing deadlock when `cross_harness_review_required` is enforced (`story-e31784d1`, PR #5376).
+  - LIVE-33 RCA addressing onboarding session dispatch order, publication verification, and sovereign runner discovery (`story-f15b99eb`, PR #5364).
+  - Daemon and subprocess PATH augmentation for harness binary discovery (`#5375`).
+
+---
+
+## [v0.38.1] - 2026-11-17
+### Added
+- **Roadmap Studio Drag/Drop & Dynamic Bookends (#5338, PRs #5344, #5346, #5347, #5348):**
+  - Interactive Vizor drag-and-drop proposal controls over TPM-sweep release proposals (`story-058d77e0`).
+  - Dynamic `bookend_mtd`, `bookend_today`, and `bookend_horizon` in `synlynk/tpm_sweep.py` derived from git tags, merged PRs, and upcoming proposals, eliminating static fallbacks (`story-7d4e5129`, PR #5346).
+  - Thematic candidate story clustering in TPM proposal sweep pass (`story-7d4e5129`, PR #5346).
+  - Route validation test suite covering 6 Roadmap Studio write routes (`/approve`, `/hold`, `/revise`, `/drop`, `/reorder`, `/pin`) with atomic rollback verification (`story-8f3a9102`, PR #5344).
+  - UX 1.0 Phase 3b: Vizor first-visit underused feature alert banner and dismiss controls (`story-d4b40958`, PR #5348).
+
+### Fixed
+- **CLI & Concurrency Hardening (#3978, PR #5347):**
+  - Handled `EOFError` and `KeyboardInterrupt` gracefully on non-interactive `synlynk viz --serve` invocations (`story-c822fd03`, PR #5347).
+  - Hardened SQLite migrations (`m0032`, `m0033`, `m0034`) against concurrent worker initialization race conditions (`OperationalError: duplicate column name`).
+
+## [v0.38.0] - 2026-11-17
+### Added
+- **FinOps Dual-Ledger Telemetry & Autonomous Daemon Resilience (#5328, #5331, #5333):**
+  - Decoupled autonomous heal (`cmd_heal`) and TPM wake (`run_tpm_wake_cycle`) loops in `synlynk/daemon.py` ensuring continuous loop execution.
+  - Guarded role authority checks in `synlynk/tpm_sweep.py` preventing unhandled dispatch exceptions on non-dev roles.
+  - Added `status='resolved'` proposal handling in `check_and_trigger_post_release()` for automated release ceremony execution.
+  - Shipped dual-ledger token calibration, dynamic burn-rate multipliers, and turn-usage JSON migration.
+
+## [v0.37.0] - 2026-11-16
+### Added
+- **Universal GOVERNS Enforcement & Preflight Gate (#5119, #1990, PR #5316):**
+  - Fail-closed preflight enforcement gate in `synlynk/dispatch.py` rejecting unlinked dispatches with sentinel `GOVERNS_LINKAGE_MISSING` unless anchored via `--story`, `--issue`, or `--pr`.
+  - Promoted `governs_authority.require_linked_goal_mode` from `"observe"` to `"enforce"` in `.synlynk/policy.json`.
+  - Added continuous loop goal health check (`_hc_loop_goals_operating_stories`) in `synlynk/doctor.py` and `find_unstaffed_loop_goals` in `synlynk/tpm_sweep.py`, ensuring all active `kind="loop"` goals possess an active operating story.
+  - Fail-closed `synlynk pr check` gate verified blocking PR merge on unlinked jobs.
+
+### Fixed
+- **FTUE & Provider Discovery Hardening (#5297, #5298, #5299, PR #5303):**
+  - Fixed pre-dispatch database reconciliation lock side effects on clean repositories during `synlynk init --dry-run`.
+  - Added full environment variable passthrough allowlist in `_constants.py` for the Claude harness (`ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`), unblocking local gateways and custom model proxies.
+  - Resolved `[unknown]` job ID rendering in launch wizard output.
+- **Workspace Registry & Navigation Defense (#5305, PR #5306):**
+  - Added `synlynk registry prune` with confirmed counts and `--dry-run` to clean dead workspace references.
+  - Filtered Vizor workspace navigation to active products with verified on-disk repositories.
+- **Vizor UI Resilience & Organogram (#5308, #5309, PRs #5309, #5310):**
+  - Dynamic organogram rendering across all active workspace agents in `synlynk/viz/organogram.py`.
+  - Graceful handling of null efficiency capacity budgets in `synlynk/viz/efficiency.py`.
+
+
+## [v0.36.0] - 2026-11-14
+### Added
+- **Intent-Based Product Development (IBPD) Engine (Track 4 / Spec #12) (#5247):**
+  - Implemented Master Roadmap Phase 3 Self-Serve Tiered Delivery Ladder in `synlynk/ibpd.py` formalizing trust progression across Tier 1 (Self-Serve), Tier 2 (Assisted Self-Serve), and Tier 3 (Fully Managed).
+  - Registered `ibpd_tier2_assisted` and `ibpd_tier3_managed` in the Editions capability registry (`synlynk/editions.py`) classified under `category: "hosted"`.
+  - Added CLI surface: `synlynk ibpd status`, `synlynk ibpd tiers`, and `synlynk ibpd quote` with machine-readable `--json` output and engagement evaluation.
+  - Formulated outcome-based commercial model and hardened governance guarantees (cross-harness review, zero personal token prohibition, 100% linked GOVERNS goal adherence).
+
+
+## [v0.35.0] - 2026-11-14
+### Added
+- **Fully-Derived Roadmap: Approach C Architecture (Track 3 / Spec #11) (#5245):**
+  - Eliminated structural roadmap drift by converting `roadmap_arcs` and `roadmap_phases` from static tables into dynamic SQLite VIEWs in `synlynk/db_schema.py`.
+  - Moved roadmap placement identity (`arc_version`, `phase_title`, `roadmap_priority`) directly onto `goals` table with automatic dual-write migration.
+  - Dynamically computes arc and phase statuses (`shipped`, `in_progress`, `planned`), target dates (`MIN(deadline)`), and narrative notes (`GROUP_CONCAT(decision_text)`).
+  - Retargeted foreign keys and backfilled legacy `cost_entries.phase_id` mappings to `goals(id)` via `synlynk/roadmap_migration.py`.
+  - Established `decide --record` with `--arc`, `--phase`, and `--priority` as the single authoritative writer for roadmap placement.
+  - Deprecated and removed manual CLI writers (`synlynk roadmap add`, `synlynk roadmap update`) and redundant drift checks (`synlynk roadmap check`).
+
+## [v0.34.0] - 2026-11-14
+### Added
+- **Synlynk Constitution & Charter Governance (Track 2 / Spec #10) (#5245):**
+  - Canonical normative law registry in `synlynk/constitution.py` formalizing Asimov Laws 0–3 and the Intent-Based Engineering invariant across Delivery Tiers (Prose, Cited, Injected).
+  - High-stakes Session Bearings Generator in `synlynk/bearings.py` single-sourcing session card injection from Tier 3 constitutional laws (`tpm wake`, `dispatch --as-agent`, Evidence Over Assertions).
+  - Constitutional Citation Drift Gate (`check_constitution_gate` in `synlynk/constitution_gate.py` and `synlynk/pr_check.py`) auditing instruction files (`CLAUDE.md`, `GEMINI.md`, `AI_INSTRUCTIONS.md`, `AGENTS.md`) and role charters for `<!-- constitution: law-N -->` citations.
+  - Policy toggle `constitution_authority.require_citation_mode` in `.synlynk/policy.json` (`observe` / `enforce`).
+  - Sentinel alert and Sev1 RCA telemetry integration in `synlynk/sentinel.py` capturing `constitution_law` metadata for empirical RSI-driven instruction effectiveness scoring.
+
+## [v0.33.0] - 2026-11-14
+### Added
+- **Synlynk Editions Registry & Gating Primitives (Track 1 / Spec #9) (#5245):**
+  - Modular classification engine in `synlynk/editions.py` formalizing capability boundaries across Core, Opt-in, and Hosted categories by marginal cost-bearer.
+  - Ordinal edition check `check_edition(config, capability_name)` across `personal` < `team` < `enterprise`.
+  - Membership check `check_hosted(config, capability_name)` for cloud infrastructure bolt-ons.
+  - Soft advisory configuration surface in `.synlynk/config.json` supporting additive `edition` and `hosted` keys with zero migration overhead.
+  - Passive health check `_hc_editions_config` in `synlynk/doctor.py` warning on unrecognized edition tiers or unknown hosted capability keys.
+  - CLI management surface `synlynk edition {show,set}` with automated default preset bundling (`DEFAULT_HOSTED_BY_EDITION`).
+  - Full module and capability inventory artifacts in `docs/strategy/editions-inventory.md` and `docs/strategy/editions-inventory.json`.
+
+## [v0.32.4] - 2026-11-12
+### Added
+- **Architectural Research Foundation (DECIDE dec-4e81b29a):**
+  - **CoW-Sparse Virtualized Workspaces Research (#4056, PR #5222):** Formal specification for copy-on-write sparse workspaces combining EdenFS virtual filesystem layer, Sapling sparse checkouts, and ephemeral container mounting to cut multi-agent disk footprint by 88% and worktree creation latency from 1.8s to <25ms.
+  - **OS-Level Sandboxing & Credential Isolation Research (#4089, PR #5223):** Architecture for multi-layered process isolation via Bubblewrap namespaces, rootless Docker, and platform-native sandboxes (`sandbox-exec`), featuring sealed ephemeral credential vaults and broker token proxying.
+  - **SCIP Indexers & Tree-sitter Symbol Graphs Research (#2929, PR #5224):** Precise semantic code navigation engine integrating SCIP protobuf indexers with incremental Tree-sitter symbol graphs and Glean-compatible schema for sub-millisecond call-graph traversal in autonomous context injection.
+  - **3-Way AST Semantic Merge & Speculative Rebase Research (#2844, PR #5225):** Conflict-free concurrent branch reconciliation using AST node-level 3-way semantic diffing and speculative rebase tree simulations, preventing git syntactic merge collisions across parallel agent workstreams.
+  - **Distributed state.db Sync & Enterprise FinOps Research (#4010, PR #5226):** Distributed SQLite synchronization protocol utilizing LiteFS replication, CRDT conflict resolution, and gRPC relay streaming for multi-region coordination alongside hierarchical enterprise FinOps telemetry.
+- **Operational Hardening & Autonomous Fleet Resilience:**
+  - **Agent GitHub App Token Isolation & Role Call-Words (#5220):** Dedicated GitHub App token provisioning (`synlynk.gh_role:run_gh_as_role`) ensuring agent operations authenticate under distinct role bots (`synlynk-tpm[bot]`, `synlynk-qa[bot]`, `synlynk-architect[bot]`) rather than operator credentials, accompanied by natural `@role` call-word routing.
+  - **Daemon Supervisor Resilience & Automated Interim Rollups (#5211, #5215, PR #5221, PR #5223):** Heartbeat-supervised autonomous daemon recovery, persistent PID tracking, automated post-merge proposal interim progress summaries, and resolved approval ticket compatibility.
+
+## [v0.32.3] - 2026-11-12
+### Added
+- **Constitutional Spec Linter CLI (`synlynk spec lint`) (Theme 1) (#5213):**
+  - Full CLI command `synlynk spec lint [--target-release <rel>] [--strict] [--json] [<path>]` enforcing frontmatter, section structure, target release alignment, and Asimov invariant checks across all living specifications.
+  - Granular validation engine (`check_spec_constitutional_integrity`) evaluating YAML frontmatter, target release consistency, required sections, and constitutional boundary markers.
+- **Fail-Closed Spec Gate in `synlynk pr check` (#5214):**
+  - Automated pre-merge gate (`check_pr_spec_gate`) requiring every feature PR (`feat/*`) or story-linked PR to accompany an approved, lint-clean specification in `docs/superpowers/specs/`.
+  - Non-zero failure blocking unauthorized drift prior to PR approval and merge.
+- **Dual-Lock Document Guard for Projected 4-Docs (#5216):**
+  - Automatic `0o444` read-only locking on generated workspace 4-docs (`project-docs/todo.md`, `roadmap.md`, `memory.md`, `costs.md`) post-migration to prevent accidental out-of-band edits.
+  - Dual-write safety in `_write_generated_project_doc`: temporarily relaxes permissions to write reconciled projections from canonical `state.db` and restores strict `0o444` read-only protection.
+- **Automated Post-Merge Story Completion Sync (#5217):**
+  - Continuous event reconciliation in `_sync_merged_pr_stories` detecting story identifiers and `Closes #<issue>` directives upon PR merge.
+  - Transitions matched stories to `status='done'` in canonical `state.db` and synchronizes markdown task projections without manual operator intervention.
+- **Autonomous TPM Execution Loop Latency & Turn-Stall RCA (#5215):**
+  - Root-cause analysis identifying turn-taking idle wait states (~92% of elapsed time) in autonomous TPM cadence; instituted high-velocity pipelined task allocation.
+
+## [v0.32.2] - 2026-11-11
+### Added
+- **TPM Autonomous Operations & Human-in-the-Loop Gate (Theme 4) (#5209):**
+  - Interactive comment commands grammar in `process_proposal_comments`: `/approve`, `/revise <instructions>`, `/drop <story_id>`, `/prioritize <story_id>`, `/hold`.
+  - Continuous background evaluation: connected `run_tpm_wake_cycle()` to `_autonomous_tick()` in `synlynk/daemon.py`.
+  - Asimov's Laws & Invariants Verification Engine (`evaluate_asimov_invariants`): verifies Laws 0 (Secrets & System Integrity), 1 (Human Sovereignty), 2 (Evidence Over Assertions), and 3 (Metered Self-Preservation / FinOps) before any task dispatch.
+  - Automated backlog hygiene: `archive_superseded_stories()` auto-retires obsolete backlog items tagged with `superseded_by='dec-4e81b29a'`.
+- **Roadmap Thematic Re-Prioritization & Asset Sweep (DECIDE dec-4e81b29a):**
+  - Ratified authoritative execution order: **Theme 4 $\rightarrow$ Theme 1 $\rightarrow$ Theme 3 $\rightarrow$ Theme 6 $\rightarrow$ Theme 2 $\rightarrow$ Theme 5 $\rightarrow$ Theme 7**.
+  - Formally retired 5 superseded specs and 2 stale strategy documents.
+
+## [v0.32.1] - 2026-11-11
+### Added
+- **Document Sidecar Knowledge Graph (`.synlynk/docgraph.json`) (#5205):**
+  - Sub-2-second sidecar indexing of markdown documentation, specs, and project docs without polluting core AST code graph.
+  - Granular parsing for YAML frontmatter, header hierarchies, cross-document links, and code symbol references with a `reverse_code_index`.
+  - Integrated `ensure_docgraph()` into `synlynk scan` and watch loops to maintain sidecar graph currency at `HEAD`.
+- **Smart Auto-Update & Background Notification Engine (#5206):**
+  - Non-blocking remote version discovery with 24-hour cache TTL and background notification engine (`synlynk/upgrade.py`).
+  - Non-intrusive ANSI notification banner on interactive terminal commands.
+  - Background hourly update check and configurable `maybe_auto_upgrade()` routine for `synlynk daemon`.
+- **TPM L1_ADVISORY Release Proposals & Human Approval Gate (#5207):**
+  - Automated release proposal issue generator packaging milestone tasks, role groupings, cost projections, and situational book-ends (MTD/WTD/Earlier Today).
+  - Compact clickable issue formatting `[#Issue](url) (story_id)` preserving horizontal layout readability.
+  - Human-in-the-loop state mutation via comment commands (`/approve`, `/revise`, `/drop`, `/prioritize`, `/hold`).
+  - Configurable `max_active_proposals` gate to prevent issue clutter.
+- **OpenAI-Compatible Local Endpoint Discovery (#5207):**
+  - Automatic probing of active local runtimes (vLLM, Ollama, DGX Spark, LM Studio) during FTUE onboarding and periodic capability sweeps.
+
+## [v0.32.0] - 2026-11-11
+### Added
+- **Sub-3k Graph-Backed Context Packager & Zero-Drift Currency Engine (#5201):**
+  - Graph-backed contextual compression packing relevant AST clusters, dependencies, and interfaces into `<3,000` tokens for dispatch (`synlynk context pack`).
+  - Zero-drift knowledge graph currency engine checking `.synlynk/manifest.json` and `.synlynk/graph.json` against `git rev-parse HEAD`.
+  - Automatic fast-path AST re-indexing on dispatch, watch loops, and `synlynk pr check` when head commit diverges from graph version.
+- **Sovereign Silicon & OpenAI-Compatible Gateway Discovery (#5202):**
+  - Auto-discovery of OpenAI-compatible endpoints (`OPENAI_BASE_URL`, `SYNLYNK_LOCAL_AI_URL`, `VLLM_BASE_URL`) in `probe_local_runtimes()`.
+  - Native model discovery across NVIDIA DGX Spark clusters, Linux enterprise servers, local vLLM instances, and LiteLLM proxies.
+  - Automatic zero-cost local classification (`EntitlementTier.ZERO_COST_LOCAL`) with granular `discovery_source` provenance.
+  - Strict non-breaking release invariant protecting existing early adopter workflows, SQLite schemas, and configuration files.
+- **Governance & Master Roadmap Cadence:**
+  - Ratified DECIDE panel record `dec-9b41a7c3` formalizing the 4-tier roadmap cadence, anti-drift dual-lock framework, and Sovereign Silicon expansion.
+
+
+## [v0.31.0] - 2026-11-10
+### Added
+- feat(fleet): Autonomous Fleet Orchestrator, Archetype Abstraction & Visual Organogram (Horizon 3) (#5195)
+### Fixed
+- fix(vizor): resolve runpy warning, board goals, sentinel alert ages, and gantt overlap (#5194)
+
+---
+
+## [v0.31.0] - 2026-11-10
+### Added
+- feat(fleet): implement 6 universal capability-neutral archetypes in SQLite schema with 1:N cardinality and secondary hats (#5195)
+- feat(domain_packs): introduce in-repo versioned domain packs (software, hitchcock, rxcc) with confirmation-gated tool baseline suggestions (#5195)
+- feat(autonomy): implement 3-tier autonomy evolutionary ladder (L1 Advisory -> L2 Gated -> L3 Autonomous) with human-only promotion and Sentinel-owned automatic demotion (#5195)
+- feat(tpm): integrate TPM wake cycle with earned autonomy ladder (zero dispatch in L1 Advisory, gated in L2, autonomous in L3) (#5195)
+- feat(viz): deliver offline-first SVG/HTML5 visual organogram canvas at `/w/<slug>/organogram.html` (#5195)
+- feat(cli): add `synlynk autonomy {status,promote,demote}` CLI surface (#5195)
+### Fixed
+- fix(taxonomy): add autonomy command surface to COMMAND_TAXONOMY and regenerate command reference docs (#5195)
+- fix(test): scope mock_job_cost_usd in test_circuit_breaker_live19 to prevent cross-worker test bleed (#5195)
+
+## [v0.30.0] - 2026-11-10
+### Added
+- feat(gateway): add synlynk configure openrouter BYOK wizard and CLI integration (#5192)
+- feat(viz): Vizor Agent Role Management (Agent Studio) full delivery (#5185) (#5190)
+- feat(local): add Gemma4 serving-only profile to qualified models roster (#5191)
+### Fixed
+- fix(vizor): populate Goal column from goals table and link cards to GitHub (#5175) (#5184)
+- fix(vizor): resolve VIZOR_DAEMON_CRASHLOOP and add auto-healing (#5170) (#5182)
+- fix(context): remove invalid description column query from pack and worktree queries (#5172)
+- fix(instructions): prevent instructions.json timestamp churn when SHAs unchanged (#5173)
+- fix(migrate): guard git rm cached in synlynk migrate against untracked project-docs (#5174)
+- fix(cli): guard synlynk status OperationalError when state.db missing on fresh repo (#5166) (#5177)
+### Changed
+- docs(governs): land Vizor Agent Role Management (Agent Studio) spec, plan & revised roadmap (#5185) (#5189)
+- docs(governs): authoritative roadmap reconciliation, decide panel dec-71b3e9a5 & opt-in telemetry spec (#5176)
+
+---
+
+## [v0.29.0] - 2026-11-07
+### Developer Preview Release — The Full-Stack Builder & Sovereign Genesis Engine
+- **Hermetic Packaging & LIVE-30 Resolution:** Hardened standalone wheel distribution and sandbox-isolated execution for `vizor_daemon` and `dispatch.py` (#5163).
+- **Test Suite Hermeticity:** Virtualized identity and workspace permission checks in `synlynk/doctor.py`, guaranteeing 100% green test passes on pristine machines.
+- **Sovereign Cryptographic Identity (`synlynk/crypto.py`):** Standalone Ed25519/HMAC-SHA256 identity generation with 12-word BIP-39 mnemonic recovery, anchoring sovereign biological authority over all policy and goal approvals.
+- **Companion v2.1 Engine (`synlynk/companion.py`):** Ambient multi-channel co-pilot with canonical 4-part message anatomy (`[Signal]`, `[Context]`, `[Nudge]`, `[Deep Links]`), relationship ladder progression, and terminal OSC 8 clickable hyperlinks into GitHub and Vizor.
+- **Generic Hint-Contributor Seam (`synlynk/fencing.py`):** Added `_HINT_CONTRIBUTORS` and `register_hint_contributor()` for modular, non-circular feature integration at task cost fences.
+- **Domain Taxonomy & Fleet Recommender (`synlynk/taxonomy.py`):** Added `WORKSPACE_DOMAINS` and automated role archetype recommendations for Web, Mobile, AI/ML, Backend, and Systems workspaces.
+- **The Synlynk Invariants:** Codified the 4 non-negotiable platform invariants (derived from Isaac Asimov's Laws) into the Genesis onboarding briefing.
+- **Licensing:** Re-licensed Synlynk under the Apache License, Version 2.0.
+- **Repo Housekeeping:** Purged 103 orphaned job worktrees and curated the repository root to canonical product files.
+
+---
+
+## [v0.28.5] - 2026-11-06
+### Added
+- feat(greenfield): implement Greenfield Genesis Engine and `synlynk new` CLI command for blank-canvas project onboarding (#5160) (#5161)
+- feat(lifecycle): implement 6-stage progressive fleet assembly (Stage 0 Fleet Discovery through Stage 5 Dev & QA Micro-Cycle) (#5160) (#5161)
+- feat(dilemma): introduce Genuine Dilemma Engine isolating non-trivial architectural forks and convening `synlynk decide` across harnesses (#5160) (#5161)
+- feat(sync): add Multi-Channel Daily Sync engine (`synlynk sync --daily`) delivering morning standup briefings across CLI, Vizor, and Discord/Slack (#5160) (#5161)
+- feat(rollup): deliver Multi-Surface Genesis Rollup Card integrating local workspace, Vizor:33333, and GitHub repositories (#5160) (#5161)
+### Changed
+- feat(schema): add `greenfield_sessions` SQLite schema and automated migration in `synlynk/db.py` (#5160) (#5161)
+- feat(taxonomy): register `new` under Tier 0 FTUE in `synlynk/taxonomy.py` and document in command reference (#5160) (#5161)
+
+---
+
+## [v0.28.4] - 2026-11-06
+### Added
+- feat(cli): add `synlynk roadmap render` and `synlynk story sync` CLI commands for on-demand generated view refresh (#4371) (#5157)
+### Changed
+- feat(db): enforce single-source authority model where state.db is the sole truth; ignore generated views in git and eliminate false-positive hand-edit drift warnings (#4705) (#5157)
+- feat(registry): gracefully recover canonical workspace ledger path when registry reading is restricted (#4239) (#5157)
+### Fixed
+- fix(hygiene): thoroughly gitignore stray state.db files, sidecars, and nested node_modules across all subtrees (#4239) (#5157)
+- fix(governance): block creation of shadow state.db instances inside linked git worktrees (#4239) (#5157)
+
+---
+
+## [v0.28.3] - 2026-11-06
+### Added
+- feat(terminal): introduce `synlynk.terminal` module with OSC 8 clickable hyperlink detection and graceful plain-text fallback (#5153) (#5155)
+### Changed
+- feat(viz): integrate terminal hyperlink formatting into `synlynk viz` CLI output (#5153) (#5155)
+- feat(auth): support standard `Authorization: Bearer <token>` session authentication alongside `X-Synlynk-Token` in `local_http_auth` (#4716) (#5153)
+- feat(security): enforce local origin verification on Vizor and daemon GET/HEAD endpoints to prevent cross-origin data exposure (#4716) (#5153)
+### Fixed
+- fix(slack): normalize Vizor deep link URL scheme to HTTP and live port resolution, and support normalized event actions (#4806) (#5153)
+
+---
+
+## [v0.28.2] - 2026-11-06
+### Added
+- feat(probe): wire probe_binding.py into synlynk probe --deps for verified system and harness dependency auditing (#3044) (#5117)
+- feat(fleet): wire fleet_templates.py into synlynk fleet list and synlynk fleet apply for curated role fleet archetypes (#4052) (#5117)
+- feat(upgrade): wire version_policy.py into synlynk upgrade --all for multi-workspace version audit and safe batch updates (#2928) (#5117)
+- feat(onboarding): integrate topology_discovery.py into synlynk/onboarding_state.py for evidence-scored architecture topology discovery (#2919) (#5117)
+### Changed
+- chore(onboarding): record first_win_loop.py fate decision, retaining it as an active core subsystem powering Stage 10 build experience micro-cycle verification (#2955) (#5117)
+
+---
+
+## [v0.28.1] - 2026-11-06
+### Fixed
+- fix(vizor): resolve durable repo root via git-common-dir in worktrees (#5144) (#5148)
+- fix(viz): ensure .synlynk and viz-cache exist before starting Vizor server (#4819) (#5147)
+- fix: defer dispatch when the provider credit pool or model track is exhausted (#5146)
+- fix: do not blame the capability probe when routing selects another harness (#5140)
+- fix: let pr check use GitHub CI when the canonical ledger is unreachable (#5139)
+- fix: import synlynk from the dispatch worktree (#5138)
+- fix: do not block dispatch on an unplaced phase in observe mode (#5137)
+- fix: retry the lifecycle nudge when a fresh runner ledger hits disk I/O (#5136)
+- fix: stop the VS Code tag job from failing before it can package (#5135)
+- fix: do not fail a tag when PyPI has no trusted publisher (#5134)
+- fix: stop Marketing PR Sync from failing on PR #2175 (#5133)
+- fix: keep rollback stash from swallowing .synlynk outputs (#5132)
+- fix: verify comment and close on the object that was written (#5125)
+- fix: use story summaries as GitHub issue titles (#5124)
+### Changed
+- docs: RCA for LIVE-30 — Vizor daemon crash-loop recurrence, architectural root cause (#5143)
+- chore(release): batten down hatches — synchronize external surfaces and docs for v0.27.5 (#5049) (#5050)
+
+---
+
 ## [v0.27.5] - 2026-11-03
 ### Added
 - feat(surfaces): VS Code and OpenVSX extension listing, distribution packaging, and dispatch smoke verification (v0.27.0, PR #5040)

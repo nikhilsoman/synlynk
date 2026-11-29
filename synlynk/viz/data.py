@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from typing import Optional
+from urllib.parse import urlsplit
 from synlynk.observatory import build_job_observatory_snapshot
 from synlynk.viz_views import build_workspace_views_snapshot
 from synlynk.scan import _query_repo_file_tree
@@ -19,6 +20,26 @@ def _pkg():
     """Package namespace tests and the Vizor daemon rebind."""
     import synlynk.viz as viz
     return viz
+
+
+def report_issue_payload(route: str, meta: dict) -> dict:
+    """Build the public-safe Vizor issue payload from allowlisted fields."""
+    from synlynk.report_bundle import fingerprint
+
+    route_path = urlsplit(str(route or "")).path or "/"
+    version = str((meta or {}).get("version") or "unavailable")
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", version):
+        version = "unavailable"
+
+    issue_fingerprint = str((meta or {}).get("fingerprint") or "")
+    if not re.fullmatch(r"[0-9a-f]{12}", issue_fingerprint):
+        issue_fingerprint = fingerprint([], f"vizor:{route_path}", 0, "")
+
+    return {
+        "route": route_path,
+        "version": version,
+        "fingerprint": issue_fingerprint,
+    }
 
 
 def load_workspace_sentinel_alerts(sentinel_path: str, *, active_only: bool = False) -> list:
@@ -385,6 +406,50 @@ def _repo_github_url(repo_path: str) -> Optional[str]:
     slug = slug[:-4] if slug.endswith(".git") else slug
     return f"https://github.com/{slug}" if slug else None
 
+
+def _load_pending_approvable_prs() -> list[dict]:
+    """Return open, non-draft PRs that GitHub currently considers clean."""
+    try:
+        result = subprocess.run(
+            [
+                "gh", "pr", "list", "--state", "open",
+                "--json", "number,isDraft,mergeStateStatus",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        pull_requests = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(pull_requests, list):
+        return []
+    return [
+        pull_request
+        for pull_request in pull_requests
+        if isinstance(pull_request, dict)
+        and not pull_request.get("isDraft")
+        and pull_request.get("mergeStateStatus") == "CLEAN"
+    ]
+
+
+def _merge_routes_through_reviewer_dispatch() -> bool:
+    """Whether policy delegates every merge to a review role."""
+    try:
+        from synlynk.policy import load_policy
+
+        can_merge = load_policy(repo_path=os.getcwd()).get("merge_authority", {}).get("can_merge", [])
+    except Exception:
+        return False
+    if not isinstance(can_merge, list) or not can_merge:
+        return False
+    return set(can_merge).issubset({"qa", "reviewer", "architect"})
+
 def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _ts() -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
@@ -491,11 +556,16 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
             "costs": {"total_usd": 0.0, "total_usd_estimated": 0.0, "by_agent": {}, "by_stage": {}},
             "agents": {},
             "workspace_agents": _load_workspace_agents(),
+            "archetypes": _load_archetypes(),
+            "workflow_edges": _load_workflow_edges(),
+            "capability_registry": _load_capability_registry(),
             "workspace_map": _load_workspace_map(),
             "file_tree": file_tree,
             "notes": _load_json_optional(_pkg().VIZ_NOTES_PATH, default={}),
             "jobs": observatory.get("jobs", []),
             "actions": _load_action_history(),
+            "pending_approvable_prs": _load_pending_approvable_prs(),
+            "reviewer_dispatch": _merge_routes_through_reviewer_dispatch(),
             "ecosystem": {},
             "observatory": observatory,
         }
@@ -519,6 +589,55 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 return json.load(f)
         except Exception:
             return {}
+
+    def _load_capability_registry() -> list:
+        from synlynk import capability_registry
+        try:
+            native_caps = capability_registry.load_native_capabilities()
+        except ValueError:
+            native_caps = []
+        try:
+            local_caps = capability_registry.load_local_capabilities()
+        except ValueError:
+            local_caps = []
+        return native_caps + local_caps
+
+    _ENFORCED_AUTHORITIES = {"worktree_cleanup", "release_cut", "policy_sync", "approve_priority"}
+
+    def _load_archetypes() -> list:
+        try:
+            from synlynk.db import _get_db
+            from synlynk.archetypes import list_archetypes
+            conn = _get_db()
+            try:
+                return list_archetypes(conn)
+            finally:
+                conn.close()
+        except Exception:
+            return []
+
+    def _load_workflow_edges() -> list:
+        try:
+            from synlynk.db import _get_db
+            conn = _get_db()
+            try:
+                rows = conn.execute(
+                    "SELECT edge_id, source_agent_id, target_agent_id, edge_type, properties_json FROM agent_workflow_edges"
+                ).fetchall()
+                return [
+                    {
+                        "edge_id": r[0],
+                        "source_agent_id": r[1],
+                        "target_agent_id": r[2],
+                        "edge_type": r[3],
+                        "properties_json": r[4],
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+        except Exception:
+            return []
 
     def _load_workspace_agents() -> list:
         """Project the durable agent registry into the Vizor data shape."""
@@ -553,11 +672,17 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
             harnesses = metadata.get("harnesses") or metadata.get("target_harnesses") or []
             if isinstance(harnesses, str):
                 harnesses = [item.strip() for item in harnesses.strip("[]").split(",") if item.strip()]
+            raw_authorities = metadata.get("autonomous_authorities") or []
+            authorities = [
+                {"name": a, "enforced": a in _ENFORCED_AUTHORITIES}
+                for a in (raw_authorities if isinstance(raw_authorities, list) else [])
+            ]
             projected.append({
                 "agent_id": entry.get("agent_id", ""),
                 "role": role,
                 "durability": metadata.get("durability", "dispatch-only"),
                 "target_harnesses": list(harnesses) if isinstance(harnesses, list) else [],
+                "autonomous_authorities": authorities,
                 "charter": charter,
                 "charter_excerpt": " ".join(body.strip().split())[:220],
                 "charter_revision": revision,
@@ -705,7 +830,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _story_cost_actual(conn, story_id: str) -> float:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries WHERE notes LIKE ?",
+                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective WHERE notes LIKE ?",
                 (f"%{story_id}%",),
             ).fetchone()
         except Exception:
@@ -715,7 +840,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _dream_cost_breakdown(conn, dream_id: str) -> tuple:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries "
+                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries_effective "
                 "WHERE notes LIKE ? GROUP BY cost_source",
                 (f"%{dream_id}%",),
             ).fetchall()
@@ -761,7 +886,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
         )
         tables = {
             row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
         }
         db_path = None
         try:

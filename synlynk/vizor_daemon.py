@@ -857,6 +857,8 @@ def build_workspace_routing_handler():
                     self.send_error(404, f"Unknown workspace: {slug}")
                     return False
 
+                self._workspace_repo_path = ctx.repo_path
+
                 if subpath == "board":
                     from synlynk.autonomy import get_autonomy_mode
                     from synlynk.viz import generate_boardroom_html
@@ -1169,10 +1171,20 @@ def build_workspace_routing_handler():
             return True
 
         def do_GET(self):
+            from synlynk.local_http_auth import local_browser_origin_ok
+            headers = getattr(self, "headers", None)
+            if not local_browser_origin_ok(headers):
+                self.send_error(403, "forbidden origin")
+                return
             if self._route_path():
                 super().do_GET()
 
         def do_HEAD(self):
+            from synlynk.local_http_auth import local_browser_origin_ok
+            headers = getattr(self, "headers", None)
+            if not local_browser_origin_ok(headers):
+                self.send_error(403, "forbidden origin")
+                return
             if self._route_path():
                 super().do_HEAD()
 
@@ -1400,9 +1412,16 @@ _SYSTEMD_UNIT_NAME = "synlynk-vizor-daemon.service"
 
 
 def _service_environment() -> dict:
-    local_bin = os.path.expanduser("~/.local/bin")
-    pyenv_shims = os.path.expanduser("~/.pyenv/shims")
-    default_path = f"/opt/homebrew/bin:/usr/local/bin:{local_bin}:{pyenv_shims}:/usr/bin:/bin:/usr/sbin:/sbin"
+    from synlynk._constants import augment_path_for_harnesses
+
+    exe_dir = str(Path(sys.executable).resolve().parent)
+    path_parts = [exe_dir]
+    if hasattr(sys, "base_prefix") and sys.prefix != sys.base_prefix:
+        venv_bin = os.path.join(sys.prefix, "bin")
+        if venv_bin not in path_parts:
+            path_parts.append(venv_bin)
+    base_path = ":".join(path_parts)
+    default_path = augment_path_for_harnesses(base_path)
     return {
         "PATH": default_path,
         "PYTHONPATH": _synlynk_import_root(),
@@ -1415,11 +1434,31 @@ def _synlynk_import_root() -> str:
 
     Launchd/systemd start with cwd `/` or `$HOME`. An editable install that
     points at a deleted worktree is invisible from those cwds, which is the
-    LIVE-16 crash-loop.
+    LIVE-16/LIVE-30 crash-loop. If synlynk is running from an editable install
+    inside a git worktree, resolve the canonical durable repository root via
+    the git common directory so pruning worktrees never causes ModuleNotFoundError.
     """
     import synlynk
 
-    return str(Path(synlynk.__file__).resolve().parent.parent)
+    raw_root = Path(synlynk.__file__).resolve().parent.parent
+    try:
+        res = subprocess.run(
+            ["git", "-C", str(raw_root), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        if res.returncode == 0:
+            raw_out = res.stdout.strip()
+            if raw_out:
+                common_dir = Path(raw_out)
+                main_repo = common_dir.parent if common_dir.name == ".git" else common_dir
+                if (main_repo / "synlynk" / "__init__.py").is_file():
+                    return str(main_repo.resolve())
+    except Exception:
+        pass
+    return str(raw_root)
 
 
 def _plist_env_xml(env: dict) -> str:
@@ -1563,7 +1602,11 @@ def probe_health() -> dict:
     try:
         if LOGFILE.exists():
             tail = LOGFILE.read_text(errors="replace")[-8000:]
-            crashloop = "ModuleNotFoundError: No module named 'synlynk'" in tail
+            if "ModuleNotFoundError: No module named 'synlynk'" in tail:
+                err_idx = tail.rfind("ModuleNotFoundError: No module named 'synlynk'")
+                start_idx = tail.rfind("daemon starting on port")
+                if start_idx == -1 or start_idx < err_idx:
+                    crashloop = True
     except OSError:
         tail = ""
 
@@ -1578,6 +1621,14 @@ def probe_health() -> dict:
         )
         _write_sentinel_alert("CRITICAL", code, message)
         return {"ok": False, "code": code, "running": running, "registered": registered}
+
+    if running and not crashloop:
+        try:
+            from synlynk.sentinel import _clear_sentinel_alerts
+            _clear_sentinel_alerts(code="VIZOR_DAEMON_CRASHLOOP")
+            _clear_sentinel_alerts(code="VIZOR_DAEMON_DOWN")
+        except Exception:
+            pass
 
     return {"ok": True, "code": "ok", "running": running, "registered": registered}
 

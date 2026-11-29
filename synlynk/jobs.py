@@ -266,9 +266,12 @@ def _reconciliation_lock():
     """Serialize flat-file reconciliation across concurrent CLI processes."""
     jobs_file = _pkg("JOBS_FILE")
     lock_path = f"{jobs_file}.reconcile.lock"
+    lock_dir = os.path.dirname(lock_path)
+    if not os.path.isdir(lock_dir):
+        yield
+        return
     handle = None
     try:
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
         handle = open(lock_path, "a+")
     except OSError as exc:
         print(
@@ -2054,6 +2057,7 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
         return
 
     agent = job.get("agent", "unknown")
+    requested_harness = job.get("requested_harness") or agent
     if agent not in HARNESS_CAPABILITY_BASELINES:
         conn.close()
         known_agents = ", ".join(sorted(HARNESS_CAPABILITY_BASELINES))
@@ -2166,24 +2170,31 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
     }
     ed25519_sig = _pkg("_sign_capability_rating")(sig_payload)
 
-    conn.execute(
-        """INSERT INTO capability_ratings
+    insert_rating_sql = """INSERT INTO capability_ratings
            (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
             engg_domain, discipline, org_domain, role, stage, stack_tags, industry, phase,
             signal_source, quality, quality_auto,
             verifier_agent, verifier_model,
             test_pass_rate, build_success,
             dispatch_rework, micro_rework, pr_review_cycles,
-            duration_vs_estimate, verified_by_ci, correct, ed25519_sig)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
+            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+    insert_rating_params = (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
          engg_domain, story_discipline, org_domain, role, stage, stack_tags, industry, phase,
          signal_source, quality, quality_auto,
          verifier_agent_val, verifier_model,
          signals["test_pass_rate"], signals["build_success"],
          dispatch_rework, micro_rework, signals.get("pr_review_cycles"),
-         None, signals.get("verified_by_ci"), correct, ed25519_sig)
-    )
+         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness)
+    try:
+        conn.execute(insert_rating_sql, insert_rating_params)
+    except sqlite3.OperationalError as exc:
+        if "has no column named requested_harness" in str(exc).lower():
+            from synlynk.db import _add_column_if_missing
+            _add_column_if_missing(conn, table="capability_ratings", column="requested_harness", definition="TEXT")
+            conn.execute(insert_rating_sql, insert_rating_params)
+        else:
+            raise
     conn.commit()
     conn.close()
 
@@ -4890,7 +4901,7 @@ def _ensure_daemon_job_cost_entry(
             )
         try:
             existing = conn.execute(
-                "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
             ).fetchone()
         except Exception:
             return False
@@ -4939,7 +4950,7 @@ def _ensure_daemon_job_cost_entry(
             )
             try:
                 recorded = conn.execute(
-                    "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                    "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
                 ).fetchone()
             except Exception:
                 recorded = None
@@ -5324,6 +5335,46 @@ def _record_cross_branch_oracle(conn, job_id: str, evidence: dict) -> None:
         conn.rollback()
 
 
+def _confirmed_transcript_target(
+    log_text: Optional[str],
+    expect: Optional[str],
+    stored_target: Optional[str],
+    since: Optional[str],
+    expect_author: Optional[str],
+) -> Optional[str]:
+    """Return a GitHub object the transcript names when GitHub confirms the effect.
+
+    Used when the stored target is a different PR that the prompt only mentioned
+    as context. A transcript line alone is not confirmation.
+    """
+    if not log_text or expect not in ("comment_posted", "closed"):
+        return None
+    from synlynk.verify_effects import extract_transcript_gh_evidence
+
+    evidence = extract_transcript_gh_evidence(log_text)
+    if expect == "comment_posted" and evidence.get("comment_posted"):
+        number = str(evidence.get("issue_number") or "").strip()
+        kind = evidence.get("comment_kind") or "issue"
+    elif expect == "closed" and evidence.get("closed"):
+        number = str(evidence.get("closed_number") or "").strip()
+        kind = evidence.get("closed_kind") or "issue"
+    else:
+        return None
+    if not number or kind not in ("issue", "pr"):
+        return None
+    stored_number = ""
+    if stored_target and ":" in stored_target:
+        stored_number = stored_target.split(":", 1)[1]
+    if number == stored_number:
+        return None
+    candidate = f"{kind}:{number}"
+    if gh_write_verified(
+        candidate, expect, since=since, expect_author=expect_author,
+    ) is True:
+        return candidate
+    return None
+
+
 def _verify_daemon_terminal_status(
     conn,
     job_id: str,
@@ -5368,7 +5419,9 @@ def _verify_daemon_terminal_status(
         if (
             cross is False
             and not evidence.get("same_branch")
-            and (gh_write_expect or "") not in ("merged", "pr_open", "created")
+            and (gh_write_expect or "") not in (
+                "merged", "pr_open", "created", "comment_posted", "closed",
+            )
         ):
             transcript_ok = False
             if log_text is None and conn is not None and job_id:
@@ -5414,6 +5467,34 @@ def _verify_daemon_terminal_status(
             if status in ("done", "failed_unverified"):
                 status = "succeeded_gh_write_failed"
             return status, verified_str
+        if cross is False and (gh_write_expect or "") in ("comment_posted", "closed"):
+            # No new commit on the context PR. Confirm the comment or close
+            # on the object the transcript actually wrote (gh:#2309).
+            redirected = _confirmed_transcript_target(
+                log_text, gh_write_expect, gh_write_target, started_at, gh_write_author,
+            )
+            if redirected is None and log_text is None and conn is not None and job_id:
+                try:
+                    row = conn.execute(
+                        "SELECT log_path FROM daemon_jobs WHERE job_id=?", (job_id,),
+                    ).fetchone()
+                    if row and row[0] and os.path.exists(row[0]):
+                        with open(row[0], "r", errors="replace") as handle:
+                            log_text = handle.read()
+                except OSError:
+                    log_text = None
+                redirected = _confirmed_transcript_target(
+                    log_text, gh_write_expect, gh_write_target, started_at, gh_write_author,
+                )
+            if redirected:
+                gh_write_target = redirected
+                try:
+                    conn.execute(
+                        "UPDATE daemon_jobs SET gh_write_target=? WHERE job_id=?",
+                        (redirected, job_id),
+                    )
+                except sqlite3.OperationalError:
+                    pass
     if status == STATUS_UNPUSHED_BRANCH and worktree_branch:
         branch_evidence = {}
         branch_verified = github_branch_effect_verified(
@@ -6253,7 +6334,9 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     deps
                 ).fetchall()
                 dep_statuses = {r[0]: r[1] for r in dep_rows}
-                if any(dep_statuses.get(d) == "failed" for d in deps):
+                # Terminal failure cascade: if any dependency failed, timed out, cancelled, or aborted, abort the dependent job
+                terminal_fail_states = {"failed", "timeout", "timed_out", "cancelled", "error", "aborted"}
+                if any(dep_statuses.get(d) in terminal_fail_states for d in deps):
                     _settle_daemon_job_terminal(
                         conn, job_id, "failed", 1, now, only_running=False,
                         process_state=_terminal_process_state(conn, job_id),
