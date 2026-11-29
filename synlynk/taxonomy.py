@@ -133,6 +133,12 @@ COMMAND_TAXONOMY = [
      "orientation_gateway": False, "audience": "human", "trigger_phrases": ["show model details"], "hook_event": None},
     {"command": "models discover", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human", "trigger_phrases": ["discover installed models"], "hook_event": None},
+    {"command": "domain list", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["list domain packs"], "hook_event": None},
+    {"command": "domain inspect", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["inspect domain pack"], "hook_event": None},
+    {"command": "domain status", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["show domain graph status"], "hook_event": None},
     # --- Tier 0: FTUE ---
     {"command": "home", "governs_stage": "open", "maturity_tier": 0, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",

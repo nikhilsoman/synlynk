@@ -327,7 +327,7 @@ def cmd_watch(args) -> None:
 _TOP_LEVEL_COMMANDS = (
     "help", "init", "quickstart", "upgrade", "fleet", "uninstall", "join", "start", "home", "testbed", "tool",
     "pack", "connector", "impact", "mesh", "spike", "team", "decide", "heal",
-    "audit-docs", "goal", "governs", "intent", "local", "models", "media", "scan", "workspace",
+    "audit-docs", "goal", "governs", "intent", "local", "models", "domain", "media", "scan", "workspace",
     "migrate", "rollback", "probe", "doctor", "report", "worktree", "tui", "notify", "exit",
     "repair", "sync", "configure", "identity", "type", "whoami", "events", "session",
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
@@ -772,6 +772,13 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     models_show_parser.add_argument("--json", action="store_true", dest="json_output")
     models_discover_parser = models_sub.add_parser("discover", help="Probe installed harnesses and local runtimes")
     models_discover_parser.add_argument("--json", action="store_true", dest="json_output")
+
+    domain_parser = subparsers.add_parser("domain", help="Inspect Domain Pack v2 configuration")
+    domain_sub = domain_parser.add_subparsers(dest="domain_action")
+    domain_sub.add_parser("list", help="List active and available domain packs")
+    domain_inspect_parser = domain_sub.add_parser("inspect", help="Inspect one domain pack")
+    domain_inspect_parser.add_argument("domain_id")
+    domain_sub.add_parser("status", help="Show the compiled workspace Domain-Graph status")
 
     media_parser = subparsers.add_parser("media", help="Manage and generate media assets")
     media_sub = media_parser.add_subparsers(dest="media_action")
@@ -2312,6 +2319,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "local": local_parser,
         "media": media_parser,
         "models": models_parser,
+        "domain": domain_parser,
         "relay": relay_parser,
         "relay_hub": relay_hub_p,
         "relay_device": relay_device_p,
@@ -4191,6 +4199,22 @@ def _dispatch_command(argv=None) -> None:
             cmd_models_discover(json_output=args.json_output)
         else:
             help_parsers.get("models", parser).print_help()
+    elif args.command == "domain":
+        from synlynk.domain_cli import (
+            cmd_domain_inspect,
+            cmd_domain_list,
+            cmd_domain_status,
+        )
+
+        action = getattr(args, "domain_action", None)
+        if action == "list":
+            sys.exit(cmd_domain_list())
+        elif action == "inspect":
+            sys.exit(cmd_domain_inspect(args.domain_id))
+        elif action == "status":
+            sys.exit(cmd_domain_status())
+        else:
+            help_parsers.get("domain", parser).print_help()
     elif args.command == "media":
         from synlynk.media import cmd_media_generate
         action = getattr(args, "media_action", None)
