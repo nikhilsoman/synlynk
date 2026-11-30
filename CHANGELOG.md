@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
+
 ### Fixed
 - Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
 
