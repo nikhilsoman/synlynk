@@ -217,6 +217,23 @@ def _generate_task_context(story_id: Optional[str], out_path: str = None, role: 
     print(f"  ✓ Task-scoped context saved to {context_file}")
     return context_text
 
+
+def write_context_pack(
+    job_id: str, story_id: Optional[str] = None, out_path: str = None,
+    role: Optional[str] = None,
+) -> str:
+    """Write a task-boundary context pack and return its repository path.
+
+    The pack is intentionally job-scoped so concurrent dispatches never
+    overwrite the shared ``.synlynk/context.md`` snapshot.
+    """
+    if not job_id or os.path.sep in job_id or job_id in {".", ".."}:
+        raise ValueError("job_id must be a non-empty path-safe identifier")
+    pack_path = out_path or os.path.join(".synlynk", "context-packs", f"{job_id}.md")
+    os.makedirs(os.path.dirname(os.path.abspath(pack_path)), exist_ok=True)
+    _generate_task_context(story_id, out_path=pack_path, role=role)
+    return pack_path
+
 def _generate_context_from_db(scope: str = "full", out_path: str = None, role: Optional[str] = None) -> str:
     """Build context.md from state.db (post-migration path)."""
     context_file = out_path if out_path else ".synlynk/context.md"

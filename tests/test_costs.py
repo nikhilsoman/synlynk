@@ -198,3 +198,23 @@ def test_true_up_writes_reconciliation_row(tmp_path, monkeypatch):
     row = conn.execute("SELECT cost_source, actual_usd, api_equivalent_usd FROM cost_entries WHERE cost_source='true_up_reconciliation'").fetchone()
     conn.close()
     assert tuple(row) == ("true_up_reconciliation", 18.0, 0.0)
+def test_check_context_compaction_trigger_reports_cumulative_tokens(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk.costs import check_context_compaction_trigger
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, input_tokens INTEGER, output_tokens INTEGER)")
+    conn.execute("INSERT INTO cost_entries VALUES ('job-1', 30000, 15000)")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr("synlynk.costs._pkg", lambda name, default=None: lambda: sqlite3.connect(db_path) if name == "_get_db" else default)
+
+    signal = check_context_compaction_trigger("job-1", threshold_tokens=40000)
+
+    assert signal == {
+        "job_id": "job-1",
+        "cumulative_tokens": 45000,
+        "threshold_tokens": 40000,
+        "should_compact": True,
+    }

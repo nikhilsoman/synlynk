@@ -59,3 +59,15 @@ def test_generate_context_stamps_dynamic_runtime_home_authority(project_dir, tmp
     assert "**Active Home Harness:** agy" in context_text
     assert "Constitutional Precedence" in context_text
 
+def test_write_context_pack_writes_job_scoped_artifact(tmp_path, monkeypatch):
+    from synlynk import context as context_mod
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(context_mod, "_generate_task_context", lambda story_id, out_path=None, role=None: (
+        open(out_path, "w").write("# Task Context Pack\n\n## Objective\nship it\n") or "# Task Context Pack\n"
+    ))
+
+    path = context_mod.write_context_pack("job-xyz", story_id="story-1")
+
+    assert path == ".synlynk/context-packs/job-xyz.md"
+    assert (tmp_path / path).read_text().startswith("# Task Context Pack")

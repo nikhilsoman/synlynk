@@ -1338,6 +1338,7 @@ def check_budgets() -> None:
             "(not blended into the spend total above)"
         )
 
+
     conn = _pkg("_get_db")()
     try:
         payment_rows = conn.execute(
@@ -1381,6 +1382,29 @@ def check_budgets() -> None:
                     print(f"    {agent:<8}[credit_grant]  balance: ${remaining:.2f} remaining of ${face_value:.2f} granted")
             else:
                 print(f"    {agent:<8}[pay_as_you_go] ${actual:.2f} this run")
+
+
+def check_context_compaction_trigger(
+    job_id: str = None, threshold_tokens: int = 60_000
+) -> dict:
+    """Return a wrapper-owned task-boundary compaction recommendation."""
+    conn = _pkg("_get_db")()
+    try:
+        query = "SELECT COALESCE(SUM(input_tokens + output_tokens), 0) FROM cost_entries"
+        params = ()
+        if job_id:
+            query += " WHERE job_id = ?"
+            params = (job_id,)
+        row = conn.execute(query, params).fetchone()
+    finally:
+        conn.close()
+    cumulative_tokens = int(row[0] or 0)
+    return {
+        "job_id": job_id,
+        "cumulative_tokens": cumulative_tokens,
+        "threshold_tokens": threshold_tokens,
+        "should_compact": cumulative_tokens >= threshold_tokens,
+    }
 
 
 def parse_costs_md() -> tuple:
