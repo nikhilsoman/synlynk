@@ -168,6 +168,7 @@ def _ready_stories() -> list:
     try:
         rows = conn.execute(
             "SELECT story_id, title, role FROM stories WHERE readiness='ready' "
+            "AND status NOT IN ('done', 'merged', 'shipped', 'archived') "
             "AND NOT EXISTS (SELECT 1 FROM daemon_jobs dj "
             "WHERE dj.story_id=stories.story_id "
             "AND dj.status IN ('queued','running','done'))"
@@ -178,6 +179,18 @@ def _ready_stories() -> list:
         ]
     finally:
         conn.close()
+
+
+def _resolve_task_type_for_role(role: Optional[str]) -> str:
+    """Resolve task_type respecting role_task_type_compat (gh:#5572)."""
+    clean_role = (role or "dev").strip().lower()
+    if clean_role == "qa":
+        return "test"
+    elif clean_role == "architect":
+        return "review"
+    elif clean_role == "pm":
+        return "pm"
+    return "implement"
 
 
 def _resolve_harness(role: str, repo_path: str) -> str:
@@ -206,10 +219,13 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
         pass
 
     for story in _ready_stories():
+        story_role = story.get("role") or "dev"
+        task_type = _resolve_task_type_for_role(story_role)
+        action = f"task_dispatch:{task_type}"
         try:
             authority = check_authority(
-                "task_dispatch:implement",
-                role=story["role"],
+                action,
+                role=story_role,
                 repo_path=repo_path,
             )
         except Exception:
@@ -226,13 +242,12 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
             continue
 
         if authority.requires_approval:
-            action = "task_dispatch:implement"
             resolved_ticket = _find_ticket(story["story_id"], action, "resolved")
             if not resolved_ticket:
                 resolved_ticket = _find_proposal_approval_for_story(story["story_id"])
 
             if resolved_ticket:
-                if resolved_ticket.get("action") == "task_dispatch:implement":
+                if resolved_ticket.get("action") == action:
                     _mark_ticket_consumed(resolved_ticket["id"])
                 # Fall through to dispatch below, same as an allowed authority.
             else:
@@ -255,14 +270,14 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 continue
 
         try:
-            harness = _resolve_harness(story["role"], repo_path)
+            harness = _resolve_harness(story_role, repo_path)
             dispatch_agent(
                 harness,
                 story["title"],
                 story_id=story["story_id"],
-                task_type="implement",
+                task_type=task_type,
                 context_mode="full",
-                role=story["role"],
+                role=story_role,
             )
             summary["advanced"] += 1
         except Exception:
