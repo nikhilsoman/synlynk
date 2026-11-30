@@ -9,6 +9,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+- Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+
 ## [v0.40.0] - 2026-11-30
 ### Added
 - feat(domain): DomainPackV2 typed dataclass schema and validator (synlynk/domain_pack_schema.py) (#5581)
