@@ -6,13 +6,15 @@
 <p align="center"><a href="https://synlynk.com">synlynk.com</a></p>
 
 <p align="center">
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-6253%20collected-brightgreen" alt="Tests"></a>
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.39.6-blue" alt="Version"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-6288%20collected-brightgreen" alt="Tests"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.40.0-blue" alt="Version"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/python-3.9%2B-blue" alt="Python"></a>
 </p>
 
 Synlynk is a neutral control plane that routes coding tasks across AI vendors and local models, then proves the result. The Python CLI injects scoped project context into every dispatch, uses empirical harness allocation only after a harness has at least five completed, merged jobs for the relevant task type, and follows the documented interim policy until then. See the [empirical capability policy](docs/blog/244-chore-empirical-capability-policy.md) and [routing policy](.synlynk/policy.json). Synlynk also tracks costs and hallucination loops. A shared `project-docs/` directory keeps every tool in sync: Claude Code, Codex, and AGY all read the same context, decisions, and progress.
+
+**v0.40.0:** Domain Pack Framework v2.0 & Tri-Graph Architecture — DomainPackV2 typed dataclass schema and validator, stack fingerprint scanning extensions, reference domain pack mobile applications and loader, SWE heuristics regression oracle, Tri-Graph compilation and cross-indexing, prompt sub-slice injection with $\le 1,500$ token ceiling, and CLI surface for domain list, inspect, and status (#5581–#5592).
 
 **v0.39.6:** Maintainer Full Autonomy & Proposal Studio — Role-aware action registry with typed FieldSpec controls, evidence-weighted proximal selection with tier provenance, automated triage/burndown/sweep wake cycles with GitHub Actions scheduler, Slack notification gates, and generalized multi-source Proposal Studio with live status lanes (#5510, #5552–#5568).
 
