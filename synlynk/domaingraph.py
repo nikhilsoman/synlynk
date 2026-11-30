@@ -1,0 +1,254 @@
+"""Compile the workspace Domain-Graph and expose cross-index queries.
+
+The compiler is deliberately offline and deterministic.  A domain pack supplies
+the semantic vocabulary, while workspace manifests, source files, the optional
+Graphify AST graph, and markdown documents supply the local coordinates.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Iterable, List, Optional, Set
+
+from synlynk.domain_pack_schema import DomainPackV2, StackDefinition
+from synlynk.docgraph import build_docgraph
+
+
+_SKIP_DIRS = {
+    ".git", ".synlynk", ".venv", "venv", "env", "node_modules", "build",
+    "dist", "target", "__pycache__", "worktrees", ".pytest_cache",
+}
+
+
+def _normalise(path: str) -> str:
+    return str(path).replace("\\", "/").lstrip("./")
+
+
+def _workspace_files(root: Path) -> Iterable[Path]:
+    for directory, dirs, files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        for filename in sorted(files):
+            yield Path(directory) / filename
+
+
+def _matches(path: str, pattern: str) -> bool:
+    path = _normalise(path)
+    pattern = _normalise(pattern)
+    return fnmatch.fnmatch(path, pattern) or fnmatch.fnmatch(Path(path).name, pattern)
+
+
+def _active_stacks(root: Path, pack: DomainPackV2) -> Dict[str, List[str]]:
+    """Return stack ids and the manifest markers that activated each stack."""
+    files = [_normalise(str(path.relative_to(root))) for path in _workspace_files(root)]
+    active: Dict[str, List[str]] = {}
+    for stack_id, stack in pack.stacks.items():
+        matches = sorted(
+            path for path in files
+            if any(_matches(path, pattern) for pattern in stack.manifest_patterns)
+        )
+        if matches:
+            active[stack_id] = matches
+    return active
+
+
+def _code_extensions(stack: StackDefinition) -> Set[str]:
+    ecosystem = stack.ecosystem.lower()
+    extensions: Set[str] = set()
+    mapping = {
+        "python": {".py"},
+        "typescript": {".ts", ".tsx"},
+        "javascript": {".js", ".jsx"},
+        "kotlin": {".kt", ".kts"},
+        "swift": {".swift"},
+        "rust": {".rs"},
+        "go": {".go"},
+        "terraform": {".tf"},
+    }
+    for key, values in mapping.items():
+        if key in ecosystem:
+            extensions.update(values)
+    return extensions
+
+
+def _first_function(pack: DomainPackV2, stack_id: str) -> str:
+    for function_id, function in pack.functions.items():
+        for workflow in function.workflows.values():
+            for task in workflow.tasks.values():
+                if not task.required_stacks or stack_id in task.required_stacks:
+                    return function_id
+    return next(iter(pack.functions), "")
+
+
+def _task_metadata(pack: DomainPackV2) -> tuple[Dict[str, Dict[str, Any]], Dict[str, List[str]]]:
+    tasks: Dict[str, Dict[str, Any]] = {}
+    tools: Dict[str, List[str]] = {}
+    for function_id, function in pack.functions.items():
+        for workflow_id, workflow in function.workflows.items():
+            for task_id, task in workflow.tasks.items():
+                task_tools = list(task.tools)
+                for stack_id in task.required_stacks:
+                    stack = pack.stacks.get(stack_id)
+                    if stack:
+                        task_tools.extend(stack.tools)
+                unique_tools = sorted(set(task_tools))
+                tasks[task_id] = {
+                    "function": function_id,
+                    "workflow": workflow_id,
+                    "tools": unique_tools,
+                }
+                tools[task_id] = unique_tools
+    return tasks, tools
+
+
+def _input_mtimes(root: Path, pack: DomainPackV2, active: Dict[str, List[str]]) -> Dict[str, int]:
+    paths: Set[str] = {str(root / path) for values in active.values() for path in values}
+    pack_candidates = [
+        root / ".synlynk" / "packs" / f"{pack.domain}.json",
+        Path(__file__).parent / "packs" / f"{pack.domain}.json",
+    ]
+    for candidate in pack_candidates:
+        if candidate.exists():
+            paths.add(str(candidate))
+            break
+    mtimes: Dict[str, int] = {}
+    for raw_path in sorted(paths):
+        try:
+            mtimes[_normalise(os.path.relpath(raw_path, root))] = Path(raw_path).stat().st_mtime_ns
+        except OSError:
+            continue
+    return mtimes
+
+
+def _load_fresh(path: Path, mtimes: Dict[str, int]) -> Optional[dict]:
+    try:
+        graph = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if graph.get("input_mtimes") == mtimes:
+        return graph
+    return None
+
+
+def _add_reverse(index: Dict[str, List[str]], key: str, value: str) -> None:
+    if not key:
+        return
+    index.setdefault(key, []).append(value)
+
+
+def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str]]) -> Dict[str, dict]:
+    result: Dict[str, dict] = {}
+    all_files = list(_workspace_files(root))
+    for stack_id, manifest_paths in active.items():
+        stack = pack.stacks[stack_id]
+        extensions = _code_extensions(stack)
+        candidates = [
+            path for path in all_files
+            if path.suffix.lower() in extensions or any(_matches(str(path.relative_to(root)), p) for p in stack.manifest_patterns)
+        ]
+        matched_by = "manifest:" + ",".join(manifest_paths)
+        function_id = _first_function(pack, stack_id)
+        for path in candidates:
+            relative = _normalise(str(path.relative_to(root)))
+            result.setdefault(relative, {
+                "industry": pack.industry,
+                "domain": pack.domain,
+                "stack": stack_id,
+                "function": function_id,
+                "matched_by": matched_by,
+            })
+
+    ast_path = root / ".synlynk" / "graphify-out" / "graph.json"
+    try:
+        ast_graph = json.loads(ast_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        ast_graph = {}
+    for node in ast_graph.get("nodes", []) if isinstance(ast_graph, dict) else []:
+        if not isinstance(node, dict) or not node.get("file"):
+            continue
+        relative = _normalise(str(node["file"]))
+        metadata = result.get(relative)
+        if metadata and node.get("id"):
+            result[str(node["id"])] = dict(metadata, file=relative)
+    return result
+
+
+def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
+    """Compile or load a fresh ``.synlynk/domaingraph.json`` sidecar."""
+    root = Path(workspace_root).resolve()
+    output = root / ".synlynk" / "domaingraph.json"
+    active = _active_stacks(root, pack)
+    mtimes = _input_mtimes(root, pack, active)
+    fresh = _load_fresh(output, mtimes)
+    if fresh is not None:
+        return fresh
+
+    code_index = _build_code_index(root, pack, active)
+    doc_graph = build_docgraph(str(root))
+    task_index, task_tools = _task_metadata(pack)
+    doc_index: Dict[str, dict] = {}
+    domain_to_code: Dict[str, List[str]] = {}
+    domain_to_doc: Dict[str, List[str]] = {}
+
+    for code_path, metadata in code_index.items():
+        for key in (metadata["domain"], metadata["stack"], metadata["function"]):
+            _add_reverse(domain_to_code, key, code_path)
+
+    first_function = next(iter(pack.functions.items()), ("", None))
+    function_id, function = first_function
+    workflow_id = next(iter(function.workflows), "") if function else ""
+    workflow = function.workflows.get(workflow_id) if function else None
+    task_ids = sorted(workflow.tasks) if workflow else []
+    for doc_path in sorted(doc_graph.nodes):
+        referenced = set(doc_graph.nodes[doc_path].get("code_references", []))
+        matched_code = sorted(
+            code_path for code_path in code_index
+            if code_path in referenced or code_path in {str(item).split("::", 1)[0] for item in referenced}
+        )
+        doc_index[doc_path] = {
+            "industry": pack.industry,
+            "domain": pack.domain,
+            "function": function_id,
+            "workflow": workflow_id,
+            "tasks": task_ids,
+            "matched_code": matched_code,
+        }
+        for key in [pack.domain, function_id, workflow_id, *task_ids]:
+            _add_reverse(domain_to_doc, key, doc_path)
+
+    graph = {
+        "schema_version": "1.0",
+        "built_at": datetime.now(timezone.utc).isoformat(),
+        "pack": {"industry": pack.industry, "domain": pack.domain, "version": pack.version},
+        "input_mtimes": mtimes,
+        "code_to_domain_index": code_index,
+        "doc_to_domain_index": doc_index,
+        "domain_to_code_index": {key: sorted(set(values)) for key, values in domain_to_code.items()},
+        "domain_to_doc_index": {key: sorted(set(values)) for key, values in domain_to_doc.items()},
+        "task_index": task_index,
+        "task_tools_index": task_tools,
+    }
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
+    return graph
+
+
+def query_code_domain(graph: dict, file_path: str) -> Optional[dict]:
+    """Return domain metadata for an absolute or relative code path/symbol."""
+    index = graph.get("code_to_domain_index", {})
+    normalized = _normalise(file_path)
+    if normalized in index:
+        return index[normalized]
+    for key, value in index.items():
+        normalized_key = _normalise(key)
+        if normalized_key == normalized or normalized.endswith("/" + normalized_key):
+            return value
+    return None
+
+
+def query_domain_tools(graph: dict, task_id: str) -> List[str]:
+    """Return task and required-stack tools from a compiled graph."""
+    return list(graph.get("task_tools_index", {}).get(task_id, []))

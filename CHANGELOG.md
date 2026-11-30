@@ -9,6 +9,29 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
+
+### Fixed
+- Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+
+## [v0.40.0] - 2026-11-30
+### Added
+- feat(domain): DomainPackV2 typed dataclass schema and validator (synlynk/domain_pack_schema.py) (#5581)
+- feat(scan): Stack fingerprint scanning extensions in scan.py and repo_classifier.py (#5585)
+- feat(domain): Reference domain pack mobile_applications.json and pack loader in synlynk/domain_pack_loader.py (#5587)
+- feat(domain): SWE heuristics regression oracle in software_generic.json (#5588)
+- feat(domain): Tri-Graph compilation and cross-indexing (synlynk/domaingraph.py) (#5589)
+- feat(pack): Prompt sub-slice injection with $\le 1,500$ token hard ceiling (synlynk/pack.py) (#5590)
+- feat(domain): CLI surface for domain list, inspect, and status (synlynk/domain_cli.py) (#5591)
+- docs: Master architecture review and four-track reconciliation (Levels 1-3) (#5592)
+### Fixed
+- fix(tpm): exclude completed stories from _ready_stories() to avoid permanent proposal suppression (#5593, #5594)
+- fix(tpm): map story role to role_task_type_compat authorized task_type in run_sweep_pass() (#5572, #5594)
+- fix(daemon): autonomous comment ingestion for /approve (#5582)
+
+---
+
 ## [v0.39.6] - 2026-11-26
 ### Added
 - feat(viz): generalize Roadmap Studio into multi-source Proposal Studio (#5568)

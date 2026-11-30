@@ -43,6 +43,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 1 — Goal
 
+- `domain list` (secondary) — visualize
+- `domain inspect` (secondary) — visualize
+- `domain status` (secondary) — visualize
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
