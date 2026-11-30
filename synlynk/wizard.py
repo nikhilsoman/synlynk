@@ -1355,8 +1355,14 @@ def cmd_wizard_init(
     print(f"  {_CYAN}›{_RESET} Probed CLI harnesses: {_BOLD}{harness_names}{_RESET}")
 
     # 2. Detect codebase stack
-    if scan and scan.get("repos") and scan["repos"][0].get("stack_labels"):
-        stack = scan["repos"][0]["stack_labels"]
+    if scan and scan.get("repos"):
+        stack = sorted(
+            {
+                label
+                for repo in scan["repos"]
+                for label in repo.get("stack_labels", [])
+            }
+        )
     else:
         fingerprint_fn = _pkg("fingerprint_stack")
         if fingerprint_fn:
@@ -1390,6 +1396,7 @@ def cmd_wizard_init(
         "stack": stack,
     }
 
+    ceremony_result = {"seeded": [], "bound": {}}
     if not dry_run:
         write_ws_fn = _pkg("write_workspace_config")
         if write_ws_fn:
@@ -1403,11 +1410,12 @@ def cmd_wizard_init(
         os.makedirs(agents_dir, exist_ok=True)
         for role, charter_content in SEED_CHARTERS.items():
             charter_file = os.path.join(agents_dir, f"{role}.md")
-            try:
-                with open(charter_file, "w") as f:
-                    f.write(charter_content)
-            except Exception:
-                pass
+            if not os.path.exists(charter_file):
+                try:
+                    with open(charter_file, "w") as f:
+                        f.write(charter_content)
+                except Exception:
+                    pass
 
         # Also register via agent_store if possible
         try:
@@ -1422,8 +1430,47 @@ def cmd_wizard_init(
                         agent_id = str(uuid.uuid4())
                         agent_store.register_agent(agent_id, [{"kind": "role_slug", "value": role}])
                         agent_store.propose_charter_revision(agent_id, charter_content, actor="wizard", parent_revision=0)
+                        existing_agents[role] = {"agent_id": agent_id}
                     except Exception:
                         pass
+        except Exception:
+            pass
+
+        from synlynk.onboarding import seed_workspace_ceremonies
+
+        active_roles = scan.get("active_roles") if isinstance(scan, dict) else None
+        if not active_roles:
+            detected_roles = {
+                role.strip().lower()
+                for agent in (scan or {}).get("agents", [])
+                for role in agent.get("roles", [])
+                if isinstance(role, str) and role.strip().lower() in SEED_CHARTERS
+            }
+            active_roles = sorted(detected_roles) or list(SEED_CHARTERS)
+
+        ceremony_result = seed_workspace_ceremonies(
+            repo_dir,
+            stack=stack,
+            roles=active_roles,
+        )
+
+        # Dispatch reads registered charters, so mirror the local bindings into
+        # the versioned agent store after seeding the files.
+        try:
+            for role in active_roles:
+                agent = existing_agents.get(role)
+                charter_file = os.path.join(agents_dir, f"{role}.md")
+                if not agent or not os.path.isfile(charter_file):
+                    continue
+                content, revision = agent_store.read_charter(agent["agent_id"])
+                bound_content = open(charter_file, encoding="utf-8").read()
+                if content != bound_content:
+                    agent_store.propose_charter_revision(
+                        agent["agent_id"],
+                        bound_content,
+                        actor="wizard_ceremonies",
+                        parent_revision=revision,
+                    )
         except Exception:
             pass
 
@@ -1467,6 +1514,7 @@ def cmd_wizard_init(
         "harnesses": harnesses,
         "stack": stack,
         "charters_provisioned": list(SEED_CHARTERS.keys()),
+        "ceremonies": ceremony_result,
         "backlog_ingest": backlog_result,
         "backup": backup_result,
         "first_win": first_win_result,
