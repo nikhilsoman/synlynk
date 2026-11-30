@@ -69,8 +69,11 @@ def test_load_model_catalog_default(tmp_path):
 def test_load_model_catalog_fallback_on_missing(tmp_path):
     # Missing catalog loads default/builtin gracefully
     catalog = load_model_catalog(repo_path=str(tmp_path))
+    project_catalog = load_model_catalog(repo_path=str(Path(__file__).resolve().parents[1]))
     assert "tiers" in catalog
     assert "models" in catalog
+    for tier in ("fast", "pro", "reasoning"):
+        assert catalog["tiers"][tier] == project_catalog["tiers"][tier]
     assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) is not None
 
 

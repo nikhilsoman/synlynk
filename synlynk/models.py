@@ -158,15 +158,15 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
             "pro": {
                 "claude": "claude-sonnet-5",
                 "agy": "gemini-3.8-flash-high",
-                "codex": "gpt-5.6-luna",
+                "codex": "gpt-5.6-terra",
                 "grok": "grok-4.7",
                 "local": "Ornith-1.0-9B-4bit",
                 "muse": "muse-spark-1.3",
             },
             "reasoning": {
-                "claude": "claude-opus-5-5",
+                "claude": "claude-opus-5",
                 "agy": "claude-opus-4-6-thinking",
-                "codex": "gpt-5.6-luna",
+                "codex": "gpt-5.6-sol",
                 "grok": "grok-4.7",
                 "local": "Ornith-1.0-9B-4bit",
             },

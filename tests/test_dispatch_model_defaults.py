@@ -1,6 +1,5 @@
 """Tests verifying _DEFAULT_MODELS_BY_TIER in synlynk.dispatch matches the 2026 SOTA catalog."""
 
-import pytest
 from synlynk.dispatch import (
     _DEFAULT_MODELS_BY_TIER,
     MODEL_TIER_FAST,
@@ -26,15 +25,7 @@ def test_default_models_by_tier_parity_with_catalog():
     for tier in (MODEL_TIER_FAST, MODEL_TIER_PRO, MODEL_TIER_REASONING):
         assert tier in _DEFAULT_MODELS_BY_TIER, f"Missing tier {tier} in dispatch defaults"
         assert tier in catalog_tiers, f"Missing tier {tier} in catalog"
-
-        # Check agy tier alignment
-        assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
-
-        # Check codex tier alignment
-        assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == "gpt-5.6-luna"
-
-        # Check grok tier alignment
-        assert _DEFAULT_MODELS_BY_TIER[tier]["grok"] in ("grok-4.6", "grok-4.7")
+        assert _DEFAULT_MODELS_BY_TIER[tier] == catalog_tiers[tier]
 
 
 def test_resolve_dispatch_model_agy_resolves_to_2026_models():
