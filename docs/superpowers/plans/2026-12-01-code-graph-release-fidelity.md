@@ -27,8 +27,8 @@ Rank = earliest wave a task can start. Tasks in the same rank touch disjoint fil
 | 2 | **T6** 100% coverage, independent stale/partial flags, status API | `story-f211e819` | T1, T3 | `scan.py`, `graph_schema.py` (`resolve_graph_path`), new `graph_coverage.py`, `graph_status.py`, `tests/test_scan_graphify_auto.py` | — |
 | 3 | **T7** Consumer contract tests (real Graphify → all four consumers) | `story-f211e819` | T2, T4, T5, T6 | tests only | — |
 | 4 | **T8** Generation manifest, fingerprint, clean-worktree identity | `story-ac301bfb` | T6, T7 | new `graph_generation.py` | — |
-| 5 | **T9** Immutable publication, whole-build lock, hash-verified fail-closed reads | `story-ac301bfb` | T8 | `graph_generation.py`, `graph_schema.py`, `scan.py`, `tests/graphify_fixture.py`, T1 tests (`test_graph_path_contract.py`, `test_scan_graphify_auto.py`), `test_graph_refresh_api.py`, `test_graph_currency.py` | — |
-| 6 | **T10** Provenance on every answer path | `story-ac301bfb` | T9 | `graph_generation.py`, `impact.py`, `pack.py`, `graph_cache.py`, `domaingraph.py`, `tests/test_graph_traversal_cache.py`, `tests/test_pack*.py`, `tests/test_impact*.py` | T11 |
+| 5 | **T9** Immutable publication, whole-build lock, hash-verified fail-closed reads | `story-ac301bfb` | T8 | `graph_generation.py`, `graph_schema.py`, `scan.py`, `tests/graphify_fixture.py`, T1 tests (`test_graph_path_contract.py`, `test_scan_graphify_auto.py`), `test_graph_refresh_api.py`, `test_graph_currency.py`, `test_dispatch.py` | — |
+| 6 | **T10** Provenance on every answer path | `story-ac301bfb` | T9 | `graph_generation.py`, `impact.py`, `pack.py`, `graph_cache.py`, `domaingraph.py`, `dispatch.py`, `tests/test_graph_traversal_cache.py`, `tests/test_pack*.py`, `tests/test_impact*.py`, `tests/test_domaingraph.py`, `tests/test_dispatch_sub3k_gate.py` | T11 |
 | 6 | **T11** Reconciliation incl. node/edge attributes | `story-c0847ed9` | T9 | new `graph_reconcile.py` | T10 |
 | 7 | **T12** CI workflow, no-silent-skip, concurrency fixtures | `story-c0847ed9` | T11 (and T9 lock) | `.github/workflows/`, tests | T13 |
 | 7 | **T13** DocGraph published inside the same generation | `story-70b38216` | T10 **and** gh:#4937 scope decisions | `scan.py`, `docgraph.py`, `graph_generation.py`, `graph_schema.py` (`resolve_artifact_path`), `tests/test_docgraph.py`, tests | T12 |
@@ -92,12 +92,17 @@ Swept 2026-12-01 with `grep -rln "_run_graphify_extract\|built_at_commit\|graphi
 | `tests/test_scan_graphify_auto.py::test_ensure_graph_for_head_noop_when_stamp_matches` | T6 (`evaluate_graph` needs a real git repo, bare `tmp_path` is `unavailable`) | rebuild on `make_fixture_repo` with the real `HEAD` stamp; keep `assert_not_called()` | T6 |
 | `tests/test_graph_traversal_cache.py` (the `lookup_traversal` tests) | T10 (`lookup_traversal` stricter) | none, by construction: the generation-bound rule applies only when a generation pointer exists, legacy caches keep the legacy rule (T10 Step 3). T10 Step 4 runs the file to prove it | T10 (verify) |
 | `tests/test_pack*.py`, `tests/test_impact*.py` | T4, T5, T10 (provenance header, new key) | assertions comparing whole output or token budgets account for the header; T10 Step 4 runs them | T4, T5, T10 |
+| `tests/test_dispatch.py::test_format_prompt_for_agent_extracts_graph_when_missing` (uses `no_stub_graphify_extract`, patches `subprocess.run` globally, asserts `assert_called_once()` and `args[0] == "graphify"`) | T9 (lock, `fingerprint` and coverage run `git` through the same patched `subprocess.run`; bare `tmp_path` is an `InventoryError`) | build the repo with `make_fixture_repo(tmp_path)`, patch `synlynk.scan.graphify_version` to `"0.9.67"`, give `mock_run` a `side_effect` that runs `git` commands for real and writes the artifact on the `extract` call, and assert on the extract call found in `mock_run.call_args_list` (the one whose `argv[:2] == ["graphify", "extract"]`) instead of `assert_called_once()` / `call_args` | T9 |
+| `tests/test_pack.py::test_synthesize_context_pack_returns_empty_when_no_graph` and the dispatch sub-3k to full-pack fallback | T10 (header-only pack is truthy) | `pack_body()` helper and `dispatch.py` / `cmd_pack` fallback conditions (T10) | T10 |
+| `tests/test_domaingraph.py::test_compile_domain_graph_reuses_graph_until_manifest_changes` | T10 (`graph` key on the returned dict) | provenance attached at return only, never persisted; test compares without the `graph` key | T10 |
 | `tests/test_graph_consumer_contract.py` (new in T7) | T9, T10 | corruption test already tolerant of both layouts (T7) | T7 |
 | `tests/test_docgraph.py::test_ensure_docgraph_creates_sidecar` | T13 | replaced (T13 Step 3 item 5) | T13 |
 | `tests/test_discovery_graphify.py`, `test_heal_orphans.py`, `test_lifecycle_graph_sweep.py`, `test_viz_graphify.py` (and the other `graphify-out` readers: `test_heal_cycles`, `test_maintainer`, `test_mesh_*`, `test_multirepo_graph`, `test_worktree_sparse_ast`, `test_intent_capture`, `test_dispatch_model_routing`) | none | they hand-write fixtures straight into the legacy `graphify-out/` layout and read it back; T9's mirror keeps that layout and no task changes those readers (`test_maintainer.py` and `test_intent_capture.py` also read `.synlynk/docgraph.json` directly; T13 mirrors it, so they are unaffected). Checked 2026-12-01: none call `_run_graphify_extract`, `ensure_docgraph` or `locate_graph_artifact`) | none |
 | `tests/test_dispatch.py`, `test_watch_graph_drift.py`, `conftest.py` autouse | none | they patch `_run_graphify_extract` wholesale | none |
 
-**Regression group** (run with `-q`, never `-v`): `tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py tests/test_docgraph.py`.
+**Regression group** (run with `-q`, never `-v`): `tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py tests/test_docgraph.py tests/test_dispatch.py tests/test_pack.py tests/test_domaingraph.py tests/test_dispatch_sub3k_gate.py`.
+
+**Traced, no change needed (2026-12-01 targeted pass):** callers of `ensure_graph_for_head` (`maintainer.py`, `watch.py`, `daemon.py`, `scan.py`) all keep the bool contract and their tests patch it wholesale; `tests/test_lifecycle_graph_sweep.py` and `test_maintainer_graph_sweep.py` patch or hand-write legacy stamps; `test_impact*.py` / `test_pr_check_impact.py` assert on named keys, not whole dicts; `test_graph_traversal_cache.py::test_empty_graph_writes_no_paths` expects `built_at_commit == ""` and gets it from the legacy-mode fallback.
 
 ---
 
@@ -1573,7 +1578,7 @@ Layout: `.synlynk/graph/generations/<id>/{graph.json,generation.json}`, pointer 
 - **Unsupported Graphify version** (not in `SUPPORTED_GRAPHIFY_VERSIONS`) → extraction refused, nothing published.
 
 **Files:**
-- Modify: `synlynk/graph_generation.py`, `synlynk/graph_schema.py` (`resolve_graph_path`), `synlynk/scan.py` (`_run_graphify_extract`), `tests/graphify_fixture.py`, `tests/test_graph_path_contract.py`, `tests/test_scan_graphify_auto.py`, `tests/test_graph_refresh_api.py`, `tests/test_graph_currency.py`
+- Modify: `synlynk/graph_generation.py`, `synlynk/graph_schema.py` (`resolve_graph_path`), `synlynk/scan.py` (`_run_graphify_extract`), `tests/graphify_fixture.py`, `tests/test_graph_path_contract.py`, `tests/test_scan_graphify_auto.py`, `tests/test_graph_refresh_api.py`, `tests/test_graph_currency.py`, `tests/test_dispatch.py`
 - Create: `tests/test_graph_publication.py`
 
 - [ ] **Step 1: Add the shared staging helper to `tests/graphify_fixture.py`**
@@ -1899,7 +1904,7 @@ Update T1's `tests/test_graph_path_contract.py` **and** `tests/test_scan_graphif
 
 - [ ] **Step 5: Run, plus regression**
 
-Run: `python3 -m pytest tests/test_graph_publication.py tests/test_graph_status.py tests/test_graph_path_contract.py tests/test_graphify_producer_contract.py tests/test_graph_consumer_contract.py tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py -q`
+Run: `python3 -m pytest tests/test_graph_publication.py tests/test_graph_status.py tests/test_graph_path_contract.py tests/test_graphify_producer_contract.py tests/test_graph_consumer_contract.py tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py tests/test_dispatch.py -q`
 Expected: PASS. Add one real-Graphify test to `tests/test_graphify_producer_contract.py`: after `run_real_extract`, `current_generation` is non-empty, `resolve_graph_path` points inside it, and `evaluate_graph(...)` is `CURRENT` for a clean repo.
 
 - [ ] **Step 6: Release identity** — implement `_resolve_release_id(repo_root)`: `git describe --tags --exact-match` when HEAD is tagged, else `importlib.metadata.version("synlynk")` when running from site-packages, else the 12-char commit. Test with `monkeypatch` on `subprocess.run` for the tag case.
@@ -1916,7 +1921,7 @@ Paste the reader list into the PR description and the issue.
 - [ ] **Step 8: Commit**
 
 ```bash
-git add synlynk/graph_generation.py synlynk/graph_schema.py synlynk/scan.py tests/graphify_fixture.py tests/test_graph_publication.py tests/test_graph_path_contract.py tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py
+git add synlynk/graph_generation.py synlynk/graph_schema.py synlynk/scan.py tests/graphify_fixture.py tests/test_graph_publication.py tests/test_graph_path_contract.py tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_dispatch.py
 git commit -m "feat(graph): immutable generations, whole-build lock, hash-verified fail-closed reads (gh:#5612)"
 ```
 
@@ -1929,7 +1934,7 @@ git commit -m "feat(graph): immutable generations, whole-build lock, hash-verifi
 Every graph-derived answer path states which graph it used: `calculate_impact`, `slice_1hop_impact`, `synthesize_context_pack`, `synthesize_sub3k_context_pack`, the traversal cache, and the domain graph. **Exempt, with reason:** `export_topological_features` returns numeric features for a model, not an answer to a person; it still reads through the adapter (T4) and is covered by the status API. The exemption is recorded in a test docstring.
 
 **Files:**
-- Modify: `synlynk/graph_generation.py` (add `graph_provenance`), `synlynk/impact.py`, `synlynk/pack.py`, `synlynk/graph_cache.py`, `synlynk/domaingraph.py`, `tests/test_graph_traversal_cache.py`, plus any `tests/test_pack*.py` / `tests/test_impact*.py` whose assertions the header changes
+- Modify: `synlynk/graph_generation.py` (add `graph_provenance`), `synlynk/impact.py`, `synlynk/pack.py`, `synlynk/graph_cache.py`, `synlynk/domaingraph.py`, `synlynk/dispatch.py` (pack fallback, ~L3190-3194), `tests/test_graph_traversal_cache.py`, `tests/test_pack.py`, `tests/test_domaingraph.py`, `tests/test_dispatch_sub3k_gate.py`, plus any other `tests/test_pack*.py` / `tests/test_impact*.py` whose assertions the header changes
 - Create: `tests/test_graph_provenance.py`
 
 - [ ] **Step 1: Write the failing tests**
@@ -2010,6 +2015,23 @@ def test_both_packs_carry_a_provenance_header(tmp_path):
 def test_unavailable_graph_is_stated_in_packs_not_hidden(tmp_path):
     text = synthesize_context_pack(str(tmp_path), "x")
     assert "unavailable" in text
+
+
+def test_header_only_pack_has_an_empty_body(tmp_path):
+    from synlynk.pack import pack_body
+    text = synthesize_context_pack(str(tmp_path), "x")
+    assert text and pack_body(text) == ""        # truthy pack, no symbols
+    assert pack_body("> graph: current · generation g1 · coverage 3/3\n## Task Context Pack\nrun_loop") .startswith("## Task Context Pack")
+
+
+def test_dispatch_still_falls_back_to_full_pack_when_sub3k_is_header_only(tmp_path):
+    from unittest.mock import patch
+    import synlynk.dispatch as dispatch_mod
+    with patch("synlynk.pack.synthesize_sub3k_context_pack", return_value="> graph:unavailable@- -"), \
+         patch("synlynk.pack.synthesize_context_pack", return_value="## Task Context Pack\nrun_loop") as full:
+        prompt = dispatch_mod._format_prompt_for_agent(
+            "codex", "", "story-1", "do the thing", "", "", cwd_hint=str(tmp_path), full_context=False)
+    assert full.called and "run_loop" in prompt
 
 
 def test_traversal_cache_is_stamped_and_bound_to_the_generation(tmp_path):
@@ -2093,14 +2115,27 @@ def provenance_line(prov: dict, *, compact: bool = False) -> str:
 
 `pack.py`: in both `synthesize_context_pack` and `synthesize_sub3k_context_pack`, compute `prov = graph_provenance(repo_root)` and put `provenance_line(prov)` (compact variant in the sub-3k pack) as the **first** line, **including when the graph is missing/unavailable** (never return a bare `""` for an unavailable graph — return the header line only). Re-check the sub-3k hard token ceiling tests: the compact header is ~15 tokens and must come out of the pack's own budget, not push it over.
 
+**Header-only packs must not defeat "no match" handling.** Three consumers branch on an empty pack: `pack.cmd_pack` (`if not pack:` falls back from the sub-3k pack to the full pack, then prints "No matching knowledge graph symbols found"), `dispatch._format_prompt_for_agent` (`if not pack_text:` falls back from sub-3k to the full pack; `if pack_text:` injects into the prompt) and `tests/test_pack.py`. A header-only string is truthy, so both fallbacks would silently stop running. Add to `synlynk/pack.py`:
+```python
+def pack_body(pack: str) -> str:
+    """The pack minus its leading provenance lines. "" means no symbols matched."""
+    lines = (pack or "").splitlines()
+    while lines and (lines[0].startswith("> graph:") or lines[0].startswith("> ⚠ graph")):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+```
+and change the three fallback conditions to `if not pack_body(pack):` (`cmd_pack` ~L643-660, `dispatch.py` ~L3190-3194). In `cmd_pack`, when the body is empty print the existing "No matching…" message **followed by** the provenance line, so an unavailable graph is still stated. `dispatch.py` still injects a header-only pack (a truthy `pack_text`) so the agent is told the graph is unavailable, but only after the sub-3k to full fallback has run.
+
 `graph_cache.py`: `write_traversal_cache` stamps `"generation": current_generation(repo_root)` and `"built_at_commit"` from the generation manifest (fall back to graph stamp only when no pointer exists). `lookup_traversal` has two modes, chosen by whether a generation pointer exists. **Pointer present:** refuse (`None`) unless the cache's `generation` equals `current_generation(repo_root)` and both `generation` and `built_at_commit` are non-empty. **No pointer (legacy repo):** keep today's rule unchanged: both stamps non-empty and equal to the legacy `manifest.json` stamp. This keeps every cache built by `tests/test_graph_traversal_cache.py` (stamp `abc123`, no `generation`) valid, so that file needs no change; T10 Step 4 runs it to prove so.
 
-`domaingraph.py`: `compile_domain_graph` adds `"graph": graph_provenance(workspace_root)` to the dict it returns. Verify no consumer iterates that dict's top-level keys: `grep -rn "compile_domain_graph" synlynk tests`.
+`domaingraph.py`: `compile_domain_graph` has a cache branch (`_load_fresh`) and a build branch. Attach `"graph": graph_provenance(workspace_root)` **at return time in both branches and never write it to `.synlynk/domaingraph.json`**: a persisted block would go stale when the graph changes but the manifest mtimes do not, and `tests/test_domaingraph.py::test_compile_domain_graph_reuses_graph_until_manifest_changes` compares the reused return value with the file's payload (`reused == first_payload`). Update that test to `assert {k: v for k, v in reused.items() if k != "graph"} == first_payload` and add `assert reused["graph"]["status"]` to prove the block is present. Callers: `grep -rn "compile_domain_graph" synlynk tests` shows only `tests/test_domaingraph.py`, so no consumer iterates the dict.
 
 - [ ] **Step 4: Run, plus pack/impact/cache/domain suites**
 
 Run: `python3 -m pytest tests/test_graph_provenance.py tests/test_impact.py tests/test_impact_relations.py tests/test_graph_traversal_cache.py tests/test_domaingraph.py -q && python3 -m pytest -q -k "pack"`
 `synthesize_context_pack` has **three** exits besides the normal one and every one must carry the header: the `not keywords` early return, the `not top_nodes` early return, and the `render_cached_pack(cached, ...)` cache-hit branch (`pack.py` ~L316-320). `synthesize_sub3k_context_pack` has the same three (`not nodes`, `not keywords`, `not top_nodes`) and gets the compact line. Wrap them with one `_with_provenance(text, repo_root, compact)` helper rather than editing each `return`; add one test per exit (empty query, query matching no node, a served cache hit) asserting `"graph:" in text`.
+
+In `tests/test_pack.py::test_synthesize_context_pack_returns_empty_when_no_graph` replace `assert pack == ""` with `assert pack_body(pack) == "" and "unavailable" in pack` (import `pack_body` from `synlynk.pack`). The other `tests/test_pack*.py` write only the legacy `graphify-out/graph.json` into a bare `tmp_path`; they still find symbols through the adapter's legacy-path fallback, and now also see the header as the first line, so assertions of the form `"## Task Context Pack" in pack` are unaffected. `tests/test_pack_sub3k.py`'s `len(pack) // 4 <= 3000` must still hold: the compact header counts against the ceiling (the plan's ceiling note above), so it needs no change if the ceiling logic reserves the header.
 
 In `tests/test_graph_traversal_cache.py::test_pack_bad_graph_json_returns_empty` (renamed in T5) change the assertion to `assert pack == "" or "unavailable" in pack`, because an unreadable graph now returns the provenance line instead of `""`.
 
@@ -2111,7 +2146,7 @@ Expected: PASS. Pack tests asserting exact output or budgets get the header acco
 - [ ] **Step 5: Commit**
 
 ```bash
-git add synlynk/graph_generation.py synlynk/impact.py synlynk/pack.py synlynk/graph_cache.py synlynk/domaingraph.py tests/test_graph_provenance.py tests/test_graph_traversal_cache.py tests/test_pack*.py tests/test_impact*.py
+git add synlynk/graph_generation.py synlynk/impact.py synlynk/pack.py synlynk/graph_cache.py synlynk/domaingraph.py synlynk/dispatch.py tests/test_graph_provenance.py tests/test_graph_traversal_cache.py tests/test_domaingraph.py tests/test_dispatch_sub3k_gate.py tests/test_pack*.py tests/test_impact*.py
 git commit -m "feat(graph): provenance on every answer path; cache bound to generation (gh:#5612)"
 ```
 
@@ -2576,6 +2611,7 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 | Agy formal review (823856bc): T10 fixture had no git repo; cache tests passed trivially; T1/T9/T7/T13 left existing tests broken | T10 `_published` builds a real repo; cache tests use a servable path; T1 Step 3b, T9 Step 4, T7 corruption test and T13 Step 3 item 5 update the affected tests; rank-table files completed |
 | Agy re-review (eac34a5a): T4 note contradicted `slice_1hop_impact`; T9 file lists and commands omitted tests it edits; `test_graph_refresh_api.py` and `test_graph_currency.py` stamp tests unhandled | Repo-wide sweep added the *Existing-test impact inventory*; T4 note narrowed to `calculate_impact`; T9 keeps stamping the legacy mirror (readers still depend on it) and lists every test it edits; T10 `lookup_traversal` has an explicit legacy mode so `test_graph_traversal_cache.py` needs no change |
 | Agy re-review #3 (47b2a501): `test_pack_bad_graph_json_records_context_sentinel` broken by T5/T10; `test_ensure_graph_for_head_noop_when_stamp_matches` broken by T6; `_mirror_legacy` lacked the stamp code its prose promised; stamp tests mock `_get_head_commit` and `subprocess.run` | Both tests added to the inventory and to T5/T10/T6 `Files:`, pytest and `git add`; `_mirror_legacy` now stamps `built_at_commit` from `generation.json`; the two stamp tests delegate git to the real `subprocess.run` and expect the real fixture `HEAD`; rank-table file lists completed |
+| Targeted pass (own trace of every test touching changed code, after Agy #3) | Header-only packs made `pack_body()` necessary: `cmd_pack` and `dispatch` fallbacks branch on an empty pack and would have stopped running (T10); `compile_domain_graph` provenance attached at return, never persisted, so the cache-reuse test holds (T10); `test_dispatch.py` real-extract test rebuilt for T9; regression group widened |
 | Rank-table file lists wrong | rebuilt; T13 moved to rank 7 (it shares `graph_generation.py` with T10) |
 | Legacy mirror non-atomic; platform; version pin | T9: marker file, non-fatal+warned, reader inventory, POSIX guard + test, runtime version refusal; T12: `SYNLYNK_REQUIRE_REAL_GRAPHIFY`, upgrade procedure |
 
