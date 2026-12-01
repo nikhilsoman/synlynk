@@ -1,6 +1,6 @@
 # Code Graph Release Fidelity — Design
 
-**Issue:** gh:#5612 · **Story:** `story-c4cc3e91` · **Status:** DRAFT — awaiting Nikhil sign-off
+**Issue:** gh:#5612 · **Story:** `story-c4cc3e91` · **Status:** APPROVED 2026-12-01 (Nikhil; merged in PR #5614) · **Amended 2026-12-01** per DECIDE review (`project-docs/decisions/2026-12-01-decide-review-gh-5612-goal-f9979a60-code.md`)
 **Date:** 2026-12-01 · **Baseline investigated:** tag v0.40.0 (`8f8f9f62`), Graphify 0.9.67
 
 ## 1. Intent
@@ -69,8 +69,11 @@ system, and nothing here needs multi-repo querying.
 - Impact analysis traverses `calls` only by default; `indirect_call`/`references` are reported
   separately and labeled inferred.
 - `ensure_graph_for_head` validates: parseable JSON, required keys, node/edge integrity (no
-  dangling endpoints), non-zero coverage of in-scope files. Failures return an explicit state
-  (§6), never success. The skip env var yields `unavailable`, not `current`.
+  dangling endpoints), and coverage of in-scope files. Failures return an explicit state
+  (§6), never success. An inventory failure or zero in-scope files is `unavailable`, never
+  `current`. `SYNLYNK_SKIP_GRAPHIFY_EXTRACT=1` only suppresses rebuild: the status API reports
+  the evaluated truth (so a missing graph is `unavailable`); the legacy bool API keeps returning
+  True under skip as an explicit operator opt-out.
 - Consumer contract test (closes D6): feed real Graphify output through each consumer
   (impact, pack, graph_cache, domaingraph) and assert nodes are found and only `calls` edges
   produce callers.
@@ -78,13 +81,24 @@ system, and nothing here needs multi-repo querying.
 
 ### Phase 3 — Release generation manifest + atomic publication
 - Build into `<store>/generations/<id>.staging/`, validate, then atomically repoint
-  `<store>/current` to the completed generation. Writers serialized by a lock; a failed rebuild
-  leaves the prior generation published but labeled `stale`.
+  `<store>/current` to the completed generation. One lock covers the whole build (fingerprint,
+  extraction, manifest, publish); a failed rebuild leaves the prior generation published but
+  labeled `stale`. Generations are immutable and content-addressed (id includes the graph
+  hash); a published generation is never deleted or rewritten.
+- Release identity requires stable, committed inputs: the in-scope worktree state is
+  fingerprinted before and after extraction; a change during extraction publishes nothing, and a
+  dirty in-scope tree builds but is `stale` (`worktree_clean: false` in the manifest).
+- Reads are hash-verified against the manifest and fail closed: once a pointer exists, a missing,
+  unreadable or tampered generation is `unavailable` — never a silent fallback to the legacy path.
+- A legacy mirror at `.synlynk/graphify-out/graph.json` (with a `GENERATION` marker) is a
+  non-atomic, non-fatal stopgap for readers not yet on the adapter; removal is tracked.
 - Manifest binds: release identity (tag or installed wheel version + commit), in-scope file
   inventory and content hashes, include/exclude rules (generated files, archives, ignored
   paths, `.synlynk` skills, third-party code, all reported), extractor/schema/config versions,
   extraction errors and unsupported inputs, coverage counts, and hashes of the graph artifacts.
-- Acceptance: a consumer can print the generation id, snapshot, and coverage for any answer.
+- Acceptance: every answer path (impact, both packs, traversal cache, domain graph) prints the
+  generation id, snapshot, coverage and status. DocGraph is an artifact of the same generation
+  (hash-listed in the manifest), claimed only once it actually publishes through the shared pointer.
 
 ### Phase 4 — Reconciliation and CI
 - Periodic and CI comparison of incremental refresh against a clean full rebuild; diffs fail
@@ -96,9 +110,14 @@ system, and nothing here needs multi-repo querying.
 ## 6. Status model (shared with DocGraph/#4937)
 
 Every generation is exactly one of: `current` (inputs match snapshot, validation passed),
-`stale` (valid but snapshot differs or rebuild failed), `partial` (extraction errors or
-coverage below threshold; errors listed), `unavailable` (missing, corrupt, or skipped).
-Consumers must surface the status; only `current` may be presented without a caveat.
+`stale` (valid but snapshot differs, worktree was dirty, or rebuild failed), `partial`
+(extraction errors, dangling edges, or any in-scope file neither in the graph nor empty — missing
+files are listed), `unavailable` (missing, corrupt, hash mismatch, failed inventory, zero
+in-scope files). `stale` and `partial` are independent flags and are both always reported; label
+precedence is `unavailable` > `stale` > `partial` > `current`. **`current` requires 100% of the
+declared in-scope inventory to be accounted for** (ratified by Nikhil 2026-12-01). File coverage
+does not prove symbol or edge completeness. Consumers must surface the status; only `current`
+may be presented without a caveat.
 
 DocGraph (via #4937) adopts this status model, the generation manifest, and the atomic pointer
 so code and document artifacts publish as one generation; its own scope/parsing rules live in
@@ -119,7 +138,10 @@ so code and document artifacts publish as one generation; its own scope/parsing 
 - Existing `.synlynk/graphify-out` layouts in the field need a one-time migration/cleanup.
 - Phase 3 touches scan, watch, daemon, and maintainer entry points; lock design must handle
   worktrees (cf. gh:#1228 CWD-relative path bug).
-- Coverage threshold for `partial` vs `current` needs an agreed value.
+- ~~Coverage threshold~~ resolved 2026-12-01: 100% of declared in-scope inventory.
+- Platform: the writer lock uses POSIX `flock` (macOS/Linux); other platforms fail closed.
+- Pack and traversal cache are adjacency consumers by design (all relations); only impact has
+  call semantics.
 
 ## 9. Out of scope
 Dirty-worktree graphs; DocGraph scope/parser redesign (#4937); a dedicated indexing service;
