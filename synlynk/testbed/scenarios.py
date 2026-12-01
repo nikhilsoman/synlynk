@@ -164,7 +164,7 @@ class ScenarioRunner:
                 agent=implementer.harness,
                 harness=implementer.harness,
                 model=implementer.model,
-                cost_source="test",
+                cost_source="estimated_manual",
                 pr_number=pr_number,
             )
             _insert_cost_row(
@@ -172,7 +172,7 @@ class ScenarioRunner:
                 agent=reviewer.harness,
                 harness=reviewer.harness,
                 model=reviewer.model,
-                cost_source="test",
+                cost_source="estimated_manual",
                 pr_number=pr_number,
                 agent_role="qa",
             )
