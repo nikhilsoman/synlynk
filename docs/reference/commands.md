@@ -43,6 +43,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 1 — Goal
 
+- `domain list` (secondary) — visualize
+- `domain inspect` (secondary) — visualize
+- `domain status` (secondary) — visualize
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
@@ -70,6 +73,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `goal link` (primary) — goal
 - `goal status` (primary) — goal
 - `goal update` (primary) — goal
+- `goal packaging` (secondary) — goal
 - `story create` (primary) — goal
 - `story list` (primary) — goal
 - `story ready` (secondary) — goal
@@ -78,6 +82,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `story reclaim` (secondary) — goal
 - `story claim` (secondary) — goal
 - `story update` (secondary) — goal
+- `story depend` (secondary) — goal
 - `story sync` (secondary) — goal
 - `backlog capture` (secondary) — open
 - `backlog list` (secondary) — open
@@ -142,6 +147,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `governs sweep` (primary) — sustain
 - `spec lint` (primary) — goal
 - `release` (primary) — release
+- `release-split approve` (secondary) — release
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
 - `pr check` (primary) — release
@@ -168,6 +174,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `maintainer probe` (secondary) — sustain
 - `maintainer sweep` (secondary) — sustain
 - `maintainer burndown` (secondary) — sustain
+- `maintainer wake` (secondary) — sustain
 - `cost log` (secondary) — sustain
 - `cost true-up` (secondary) — sustain
 - `cost billing` (secondary) — sustain
@@ -175,6 +182,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost capture-session` (secondary) — sustain
+- `cost link-session` (secondary) — sustain
+- `cost backfill-native` (secondary) — sustain
+- `hook` (secondary) — sustain
 - `context checkpoint` (secondary) — sustain
 - `context pack` (secondary) — sustain
 - `credit grant` (secondary) — sustain
@@ -187,6 +198,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability report` (secondary) — sustain
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
+- `capability regen` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain
