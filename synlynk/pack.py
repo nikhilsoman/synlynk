@@ -9,12 +9,172 @@ from typing import Dict, Any, List, Optional, Set
 
 
 def _cut_to_token_budget(text: str, token_budget: int = 1500) -> str:
-    """Bound text payload to token budget (approx 4 chars per token)."""
-    max_chars = token_budget * 4
+    """Bound text payload to token budget (approx 4 chars per token).
+
+    The truncation notice is part of the payload, so it is included in the
+    character ceiling rather than appended after it.
+    """
+    max_chars = max(0, token_budget * 4)
     if len(text) <= max_chars:
         return text
-    truncated = text[:max_chars].rsplit("\n", 1)[0]
-    return f"{truncated}\n\n[Context truncated to {token_budget} token budget]"
+    marker = f"[Context truncated to {token_budget} token budget]"
+    content_chars = max(0, max_chars - len(marker) - 2)
+    truncated = text[:content_chars].rsplit("\n", 1)[0]
+    result = f"{truncated}\n\n{marker}"
+    return result[:max_chars]
+
+
+def _domain_task(graph: Dict[str, Any], task_id: str, story_title: str = "") -> Optional[Dict[str, Any]]:
+    """Resolve a task entry from the graph using id, name, or title terms."""
+    task_index = graph.get("task_index") or graph.get("tasks") or {}
+    if not isinstance(task_index, dict):
+        return None
+
+    candidates = [(str(key), value) for key, value in task_index.items() if isinstance(value, dict)]
+    requested = task_id.strip().lower()
+    for key, value in candidates:
+        if requested and (key.lower() == requested or str(value.get("id", "")).lower() == requested):
+            return value
+
+    for key, value in candidates:
+        name = str(value.get("name") or value.get("title") or key).lower()
+        if requested and (requested in name or name in requested):
+            return value
+
+    title_terms = set(_extract_keywords(story_title))
+    if title_terms:
+        ranked: List[tuple[int, Dict[str, Any]]] = []
+        for key, value in candidates:
+            identity = " ".join(
+                (key, str(value.get("name") or ""), str(value.get("title") or ""), str(value.get("id") or ""))
+            ).lower()
+            description = str(value.get("description") or "").lower()
+            identity_hits = sum(term in identity for term in title_terms)
+            description_hits = sum(term in description for term in title_terms)
+            if identity_hits or description_hits:
+                ranked.append((identity_hits * 10 + description_hits, value))
+        if ranked:
+            return max(ranked, key=lambda item: item[0])[1]
+    return None
+
+
+def _domain_competencies(graph: Dict[str, Any], task: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Collect competency records from task data or referenced stack data."""
+    competencies = task.get("competencies") or []
+    if competencies:
+        return [item for item in competencies if isinstance(item, dict)]
+
+    stack_index = graph.get("stack_index") or graph.get("stacks") or {}
+    if not isinstance(stack_index, dict):
+        return []
+    result: List[Dict[str, Any]] = []
+    for stack_id in task.get("required_stacks") or []:
+        stack = stack_index.get(stack_id)
+        if isinstance(stack, dict):
+            result.extend(item for item in stack.get("competencies", []) if isinstance(item, dict))
+    return result
+
+
+def extract_domain_context_slice(
+    domaingraph: Any,
+    task_id: str,
+    story_title: str = "",
+    max_tokens: int = 1500,
+) -> str:
+    """Render a compact domain-graph prior for one task.
+
+    Missing, malformed, or unmatched domain graphs are intentionally a no-op:
+    domain guidance must never disrupt the existing context-pack path.
+    """
+    if max_tokens <= 0:
+        return ""
+    graph = domaingraph
+    if isinstance(domaingraph, (str, Path)):
+        try:
+            graph = json.loads(Path(domaingraph).read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, TypeError):
+            return ""
+    if not isinstance(graph, dict):
+        return ""
+
+    task = _domain_task(graph, task_id, story_title)
+    if not task:
+        return ""
+
+    lines = ["### Domain Task Slice"]
+    if story_title:
+        lines.append(f"- **Task:** {story_title}")
+    if task.get("name") or task.get("title"):
+        lines.append(f"- **Guidance:** {task.get('name') or task.get('title')}")
+    if task.get("description"):
+        lines.append(f"- **Intent:** {task['description']}")
+    if task.get("default_role"):
+        lines.append(f"- **Role:** `{task['default_role']}`")
+    if task.get("verification_command"):
+        lines.append(f"- **Verify:** `{task['verification_command']}`")
+
+    tools = list(task.get("tools") or [])
+    if tools:
+        lines.append(f"- **Tools:** {', '.join(f'`{tool}`' for tool in tools)}")
+
+    competencies = _domain_competencies(graph, task)
+    for competency in competencies:
+        name = competency.get("name") or "competency"
+        description = competency.get("description")
+        lines.append(f"- **Competency `{name}`:** {description}" if description else f"- **Competency:** `{name}`")
+        for rule in competency.get("rules") or []:
+            lines.append(f"  - Rule: {rule}")
+        for anti_pattern in competency.get("anti_patterns") or []:
+            lines.append(f"  - Anti-pattern: {anti_pattern}")
+
+    return _cut_to_token_budget("\n".join(lines), token_budget=max_tokens)
+
+
+def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any]:
+    """Add validated pack task and stack guidance to a compact graph sidecar."""
+    pack_meta = graph.get("pack") or {}
+    domain_id = pack_meta.get("domain") if isinstance(pack_meta, dict) else None
+    if not domain_id:
+        return graph
+    try:
+        from synlynk.domain_pack_loader import load_domain_pack
+
+        pack = load_domain_pack(str(domain_id), workspace_root=repo_root)
+    except Exception:
+        return graph
+    if pack is None:
+        return graph
+
+    enriched = dict(graph)
+    stack_index: Dict[str, Any] = {}
+    for stack_id, stack in pack.stacks.items():
+        stack_index[stack_id] = {
+            "competencies": [
+                {
+                    "name": competency.name,
+                    "description": competency.description,
+                    "rules": list(competency.rules),
+                    "anti_patterns": list(competency.anti_patterns),
+                }
+                for competency in stack.competencies
+            ]
+        }
+
+    task_index: Dict[str, Any] = {}
+    for function in pack.functions.values():
+        for workflow in function.workflows.values():
+            for task_id, task in workflow.tasks.items():
+                task_index[task_id] = {
+                    "name": task.name,
+                    "description": task.description,
+                    "default_role": task.default_role,
+                    "required_stacks": list(task.required_stacks),
+                    "verification_command": task.verification_command,
+                    "tools": list(task.tools),
+                }
+    enriched["task_index"] = task_index
+    enriched["stack_index"] = stack_index
+    return enriched
 
 
 def _extract_keywords(text: str) -> Set[str]:
@@ -361,6 +521,22 @@ def synthesize_sub3k_context_pack(
     if not top_nodes:
         return ""
 
+    # Domain guidance is an optional sidecar.  It is rendered before the
+    # final envelope cut so the overall sub-3k ceiling remains authoritative.
+    domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
+    try:
+        domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        domain_graph = None
+    if isinstance(domain_graph, dict):
+        domain_graph = _enrich_domain_graph(domain_graph, repo_root)
+    domain_slice = extract_domain_context_slice(
+        domain_graph,
+        task_id="",
+        story_title=task_text,
+        max_tokens=1500,
+    ) if domain_graph else ""
+
     # Extract primary communities / subsystems
     subsystems: List[str] = []
     seen_subs: Set[str] = set()
@@ -447,6 +623,9 @@ def synthesize_sub3k_context_pack(
         lines.append("### Suggested Verification Test Targets")
         for tf in sorted(all_tests)[:5]:
             lines.append(f"- `pytest {tf}`")
+
+    if domain_slice:
+        lines.extend(["", domain_slice])
 
     result = "\n".join(lines)
     return _cut_to_token_budget(result, token_budget=max_tokens)

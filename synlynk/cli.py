@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 import re
 
+import synlynk.maintainer_hints  # noqa: F401 -- registers the fence-hint contributor on import
+
 _SYNLYNK_DIR = ".synlynk"
 
 
@@ -325,14 +327,14 @@ def cmd_watch(args) -> None:
 _TOP_LEVEL_COMMANDS = (
     "help", "init", "quickstart", "upgrade", "fleet", "uninstall", "join", "start", "home", "testbed", "tool",
     "pack", "connector", "impact", "mesh", "spike", "team", "decide", "heal",
-    "audit-docs", "goal", "governs", "intent", "local", "models", "media", "scan", "workspace",
+    "audit-docs", "goal", "governs", "intent", "local", "models", "domain", "media", "scan", "workspace",
     "migrate", "rollback", "probe", "doctor", "report", "worktree", "tui", "notify", "exit",
     "repair", "sync", "configure", "identity", "type", "whoami", "events", "session",
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
     "backup", "state", "ops", "selftest", "config", "sentinel", "dispatch", "jobs", "relay",
     "logs", "shell", "open", "launch", "run", "story", "pm", "tpm", "score", "charter", "charters", "cost",
     "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
-    "instructions", "marketing", "roles", "release", "viz", "provenance",
+    "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
     "board", "concierge", "addon", "autonomy", "context",
     "gateway", "spec", "onboard",
@@ -666,6 +668,16 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--supersede-with", dest="supersede_with", default=None,
         help="Mark this goal superseded and relink its open stories to GOAL_ID",
     )
+    goal_packaging_parser = goal_sub.add_parser("packaging", help="Configure goal packaging flags (gh:#5525)")
+    goal_packaging_parser.add_argument("--goal", required=True, dest="goal_id", help="Target goal ID")
+    goal_packaging_parser.add_argument(
+        "--independent-phases", action="store_true", default=None, dest="independent_phases",
+        help="Enable independent phase packaging for this goal",
+    )
+    goal_packaging_parser.add_argument(
+        "--no-independent-phases", action="store_false", dest="independent_phases",
+        help="Disable independent phase packaging for this goal",
+    )
 
     governs_parser = subparsers.add_parser("governs", help="Manage GOVERNS lifecycle and reconciliation")
     governs_parser.add_argument("--full", action="store_true", help="Show full 7-stage internal GOVERNS FSM breakdown")
@@ -760,6 +772,13 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     models_show_parser.add_argument("--json", action="store_true", dest="json_output")
     models_discover_parser = models_sub.add_parser("discover", help="Probe installed harnesses and local runtimes")
     models_discover_parser.add_argument("--json", action="store_true", dest="json_output")
+
+    domain_parser = subparsers.add_parser("domain", help="Inspect Domain Pack v2 configuration")
+    domain_sub = domain_parser.add_subparsers(dest="domain_action")
+    domain_sub.add_parser("list", help="List active and available domain packs")
+    domain_inspect_parser = domain_sub.add_parser("inspect", help="Inspect one domain pack")
+    domain_inspect_parser.add_argument("domain_id")
+    domain_sub.add_parser("status", help="Show the compiled workspace Domain-Graph status")
 
     media_parser = subparsers.add_parser("media", help="Manage and generate media assets")
     media_sub = media_parser.add_subparsers(dest="media_action")
@@ -1379,6 +1398,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--limit", type=int, default=50,
         help="Max open issues to inspect",
     )
+    maintainer_wake_parser = maintainer_sub.add_parser(
+        "wake", help="Run Maintainer's autonomous wake cycle: sentinel triage, backlog burndown, mesh sweep")
+
 
     dispatch_parser = subparsers.add_parser(
         "dispatch", help="Dispatch a harness to run a task in the background")
@@ -1759,8 +1781,15 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     story_update_parser.add_argument("--title", default=None, help="Update story title")
     story_update_parser.add_argument("--role", default=None, help="Update story role")
     story_update_parser.add_argument("--phase", default=None, help="Update story phase")
+    story_update_parser.add_argument("--umbrella", action="store_true", default=None, dest="umbrella", help="Mark as umbrella story")
+    story_update_parser.add_argument("--no-umbrella", action="store_false", dest="umbrella", help="Clear umbrella story flag")
     story_update_parser.add_argument("--harness", default=None, help="Harness identity; auto-detected if omitted")
     story_update_parser.add_argument("--override", action="store_true", help="Force-take claim if transitioning to in_progress")
+
+    story_depend_parser = story_sub.add_parser("depend", help="Record a story dependency (gh:#5525)")
+    story_depend_parser.add_argument("story_id")
+    story_depend_parser.add_argument("--on", required=True, dest="depends_on_story_id", help="Story ID this story depends on")
+
     story_sub.add_parser("sync", help="Sync/render todo.md from state.db")
 
     pm_parser = subparsers.add_parser("pm", help="PM agent commands")
@@ -1819,6 +1848,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_log_parser.add_argument("--tokens-in", type=int, required=True, dest="tokens_in")
     cost_log_parser.add_argument("--tokens-out", type=int, required=True, dest="tokens_out")
     cost_log_parser.add_argument("--story-id", "--story", default=None, dest="story_id")
+    cost_log_parser.add_argument("--task-type", default=None, dest="task_type")
     cost_log_parser.add_argument("--job-id", default=None, dest="job_id")
     cost_log_parser.add_argument(
         "--pr", type=int, default=None,
@@ -1851,6 +1881,19 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--reason", required=True)
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
+
+    cap = cost_sub.add_parser("capture-session", help="Capture a native Claude session's usage from its transcript")
+    cap.add_argument("--session", dest="session_id")
+    cap.add_argument("--transcript")
+    cap.add_argument("--pending", action="store_true", help="Sweep all pending native transcripts")
+    cap.add_argument("--projects-dir", default=None)
+    cap.add_argument("--final", action="store_true")
+    link = cost_sub.add_parser("link-session", help="Link a captured session to a PR")
+    link.add_argument("--session", required=True, dest="session_id")
+    link.add_argument("--pr", type=int, required=True)
+    link.add_argument("--role", choices=["implementer", "reviewer"], default="implementer")
+    backfill_cmd = cost_sub.add_parser("backfill-native", help="Backfill native sessions replacing estimated_manual rows with transcripts")
+    backfill_cmd.add_argument("--apply", action="store_true", help="Apply backfill changes (default: dry-run)")
 
     roadmap_parser = subparsers.add_parser("roadmap", help="Manage the roadmap")
     roadmap_sub = roadmap_parser.add_subparsers(dest="roadmap_action")
@@ -2108,6 +2151,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "sweep",
         help="Run a calibration sweep across agents/models to seed the capability baseline",
     )
+    regen_parser = capability_sub.add_parser(
+        "regen", help="Regenerate capability policy fields from canonical state.db"
+    )
+    regen_parser.add_argument("--dry-run", action="store_true", dest="dry_run")
     sweep_parser.add_argument(
         "--cost-cap",
         type=float,
@@ -2272,6 +2319,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "local": local_parser,
         "media": media_parser,
         "models": models_parser,
+        "domain": domain_parser,
         "relay": relay_parser,
         "relay_hub": relay_hub_p,
         "relay_device": relay_device_p,
@@ -2315,6 +2363,13 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     release_parser.add_argument(
         '--post-release', action='store_true',
         help='Execute autonomous post-release SOP (tagging, GitHub release, collateral sync, milestone closeout)')
+
+    release_split_parser = subparsers.add_parser("release-split", help="Manage release splits (gh:#5525)")
+    release_split_sub = release_split_parser.add_subparsers(dest="release_split_action")
+    rsa = release_split_sub.add_parser("approve", help="Approve mid-phase release split (pm role only)")
+    rsa.add_argument("--goal", required=True, dest="goal_id", help="Goal ID")
+    rsa.add_argument("--phase", required=True, dest="phase", help="Phase to approve splitting")
+    rsa.add_argument("--role", default="pm", help="Role executing approval (default: pm)")
 
     viz_parser = subparsers.add_parser("viz", help="Open Vizor dashboard for this workspace")
     viz_parser.add_argument("--serve", action="store_true",
@@ -2373,6 +2428,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     concierge_synth_parser.add_argument("--scope", default="")
     concierge_synth_parser.add_argument("--criteria", default="")
     concierge_synth_parser.add_argument("--out", default=None, help="Write output to this file instead of stdout")
+
+    hook_parser = subparsers.add_parser("hook", help="Session hook dispatcher for external agents")
+    hook_parser.add_argument("agent", help="Agent name (e.g. claude)")
+    hook_parser.add_argument("event", help="Hook event name (e.g. Stop, SessionEnd)")
 
     from synlynk.addon import list_available_addons as _list_available_addons
     addon_parser = subparsers.add_parser(
@@ -3051,9 +3110,19 @@ def _dispatch_command(argv=None) -> None:
         else:
             sentinel_list()  # default: list
     elif args.command == "maintainer":
-        from synlynk.maintainer import cmd_maintainer_sweep, triage_sentinel_alerts, probe_reproduction, cmd_maintainer_burndown
+        from synlynk.maintainer import (
+            cmd_maintainer_sweep, triage_sentinel_alerts, probe_reproduction,
+            cmd_maintainer_burndown, run_maintainer_wake_cycle,
+        )
         action = getattr(args, "maintainer_action", None)
-        if action == "burndown":
+        if action == "wake":
+            result = run_maintainer_wake_cycle(repo_root=os.getcwd())
+            for name, outcome in result.items():
+                if outcome.get("skipped"):
+                    print(f"  {name}: skipped (disabled)")
+                else:
+                    print(f"  {name}: mode={outcome.get('mode')} {outcome}")
+        elif action == "burndown":
             raise SystemExit(cmd_maintainer_burndown(
                 repo_root=os.getcwd(),
                 dry_run=bool(getattr(args, "dry_run", False)),
@@ -3485,9 +3554,16 @@ def _dispatch_command(argv=None) -> None:
                 title=getattr(args, "title", None),
                 role=getattr(args, "role", None),
                 phase=getattr(args, "phase", None),
+                umbrella=getattr(args, "umbrella", None),
                 override=getattr(args, "override", False),
                 harness=getattr(args, "harness", None),
             ) or 0)
+        elif args.story_action == "depend":
+            from synlynk.db import cmd_story_depend
+            sys.exit(cmd_story_depend(
+                args.story_id,
+                args.depends_on_story_id,
+            ))
         elif args.story_action == "sync":
             from synlynk.db import _generate_todo_md
             _generate_todo_md()
@@ -3527,6 +3603,7 @@ def _dispatch_command(argv=None) -> None:
                 args.tokens_in,
                 args.tokens_out,
                 story_id=args.story_id,
+                task_type=args.task_type,
                 job_id=args.job_id,
                 pr=args.pr,
                 note=args.note,
@@ -3556,7 +3633,74 @@ def _dispatch_command(argv=None) -> None:
                     args.source_kind, args.account, args.record_id,
                     args.replacement, args.reason, apply=args.apply,
                 )
-                print(json.dumps(result, indent=2, sort_keys=True))
+        elif args.cost_action == "capture-session":
+            from synlynk import _get_db
+            import synlynk.native_capture as nc
+            conn = _get_db()
+            if args.pending and args.session_id:
+                print("error: --pending cannot be combined with --session", file=sys.stderr)
+                return 1
+            if args.pending:
+                summary = nc.sweep(conn, projects_dir=args.projects_dir)
+                print(f"Captured {summary['captured']} sessions ({summary['skipped_dispatch']} dispatch skipped, {summary['errors']} errors)")
+                return 0
+            if not args.session_id:
+                print("error: --session required unless --pending is set", file=sys.stderr)
+                return 1
+            t_path = args.transcript
+            if not t_path:
+                from pathlib import Path
+                import glob
+                matches = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{args.session_id}.jsonl"))
+                if len(matches) == 1:
+                    t_path = matches[0]
+                elif not matches:
+                    print(f"error: transcript not found for session {args.session_id}", file=sys.stderr)
+                    return 1
+                else:
+                    print(f"error: multiple transcripts found for session {args.session_id}: {matches}", file=sys.stderr)
+                    return 1
+            try:
+                res = nc.capture(conn, args.session_id, t_path, final=args.final)
+                print(f"Captured {res['records']} records for session {args.session_id}")
+                return 0
+            except nc.TranscriptMissingError:
+                print(f"error: transcript not found: {t_path}", file=sys.stderr)
+                return 1
+            except Exception as e:
+                print(f"error: capture failed: {e}", file=sys.stderr)
+                return 1
+        elif args.cost_action == "link-session":
+            from synlynk import _get_db
+            import synlynk.native_capture as nc
+            conn = _get_db()
+            nc.link_session(conn, args.session_id, args.pr, role=args.role)
+            print(f"Linked session {args.session_id} to PR #{args.pr} as {args.role}")
+            return 0
+        elif args.cost_action == "backfill-native":
+            from synlynk import _get_db
+            import synlynk.native_backfill as nb
+            conn = _get_db()
+            views = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='view'")}
+            if "cost_entries_effective" not in views:
+                print("error: cost_entries_effective view not found; run migrations first", file=sys.stderr)
+                return 1
+            if args.apply:
+                applied = nb.apply_backfill(conn)
+                print(f"Applied backfill to {len(applied)} rows.")
+                for c in applied:
+                    new = "superseded_by_transcript" if c.action == "supersede" else "unverified_estimate"
+                    print(f"  row {c.row_id} ({c.session_date}): {c.old_basis} -> {new}")
+                print("Reminder: run 'git diff --numstat origin/main' before committing any regenerated costs.md.")
+                return 0
+            else:
+                plan = nb.plan_backfill(conn)
+                print(f"Planned backfill changes ({len(plan)} rows):")
+                for c in plan:
+                    new = "superseded_by_transcript" if c.action == "supersede" else "unverified_estimate"
+                    print(f"  row {c.row_id} ({c.session_date}): {c.old_basis} -> {new}")
+                print("Dry-run only. Pass --apply to execute.")
+                return 0
     elif args.command == "roadmap":
         if args.roadmap_action == "add":
             try:
@@ -3780,6 +3924,9 @@ def _dispatch_command(argv=None) -> None:
                 cost_cap_override=getattr(args, "cost_cap", None),
                 harness=getattr(args, "harness", None),
             )
+        elif args.capability_action == "regen":
+            from synlynk.capability_regen import cmd_capability_regen
+            cmd_capability_regen(dry_run=getattr(args, "dry_run", False))
         elif args.capability_action == "report":
 
             from synlynk.capability_report import cmd_capability_report
@@ -3936,6 +4083,12 @@ def _dispatch_command(argv=None) -> None:
                 deadline=args.deadline,
                 supersede_with=args.supersede_with,
             )
+        elif action == "packaging":
+            from synlynk.db import cmd_goal_packaging
+            sys.exit(cmd_goal_packaging(
+                args.goal_id,
+                independent_phases=args.independent_phases,
+            ))
         else:
             help_parsers.get("goal", parser).print_help()
     elif args.command == "intent":
@@ -4046,6 +4199,22 @@ def _dispatch_command(argv=None) -> None:
             cmd_models_discover(json_output=args.json_output)
         else:
             help_parsers.get("models", parser).print_help()
+    elif args.command == "domain":
+        from synlynk.domain_cli import (
+            cmd_domain_inspect,
+            cmd_domain_list,
+            cmd_domain_status,
+        )
+
+        action = getattr(args, "domain_action", None)
+        if action == "list":
+            sys.exit(cmd_domain_list())
+        elif action == "inspect":
+            sys.exit(cmd_domain_inspect(args.domain_id))
+        elif action == "status":
+            sys.exit(cmd_domain_status())
+        else:
+            help_parsers.get("domain", parser).print_help()
     elif args.command == "media":
         from synlynk.media import cmd_media_generate
         action = getattr(args, "media_action", None)
@@ -4193,6 +4362,16 @@ def _dispatch_command(argv=None) -> None:
             if getattr(args, "auto_publish", False):
                 rel_kwargs["auto_publish"] = True
             cmd_release(**rel_kwargs)
+    elif args.command == "release-split":
+        if getattr(args, "release_split_action", None) == "approve":
+            from synlynk.db import cmd_release_split_approve
+            sys.exit(cmd_release_split_approve(
+                goal_id=args.goal_id,
+                phase=args.phase,
+                role=getattr(args, "role", "pm"),
+            ))
+        else:
+            help_parsers.get("release-split", parser).print_help()
     elif args.command == "marketing":
         if getattr(args, "marketing_action", None) == "ceremony":
             cmd_marketing_ceremony(
@@ -4408,6 +4587,12 @@ def _dispatch_command(argv=None) -> None:
         else:
             for name in list_available_addons():
                 print(f"  - {name}")
+    elif args.command == "hook":
+        from synlynk import session_hooks
+        try:
+            return session_hooks.run(args.agent, args.event, sys.stdin)
+        finally:
+            sys.exit(0)
     elif args.command == "context":
         from synlynk.context_compaction import checkpoint, pack, inject
         import getpass
