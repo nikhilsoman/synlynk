@@ -43,6 +43,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 1 — Goal
 
+- `domain list` (secondary) — visualize
+- `domain inspect` (secondary) — visualize
+- `domain status` (secondary) — visualize
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
@@ -171,6 +174,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `maintainer probe` (secondary) — sustain
 - `maintainer sweep` (secondary) — sustain
 - `maintainer burndown` (secondary) — sustain
+- `maintainer wake` (secondary) — sustain
 - `cost log` (secondary) — sustain
 - `cost true-up` (secondary) — sustain
 - `cost billing` (secondary) — sustain

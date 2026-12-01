@@ -75,6 +75,24 @@ def test_run_sweep_pass_routes_dev_role_to_codex(isolated_db, project_dir):
     assert called_harness == "codex"
 
 
+def test_run_sweep_pass_maps_qa_and_architect_task_types(isolated_db, project_dir):
+    story_qa = cmd_story_create(title="run test suite", story_id="story-qa", role="qa")
+    story_arch = cmd_story_create(title="review spec", story_id="story-arch", role="architect")
+    cmd_story_ready(story_qa)
+    cmd_story_ready(story_arch)
+
+    with patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
+        mock_auth.return_value = MagicMock(allowed=True, requires_approval=False)
+        mock_dispatch.return_value = {"id": "job-x", "agent": "codex"}
+        summary = run_sweep_pass()
+
+    assert summary["advanced"] == 2
+    calls = {call[1]["story_id"]: call[1]["task_type"] for call in mock_dispatch.call_args_list}
+    assert calls["story-qa"] == "test"
+    assert calls["story-arch"] == "review"
+
+
 def test_run_sweep_pass_parks_story_requiring_approval(isolated_db, project_dir):
     story_id = cmd_story_create(title="release story", story_id="story-2")
     cmd_story_ready(story_id)
@@ -240,6 +258,23 @@ def test_ready_stories_includes_story_with_failed_job(project_dir):
     story_id = _story_with_job(project_dir, "failed")
 
     assert story_id in {story["story_id"] for story in _ready_stories()}
+
+
+def test_ready_stories_excludes_done_and_shipped_statuses(isolated_db, project_dir):
+    conn = synlynk._get_db()
+    conn.execute(
+        "INSERT INTO stories (story_id, title, role, readiness, status) "
+        "VALUES ('story-done-stale', 'done story', 'dev', 'ready', 'done'), "
+        "       ('story-shipped-stale', 'shipped story', 'dev', 'ready', 'shipped'), "
+        "       ('story-active', 'active story', 'dev', 'ready', 'open')"
+    )
+    conn.commit()
+    conn.close()
+
+    ready = {s["story_id"] for s in _ready_stories()}
+    assert "story-done-stale" not in ready
+    assert "story-shipped-stale" not in ready
+    assert "story-active" in ready
 
 
 def test_story_done_clears_readiness_and_sweep_does_not_resweep(isolated_db, project_dir):

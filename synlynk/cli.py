@@ -7,6 +7,8 @@ import time
 from pathlib import Path
 import re
 
+import synlynk.maintainer_hints  # noqa: F401 -- registers the fence-hint contributor on import
+
 _SYNLYNK_DIR = ".synlynk"
 
 
@@ -330,7 +332,7 @@ def cmd_watch(args) -> None:
 _TOP_LEVEL_COMMANDS = (
     "help", "init", "quickstart", "upgrade", "fleet", "uninstall", "join", "start", "home", "testbed", "tool",
     "pack", "connector", "impact", "mesh", "spike", "team", "decide", "heal",
-    "audit-docs", "goal", "governs", "intent", "local", "models", "media", "scan", "workspace",
+    "audit-docs", "goal", "governs", "intent", "local", "models", "domain", "media", "scan", "workspace",
     "migrate", "rollback", "probe", "doctor", "report", "worktree", "tui", "notify", "exit",
     "repair", "sync", "configure", "identity", "type", "whoami", "events", "session",
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
@@ -776,6 +778,13 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     models_discover_parser = models_sub.add_parser("discover", help="Probe installed harnesses and local runtimes")
     models_discover_parser.add_argument("--json", action="store_true", dest="json_output")
 
+    domain_parser = subparsers.add_parser("domain", help="Inspect Domain Pack v2 configuration")
+    domain_sub = domain_parser.add_subparsers(dest="domain_action")
+    domain_sub.add_parser("list", help="List active and available domain packs")
+    domain_inspect_parser = domain_sub.add_parser("inspect", help="Inspect one domain pack")
+    domain_inspect_parser.add_argument("domain_id")
+    domain_sub.add_parser("status", help="Show the compiled workspace Domain-Graph status")
+
     media_parser = subparsers.add_parser("media", help="Manage and generate media assets")
     media_sub = media_parser.add_subparsers(dest="media_action")
     media_generate_parser = media_sub.add_parser("generate", help="Generate SVG diagrams and OpenGraph preview cards")
@@ -1216,7 +1225,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     status_parser.add_argument("--json", action="store_true", dest="json_output",
                                help="Output machine-readable JSON")
     status_parser.add_argument("--platform", action="store_true", dest="platform",
-                               help="Show legacy project dashboard instead of ecosystem status")
+                               help="Show platform infrastructure health instead of ecosystem status")
 
     backup_parser = subparsers.add_parser(
         "backup", help="Create or verify SQLite-consistent state.db DR snapshots"
@@ -1394,6 +1403,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--limit", type=int, default=50,
         help="Max open issues to inspect",
     )
+    maintainer_wake_parser = maintainer_sub.add_parser(
+        "wake", help="Run Maintainer's autonomous wake cycle: sentinel triage, backlog burndown, mesh sweep")
+
 
     dispatch_parser = subparsers.add_parser(
         "dispatch", help="Dispatch a harness to run a task in the background")
@@ -2312,6 +2324,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "local": local_parser,
         "media": media_parser,
         "models": models_parser,
+        "domain": domain_parser,
         "relay": relay_parser,
         "relay_hub": relay_hub_p,
         "relay_device": relay_device_p,
@@ -3106,9 +3119,19 @@ def _dispatch_command(argv=None) -> None:
         else:
             sentinel_list()  # default: list
     elif args.command == "maintainer":
-        from synlynk.maintainer import cmd_maintainer_sweep, triage_sentinel_alerts, probe_reproduction, cmd_maintainer_burndown
+        from synlynk.maintainer import (
+            cmd_maintainer_sweep, triage_sentinel_alerts, probe_reproduction,
+            cmd_maintainer_burndown, run_maintainer_wake_cycle,
+        )
         action = getattr(args, "maintainer_action", None)
-        if action == "burndown":
+        if action == "wake":
+            result = run_maintainer_wake_cycle(repo_root=os.getcwd())
+            for name, outcome in result.items():
+                if outcome.get("skipped"):
+                    print(f"  {name}: skipped (disabled)")
+                else:
+                    print(f"  {name}: mode={outcome.get('mode')} {outcome}")
+        elif action == "burndown":
             raise SystemExit(cmd_maintainer_burndown(
                 repo_root=os.getcwd(),
                 dry_run=bool(getattr(args, "dry_run", False)),
@@ -4185,6 +4208,22 @@ def _dispatch_command(argv=None) -> None:
             cmd_models_discover(json_output=args.json_output)
         else:
             help_parsers.get("models", parser).print_help()
+    elif args.command == "domain":
+        from synlynk.domain_cli import (
+            cmd_domain_inspect,
+            cmd_domain_list,
+            cmd_domain_status,
+        )
+
+        action = getattr(args, "domain_action", None)
+        if action == "list":
+            sys.exit(cmd_domain_list())
+        elif action == "inspect":
+            sys.exit(cmd_domain_inspect(args.domain_id))
+        elif action == "status":
+            sys.exit(cmd_domain_status())
+        else:
+            help_parsers.get("domain", parser).print_help()
     elif args.command == "media":
         from synlynk.media import cmd_media_generate
         action = getattr(args, "media_action", None)
