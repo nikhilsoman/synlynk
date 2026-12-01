@@ -19,19 +19,19 @@ Rank = earliest wave a task can start. Tasks in the same rank touch disjoint fil
 
 | Rank | Task | Story | Needs | Files touched | Parallel with |
 |------|------|-------|-------|---------------|---------------|
-| 0 | **T1** Path/import fix, `--out` repair, migration, version pin | `story-d9e34938` | — | `scan.py`, `_constants.py`, `tests/test_graph_path_contract.py` | T3 |
+| 0 | **T1** Path/import fix, `--out` repair, migration, version pin | `story-d9e34938` | — | `scan.py`, `_constants.py`, `tests/test_graph_path_contract.py`, `tests/test_scan_graphify_auto.py` | T3 |
 | 0 | **T3** `graph_schema` adapter + validation | `story-cf5d456f` | — | new `graph_schema.py`, `tests/test_graph_schema.py` | T1 |
 | 1 | **T2** Real-extractor producer contract tests | `story-d9e34938` | T1 | `tests/graphify_fixture.py`, `tests/test_graphify_producer_contract.py` | T4, T5 |
 | 1 | **T4** Migrate `impact.py` (calls-only + separate inferred) | `story-cf5d456f` | T3 | `impact.py`, impact tests | T2, T5 |
 | 1 | **T5** Migrate `pack.py`, `graph_cache.py`, `domaingraph.py` | `story-cf5d456f` | T3 | those 3 files + test | T2, T4 |
-| 2 | **T6** 100% coverage, independent stale/partial flags, status API | `story-f211e819` | T1, T3 | `scan.py`, new `graph_coverage.py`, `graph_status.py` | — |
+| 2 | **T6** 100% coverage, independent stale/partial flags, status API | `story-f211e819` | T1, T3 | `scan.py`, `graph_schema.py` (`resolve_graph_path`), new `graph_coverage.py`, `graph_status.py` | — |
 | 3 | **T7** Consumer contract tests (real Graphify → all four consumers) | `story-f211e819` | T2, T4, T5, T6 | tests only | — |
 | 4 | **T8** Generation manifest, fingerprint, clean-worktree identity | `story-ac301bfb` | T6, T7 | new `graph_generation.py` | — |
-| 5 | **T9** Immutable publication, whole-build lock, hash-verified fail-closed reads | `story-ac301bfb` | T8 | `graph_generation.py`, `graph_schema.py`, `scan.py`, `tests/graphify_fixture.py`, T1 tests | — |
+| 5 | **T9** Immutable publication, whole-build lock, hash-verified fail-closed reads | `story-ac301bfb` | T8 | `graph_generation.py`, `graph_schema.py`, `scan.py`, `tests/graphify_fixture.py`, T1 tests (`test_graph_path_contract.py`, `test_scan_graphify_auto.py`) | — |
 | 6 | **T10** Provenance on every answer path | `story-ac301bfb` | T9 | `graph_generation.py`, `impact.py`, `pack.py`, `graph_cache.py`, `domaingraph.py` | T11 |
 | 6 | **T11** Reconciliation incl. node/edge attributes | `story-c0847ed9` | T9 | new `graph_reconcile.py` | T10 |
 | 7 | **T12** CI workflow, no-silent-skip, concurrency fixtures | `story-c0847ed9` | T11 (and T9 lock) | `.github/workflows/`, tests | T13 |
-| 7 | **T13** DocGraph published inside the same generation | `story-70b38216` | T10 **and** gh:#4937 scope decisions | `scan.py`, `docgraph.py`, `graph_generation.py`, tests | T12 |
+| 7 | **T13** DocGraph published inside the same generation | `story-70b38216` | T10 **and** gh:#4937 scope decisions | `scan.py`, `docgraph.py`, `graph_generation.py`, `graph_schema.py` (`resolve_artifact_path`), `tests/test_docgraph.py`, tests | T12 |
 
 **Phase gates (verify before dispatching the next rank):**
 - After T2 → spec P1 acceptance: D1, D2 closed; every in-scope tracked file accounted for on this repo (T2 Step 4). Any gap is a finding to file, not a threshold to lower.
@@ -87,6 +87,7 @@ No new CLI command is added (avoids `COMMAND_TAXONOMY`/README sync gates); `grap
 - Modify: `synlynk/_constants.py` (append)
 - Modify: `synlynk/scan.py` (imports at lines 1-17; `_read_git_head_commit_direct` at 244; `_run_graphify_extract` at 289)
 - Create: `tests/test_graph_path_contract.py`
+- Modify: `tests/test_scan_graphify_auto.py` (expected `--out`; mocked extract must create `graph.json`)
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -242,6 +243,19 @@ In `_run_graphify_extract`, replace the block from `out_dir = ...` through the `
     return ""
 ```
 
+- [ ] **Step 3b: Update `tests/test_scan_graphify_auto.py`** — it asserts the old `--out <repo>/.synlynk/graphify-out`, and its mocked extractor never creates `graph.json`, which `locate_graph_artifact` now requires. In `test_run_graphify_extract_when_installed` and `test_run_graphify_extract_auto_installs_if_missing`, make the mock stand in for the real extractor:
+
+```python
+def _fake_extract(cmd, **kwargs):
+    if "extract" in cmd:                                   # only the graphify call writes the artifact
+        out = cmd[cmd.index("--out") + 1]
+        os.makedirs(os.path.join(out, "graphify-out"), exist_ok=True)
+        with open(os.path.join(out, "graphify-out", "graph.json"), "w") as fh:
+            fh.write('{"nodes": [], "links": []}')
+    return MagicMock(returncode=0, stdout="", stderr="")
+```
+Use `patch("subprocess.run", side_effect=_fake_extract)` and change the expected argv in `test_run_graphify_extract_when_installed` to `["graphify", "extract", str(tmp_path), "--code-only", "--out", os.path.join(str(tmp_path), ".synlynk")]` (assert on the extract call, not `assert_called_once_with`, if other `subprocess.run` calls occur).
+
 - [ ] **Step 4: Run tests to verify they pass, plus neighbours**
 
 Run: `python3 -m pytest tests/test_graph_path_contract.py tests/test_graph_currency.py tests/test_scan_graphify_auto.py -q`
@@ -250,7 +264,7 @@ Expected: all PASS. (`test_run_graphify_extract_stamps_both_manifest_and_graph` 
 - [ ] **Step 5: Commit**
 
 ```bash
-git add synlynk/_constants.py synlynk/scan.py tests/test_graph_path_contract.py
+git add synlynk/_constants.py synlynk/scan.py tests/test_graph_path_contract.py tests/test_scan_graphify_auto.py
 git commit -m "fix(graph): pass store dir as graphify --out, import Path, fail on missing artifact (gh:#5612)"
 ```
 
@@ -722,6 +736,8 @@ Run: `python3 -m pytest tests/test_impact_relations.py -q`
 Expected: FAIL — first test finds nothing (nodes have no `file`); second reports `mod` as a caller.
 
 - [ ] **Step 3: Implement** — in all three functions replace the load block
+
+> **Also (both `empty_report` literals in `impact.py`, one per entry point):** add `"inferred_callers": []` so the report has the same keys whether or not a target matched. Add a test asserting `set(empty_report_keys) == set(matched_report_keys)`.
 
 Old (identical in each function, return value differs: `empty_report` / `default_features`):
 ```python
@@ -1310,10 +1326,12 @@ def test_domaingraph_consumer_resolves_real_graph_nodes(tmp_path):
 
 def test_corrupt_graph_makes_consumers_degrade_and_status_unavailable(tmp_path):
     repo = _built(tmp_path)
-    (repo / ".synlynk" / "graphify-out" / "graph.json").write_text("{corrupt")
+    for graph in (repo / ".synlynk").rglob("graph.json"):   # legacy path now; legacy mirror + active generation after T9
+        graph.write_text("{corrupt")
     head = git(repo, "rev-parse", "HEAD")
     assert evaluate_graph(str(repo), head).status is GraphStatus.UNAVAILABLE
-    assert synthesize_context_pack(str(repo), "x") == ""
+    pack = synthesize_context_pack(str(repo), "x")
+    assert pack == "" or "unavailable" in pack     # "" before T10; the explicit unavailable header after T10
     assert calculate_impact(str(repo), "pkg/m.py")["upstream_callers"] == []
 ```
 
@@ -1840,7 +1858,7 @@ def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
 ```
 Remove the old in-place `built_at_commit` stamping into Graphify's `manifest.json`/`graph.json`; the generation manifest supersedes it. Keep `graph.json["built_at_commit"]` stamping only if a legacy reader needs it (grep first, Step 7).
 
-Update T1's `tests/test_graph_path_contract.py`: its mocked-subprocess tests must patch `synlynk.scan.graphify_version` to return `"0.9.67"` and patch `synlynk.scan._extract_and_publish_locked` where the test is not about publication.
+Update T1's `tests/test_graph_path_contract.py` **and** `tests/test_scan_graphify_auto.py`. After T9, `_run_graphify_extract` takes the lock, fingerprints the repo (needs a real git repo with tracked in-scope files) and publishes, so a bare `tmp_path` raises `InventoryError`. For every test that calls it: (a) build the repo with `make_fixture_repo(tmp_path)` from `tests.graphify_fixture` (or the file's own `_git_repo` helper) instead of a bare `tmp_path`; (b) patch `synlynk.scan.graphify_version` to return `"0.9.67"`; (c) keep `subprocess.run` mocked but give it a `side_effect` that writes the graph artifact (as in T1 Step 3b) so publication has something to hash. **Do not** patch `_extract_and_publish_locked` in `test_extract_passes_store_dir_not_graphify_out_as_out`, `test_extract_removes_nested_graphify_out_from_old_layout` or `test_extract_fails_loudly_when_artifact_missing`: they assert behaviour inside it (`--out`, nested-dir cleanup, `locate_graph_artifact`). Patching it is allowed only in tests of the version gate or the lock wrapper. Both files are re-run as T9's acceptance (Step 5), and `tests/test_graph_consumer_contract.py` is re-run there too.
 
 - [ ] **Step 5: Run, plus regression**
 
@@ -1883,6 +1901,10 @@ Every graph-derived answer path states which graph it used: `calculate_impact`, 
 # tests/test_graph_provenance.py
 import json
 
+import json
+import subprocess
+from pathlib import Path
+
 from synlynk.graph_cache import lookup_traversal, write_traversal_cache
 from synlynk.graph_generation import graph_provenance, publish_generation, writer_lock
 from synlynk.graph_status import GraphStatus
@@ -1897,14 +1919,30 @@ GRAPH = {"nodes": [{"id": "n", "label": "n()", "source_file": "a.py"}], "links":
 
 
 def _published(tmp_path, name="g1"):
+    """A real git repo (evaluate_graph needs a tracked inventory) plus a generation published at its HEAD.
+    On a bare tmp_path `evaluate_graph` returns `unavailable` and provenance is empty."""
+    if not (tmp_path / ".git").exists():
+        subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+        (tmp_path / "a.py").write_text("def n():\n    return 1\n")
+        subprocess.run(["git", "add", "a.py"], cwd=tmp_path, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"],
+                       cwd=tmp_path, check=True)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True,
+                          check=True).stdout.strip()
+    manifest = {**MANIFEST, "commit": head}
     with writer_lock(str(tmp_path)):
-        publish_generation(str(tmp_path), stage_generation(tmp_path, name, graph=GRAPH, manifest=MANIFEST), name)
+        publish_generation(str(tmp_path), stage_generation(tmp_path, name, graph=GRAPH, manifest=manifest), name)
+    return head
+
+
+def _cache_path():
+    return {"kind": "entrypoint", "keywords": ["n", "a"], "nodes": [{"id": "n", "label": "n()", "file": "a.py"}]}
 
 
 def test_provenance_reports_generation_snapshot_coverage_status_flags(tmp_path):
-    _published(tmp_path)
+    head = _published(tmp_path)
     prov = graph_provenance(str(tmp_path))
-    assert prov["generation"] == "g1" and prov["commit"] == "abc123" and prov["release_id"] == "v1"
+    assert prov["generation"] == "g1" and prov["commit"] == head and prov["release_id"] == "v1"
     assert prov["coverage"] == "1/1" and prov["extractor"] == "graphify 0.9.67"
     assert prov["status"] in {s.value for s in GraphStatus}
     assert set(prov) >= {"stale", "partial", "reasons"}
@@ -1942,6 +1980,9 @@ def test_traversal_cache_is_stamped_and_bound_to_the_generation(tmp_path):
     _published(tmp_path)
     cache = write_traversal_cache(str(tmp_path))
     assert cache["generation"] == "g1" and cache["built_at_commit"]
+    cache["paths"] = [_cache_path()]                # a real, servable path: an empty cache would pass trivially
+    (tmp_path / ".synlynk/graph-cache/traversals.json").write_text(json.dumps(cache))
+    assert lookup_traversal(str(tmp_path), ["n", "a"]) is not None     # served while g1 is current
     _published(tmp_path, "g2")                      # new generation published -> old cache must not be served
     assert lookup_traversal(str(tmp_path), ["n", "a"]) is None
 
@@ -1949,8 +1990,8 @@ def test_traversal_cache_is_stamped_and_bound_to_the_generation(tmp_path):
 def test_cache_with_empty_stamps_is_never_served(tmp_path):
     _published(tmp_path)
     path = tmp_path / ".synlynk/graph-cache"; path.mkdir(parents=True)
-    (path / "traversals.json").write_text(json.dumps({"schema": 1, "built_at_commit": "", "generation": "", "paths": []}))
-    assert lookup_traversal(str(tmp_path), ["n", "a"]) is None
+    (path / "traversals.json").write_text(json.dumps({"schema": 1, "built_at_commit": "", "generation": "", "paths": [_cache_path()]}))
+    assert lookup_traversal(str(tmp_path), ["n", "a"]) is None         # would be served today: ""=="" on both stamps
 
 
 def test_domain_graph_carries_provenance(tmp_path):
@@ -2023,6 +2064,8 @@ def provenance_line(prov: dict, *, compact: bool = False) -> str:
 - [ ] **Step 4: Run, plus pack/impact/cache/domain suites**
 
 Run: `python3 -m pytest tests/test_graph_provenance.py tests/test_impact.py tests/test_impact_relations.py tests/test_graph_traversal_cache.py tests/test_domaingraph.py -q && python3 -m pytest -q -k "pack"`
+`synthesize_context_pack` has **three** exits besides the normal one and every one must carry the header: the `not keywords` early return, the `not top_nodes` early return, and the `render_cached_pack(cached, ...)` cache-hit branch (`pack.py` ~L316-320). Wrap them with one `_with_provenance(text, repo_root, compact)` helper rather than editing each `return`; add one test per exit (empty query, query matching no node, a served cache hit) asserting `"graph:" in text`.
+
 Expected: PASS. Pack tests asserting exact output or budgets get the header accounted for. Both domain-graph tests are written out in Step 1 (no stub); each must fail on a branch without the `domaingraph.py` change.
 
 - [ ] **Step 5: Commit**
@@ -2355,7 +2398,8 @@ git commit -m "ci(graph): fixture matrix and reconciliation on pinned graphify (
 **Story:** `story-70b38216` · **Rank 7** · **Needs T10 and the gh:#4937 scope decisions** (parsing and scope rules stay #4937's; this task only changes *how DocGraph is published and read*). Spec §6 requires code and document artifacts to publish as **one** generation — a sidecar stamp does not meet that, so this task does not stamp a separate file.
 
 **Files:**
-- Modify: `synlynk/scan.py` (`_extract_and_publish_locked`, `ensure_docgraph` at 190), `synlynk/docgraph.py` (build entry near L344: add an optional output path), `synlynk/graph_generation.py` (extra artifacts in manifest/staging)
+- Modify: `synlynk/scan.py` (`_extract_and_publish_locked`, `ensure_docgraph` at 190), `synlynk/docgraph.py` (build entry near L344: add an optional output path), `synlynk/graph_generation.py` (extra artifacts in manifest/staging), `synlynk/graph_schema.py` (`resolve_artifact_path`)
+- Modify: `tests/test_docgraph.py` (`test_ensure_docgraph_creates_sidecar` asserts the old build-on-demand behaviour)
 - Create: `tests/test_docgraph_generation.py`
 
 - [ ] **Step 1: Write the failing tests**
@@ -2421,7 +2465,17 @@ Expected: FAIL (`docgraph.json` absent from the generation).
    Because `generation_id` already hashes `manifest["artifacts"]`, compute the id **after** this step (reorder: stage graph → build docgraph → finalize manifest → `generation_id` → rename staging to `<id>.staging` if needed → publish).
 3. `publish_generation` verifies every artifact listed in the manifest (loop over `manifest["artifacts"]`, not only `graph.json`); `graph_schema.resolve_graph_path` stays graph-only, add `resolve_artifact_path(repo_root, name)` that applies the same pointer + hash rules for any artifact.
 4. `ensure_docgraph` reads via `resolve_artifact_path(repo_root, "docgraph.json")`; returns `True` only when the artifact verifies **and** the generation's commit equals HEAD **and** `worktree_clean` is true; on any failure it returns `False` (never silently serves the legacy `.synlynk/docgraph.json`). Keep writing the legacy `.synlynk/docgraph.json` copy as a mirror for unmigrated readers, same non-fatal rule as the graph mirror.
-5. #4937 coordination: before starting, read #4937's latest scope decision and link it in the PR; if #4937 has not settled the docgraph build entry point, stop and report instead of guessing.
+5. Replace `tests/test_docgraph.py::test_ensure_docgraph_creates_sidecar`. It calls `ensure_docgraph` on a bare `tmp_path` and expects `.synlynk/docgraph.json` to be created, the old build-on-demand behaviour that item 4 removes. The build path is covered by `test_docgraph_is_an_artifact_of_the_same_generation`; replace the old test with:
+```python
+def test_ensure_docgraph_is_false_without_a_published_generation(tmp_path):
+    from synlynk.scan import ensure_docgraph
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "index.md").write_text("# Documentation Index\nContents.", encoding="utf-8")
+    assert ensure_docgraph(str(tmp_path)) is False            # reads never build, never fall back to a legacy sidecar
+    assert not (tmp_path / ".synlynk" / "docgraph.json").exists()
+```
+Grep the other tests in `tests/test_docgraph.py` for `ensure_docgraph(` and update any that relied on building (`grep -n "ensure_docgraph" tests/test_docgraph.py`).
+6. #4937 coordination: before starting, read #4937's latest scope decision and link it in the PR; if #4937 has not settled the docgraph build entry point, stop and report instead of guessing.
 
 - [ ] **Step 4: Run, plus docgraph suite**
 
@@ -2431,7 +2485,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit**
 
 ```bash
-git add synlynk/scan.py synlynk/docgraph.py synlynk/graph_generation.py synlynk/graph_schema.py tests/test_docgraph_generation.py
+git add synlynk/scan.py synlynk/docgraph.py synlynk/graph_generation.py synlynk/graph_schema.py tests/test_docgraph.py tests/test_docgraph_generation.py
 git commit -m "feat(docgraph): publish DocGraph inside the shared generation, hash-verified (gh:#5612, #4937)"
 ```
 
@@ -2479,6 +2533,7 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 | Skip env boolean | T6 documents the legacy opt-out; status API tells the truth; tests assert both |
 | Spec header said DRAFT | spec header corrected (this PR) |
 | T11 compared ids only | T11 compares attributes |
+| Agy formal review (823856bc): T10 fixture had no git repo; cache tests passed trivially; T1/T9/T7/T13 left existing tests broken | T10 `_published` builds a real repo; cache tests use a servable path; T1 Step 3b, T9 Step 4, T7 corruption test and T13 Step 3 item 5 update the affected tests; rank-table files completed |
 | Rank-table file lists wrong | rebuilt; T13 moved to rank 7 (it shares `graph_generation.py` with T10) |
 | Legacy mirror non-atomic; platform; version pin | T9: marker file, non-fatal+warned, reader inventory, POSIX guard + test, runtime version refusal; T12: `SYNLYNK_REQUIRE_REAL_GRAPHIFY`, upgrade procedure |
 
