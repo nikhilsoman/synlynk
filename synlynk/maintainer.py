@@ -540,6 +540,23 @@ def _qa_role_token_available(repo_root: str = ".") -> bool:
     (spec §5.3a, DECIDE panel defect #2)."""
     import os
 
+    # App material is flat files (qa.json / qa.pem), not a qa/ directory.
+    # Use the same resolution as dispatch/product_store so worktrees and
+    # product-scoped stores are covered. Fall back to the repo-local check
+    # for plain checkouts.
+    try:
+        from synlynk.product_store import resolve_github_apps_dir
+
+        apps_dir = resolve_github_apps_dir(repo_root)
+        qa_json = os.path.join(str(apps_dir), "qa.json")
+        if os.path.isfile(qa_json):
+            return True
+    except Exception:
+        pass
+    app_file = os.path.join(repo_root, ".synlynk", "github_apps", "qa.json")
+    if os.path.isfile(app_file):
+        return True
+    # Legacy fallback: a qa/ directory with any file inside (pre-flat layout)
     app_dir = os.path.join(repo_root, ".synlynk", "github_apps", "qa")
     return os.path.isdir(app_dir) and bool(os.listdir(app_dir))
 

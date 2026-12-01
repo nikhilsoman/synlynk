@@ -596,4 +596,44 @@ def test_sentinel_triage_action_notifies_slack_for_critical_regardless_of_mode(m
     assert len(notified) == 1
 
 
+def test_qa_role_token_available_flat_file_layout(tmp_path):
+    """Regression for 5619: flat files qa.json/qa.pem must be detected, not just qa/ directory."""
+    import json
+    from synlynk.maintainer import _qa_role_token_available
+
+    # Empty -> False
+    assert _qa_role_token_available(str(tmp_path)) is False
+
+    # Flat file layout (current product-store format) -> True
+    apps_dir = tmp_path / ".synlynk" / "github_apps"
+    apps_dir.mkdir(parents=True)
+    (apps_dir / "qa.json").write_text(json.dumps({"installation_id": 123}))
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+    # Clean and test legacy directory fallback -> True
+    (apps_dir / "qa.json").unlink()
+    legacy_dir = apps_dir / "qa"
+    legacy_dir.mkdir()
+    (legacy_dir / "token.json").write_text("{}")
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+    # Empty directory -> False
+    (legacy_dir / "token.json").unlink()
+    assert _qa_role_token_available(str(tmp_path)) is False
+
+
+def test_qa_role_token_available_via_product_store(tmp_path, monkeypatch):
+    """When product_store resolves to a different dir, flat file there must be found."""
+    import json
+    from synlynk.maintainer import _qa_role_token_available
+
+    product_apps = tmp_path / "product_store" / "github_apps"
+    product_apps.mkdir(parents=True)
+    (product_apps / "qa.json").write_text(json.dumps({"installation_id": 999}))
+
+    monkeypatch.setattr("synlynk.product_store.resolve_github_apps_dir", lambda p=".": product_apps)
+    # repo_root has no local qa.json, but product store does
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+
 
