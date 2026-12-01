@@ -10,6 +10,75 @@ import synlynk as sl
 from synlynk.dispatch import _ensure_daemon_job_columns, _format_job_summary
 
 
+@pytest.mark.parametrize("alert_fails", [False, True])
+@pytest.mark.parametrize("existing_reservation", [False, True])
+def test_dispatch_rejects_oversized_assembled_prompt_before_spawn(project_dir, isolated_db, monkeypatch, alert_fails, existing_reservation):
+    import synlynk.dispatch as dispatch_mod
+
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(dispatch_mod, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(dispatch_mod, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000)
+    monkeypatch.setattr(sl, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000, raising=False)
+    if alert_fails:
+        def fail_alert(*args, **kwargs):
+            raise OSError("sentinel unavailable")
+        monkeypatch.setattr(sl, "_write_sentinel_alert", fail_alert)
+    conn = sl._get_db()
+    if existing_reservation:
+        from synlynk.quota import _open_reservation
+        _open_reservation(conn, "codex", 1000, scope="session", job_id="job-capacity-test")
+    with pytest.raises(RuntimeError, match="CAPACITY_EXCEEDED_INPUT|input tokens"):
+        dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode="none", job_id="job-capacity-test", db_conn=conn)
+    assert conn.execute("SELECT COUNT(*) FROM harness_reservations WHERE job_id=? AND status='open'", ("job-capacity-test",)).fetchone()[0] == int(existing_reservation)
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["none", "task", "full"])
+def test_dispatch_uses_final_prompt_with_stale_snapshot_and_truncated_context(project_dir, isolated_db, monkeypatch, mode):
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.pack as pack
+
+    (project_dir / ".synlynk" / "context.md").write_text("stale " * 160_000)
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(sl, "_load_agent_profile", lambda agent: {"context_max_bytes": 12})
+    monkeypatch.setattr(sl, "generate_context", lambda **kwargs: "first second third fourth")
+    monkeypatch.setattr(pack, "synthesize_sub3k_context_pack", lambda *a, **kw: "PACK-MARKER")
+    real_popen = subprocess.Popen
+
+    class FakeProc:
+        pid = 12345
+
+    def popen(*args, **kwargs):
+        if kwargs.get("start_new_session"):
+            return FakeProc()
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    job = dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode=mode)
+    prompt = open(job["prompt_file"]).read()
+    assert "PACK-MARKER" in prompt
+    assert "stale stale" not in prompt
+    if mode == "none":
+        assert "first second" not in prompt
+    else:
+        assert "first second" in prompt
+        assert "third fourth" not in prompt
+
+
+def test_dispatch_rejects_oversized_injected_pack(project_dir, isolated_db, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.pack as pack
+
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(pack, "synthesize_sub3k_context_pack", lambda *a, **kw: "pack " * 160_000)
+    with pytest.raises(RuntimeError, match="input tokens"):
+        dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode="none")
+
+
 def test_ensure_daemon_job_columns_reads_schema_once_and_adds_missing_columns():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY)")

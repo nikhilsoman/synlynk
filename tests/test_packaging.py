@@ -119,6 +119,7 @@ def test_pyproject_package_data_includes_packs():
             data = tomllib.load(f)
         pkg_data = data.get("tool", {}).get("setuptools", {}).get("package-data", {}).get("synlynk", [])
         assert "packs/*.yaml" in pkg_data
+        assert "packs/*.json" in pkg_data
     except ModuleNotFoundError:
         try:
             import tomli as tomllib
@@ -126,9 +127,11 @@ def test_pyproject_package_data_includes_packs():
                 data = tomllib.load(f)
             pkg_data = data.get("tool", {}).get("setuptools", {}).get("package-data", {}).get("synlynk", [])
             assert "packs/*.yaml" in pkg_data
+            assert "packs/*.json" in pkg_data
         except ModuleNotFoundError:
             with open(pyproject_path, "r", encoding="utf-8") as f:
                 content = f.read()
             assert '"packs/*.yaml"' in content or "'packs/*.yaml'" in content
+            assert '"packs/*.json"' in content or "'packs/*.json'" in content
 
 
