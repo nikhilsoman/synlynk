@@ -1400,6 +1400,14 @@ def test_in_scope_edit_or_untracked_file_marks_worktree_dirty(tmp_path):
     assert build_manifest(str(tmp_path), g, extractor="g", release_id="x")["worktree_clean"] is False
 
 
+def test_fingerprint_changes_when_an_untracked_in_scope_file_is_edited(tmp_path):
+    _repo(tmp_path)
+    (tmp_path / "new.py").write_text("x = 1\n")
+    before = fingerprint(str(tmp_path))
+    (tmp_path / "new.py").write_text("x = 2\n")        # same path list, different content
+    assert fingerprint(str(tmp_path)) != before
+
+
 def test_fingerprint_changes_when_an_in_scope_file_changes(tmp_path):
     _repo(tmp_path)
     before = fingerprint(str(tmp_path))
@@ -1460,7 +1468,9 @@ def _file_hashes(repo_root: str) -> dict:
 
 def fingerprint(repo_root: str) -> str:
     """HEAD + in-scope file hashes + dirty list. Equal before and after extraction => inputs were stable."""
-    payload = [_head(repo_root), _file_hashes(repo_root), dirty_in_scope_paths(repo_root)]
+    dirty = {rel: (_sha256(Path(repo_root) / rel) if (Path(repo_root) / rel).is_file() else None)
+             for rel in dirty_in_scope_paths(repo_root)}   # CONTENT of untracked/modified files, not just paths
+    payload = [_head(repo_root), _file_hashes(repo_root), dirty]
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 
 
@@ -1714,8 +1724,9 @@ def publish_generation(repo_root: str, staging: Path, gen_id: str) -> Path:
     try:
         _load_graph(staging / "graph.json")
         manifest = json.loads((staging / MANIFEST_NAME).read_text())
-        if manifest["artifacts"]["graph.json"] != _sha256(staging / "graph.json"):
-            raise GraphSchemaError("staged graph.json does not match its manifest hash")
+        for name, expected in manifest["artifacts"].items():   # every artifact, incl. docgraph.json (T13)
+            if not (staging / name).is_file() or _sha256(staging / name) != expected:
+                raise GraphSchemaError(f"staged {name} does not match its manifest hash")
     except (GraphSchemaError, OSError, KeyError, json.JSONDecodeError) as exc:
         shutil.rmtree(staging, ignore_errors=True)
         raise ValueError(f"generation {gen_id} failed validation: {exc}") from exc
@@ -1942,11 +1953,18 @@ def test_cache_with_empty_stamps_is_never_served(tmp_path):
     assert lookup_traversal(str(tmp_path), ["n", "a"]) is None
 
 
-def test_domain_graph_carries_provenance():
-    # compile_domain_graph must include a top-level "graph" key; build the pack exactly as the
-    # existing tests/test_domaingraph.py does (make_pack_for helper from T7) and assert it.
-    import pytest
-    pytest.importorskip("synlynk.domaingraph")
+def test_domain_graph_carries_provenance(tmp_path):
+    from synlynk.domaingraph import compile_domain_graph
+    from tests.test_domaingraph import make_pack_for   # extracted in T7 Step 1b
+    _published(tmp_path)
+    graph = compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))
+    assert graph["graph"]["generation"] == "g1" and graph["graph"]["status"] in {s.value for s in GraphStatus}
+
+
+def test_domain_graph_states_unavailable_when_no_graph(tmp_path):
+    from synlynk.domaingraph import compile_domain_graph
+    from tests.test_domaingraph import make_pack_for
+    assert compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))["graph"]["status"] == "unavailable"
 ```
 
 - [ ] **Step 2: Run to verify failure**
@@ -2005,7 +2023,7 @@ def provenance_line(prov: dict, *, compact: bool = False) -> str:
 - [ ] **Step 4: Run, plus pack/impact/cache/domain suites**
 
 Run: `python3 -m pytest tests/test_graph_provenance.py tests/test_impact.py tests/test_impact_relations.py tests/test_graph_traversal_cache.py tests/test_domaingraph.py -q && python3 -m pytest -q -k "pack"`
-Expected: PASS. Pack tests asserting exact output or budgets get the header accounted for. Finish `test_domain_graph_carries_provenance` using `make_pack_for`: assert `compile_domain_graph(...)["graph"]["generation"] == "g1"`, replacing the `importorskip` stub.
+Expected: PASS. Pack tests asserting exact output or budgets get the header accounted for. Both domain-graph tests are written out in Step 1 (no stub); each must fail on a branch without the `domaingraph.py` change.
 
 - [ ] **Step 5: Commit**
 
@@ -2314,11 +2332,12 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
       - run: echo "SYNLYNK_REQUIRE_REAL_GRAPHIFY=1" >> "$GITHUB_ENV"   # missing/unsupported graphify = red build, never a skip
-      - run: pip install pytest "graphifyy==${{ matrix.graphify }}" || pip install pytest graphify==${{ matrix.graphify }}
+      - run: pip install pytest "graphifyy==${{ matrix.graphify }}"   # package name per synlynk/tool_installer.py; no fallback
+      - run: test "$(graphify --version | awk '{print $NF}')" = "${{ matrix.graphify }}"
       - run: graphify --version
       - run: python3 -m pytest -q tests/test_graphify_producer_contract.py tests/test_graph_consumer_contract.py tests/test_graph_fixtures_matrix.py tests/test_graph_reconcile.py
 ```
-**Before committing:** confirm the real PyPI package name for Graphify (`pip download graphify==0.9.67` / check how `synlynk/tool_installer.py` installs it — `grep -n graphify synlynk/tool_installer.py`) and use that single name; delete the `||` fallback. Check `git ls-files .github/workflows | head` to match the repo's existing action versions.
+**Before committing:** the package name `graphifyy` is confirmed from `synlynk/tool_installer.py`; keep exactly one install line (no `||` fallback) and the version assertion. Check `git ls-files .github/workflows | head` to match the repo's existing action versions.
 
 - [ ] **Step 4: Phase 4 gate** — push the branch and confirm the new job is green on the PR (`gh pr checks <pr>`), including once with a deliberately broken fixture to see it go red (revert after).
 
