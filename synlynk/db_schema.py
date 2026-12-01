@@ -518,7 +518,13 @@ CREATE TABLE IF NOT EXISTS approval_tickets (
     opened_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     resolved_at   TIMESTAMP,
     consumed_at   TIMESTAMP,
-    constituent_story_ids TEXT
+    constituent_story_ids TEXT,
+    theme         TEXT,
+    goal_id       TEXT,
+    part_index    INTEGER DEFAULT 1,
+    total_parts   INTEGER DEFAULT 1,
+    continuation_ticket_url TEXT,
+    split_reason  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_approval_tickets_story_action ON approval_tickets(story_id, action, status);
 
@@ -933,7 +939,9 @@ def ensure_cost_entries_effective_view(conn) -> None:
         view_sql = f"SELECT * FROM cost_entries {condition}".strip()
         try:
             conn.execute(f"CREATE VIEW IF NOT EXISTS cost_entries_effective AS {view_sql}")
-        except sqlite3.OperationalError:
+        except sqlite3.OperationalError as exc:
+            if "already exists" in str(exc).lower():
+                return
             # If the database is opened in read-only mode, persistent CREATE VIEW fails.
             # Create a TEMP VIEW in the in-memory temp schema instead.
             try:

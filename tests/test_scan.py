@@ -68,3 +68,18 @@ def test_scan_stages_exclude_worktrees_and_synlynk(tmp_path):
     assert not any("worktrees" in f for f in entry_files)
     assert not any(".synlynk" in f for f in entry_files)
 
+
+def test_fingerprint_stack_detects_source_extensions_in_nested_directories(tmp_path):
+    source_dir = tmp_path / "src"
+    source_dir.mkdir()
+    (source_dir / "main.py").write_text("print('hello')\n")
+    (source_dir / "widget.tsx").write_text("export const Widget = () => null\n")
+
+    assert scan.fingerprint_stack(str(tmp_path)) == ["Python", "TypeScript"]
+
+
+def test_classify_workspace_recognizes_extended_source_suffixes(tmp_path):
+    (tmp_path / "Program.cs").write_text("class Program {}\n")
+
+    assert scan.classify_workspace(str(tmp_path)) == "brownfield"
+
