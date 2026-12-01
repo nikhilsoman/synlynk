@@ -49,7 +49,12 @@ def _detect_harnesses_on_path(names: tuple = None) -> list:
     return harnesses
 
 
-_SOURCE_SUFFIXES = {".py", ".js", ".ts", ".tsx", ".go", ".rs", ".java", ".rb", ".php"}
+_SOURCE_SUFFIXES = {
+    ".py", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".go", ".rs",
+    ".java", ".kt", ".kts", ".cs", ".c", ".h", ".cc", ".cpp", ".cxx",
+    ".hpp", ".rb", ".php", ".swift", ".dart", ".ex", ".exs", ".hs",
+    ".scala", ".lua", ".sh", ".bash", ".zsh",
+}
 _INIT_ROOT_FILES = {
     "README.md",
     "LICENSE",
@@ -694,9 +699,40 @@ _STACK_FINGERPRINTS = [
 ]
 
 _STACK_EXT_MAP = {
+    ".py": "Python",
+    ".js": "JavaScript",
+    ".jsx": "JavaScript",
+    ".mjs": "JavaScript",
+    ".cjs": "JavaScript",
+    ".ts": "TypeScript",
+    ".tsx": "TypeScript",
     ".go": "Go",
     ".rs": "Rust",
+    ".java": "Java",
+    ".kt": "Kotlin",
+    ".kts": "Kotlin",
+    ".cs": "C#",
+    ".c": "C/C++",
+    ".h": "C/C++",
+    ".cc": "C/C++",
+    ".cpp": "C/C++",
+    ".cxx": "C/C++",
+    ".hpp": "C/C++",
+    ".rb": "Ruby",
+    ".php": "PHP",
+    ".swift": "Swift",
+    ".dart": "Dart",
+    ".ex": "Elixir",
+    ".exs": "Elixir",
+    ".hs": "Haskell",
+    ".scala": "Scala",
+    ".lua": "Lua",
+    ".sh": "Shell",
+    ".bash": "Shell",
+    ".zsh": "Shell",
 }
+
+_STACK_SCAN_SKIP_DIRS = {".git", ".synlynk", "node_modules", "__pycache__", ".venv", "venv"}
 
 def find_git_roots(search_dirs: list, max_depth: int = 2, exclude_names: set = None) -> list:
     """Return absolute paths of directories containing a .git entry.
@@ -784,13 +820,14 @@ def fingerprint_stack(repo_path: str) -> list:
         except OSError:
             pass
 
-    try:
-        for entry in os.listdir(repo_path):
-            ext = os.path.splitext(entry)[1]
-            if ext in _STACK_EXT_MAP:
-                _add(_STACK_EXT_MAP[ext])
-    except OSError:
-        pass
+    found_extensions = set()
+    for root, dirs, files in os.walk(repo_path):
+        dirs[:] = [name for name in dirs if name not in _STACK_SCAN_SKIP_DIRS]
+        found_extensions.update(os.path.splitext(filename)[1].lower() for filename in files)
+
+    for ext, label in _STACK_EXT_MAP.items():
+        if ext in found_extensions:
+            _add(label)
 
     return labels
 

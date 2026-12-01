@@ -128,7 +128,15 @@ class ScenarioRunner:
         )
 
     def run_review_gate_matrix(self, conn) -> List[ScenarioResult]:
-        """Run the cross-harness review gate against team and solo identities."""
+        """Local (no VM) matrix proving which identity shapes satisfy cross-harness review.
+
+        Team identities are paired with a distinct teammate reviewer (the realistic
+        case); solo/edge identities are paired with themselves, since that is the
+        literal condition this scenario reproduces -- one harness account, no second identity to review with.
+        Caller is responsible for cwd (policy.json lookup) and for
+        passing an already-migrated connection, matching
+        synlynk.db._cross_harness_review_verdict's own contract.
+        """
         from synlynk.db import _cross_harness_review_verdict, _insert_cost_row
         from synlynk.testbed.identities import STANDARD_IDENTITIES, SOLO_AND_EDGE_IDENTITIES
 
@@ -169,10 +177,11 @@ class ScenarioRunner:
                 agent_role="qa",
             )
             ok, message = _cross_harness_review_verdict(conn, pr_number)
+            duration = time.time() - start_t
             results.append(ScenarioResult(
                 name=f"review_gate_matrix:{implementer.username}",
                 status="PASSED" if ok else "FAILED",
-                duration_seconds=time.time() - start_t,
+                duration_seconds=duration,
                 details=message,
             ))
         return results

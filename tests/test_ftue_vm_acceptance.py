@@ -92,7 +92,8 @@ def test_live_orb_ftue_e2e(tmp_path):
 
 
 def test_review_gate_matrix_reproduces_solo_harness_gap(project_dir, monkeypatch):
-    """Solo-harness and gateway identities reproduce the review-gate gap."""
+    """Solo-harness/gateway/headless identities fail cross-harness review
+    with no carve-out, while team identities with a distinct teammate pass."""
     import synlynk
 
     _enable_enforce_policy(project_dir, monkeypatch)
@@ -100,7 +101,7 @@ def test_review_gate_matrix_reproduces_solo_harness_gap(project_dir, monkeypatch
 
     results = ScenarioRunner().run_review_gate_matrix(conn)
 
-    by_name = {result.name: result for result in results}
+    by_name = {r.name: r for r in results}
     assert by_name["review_gate_matrix:alice"].status == "PASSED"
     assert by_name["review_gate_matrix:bob"].status == "PASSED"
     assert by_name["review_gate_matrix:charlie"].status == "PASSED"
@@ -110,18 +111,18 @@ def test_review_gate_matrix_reproduces_solo_harness_gap(project_dir, monkeypatch
     assert by_name["review_gate_matrix:erin"].status == "FAILED"
     assert "same harness+model" in by_name["review_gate_matrix:erin"].details
 
-    print(
-        f"ci_headless verdict: {by_name['review_gate_matrix:ci-bot'].status} "
-        f"-- {by_name['review_gate_matrix:ci-bot'].details}"
-    )
+    # ci_headless's outcome is reported, not pre-judged -- surfaced
+    # for human review rather than asserted on, since current code treats every
+    # self-paired identity the same way regardless of whether it's human or bot.
+    print(f"ci_headless verdict: {by_name['review_gate_matrix:ci-bot'].status} "
+          f"-- {by_name['review_gate_matrix:ci-bot'].details}")
+
     conn.close()
 
 
 @pytest.mark.parametrize("mode,expected_should_block", [("observe", False), ("enforce", True)])
-def test_cross_harness_gate_mode_blocks_only_in_enforce(
-    project_dir, monkeypatch, mode, expected_should_block
-):
-    """The raw verdict fails; only enforce mode blocks on that verdict."""
+def test_cross_harness_gate_mode_blocks_only_in_enforce(project_dir, monkeypatch, mode, expected_should_block):
+    """The raw verdict always fails for a solo identity; only enforce mode blocks on it."""
     import synlynk
     import synlynk.db as db
     from synlynk.policy_gates import _evaluate_gate, classify_cross_harness_verdict
@@ -147,11 +148,8 @@ def test_cross_harness_gate_mode_blocks_only_in_enforce(
     assert not ok
 
     evaluation = _evaluate_gate(
-        conn,
-        pr_number=pr_number,
-        gate="cross_harness_review",
-        mode_key="cross_harness_review_required_mode",
-        policy_section="merge_authority",
+        conn, pr_number=pr_number, gate="cross_harness_review",
+        mode_key="cross_harness_review_required_mode", policy_section="merge_authority",
         verdict=classify_cross_harness_verdict(ok, message),
     )
 
