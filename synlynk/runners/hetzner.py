@@ -109,11 +109,51 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
 
     def build_cloud_init(self, job_spec: dict) -> str:
         """Build cloud-init user-data script enforcing Layer 1 hardware shutdown watchdog."""
+        # Validate SSM availability vs operator_cidr
+        ssm_available = self.config.get("ssm_available", True)
+        operator_cidr = self.config.get("operator_cidr")
+        
+        if not ssm_available and not operator_cidr:
+            raise ValueError("operator_cidr is required when ssm_available=False")
+        
+        # Get repo URL and git ref
+        repo_url = self.config.get("repo_url", "https://github.com/nikhilsoman/synlynk.git")
+        git_ref = job_spec.get("git_ref", "main")
+        
+        # Build initialization commands
+        init_commands = [
+            # Clone or fetch synlynk repository
+            f"git clone --depth 1 --branch {shlex.quote(git_ref)} {shlex.quote(repo_url)} /opt/synlynk || true",
+            f"git -C /opt/synlynk fetch --depth 1 origin {shlex.quote(git_ref)}",
+            
+            # Create virtual environment and install synlynk
+            "python3 -m venv /opt/synlynk-venv",
+            "/opt/synlynk-venv/bin/pip install --upgrade pip setuptools wheel",
+            "/opt/synlynk-venv/bin/pip install --no-deps /opt/synlynk",
+            
+            # Verify installation
+            "/opt/synlynk-venv/bin/synlynk --version",
+            "test -f /opt/synlynk/VERSION",
+        ]
+        
+        # Add SSM agent if available
+        if ssm_available:
+            init_commands.append("apt-get install -y amazon-ssm-agent")
+            init_commands.append("ufw --force enable")
+            init_commands.append("ufw --force deny 22/tcp")
+        else:
+            # Use operator CIDR for SSH access
+            init_commands.append("ufw --force enable")
+            init_commands.append(f"ufw allow from {operator_cidr} to any port 22 proto tcp")
+        
+        # Build the full user data with all initialization steps
+        combined_command = " && ".join(init_commands)
+        
         return self._build_user_data(
             runner_id=str(job_spec.get("runner_id", "synlynk-runner")),
             ttl_seconds=self.timeout_seconds,
             env=job_spec.get("env"),
-            command=job_spec.get("command"),
+            command=combined_command,
         )
 
     def provision(self, job_spec: dict) -> str:
