@@ -53,11 +53,14 @@ system, and nothing here needs multi-repo querying.
   via a single `locate_graph_artifact(out_dir)` helper that fails loudly if absent or ambiguous
   (never falls back silently to a stale outer file). Remove the stale outer artifact on migration.
 - Import `Path` in `scan.py`; narrow the `except` to expected filesystem errors; log unexpected ones.
-- Contract test: run the *real* `graphify` (pinned supported version, skipped with explicit
-  reason if absent) on a fixture repo; assert location, schema, relation set, and that every
-  consumer finds nodes in the real output. Includes negative controls (stale outer node must
-  not survive; corrupt graph must be rejected).
-- Acceptance: D1, D2 (anchor only), D6 closed; coverage on this repo = 345/345 tracked files.
+- Producer contract test: run the *real* `graphify` (pinned supported version, skipped with
+  explicit reason if absent) on a fixture repo; assert artifact location, node/edge schema
+  (`source_file`/`source_location`, `links`, relation set) and direction of `calls` edges.
+  Includes negative controls (stale outer node must not survive; corrupt graph must be
+  rejected). Consumer-side behavior is deliberately **not** asserted here: consumers read
+  `file`/`line` until the Phase 2 adapter lands.
+- Acceptance: D1 and D2 (anchor only) closed; D6 narrowed to the producer boundary (full
+  closure in Phase 2); coverage on this repo = 345/345 tracked files.
 
 ### Phase 2 — Schema adapter + validation
 - One versioned `graph_schema` adapter: normalizes `source_file`→`file`, `source_location`→`line`,
@@ -68,7 +71,10 @@ system, and nothing here needs multi-repo querying.
 - `ensure_graph_for_head` validates: parseable JSON, required keys, node/edge integrity (no
   dangling endpoints), non-zero coverage of in-scope files. Failures return an explicit state
   (§6), never success. The skip env var yields `unavailable`, not `current`.
-- Acceptance: D3, D4, D5 closed.
+- Consumer contract test (closes D6): feed real Graphify output through each consumer
+  (impact, pack, graph_cache, domaingraph) and assert nodes are found and only `calls` edges
+  produce callers.
+- Acceptance: D3, D4, D5, D6 closed.
 
 ### Phase 3 — Release generation manifest + atomic publication
 - Build into `<store>/generations/<id>.staging/`, validate, then atomically repoint
@@ -99,7 +105,7 @@ so code and document artifacts publish as one generation; its own scope/parsing 
 #4937.
 
 ## 7. Testing strategy
-- Contract tests against real Graphify (Phase 1) are the gating addition; mocks remain for
+- Contract tests against real Graphify (producer boundary in Phase 1, every consumer in Phase 2) are the gating addition; mocks remain for
   speed but cannot be the only coverage at the producer boundary.
 - Property: for any fixture repo, every tracked in-scope source file appears as ≥1 node or is
   listed as excluded/failed in the manifest — no silent drops.
