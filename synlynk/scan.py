@@ -4,11 +4,13 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Optional
 
 from synlynk._lazy import pkg as _pkg
@@ -281,9 +283,26 @@ def _read_git_head_commit_direct(repo_root: str) -> str:
             return ""
         elif len(ref_content) >= 40:
             return ref_content[:40]
-    except Exception:
+    except OSError:
         pass
+    except Exception as exc:  # unexpected: surface it, still degrade to ""
+        print(f"  ⚠ git HEAD read failed ({type(exc).__name__}: {exc})", file=sys.stderr)
     return ""
+
+
+GRAPHIFY_OUT_DIRNAME = "graphify-out"
+
+
+def locate_graph_artifact(store_dir: str) -> str:
+    """Return the graph.json Graphify wrote under ``store_dir`` (its ``--out`` dir).
+
+    Graphify writes ``<out>/graphify-out/graph.json``. Never fall back to any
+    other location: a silent fallback is how a stale outer file was read as current.
+    """
+    path = os.path.join(store_dir, GRAPHIFY_OUT_DIRNAME, "graph.json")
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f"graphify produced no graph at {path}")
+    return path
 
 
 def _run_graphify_extract(repo_root: str) -> bool:
@@ -311,16 +330,27 @@ def _run_graphify_extract(repo_root: str) -> bool:
             _emit_graphify_extract_failed(repo_root, str(exc))
             return False
 
-    out_dir = os.path.join(repo_root, ".synlynk", "graphify-out")
+    store_dir = os.path.join(repo_root, ".synlynk")
+    out_dir = os.path.join(store_dir, GRAPHIFY_OUT_DIRNAME)
     os.makedirs(out_dir, exist_ok=True)
+    # One-time migration: the old layout passed out_dir as --out, which made
+    # Graphify write a second graphify-out/ inside the first. Drop that copy.
+    nested = os.path.join(out_dir, GRAPHIFY_OUT_DIRNAME)
+    if os.path.isdir(nested):
+        shutil.rmtree(nested, ignore_errors=True)
     try:
         res = subprocess.run(
-            ["graphify", "extract", repo_root, "--code-only", "--out", out_dir],
+            ["graphify", "extract", repo_root, "--code-only", "--out", store_dir],
             capture_output=True,
             text=True,
             timeout=120,
         )
         if res.returncode == 0:
+            try:
+                locate_graph_artifact(store_dir)
+            except FileNotFoundError as exc:
+                _emit_graphify_extract_failed(repo_root, str(exc))
+                return False
             manifest_file = os.path.join(out_dir, "manifest.json")
             graph_file = os.path.join(out_dir, "graph.json")
             try:

@@ -17,16 +17,24 @@ def test_run_graphify_extract_skips_subprocess_when_opted_out(tmp_path, monkeypa
     mock_run.assert_not_called()
 
 
+def _fake_extract(cmd, **kwargs):
+    if "extract" in cmd:
+        out = cmd[cmd.index("--out") + 1]
+        os.makedirs(os.path.join(out, "graphify-out"), exist_ok=True)
+        with open(os.path.join(out, "graphify-out", "graph.json"), "w") as fh:
+            fh.write('{"nodes": [], "links": []}')
+    return MagicMock(returncode=0, stdout="", stderr="")
+
+
 def test_run_graphify_extract_when_installed(tmp_path, monkeypatch):
     monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+         patch("subprocess.run", side_effect=_fake_extract) as mock_run:
         ok = _run_graphify_extract(str(tmp_path))
         assert ok is True
         mock_run.assert_called_once_with(
-            ["graphify", "extract", str(tmp_path), "--code-only", "--out", os.path.join(str(tmp_path), ".synlynk", "graphify-out")],
+            ["graphify", "extract", str(tmp_path), "--code-only", "--out", os.path.join(str(tmp_path), ".synlynk")],
             capture_output=True,
             text=True,
             timeout=120,
@@ -36,8 +44,7 @@ def test_run_graphify_extract_when_installed(tmp_path, monkeypatch):
 def test_run_graphify_extract_auto_installs_if_missing(tmp_path):
     with patch("synlynk.scan.is_tool_available", side_effect=[False, True]), \
          patch("synlynk.scan.install_tool", return_value=True) as mock_install, \
-         patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+         patch("subprocess.run", side_effect=_fake_extract):
         ok = _run_graphify_extract(str(tmp_path))
         assert ok is True
         mock_install.assert_called_once_with("graphify")
