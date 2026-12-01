@@ -51,4 +51,4 @@ include = ["synlynk*"]
 version = { file = ["VERSION"] }
 
 [tool.setuptools.package-data]
-synlynk = ["py.typed", "capability_baseline.json", "packs/*.yaml"]
+synlynk = ["py.typed", "capability_baseline.json", "packs/*.yaml", "packs/*.json"]
