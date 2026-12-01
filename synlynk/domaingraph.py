@@ -161,13 +161,11 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
                 "matched_by": matched_by,
             })
 
-    ast_path = root / ".synlynk" / "graphify-out" / "graph.json"
-    try:
-        ast_graph = json.loads(ast_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        ast_graph = {}
-    for node in ast_graph.get("nodes", []) if isinstance(ast_graph, dict) else []:
-        if not isinstance(node, dict) or not node.get("file"):
+    from synlynk.graph_schema import load_repo_graph
+
+    ast_graph = load_repo_graph(str(root))
+    for node in ast_graph.nodes if ast_graph else []:
+        if not node.get("file"):
             continue
         relative = _normalise(str(node["file"]))
         metadata = result.get(relative)
