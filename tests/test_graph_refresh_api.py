@@ -49,6 +49,7 @@ def test_run_graphify_extract_stamps_built_at_commit(tmp_path):
     out_dir.mkdir(parents=True)
     manifest_file = out_dir / "manifest.json"
     manifest_file.write_text(json.dumps({"file.py": {"hash": "123"}}))
+    (out_dir / "graph.json").write_text('{"nodes": [], "links": []}')
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
          patch("subprocess.run", return_value=MagicMock(returncode=0)), \
