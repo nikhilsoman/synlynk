@@ -15,6 +15,8 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 
 **v0.40.0:** Harness Parity Phase 3 brings live routing, manifest validation, CLI-version preflight checks, fail-closed local harness gates, and dual-ledger attribution to the dispatch workflow.
 
+6333 tests collected.
+
 ## Install
 
 The fastest install is one command:
@@ -62,8 +64,8 @@ These are the commands most users need day to day. The complete generated catalo
 | `synlynk jobs` | List, inspect, or stream dispatched jobs |
 | `synlynk status` | Show workspace health, goals, and burn rate |
 | `synlynk doctor` | Diagnose configuration and environment issues |
-| `synlynk story` | Create and track implementation work |
-| `synlynk goal` | Manage project goals and roadmap alignment |
+| `synlynk story` | Create and track implementation work (planned) |
+| `synlynk goal` | Manage project goals and roadmap alignment (planned) |
 | `synlynk pr check` | Verify a pull request against project gates |
 | `synlynk upgrade` | Upgrade the installed Synlynk version |
 
