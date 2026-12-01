@@ -99,6 +99,9 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
           <option value="dev">dev — delivery</option>
           <option value="qa">qa — quality/trust</option>
           <option value="secops">secops — quality/trust</option>
+          <option value="tpm">tpm — planning/release</option>
+          <option value="pm">pm — product/planning</option>
+          <option value="architect">architect — architecture</option>
           <option value="maintainer">maintainer — platform</option>
           <option value="infra-devops">infra-devops — platform</option>
           <option value="designer">designer — experience</option>
@@ -157,9 +160,12 @@ window.__submitFtue = function(ev) {{
     mandate: form.mandate.value,
   }};
   status.textContent = "activating...";
-  fetch("/roles/create", {{
+  const headers = window.vizorAuthHeaders
+    ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
+    : {{"Content-Type": "application/json"}};
+  fetch("roles/create", {{
     method: "POST",
-    headers: {{"Content-Type": "application/json"}},
+    headers: headers,
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     status.textContent = result.ok
@@ -176,11 +182,15 @@ window.__submitCharterEdit = function(ev) {{
     agent_id: form.dataset.agentId,
     parent_revision: parseInt(form.dataset.revision, 10),
     mandate: form.mandate.value,
+    capability_id: form.capability_id ? form.capability_id.value : "",
   }};
   status.textContent = "saving...";
-  fetch("/roles/charter/update", {{
+  const headers = window.vizorAuthHeaders
+    ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
+    : {{"Content-Type": "application/json"}};
+  fetch("roles/charter/update", {{
     method: "POST",
-    headers: {{"Content-Type": "application/json"}},
+    headers: headers,
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     if (result.ok) {{

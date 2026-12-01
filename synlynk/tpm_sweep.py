@@ -2042,3 +2042,28 @@ def process_proposal_comments(
         if own_conn:
             conn.close()
 
+
+from synlynk.maintainer_registry import register_action as _register_tpm_action
+
+_register_tpm_action(
+    role_slug="tpm",
+    name="wake_cycle",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: run_tpm_wake_cycle(),
+)
+_register_tpm_action(
+    role_slug="tpm",
+    name="advisory_proposal",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: {"proposal_url": dispatch_tpm_advisory_proposal()},
+)
+_register_tpm_action(
+    role_slug="tpm",
+    name="sweep_pass",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: run_sweep_pass(),
+)
+
