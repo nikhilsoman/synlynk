@@ -92,6 +92,7 @@ Swept 2026-12-01 with `grep -rln "_run_graphify_extract\|built_at_commit\|graphi
 | `tests/test_pack*.py`, `tests/test_impact*.py` | T4, T5, T10 (provenance header, new key) | assertions comparing whole output or token budgets account for the header; T10 Step 4 runs them | T4, T5, T10 |
 | `tests/test_graph_consumer_contract.py` (new in T7) | T9, T10 | corruption test already tolerant of both layouts (T7) | T7 |
 | `tests/test_docgraph.py::test_ensure_docgraph_creates_sidecar` | T13 | replaced (T13 Step 3 item 5) | T13 |
+| `tests/test_discovery_graphify.py`, `test_heal_orphans.py`, `test_lifecycle_graph_sweep.py`, `test_viz_graphify.py` (and the other `graphify-out` readers: `test_heal_cycles`, `test_maintainer`, `test_mesh_*`, `test_multirepo_graph`, `test_worktree_sparse_ast`, `test_intent_capture`, `test_dispatch_model_routing`) | none | they hand-write fixtures straight into the legacy `graphify-out/` layout and read it back; T9's mirror keeps that layout and no task changes those readers (checked 2026-12-01: none call `_run_graphify_extract`, `ensure_docgraph` or `locate_graph_artifact`) | none |
 | `tests/test_dispatch.py`, `test_watch_graph_drift.py`, `conftest.py` autouse | none | they patch `_run_graphify_extract` wholesale | none |
 
 **Regression group** (run with `-q`, never `-v`): `tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py tests/test_docgraph.py`.
