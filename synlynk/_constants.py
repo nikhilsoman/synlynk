@@ -419,3 +419,7 @@ def augment_path_for_harnesses(existing_path: str | None = None) -> str:
 
     return os.pathsep.join(parts)
 
+
+# Graphify versions whose output schema the graph adapter has been verified against.
+SUPPORTED_GRAPHIFY_VERSIONS = ("0.9.67",)
+
