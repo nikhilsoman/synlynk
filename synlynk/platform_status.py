@@ -36,7 +36,8 @@ def _load_cost_entry_events() -> list | None:
     try:
         rows = conn.execute(
             "SELECT COALESCE(actual_usd, total_cost_usd), recorded_at "
-            "FROM cost_entries WHERE COALESCE(actual_usd, total_cost_usd) IS NOT NULL"
+            "FROM cost_entries_effective "
+            "WHERE COALESCE(actual_usd, total_cost_usd) IS NOT NULL"
         ).fetchall()
     except Exception:
         return None
