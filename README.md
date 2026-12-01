@@ -6,13 +6,23 @@
 <p align="center"><a href="https://synlynk.com">synlynk.com</a></p>
 
 <p align="center">
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-6037%20collected-brightgreen" alt="Tests"></a>
-  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.39.1-blue" alt="Version"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/tests-6288%20collected-brightgreen" alt="Tests"></a>
+  <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.40.0-blue" alt="Version"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/python-3.9%2B-blue" alt="Python"></a>
 </p>
 
 Synlynk is a neutral control plane that routes coding tasks across AI vendors and local models, then proves the result. The Python CLI injects scoped project context into every dispatch, uses empirical harness allocation only after a harness has at least five completed, merged jobs for the relevant task type, and follows the documented interim policy until then. See the [empirical capability policy](docs/blog/244-chore-empirical-capability-policy.md) and [routing policy](.synlynk/policy.json). Synlynk also tracks costs and hallucination loops. A shared `project-docs/` directory keeps every tool in sync: Claude Code, Codex, and AGY all read the same context, decisions, and progress.
+
+**v0.40.0:** Domain Pack Framework v2.0 & Tri-Graph Architecture — DomainPackV2 typed dataclass schema and validator, stack fingerprint scanning extensions, reference domain pack mobile applications and loader, SWE heuristics regression oracle, Tri-Graph compilation and cross-indexing, prompt sub-slice injection with $\le 1,500$ token ceiling, and CLI surface for domain list, inspect, and status (#5581–#5592).
+
+**v0.39.6:** Maintainer Full Autonomy & Proposal Studio — Role-aware action registry with typed FieldSpec controls, evidence-weighted proximal selection with tier provenance, automated triage/burndown/sweep wake cycles with GitHub Actions scheduler, Slack notification gates, and generalized multi-source Proposal Studio with live status lanes (#5510, #5552–#5568).
+
+**v0.39.5:** Solo-Harness Review-Gate Matrix Testbed — Deterministic reproduction and regression coverage for solo-harness review-gate identity matrix (#5355, #5531).
+
+**v0.39.4:** Goal-Cohesive Release Packaging — Pure goal release planner grouping PRs by goal, release packaging schema with dependency invariants, and TPM sweep integration (#5525, #5530–#5538).
+
+**v0.39.3:** Native-Session Cost Capture & Cost-Ledger Gap Fixes — Native session cost capture, session-hook dispatcher, backfill, and acceptance suite (#5519–#5528).
 
 **v0.39.1:** Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration — Native Hetzner Cloud Runner Driver (`synlynk/runners/hetzner.py`), dual-mode `synlynk swarm lease` CLI with direct BYOT and hosted relay execution, triple-layer scale-to-zero watchdogs, and GitHub Actions workflow template (#5464).
 
