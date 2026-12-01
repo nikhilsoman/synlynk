@@ -53,12 +53,17 @@ def _preflight_function_nodes(source: str) -> list[ast.FunctionDef | ast.AsyncFu
         node
         for node in tree.body
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-        and node.name in {"_dispatch_capability_preflight", "_preflight_dispatch"}
+        and node.name
+        in {
+            "_dispatch_capability_preflight",
+            "_dispatch_capacity_check",
+            "_preflight_dispatch",
+        }
     ]
 
 
 def discover_dispatch_rejection_sentinels(source: str) -> set[str]:
-    """Return sentinel values emitted by the two dispatch preflight functions."""
+    """Return sentinel values emitted by dispatch preflight and capacity gates."""
     found: set[str] = set()
     for function in _preflight_function_nodes(source):
         for node in ast.walk(function):
