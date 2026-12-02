@@ -11,7 +11,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from synlynk.graph_status import GraphEvaluation
 
 from synlynk._lazy import pkg as _pkg
 from synlynk.tool_installer import is_tool_available, install_tool
@@ -170,8 +173,8 @@ def _read_graph_manifest(repo_root: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def ensure_graph_status_for_head(repo_root: str):
-    """Rebuild if the graph is not current (unless skipped), then report the TRUE status."""
+def ensure_graph_status_for_head(repo_root: str) -> "GraphEvaluation":
+    """Rebuild if the graph is stale or unavailable (unless skipped), then report the TRUE status."""
     from synlynk.graph_status import GraphStatus, evaluate_graph
 
     if classify_workspace(repo_root) == "greenfield":
@@ -180,7 +183,7 @@ def ensure_graph_status_for_head(repo_root: str):
         return evaluate_graph(repo_root, "")       # no in-scope files -> unavailable, never current
     head = _read_git_head_commit_direct(repo_root)
     result = evaluate_graph(repo_root, head)
-    if result.status is not GraphStatus.CURRENT and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
+    if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
         _run_graphify_extract(repo_root)
         result = evaluate_graph(repo_root, head)
     ensure_docgraph(repo_root)
@@ -195,6 +198,8 @@ def ensure_graph_for_head(repo_root: str) -> bool:
 
     result = ensure_graph_status_for_head(repo_root)
     if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
+        return True
+    if classify_workspace(repo_root) == "greenfield":
         return True
     return result.status in (GraphStatus.CURRENT, GraphStatus.PARTIAL)
 

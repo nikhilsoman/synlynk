@@ -112,12 +112,13 @@ def test_skip_env_never_asserts_current_and_reports_truth(tmp_path, monkeypatch)
     assert ensure_graph_status_for_head(str(tmp_path)).status is GraphStatus.CURRENT       # skip only suppresses rebuild
 
 
-def test_missing_extractor_leaves_status_truthful(tmp_path, monkeypatch):
+def test_missing_extractor_leaves_status_truthful(tmp_path, monkeypatch, no_stub_graphify_extract):
     head = _repo(tmp_path); _graph(tmp_path, "old")
     monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
     from unittest.mock import patch
     from synlynk.scan import ensure_graph_status_for_head
-    with patch("synlynk.scan.is_tool_available", return_value=False):
+    with patch("synlynk.scan.is_tool_available", return_value=False), \
+         patch("synlynk.scan.install_tool", return_value=False):
         assert ensure_graph_status_for_head(str(tmp_path)).status is GraphStatus.STALE
 
 
@@ -129,3 +130,55 @@ def test_greenfield_repo_is_unavailable(tmp_path):
     subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
     assert classify_workspace(str(tmp_path)) == "greenfield"
     assert ensure_graph_status_for_head(str(tmp_path)).status is GraphStatus.UNAVAILABLE
+
+
+def test_greenfield_legacy_bool_true_while_status_unavailable(tmp_path, monkeypatch):
+    from synlynk.scan import classify_workspace, ensure_graph_for_head, ensure_graph_status_for_head
+
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    (tmp_path / "README.md").write_text("# demo\n")
+    subprocess.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
+    assert classify_workspace(str(tmp_path)) == "greenfield"
+    assert ensure_graph_status_for_head(str(tmp_path)).status is GraphStatus.UNAVAILABLE
+    assert ensure_graph_for_head(str(tmp_path)) is True
+
+
+def test_partial_graph_does_not_reextract_across_consecutive_calls(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_status_for_head
+
+    head = _repo(tmp_path)
+    _graph(tmp_path, head, covered=["a.py"])
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    with patch("synlynk.scan._run_graphify_extract", return_value=True) as mock_extract:
+        first = ensure_graph_status_for_head(str(tmp_path))
+        second = ensure_graph_status_for_head(str(tmp_path))
+    assert first.status is GraphStatus.PARTIAL
+    assert second.status is GraphStatus.PARTIAL
+    mock_extract.assert_not_called()
+
+
+def test_stale_graph_triggers_one_extract_call(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_status_for_head
+
+    _repo(tmp_path)
+    _graph(tmp_path, "old")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    with patch("synlynk.scan._run_graphify_extract", return_value=True) as mock_extract:
+        result = ensure_graph_status_for_head(str(tmp_path))
+    assert result.status is GraphStatus.STALE
+    mock_extract.assert_called_once_with(str(tmp_path))
+
+
+def test_unavailable_graph_triggers_one_extract_call(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_status_for_head
+
+    _repo(tmp_path)
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    with patch("synlynk.scan._run_graphify_extract", return_value=True) as mock_extract:
+        result = ensure_graph_status_for_head(str(tmp_path))
+    assert result.status is GraphStatus.UNAVAILABLE
+    mock_extract.assert_called_once_with(str(tmp_path))

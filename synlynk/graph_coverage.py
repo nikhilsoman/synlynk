@@ -9,7 +9,7 @@ from pathlib import Path
 
 SOURCE_SUFFIXES = (".py", ".js", ".jsx", ".ts", ".tsx", ".go", ".rs", ".java", ".rb", ".c", ".h", ".cpp")
 EXCLUDE_PREFIXES = (".synlynk/", "node_modules/", "vendor/", "docs/archive/", "website/", "scratch/")
-EXCLUDE_RULES = {"suffix_allowlist": SOURCE_SUFFIXES, "path_prefixes": EXCLUDE_PREFIXES}
+EXCLUDE_RULES = {"suffix_allowlist": SOURCE_SUFFIXES, "path_prefixes": EXCLUDE_PREFIXES}  # Seam for T8/T9 with no caller yet.
 
 
 class InventoryError(RuntimeError):
@@ -25,6 +25,7 @@ class Coverage:
 
     @property
     def complete(self) -> bool:
+        # Seam for T8/T9 with no caller yet.
         return not self.missing
 
 
@@ -45,6 +46,7 @@ def tracked_in_scope_files(repo_root: str) -> list[str]:
 
 def dirty_in_scope_paths(repo_root: str) -> list[str]:
     """Modified, deleted or untracked in-scope files — Graphify reads the working tree."""
+    # Seam for T8/T9 with no caller yet.
     paths = []
     for line in _git(repo_root, "status", "--porcelain", "--untracked-files=all").splitlines():
         path = line[3:].split(" -> ")[-1].strip('"')

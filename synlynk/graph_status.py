@@ -22,6 +22,11 @@ class GraphStatus(str, Enum):
 
 @dataclass
 class GraphEvaluation:
+    """Graph evaluation summary.
+
+    An UNAVAILABLE result reports stale=False, partial=False, coverage=None and must
+    not be read as reassurance.
+    """
     status: GraphStatus
     reasons: list[str] = field(default_factory=list)
     coverage: Coverage | None = None
