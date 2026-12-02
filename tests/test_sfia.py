@@ -26,6 +26,12 @@ def test_sfia_taxonomy_contains_core_and_expanded_disciplines():
         "MKTG",
         "COMM",
         "PROD",
+        "ARCH",
+        "DTAN",
+        "DEPL",
+        "SCTY",
+        "ITOP",
+        "DESN",
         "UNAN",
     ]
     for code in expected_codes:
@@ -33,6 +39,21 @@ def test_sfia_taxonomy_contains_core_and_expanded_disciplines():
         assert "name" in SFIA_TAXONOMY[code]
         assert "domain" in SFIA_TAXONOMY[code]
         assert is_valid_sfia_code(code)
+
+
+def test_sfia_classifies_open_taxonomy_operations():
+    cases = {
+        "Define solution architecture boundaries": "ARCH",
+        "Analyze telemetry data trends": "DTAN",
+        "Deploy the release package to production": "DEPL",
+        "Harden authentication and remediate a vulnerability": "SCTY",
+        "Operate the daemon and monitor infrastructure": "ITOP",
+        "Design the system components and interfaces": "DESN",
+    }
+    for task, expected in cases.items():
+        code, _, confidence = classify_task_sfia(task)
+        assert code == expected
+        assert confidence >= 0.5
 
 
 def test_get_sfia_helpers():

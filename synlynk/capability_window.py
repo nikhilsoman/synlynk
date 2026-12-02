@@ -234,6 +234,9 @@ def sync_harness_models_window(
     )
     conn.commit()
 
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=lookback_days)
+
     rows = conn.execute("""
         SELECT harness_name, model_id, first_seen_at, last_seen_at, status
         FROM harness_models
@@ -247,6 +250,7 @@ def sync_harness_models_window(
             "first_seen_at": r[2],
             "last_seen_at": r[3],
             "status": r[4],
+            "sliding_window_eligible": parse_timestamp(r[3]) >= cutoff,
         }
         for r in rows
     ]
