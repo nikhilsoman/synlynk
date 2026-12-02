@@ -6450,6 +6450,10 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             return
         with open(summary_path) as f:
             print(f.read(), end="")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(f"{scan_delta}\n")
         return
 
     if stalled:
