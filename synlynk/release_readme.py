@@ -263,6 +263,7 @@ def validate_readme_for_release(
     waivers: Optional[Dict[str, str]] = None,
     verified_passing_count: Optional[int] = None,
     pr_mode: bool = False,
+    check_docs: bool = False,
 ) -> List[ReadmeFinding]:
     """Return unwaived README findings for a named-release version."""
     expected = expected_version.strip().lstrip("v")
@@ -504,36 +505,39 @@ def validate_readme_for_release(
             )
         )
 
-    release_json_path = os.path.join(root, "website", "src", "_data", "release.json")
-    if os.path.isfile(release_json_path):
-        try:
-            with open(release_json_path, "r", encoding="utf-8") as f:
-                release_data = json.load(f)
-            release_json_version = str(release_data.get("version", "")).lstrip("v")
-        except Exception as exc:
-            findings.append(
-                ReadmeFinding(
-                    "release_json",
-                    f"could not parse website/src/_data/release.json: {exc}",
-                )
-            )
-        else:
-            if release_json_version != expected_version.lstrip("v"):
+    if check_docs:
+        release_json_path = os.path.join(
+            root, "website", "src", "_data", "release.json"
+        )
+        if os.path.isfile(release_json_path):
+            try:
+                with open(release_json_path, "r", encoding="utf-8") as f:
+                    release_data = json.load(f)
+                release_json_version = str(release_data.get("version", "")).lstrip("v")
+            except Exception as exc:
                 findings.append(
                     ReadmeFinding(
                         "release_json",
-                        f"website/src/_data/release.json version ({release_json_version!r}) "
-                        f"does not match release version (v{expected_version.lstrip('v')})",
+                        f"could not parse website/src/_data/release.json: {exc}",
                     )
                 )
-    else:
-        findings.append(
-            ReadmeFinding(
-                "release_json",
-                "website/src/_data/release.json is missing — run "
-                "`synlynk release-marketing sync` or `synlynk release` to regenerate it",
+            else:
+                if release_json_version != expected_version.lstrip("v"):
+                    findings.append(
+                        ReadmeFinding(
+                            "release_json",
+                            f"website/src/_data/release.json version ({release_json_version!r}) "
+                            f"does not match release version (v{expected_version.lstrip('v')})",
+                        )
+                    )
+        else:
+            findings.append(
+                ReadmeFinding(
+                    "release_json",
+                    "website/src/_data/release.json is missing — run "
+                    "`synlynk marketing ceremony` to regenerate it",
+                )
             )
-        )
 
     return _apply_waivers(findings, waivers)
 

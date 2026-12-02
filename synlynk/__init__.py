@@ -3036,7 +3036,11 @@ def cmd_release(
         expected_readme_version = next_version
 
     findings = validate_readme_for_release(
-        root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+        root,
+        expected_readme_version,
+        waivers=waivers,
+        pr_mode=pr_mode,
+        check_docs=check_docs,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
@@ -3044,7 +3048,11 @@ def cmd_release(
         collected = collect_pytest_test_count(root)
         sync_readme_for_release(root, expected_readme_version, collected_count=collected)
         findings = validate_readme_for_release(
-            root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+            root,
+            expected_readme_version,
+            waivers=waivers,
+            pr_mode=pr_mode,
+            check_docs=check_docs,
         )
 
     report = format_readme_check_report(

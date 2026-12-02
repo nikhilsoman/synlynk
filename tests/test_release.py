@@ -242,16 +242,19 @@ def test_cmd_release_minor_flag(tmp_path, monkeypatch):
     assert version_file.read_text().strip() == "0.11.0"
 
 
-def test_validate_readme_for_release_flags_missing_release_json(tmp_path):
+def test_validate_readme_for_release_flags_missing_release_json_in_docs_check(tmp_path):
     from synlynk.release_readme import validate_readme_for_release
 
     (tmp_path / "README.md").write_text("# synlynk\n\n**v1.0.0:** first release\n")
-    findings = validate_readme_for_release(str(tmp_path), "1.0.0")
+    findings = validate_readme_for_release(str(tmp_path), "1.0.0", check_docs=True)
     assert any(f.check == "release_json" for f in findings)
-    assert any("missing" in f.message for f in findings if f.check == "release_json")
+    release_json_finding = next(f for f in findings if f.check == "release_json")
+    assert "missing" in release_json_finding.message
+    assert "synlynk marketing ceremony" in release_json_finding.message
+    assert "release-marketing" not in release_json_finding.message
 
 
-def test_validate_readme_for_release_flags_release_json_version_mismatch(tmp_path):
+def test_validate_readme_for_release_flags_release_json_version_mismatch_in_docs_check(tmp_path):
     import json
     from synlynk.release_readme import validate_readme_for_release
 
@@ -259,10 +262,24 @@ def test_validate_readme_for_release_flags_release_json_version_mismatch(tmp_pat
     website_data_dir = tmp_path / "website" / "src" / "_data"
     website_data_dir.mkdir(parents=True)
     (website_data_dir / "release.json").write_text(json.dumps({"version": "0.9.0"}))
-    findings = validate_readme_for_release(str(tmp_path), "1.0.0")
+    findings = validate_readme_for_release(str(tmp_path), "1.0.0", check_docs=True)
     release_json_findings = [f for f in findings if f.check == "release_json"]
     assert len(release_json_findings) == 1
     assert "0.9.0" in release_json_findings[0].message
+
+
+def test_validate_readme_for_release_ignores_stale_release_json_during_cut(tmp_path):
+    import json
+    from synlynk.release_readme import validate_readme_for_release
+
+    (tmp_path / "README.md").write_text("# synlynk\n\n**v1.0.0:** first release\n")
+    website_data_dir = tmp_path / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": "0.9.0"}))
+
+    findings = validate_readme_for_release(str(tmp_path), "1.0.0")
+
+    assert not any(f.check == "release_json" for f in findings)
 
 
 def test_validate_readme_for_release_passes_release_json_when_version_matches(tmp_path):
@@ -273,7 +290,7 @@ def test_validate_readme_for_release_passes_release_json_when_version_matches(tm
     website_data_dir = tmp_path / "website" / "src" / "_data"
     website_data_dir.mkdir(parents=True)
     (website_data_dir / "release.json").write_text(json.dumps({"version": "1.0.0"}))
-    findings = validate_readme_for_release(str(tmp_path), "1.0.0")
+    findings = validate_readme_for_release(str(tmp_path), "1.0.0", check_docs=True)
     assert not any(f.check == "release_json" for f in findings)
 
 
