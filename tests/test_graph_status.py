@@ -182,3 +182,45 @@ def test_unavailable_graph_triggers_one_extract_call(tmp_path, monkeypatch):
         result = ensure_graph_status_for_head(str(tmp_path))
     assert result.status is GraphStatus.UNAVAILABLE
     mock_extract.assert_called_once_with(str(tmp_path))
+
+
+def test_dirty_modified_and_untracked_in_scope_files_never_yield_current(tmp_path):
+    """Regression probe for gh:#5648."""
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    (tmp_path / "brand_new.py").write_text("def brand_new():\n    return 3\n")
+    r = evaluate_graph(str(tmp_path), head)
+    assert r.status is GraphStatus.STALE
+    assert r.stale is True
+    assert r.reasons and any("dirty" in reason for reason in r.reasons)
+
+
+def test_untracked_non_empty_in_scope_file_alone_never_yields_current(tmp_path):
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "brand_new.py").write_text("def brand_new():\n    return 3\n")
+    r = evaluate_graph(str(tmp_path), head)
+    assert r.status is GraphStatus.STALE
+    assert r.stale is True
+    assert any("dirty" in reason for reason in r.reasons)
+
+
+def test_modified_tracked_in_scope_file_alone_never_yields_current(tmp_path):
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    r = evaluate_graph(str(tmp_path), head)
+    assert r.status is GraphStatus.STALE
+    assert r.stale is True
+    assert any("dirty" in reason for reason in r.reasons)
+
+
+def test_dirty_out_of_scope_file_remains_current(tmp_path):
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "README.md").write_text("# notes\n")
+    r = evaluate_graph(str(tmp_path), head)
+    assert r.status is GraphStatus.CURRENT
+    assert r.stale is False
+    assert r.reasons == []
