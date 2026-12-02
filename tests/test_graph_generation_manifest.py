@@ -25,6 +25,7 @@ def test_manifest_binds_snapshot_coverage_and_hashes(tmp_path):
     head = _repo(tmp_path)
     m = build_manifest(str(tmp_path), _graph(tmp_path, ["a.py"]), extractor="graphify 0.9.67", release_id="v0.0.1")
     assert m["commit"] == head and m["release_id"] == "v0.0.1" and m["worktree_clean"] is True
+    assert m["fingerprint"] == fingerprint(str(tmp_path)) and len(m["fingerprint"]) == 64
     assert m["extractor"] == "graphify 0.9.67" and m["adapter_version"] == 1
     assert m["coverage"] == {"total": 1, "covered": 1, "missing": [], "empty_accounted": []}
     assert len(m["artifacts"]["graph.json"]) == 64
@@ -71,3 +72,15 @@ def test_generation_id_includes_graph_content_and_inputs(tmp_path):
     assert generation_id(m1).startswith(head[:12])
     g2 = _graph(tmp_path, [])                                        # same files/commit, different graph content
     assert generation_id(build_manifest(str(tmp_path), g2, extractor="g", release_id="x")) != generation_id(m1)
+
+
+def test_generation_id_changes_when_untracked_in_scope_file_edited_with_same_graph(tmp_path):
+    _repo(tmp_path)
+    g = _graph(tmp_path, ["a.py"])
+    (tmp_path / "new.py").write_text("x = 1\n")
+    m1 = build_manifest(str(tmp_path), g, extractor="g", release_id="x")
+    (tmp_path / "new.py").write_text("x = 2\n")
+    m2 = build_manifest(str(tmp_path), g, extractor="g", release_id="x")
+    assert m1["artifacts"] == m2["artifacts"]
+    assert m1["fingerprint"] != m2["fingerprint"]
+    assert generation_id(m1) != generation_id(m2)

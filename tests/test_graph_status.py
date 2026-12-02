@@ -224,3 +224,119 @@ def test_dirty_out_of_scope_file_remains_current(tmp_path):
     assert r.status is GraphStatus.CURRENT
     assert r.stale is False
     assert r.reasons == []
+    assert r.dirty_paths == []
+
+
+def test_evaluate_graph_populates_dirty_paths(tmp_path):
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    (tmp_path / "extra.py").write_text("x = 1\n")
+    r = evaluate_graph(str(tmp_path), head)
+    assert r.status is GraphStatus.STALE
+    assert r.dirty_paths == ["a.py", "extra.py"]
+
+
+def test_dirty_only_stale_extracts_once_and_reextracts_on_edit(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk import scan
+    from synlynk.scan import ensure_graph_status_for_head
+
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan._run_graphify_extract", return_value=True) as mock_extract:
+        first = ensure_graph_status_for_head(str(tmp_path))
+        # Simulate a fresh process: clear in-memory cache so the persisted marker must be used.
+        scan._DIRTY_EXTRACT_FINGERPRINTS.clear()
+        second = ensure_graph_status_for_head(str(tmp_path))
+        assert first.status is GraphStatus.STALE
+        assert second.status is GraphStatus.STALE
+        assert mock_extract.call_count == 1
+
+        # Editing the dirty file changes the fingerprint and triggers a re-extract.
+        (tmp_path / "a.py").write_text("def f():\n    return 3\n")
+        third = ensure_graph_status_for_head(str(tmp_path))
+        assert third.status is GraphStatus.STALE
+        assert mock_extract.call_count == 2
+
+
+def test_dirty_only_stale_reextracts_when_marker_unreadable(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_status_for_head
+
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan._run_graphify_extract", return_value=True) as mock_extract:
+        ensure_graph_status_for_head(str(tmp_path))
+        assert mock_extract.call_count == 1
+        ensure_graph_status_for_head(str(tmp_path))
+        assert mock_extract.call_count == 1
+        for marker in (tmp_path / ".synlynk" / "graph").glob("*"):
+            marker.write_text("{corrupt")
+        ensure_graph_status_for_head(str(tmp_path))
+        assert mock_extract.call_count == 2
+
+
+def test_ensure_graph_for_head_dirty_tree_true_on_success_false_on_failure(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_for_head
+
+    head = _repo(tmp_path, files=("a.py",))
+    _graph(tmp_path, head, covered=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan._run_graphify_extract", return_value=False):
+        assert ensure_graph_for_head(str(tmp_path)) is False
+
+    with patch("synlynk.scan._run_graphify_extract", return_value=True):
+        assert ensure_graph_for_head(str(tmp_path)) is True
+        # Subsequent unchanged call continues to return True without failing.
+        assert ensure_graph_for_head(str(tmp_path)) is True
+
+    # Editing again and failing extraction must return False despite prior marker.
+    (tmp_path / "a.py").write_text("def f():\n    return 3\n")
+    with patch("synlynk.scan._run_graphify_extract", return_value=False):
+        assert ensure_graph_for_head(str(tmp_path)) is False
+
+
+def test_ensure_graph_for_head_dirty_with_commit_mismatch_or_uncovered_remains_false(tmp_path, monkeypatch):
+    from unittest.mock import patch
+    from synlynk.scan import ensure_graph_for_head
+
+    head = _repo(tmp_path, files=("a.py", "b.py"))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    # Commit mismatch even after extract returns True
+    _graph(tmp_path, "old", covered=("a.py", "b.py"))
+    with patch("synlynk.scan._run_graphify_extract", return_value=True):
+        assert ensure_graph_for_head(str(tmp_path)) is False
+
+    # Uncovered tracked file (partial + dirty stale) even after extract returns True
+    _graph(tmp_path, head, covered=("a.py",))
+    with patch("synlynk.scan._run_graphify_extract", return_value=True):
+        assert ensure_graph_for_head(str(tmp_path)) is False
+
+
+def test_ensure_graph_for_head_real_extractor_on_dirty_tree(tmp_path, monkeypatch, no_stub_graphify_extract):
+    from tests.graphify_fixture import _VERSION
+    from synlynk._constants import SUPPORTED_GRAPHIFY_VERSIONS
+    import pytest
+    if _VERSION not in SUPPORTED_GRAPHIFY_VERSIONS:
+        pytest.skip(f"real graphify {SUPPORTED_GRAPHIFY_VERSIONS} required")
+
+    from synlynk.scan import ensure_graph_for_head, ensure_graph_status_for_head
+
+    _repo(tmp_path, files=("a.py",))
+    (tmp_path / "a.py").write_text("def f():\n    return 2\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    assert ensure_graph_for_head(str(tmp_path)) is True
+    assert ensure_graph_status_for_head(str(tmp_path)).status is GraphStatus.STALE

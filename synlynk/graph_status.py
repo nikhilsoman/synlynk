@@ -38,6 +38,18 @@ class GraphEvaluation:
     built_at_commit: str = ""
     stale: bool = False
     partial: bool = False
+    dirty_paths: list[str] = field(default_factory=list)
+
+
+def is_dirty_only_stale(result: GraphEvaluation, head: str) -> bool:
+    """True when STALE is caused solely by dirty in-scope worktree paths."""
+    return (
+        result.status is GraphStatus.STALE
+        and not result.partial
+        and bool(result.dirty_paths)
+        and bool(head)
+        and result.built_at_commit == head
+    )
 
 
 def _unavailable(reason: str) -> GraphEvaluation:
@@ -85,4 +97,4 @@ def evaluate_graph(repo_root: str, head: str) -> GraphEvaluation:
     if commit_mismatch:
         reasons.append(f"built at {stamp or 'unknown'}, head {head or 'unknown'}")
     status = GraphStatus.STALE if stale else GraphStatus.PARTIAL if partial else GraphStatus.CURRENT
-    return GraphEvaluation(status, reasons, coverage, stamp, stale, partial)
+    return GraphEvaluation(status, reasons, coverage, stamp, stale, partial, list(dirty))

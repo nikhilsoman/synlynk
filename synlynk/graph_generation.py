@@ -67,6 +67,7 @@ def build_manifest(
         "release_id": release_id,
         "commit": _head(repo_root),
         "worktree_clean": not dirty_in_scope_paths(repo_root),
+        "fingerprint": fingerprint(repo_root),
         "include_rules": "git-tracked source files",
         "exclude_rules": {k: list(v) for k, v in EXCLUDE_RULES.items()},
         "files": _file_hashes(repo_root),
@@ -92,6 +93,7 @@ def generation_id(manifest: dict) -> str:
                 manifest["adapter_version"],
                 manifest["artifacts"],
                 manifest["worktree_clean"],
+                manifest["fingerprint"],
             ],
             sort_keys=True,
         ).encode()
