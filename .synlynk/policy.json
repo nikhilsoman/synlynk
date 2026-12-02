@@ -225,7 +225,8 @@
     "governs_authority": {
       "require_linked_goal": true,
       "require_linked_goal_mode": "enforce",
-      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening \u2014 every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via gh:#1990 and gh:#5119."
+      "require_roadmap_placement_mode": "observe",
+      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening — every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via gh:#1990 and gh:#5119. require_roadmap_placement_mode (gh:#5647/§6) is independent and defaults to observe: a linked goal with no placed roadmap phase is recorded, not blocked, unless explicitly set to enforce."
     },
     "constitution_authority": {
       "require_citation": true,

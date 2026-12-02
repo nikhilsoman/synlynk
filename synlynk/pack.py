@@ -7,6 +7,8 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
 
+from synlynk.graph_schema import load_repo_graph
+
 
 def _cut_to_token_budget(text: str, token_budget: int = 1500) -> str:
     """Bound text payload to token budget (approx 4 chars per token).
@@ -275,19 +277,11 @@ def synthesize_context_pack(
     token_budget: int = 1500,
 ) -> str:
     """Synthesize a rich AST context pack for a task or story."""
-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
-    if not graph_path.is_file():
+    graph = load_repo_graph(repo_root)
+    if graph is None:
         return ""
-
-    try:
-        data = json.loads(graph_path.read_text(errors="ignore"))
-    except Exception as exc:
-        from synlynk.dispatch import _warn_context_build_failure
-        _warn_context_build_failure("graph pack", str(exc), repo_root)
-        return ""
-
-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
+    nodes = graph.nodes
+    edges = graph.edges
 
     if not nodes:
         return ""
@@ -351,7 +345,7 @@ def synthesize_context_pack(
     outbound: Dict[str, List[dict]] = {}
     node_by_id = {str(n.get("id")): n for n in nodes}
 
-    for edge in edges:
+    for edge in edges:  # adjacency, not call semantics
         src = str(edge.get("source"))
         tgt = str(edge.get("target"))
         if tgt in node_by_id:
@@ -461,19 +455,11 @@ def synthesize_sub3k_context_pack(
     max_tokens: int = 3000,
 ) -> str:
     """Synthesize high-density, AST-compacted task context pack bounded strictly <= max_tokens."""
-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
-    if not graph_path.is_file():
+    graph = load_repo_graph(repo_root)
+    if graph is None:
         return ""
-
-    try:
-        data = json.loads(graph_path.read_text(errors="ignore"))
-    except Exception as exc:
-        from synlynk.dispatch import _warn_context_build_failure
-        _warn_context_build_failure("graph pack", str(exc), repo_root)
-        return ""
-
-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
+    nodes = graph.nodes
+    edges = graph.edges
     if not nodes:
         return ""
 

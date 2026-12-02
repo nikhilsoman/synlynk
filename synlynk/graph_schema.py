@@ -83,9 +83,12 @@ def load_graph(path: str | Path) -> Graph:
     return normalize_graph(data)
 
 
-def repo_graph_path(repo_root: str) -> str:
-    """Where consumers read the graph. Task 9 repoints this at the published generation."""
+def resolve_graph_path(repo_root: str) -> str:
+    """Where consumers read the graph. T9 extends this to the verified published generation."""
     return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+
+
+repo_graph_path = resolve_graph_path  # T3 name kept until all callers move
 
 
 def load_repo_graph(repo_root: str) -> Graph | None:
