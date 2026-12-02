@@ -636,4 +636,65 @@ def test_qa_role_token_available_via_product_store(tmp_path, monkeypatch):
     assert _qa_role_token_available(str(tmp_path)) is True
 
 
+def test_format_triage_issue_includes_chronology_investigation_and_verbs():
+    from synlynk.maintainer import format_triage_issue, format_triage_issue_title
+
+    group = {
+        "fingerprint": "CRITICAL:GOVERNS_PHASE_MISSING",
+        "severity": "CRITICAL",
+        "code": "GOVERNS_PHASE_MISSING",
+        "total_occurrences": 12,
+        "distinct_alerts": 2,
+        "first_seen": "2026-11-30 10:00:00 UTC",
+        "last_seen": "2026-12-01 18:00:00 UTC",
+        "chronology": {"2026-11-30": 5, "2026-12-01": 7},
+        "sample_messages": ["Missing phase in GOVERNS goal"],
+    }
+    title = format_triage_issue_title(group)
+    assert "\n" not in title
+    assert not title.startswith("#")
+    assert "GOVERNS_PHASE_MISSING" in title
+    assert "12" in title
+
+    body = format_triage_issue(group)
+    assert "## Chronology" in body
+    assert "2026-11-30" in body and "2026-12-01" in body
+    assert "## Investigation" in body
+    assert "## Operator Actions" in body
+    assert "/approve" in body and "/hold" in body and "/dismiss" in body
+    assert "CRITICAL" in body
+
+
+def test_sentinel_triage_action_sets_clean_title_and_full_body(monkeypatch):
+    from synlynk.maintainer import _run_sentinel_triage_action
+
+    group = {
+        "fingerprint": "CRITICAL:STALL_NO_OUTPUT",
+        "severity": "CRITICAL",
+        "code": "STALL_NO_OUTPUT",
+        "total_occurrences": 4,
+        "first_seen": "2026-12-01 01:00:00 UTC",
+        "last_seen": "2026-12-01 02:00:00 UTC",
+        "chronology": {"2026-12-01": 4},
+        "sample_messages": ["Job stalled after 30min"],
+    }
+    monkeypatch.setattr("synlynk.maintainer.triage_sentinel_alerts", lambda **kwargs: [group])
+    captured = []
+    monkeypatch.setattr(
+        "synlynk.maintainer._ensure_github_issue_for_story",
+        lambda story, repo_root=".", cycle_id="": captured.append(story) or 9999,
+    )
+    monkeypatch.setattr("synlynk.maintainer._notify_slack_on_promotion", lambda *a, **kw: None)
+
+    _run_sentinel_triage_action(mode="promote", cycle_id="cycle-test")
+    assert len(captured) == 1
+    story = captured[0]
+    assert "\n" not in story["title"]
+    assert not story["title"].startswith("#")
+    assert "STALL_NO_OUTPUT" in story["title"]
+    assert "## Intent" in story["body"]
+    assert "## Chronology" in story["body"]
+    assert "## Operator Actions" in story["body"]
+
+
 
