@@ -3,6 +3,7 @@ import sqlite3
 from pathlib import Path
 
 from synlynk.migrations import m0042_release_packaging
+from synlynk.migrations import m0043_roadmap_arc_relabel
 from synlynk.migrations.runner import MIGRATIONS
 from synlynk.policy import DEFAULT_WORKSPACE_POLICY
 from synlynk.release_packaging import (
@@ -360,7 +361,42 @@ def test_migration_adds_release_packaging_schema_and_backfills_live_35():
 
 def test_release_packaging_migration_is_registered_last():
     assert m0042_release_packaging.MIGRATION.version == 42
-    assert MIGRATIONS[-1] is m0042_release_packaging.MIGRATION
+    assert MIGRATIONS[-1] is m0043_roadmap_arc_relabel.MIGRATION
+
+
+def test_m0043_relabels_arc_version_sequentially_by_semver(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, arc_version TEXT, placement_status TEXT)")
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES (?, ?, ?, 'placed')",
+        [("goal-1", "first", "0.26.9"), ("goal-2", "second", "0.40.0"), ("goal-3", "third", "0.33.0")],
+    )
+    _up(conn)
+    rows = conn.execute("SELECT goal_id, arc_version, arc_release_anchor FROM goals ORDER BY goal_id").fetchall()
+    assert {gid: (label, anchor) for gid, label, anchor in rows} == {
+        "goal-1": ("arc-1", "0.26.9"), "goal-3": ("arc-2", "0.33.0"), "goal-2": ("arc-3", "0.40.0")
+    }
+
+
+def test_m0043_is_idempotent_and_skips_null_arc_version(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, arc_version TEXT, placement_status TEXT)")
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES (?, 'x', ?, 'placed')",
+        [("goal-1", "0.26.9"), ("goal-null", None)],
+    )
+    _up(conn)
+    _up(conn)
+    assert conn.execute("SELECT arc_version, arc_release_anchor FROM goals WHERE goal_id='goal-1'").fetchone() == ("arc-1", "0.26.9")
+    assert conn.execute("SELECT arc_version, arc_release_anchor FROM goals WHERE goal_id='goal-null'").fetchone() == (None, None)
 
 
 def test_migration_supports_partial_databases_without_stories():

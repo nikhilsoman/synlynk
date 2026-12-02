@@ -1079,14 +1079,15 @@ def _resolve_packaging_target(
             if has_stories:
                 return has_stories[0], has_stories[1] or title, aver
 
-    # 2. Find next active arc with uncompleted stories (filtered to >= cur_base_ver so legacy arcs are excluded)
+    # 2. Filter active arcs by release_anchor; arc_version is a display label.
     if has_arcs:
+        anchor_select = "release_anchor" if "release_anchor" in arc_cols else "NULL"
         active_arcs = conn.execute(
-            "SELECT version, title, goal_id FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL" if "goal_id" in arc_cols else "SELECT version, title, NULL FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
+            f"SELECT version, title, goal_id, {anchor_select} FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL" if "goal_id" in arc_cols else f"SELECT version, title, NULL, {anchor_select} FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
         ).fetchall()
         valid_arcs = []
-        for aver, title, arc_gid in active_arcs:
-            s_ver = _parse_semver(aver)
+        for aver, title, arc_gid, anchor in active_arcs:
+            s_ver = _parse_semver(anchor) if anchor else ()
             if s_ver and s_ver >= cur_base_ver:
                 valid_arcs.append((s_ver, aver, title, arc_gid))
         valid_arcs.sort(key=lambda x: x[0])
