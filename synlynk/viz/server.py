@@ -301,6 +301,22 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_ok(payload)
             return
 
+        if path == "/api/board/proposals" or path.endswith("/api/board/proposals"):
+            from synlynk.maintainer import load_maintainer_proposals
+            repo_root = self._resolve_workspace_repo_path(path)
+            raw = load_maintainer_proposals(repo_root=repo_root)
+            proposals = [
+                {
+                    "title": p.get("title") or p.get("proposal_id") or "Proposal",
+                    "gate": p.get("source") or "maintainer",
+                    "status": p.get("action") or "staged",
+                    "description": f"severity: {p.get('severity', 'normal')}",
+                }
+                for p in raw
+            ]
+            self._send_json_ok({"proposals": proposals})
+            return
+
         if path == "/api/roadmap_studio" or path.endswith("/api/roadmap_studio"):
             from synlynk.roadmap_studio import studio_data
             try:
@@ -314,8 +330,8 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
 
     def do_OPTIONS(self):
         clean_path = self.path.split("?")[0]
-        valid_paths = ("/note", "/dispatch", "/approve", "/kill", "/architect-map/view-pref", "/roles/create", "/roles/charter/update", "/worktrees/clean", "/tools/install", "/api/tools/install", "/api/intent/capture", "/api/board/status", "/api/board/stage", "/graph/refresh", "/api/graph/refresh", "/api/v1/graph/refresh", "/api/roadmap_studio/approve", "/api/roadmap_studio/hold", "/api/roadmap_studio/revise", "/api/roadmap_studio/drop", "/api/roadmap_studio/reorder", "/api/roadmap_studio/pin")
-        if clean_path not in valid_paths and not clean_path.endswith("/api/graph/refresh") and not clean_path.endswith("/api/tools/install"):
+        valid_paths = ("/note", "/dispatch", "/approve", "/kill", "/architect-map/view-pref", "/roles/create", "/roles/charter/update", "/api/roles/ops/update", "/worktrees/clean", "/tools/install", "/api/tools/install", "/api/intent/capture", "/api/board/status", "/api/board/stage", "/graph/refresh", "/api/graph/refresh", "/api/v1/graph/refresh", "/api/roadmap_studio/approve", "/api/roadmap_studio/hold", "/api/roadmap_studio/revise", "/api/roadmap_studio/drop", "/api/roadmap_studio/reorder", "/api/roadmap_studio/pin")
+        if clean_path not in valid_paths and not clean_path.endswith("/api/graph/refresh") and not clean_path.endswith("/api/tools/install") and not clean_path.endswith("/api/roles/ops/update"):
             self.send_error(404)
             return
         self.send_response(204)
@@ -339,6 +355,8 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._handle_role_create_request()
         elif clean_path == "/roles/charter/update":
             self._handle_charter_update_request()
+        elif clean_path == "/api/roles/ops/update" or clean_path.endswith("/api/roles/ops/update"):
+            self._handle_role_ops_update_request()
         elif clean_path == "/worktrees/clean":
             self._handle_worktree_clean_request()
         elif clean_path in ("/tools/install", "/api/tools/install") or clean_path.endswith("/api/tools/install"):
@@ -875,6 +893,30 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self.send_error(500, str(exc))
             return
         self._send_json_ok(result)
+
+    def _handle_role_ops_update_request(self):
+        try:
+            payload = self._read_json_body()
+        except (json.JSONDecodeError, TypeError, ValueError):
+            self.send_error(400, "Invalid JSON")
+            return
+        try:
+            import synlynk.maintainer  # noqa: F401 - ensures maintainer actions are registered
+            from synlynk.maintainer_registry import save_action_config
+
+            role = str(payload.get("role") or "")
+            action = str(payload.get("action") or "")
+            updates = payload.get("updates")
+            if not role or not action or not isinstance(updates, dict):
+                raise ValueError("role, action, and updates dict are required")
+            config = save_action_config(role, action, updates, repo_root=".")
+        except (KeyError, ValueError) as exc:
+            self.send_error(400, str(exc))
+            return
+        except Exception as exc:
+            self.send_error(500, str(exc))
+            return
+        self._send_json_ok({"ok": True, "config": config})
 
     def _handle_note_request(self):
         try:
