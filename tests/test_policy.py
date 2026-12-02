@@ -286,25 +286,33 @@ def test_repo_policy_compatible_pairs_include_repo_only_task_types():
             assert result.allowed is True, (role, task_type)
 
 
-def test_repo_policy_routes_muse_to_every_task_type_fallback():
+def test_repo_policy_routes_muse_to_calibration_lanes_only():
+    """Per dec-6555a0f5, Muse is eligible in calibration lanes (implement/test)
+    and excluded from review/gh_write/deploy until n>=5."""
     repo_root = Path(__file__).resolve().parent.parent
     policy = load_policy(repo_path=str(repo_root))
     table = policy["dev_authority"]["task_allocation"]
 
     assert "muse" in table["implement"]["fallback"]
     assert "muse" in table["test"]["fallback"]
-    assert "muse" in table["review"]["fallback"]
-    assert "muse" in table["gh_write"]["fallback"]
+    assert "muse" not in table["review"]["fallback"]
+    assert "muse" not in table["gh_write"]["fallback"]
 
 
-def test_repo_policy_widens_every_task_type_to_all_other_harnesses():
+def test_repo_policy_widens_every_task_type_to_eligible_harnesses():
+    """Each task type falls back to all other calibrated harnesses, plus muse
+    only in calibration lanes (implement, test) per dec-6555a0f5."""
     repo_root = Path(__file__).resolve().parent.parent
     policy = load_policy(repo_path=str(repo_root))
     table = policy["dev_authority"]["task_allocation"]
-    harnesses = {"claude", "codex", "agy", "grok", "muse"}
+    calibrated_harnesses = {"claude", "codex", "agy", "grok"}
+    calibration_lanes = {"implement", "test"}
 
     for task_type, allocation in table.items():
-        assert set(allocation["fallback"]) == harnesses - {allocation["harness"]}
+        expected = set(calibrated_harnesses)
+        if task_type in calibration_lanes:
+            expected.add("muse")
+        assert set(allocation["fallback"]) == expected - {allocation["harness"]}
         assert allocation["harness"] not in allocation["fallback"]
 
 
