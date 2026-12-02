@@ -2644,4 +2644,8 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 | T5 review: a corrupt `graph.json` yields an empty pack with no warning | Accepted until T6/T10 surface status and provenance; do not skip T10 |
 | T1 review: dead `graphify-out/graphify-out` fallback at `intent.py:80`; `SUPPORTED_GRAPHIFY_VERSIONS` unused until T9 | Remove the fallback in T9; wire the constant in T9 |
 | T10: `cmd_pack` provenance print | Guard with `if pack:` |
+| T7 CI/impl: plan's pack query `"change a()"` reduces to `{'change'}` (`_extract_keywords` drops tokens under 3 chars), so the pack is empty on a real graph | Shipped #5655 with `"change function a in pkg/m.py"` plus an all-cited-paths-are-real-files assertion. Fixture symbols a/b/c cannot be searched by name alone |
+| T7 review N1: `assert "m.py" not in labels` cannot fail (`calculate_impact(repo, "pkg/m.py")` seeds every node in that file, including the module node) | Follow-up: query a symbol (`pkg/m.py::a`), not the whole file, so adding `contains` to `CALL_RELATIONS` fails a test; fold into T11 |
+| T7 review N2: plan Step 1b asked for a shared module-level `make_pack_for` in `tests/test_domaingraph.py`; #5655 defines a private `_make_pack_for` | T9/T11 must not assume the shared helper exists; define it where needed or hoist it into `tests/graphify_fixture.py` |
+| T7 review N3: `pack.py` renders `imports`/`contains` edges as "Inbound Callers" on real graphs while `impact.py` filters to `CALL_RELATIONS` | Filed gh:#5658; T10 touches `pack.py` provenance, so fix the edge filter there or in its own PR |
 
