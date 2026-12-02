@@ -383,6 +383,8 @@ def run_real_extract(repo: Path) -> dict:
 # tests/test_graphify_producer_contract.py
 import json
 
+import pytest
+
 from tests.graphify_fixture import (
     make_fixture_repo, requires_real_graphify, run_real_extract,
 )
@@ -1307,6 +1309,8 @@ git commit -m "feat(graph): 100%-coverage status with independent stale/partial 
 # tests/test_graph_consumer_contract.py
 import json
 
+import pytest
+
 from synlynk.graph_status import GraphStatus, evaluate_graph
 from synlynk.graph_cache import write_traversal_cache
 from synlynk.impact import calculate_impact
@@ -1355,8 +1359,7 @@ def test_domaingraph_consumer_resolves_real_graph_nodes(tmp_path):
     # stack globs at pkg/*.py, then:
     repo = _built(tmp_path)
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for  # helper added in this task: see Step 1b
-    graph = compile_domain_graph(str(repo), make_pack_for(["pkg/*.py"]))
+    graph = compile_domain_graph(str(repo), _make_pack_for(["pkg/*.py"]))   # _make_pack_for is defined in this module (see Step 1b)
     assert any(key.startswith("pkg_") or key == "pkg/m.py" for key in graph.get("code", graph))
 
 
@@ -1371,7 +1374,7 @@ def test_corrupt_graph_makes_consumers_degrade_and_status_unavailable(tmp_path):
     assert calculate_impact(str(repo), "pkg/m.py")["upstream_callers"] == []
 ```
 
-- [ ] **Step 1b: Add the `make_pack_for` helper** — open `tests/test_domaingraph.py`, find how it builds a `DomainPackV2` for `compile_domain_graph` (`grep -n "DomainPackV2\|compile_domain_graph" tests/test_domaingraph.py`), and extract that construction into `make_pack_for(globs: list[str])` at module level there (no behavior change to existing tests). The assertion above must then be tightened to the real result shape of `compile_domain_graph` once you have run it once: it must name a node id that came from the real Graphify graph, proving `source_file` → `file` resolution worked in the consumer.
+- [x] **Step 1b: SUPERSEDED (shipped in #5655).** No shared helper is added to `tests/test_domaingraph.py`. The helper that shipped is the private `_make_pack_for(globs)` defined in `tests/test_graph_consumer_contract.py`; later tasks import it from there. The tightened assertion shipped as `code_index["pkg_m_a"]["file"] == "pkg/m.py"`.
 
 - [ ] **Step 2: Run**
 
@@ -2060,7 +2063,7 @@ def test_cache_with_empty_stamps_is_never_served(tmp_path):
 
 def test_domain_graph_carries_provenance(tmp_path):
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for   # extracted in T7 Step 1b
+    from tests.test_graph_consumer_contract import _make_pack_for as make_pack_for   # shipped in #5655
     _published(tmp_path)
     graph = compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))
     assert graph["graph"]["generation"] == "g1" and graph["graph"]["status"] in {s.value for s in GraphStatus}
@@ -2068,7 +2071,7 @@ def test_domain_graph_carries_provenance(tmp_path):
 
 def test_domain_graph_states_unavailable_when_no_graph(tmp_path):
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for
+    from tests.test_graph_consumer_contract import _make_pack_for as make_pack_for
     assert compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))["graph"]["status"] == "unavailable"
 ```
 
@@ -2490,6 +2493,8 @@ git commit -m "ci(graph): fixture matrix and reconciliation on pinned graphify (
 import json
 import subprocess
 
+import pytest
+
 from synlynk.graph_generation import current_generation, writer_lock
 from synlynk.scan import _extract_and_publish_locked, ensure_docgraph
 from tests.graphify_fixture import requires_real_graphify, make_fixture_repo, git
@@ -2591,7 +2596,7 @@ git commit -m "feat(docgraph): publish DocGraph inside the shared generation, ha
 | Reconciliation incl. attributes; CI matrix; no silent skip; serialized build proven | T11, T12 |
 | Code + DocGraph as one generation | T13 (claimed only at its gate) |
 
-**2. Placeholder scan:** no TBD/TODO steps. Two spots intentionally say "build it exactly as the existing test does" (`make_pack_for` in T7/T10, `build_docgraph` signature in T13) because the exact construction lives in files this plan only names; each gives the grep that locates it and the assertion to make.
+**2. Placeholder scan:** no TBD/TODO steps. Two spots intentionally say "build it exactly as the existing test does" (`make_pack_for` (resolved: private `_make_pack_for` shipped in #5655), `build_docgraph` signature in T13) because the exact construction lives in files this plan only names; each gives the grep that locates it and the assertion to make.
 
 **3. Type consistency:** `Graph`, `GraphSchemaError`, `load_graph`, `load_repo_graph`, `resolve_graph_path` (T3/T6/T9), `CALL_RELATIONS`/`INFERRED_RELATIONS`, `Coverage`/`InventoryError`/`dirty_in_scope_paths` (T6), `GraphStatus`/`GraphEvaluation`(`stale`,`partial`)/`evaluate_graph` (T6), `build_manifest`/`fingerprint`/`generation_id` (T8), `writer_lock`/`publish_generation`/`current_generation` (T9), `graph_provenance`/`provenance_line` (T10), `stage_generation`/`GOOD_GRAPH` fixtures (T9) are used with the same names and signatures downstream. `repo_graph_path` is kept as an alias of `resolve_graph_path` until T9.
 
@@ -2646,6 +2651,6 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 | T10: `cmd_pack` provenance print | Guard with `if pack:` |
 | T7 CI/impl: plan's pack query `"change a()"` reduces to `{'change'}` (`_extract_keywords` drops tokens under 3 chars), so the pack is empty on a real graph | Shipped #5655 with `"change function a in pkg/m.py"` plus an all-cited-paths-are-real-files assertion. Fixture symbols a/b/c cannot be searched by name alone |
 | T7 review N1: `assert "m.py" not in labels` cannot fail (`calculate_impact(repo, "pkg/m.py")` seeds every node in that file, including the module node) | Follow-up: query a symbol (`pkg/m.py::a`), not the whole file, so adding `contains` to `CALL_RELATIONS` fails a test; fold into T11 |
-| T7 review N2: plan Step 1b asked for a shared module-level `make_pack_for` in `tests/test_domaingraph.py`; #5655 defines a private `_make_pack_for` | T9/T11 must not assume the shared helper exists; define it where needed or hoist it into `tests/graphify_fixture.py` |
+| T7 review N2: plan Step 1b asked for a shared module-level `make_pack_for` in `tests/test_domaingraph.py`; #5655 defines a private `_make_pack_for` | Step 1b marked superseded; T9/T11 snippets now import `_make_pack_for` from `tests.test_graph_consumer_contract` |
 | T7 review N3: `pack.py` renders `imports`/`contains` edges as "Inbound Callers" on real graphs while `impact.py` filters to `CALL_RELATIONS` | Filed gh:#5658; T10 touches `pack.py` provenance, so fix the edge filter there or in its own PR |
 
