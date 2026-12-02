@@ -15,6 +15,7 @@ WRITE_ROUTES = {
     "intent/capture": "keep",
     "roles/create": "keep",
     "roles/charter/update": "keep",
+    "roles/ops/update": "keep",
     "dispatch": "hide",
     "approve": "hide",
     "kill": "hide",
