@@ -65,6 +65,15 @@ def test_gate_mode_default_observe_rejects_invalid_value(tmp_path, monkeypatch):
     assert gate_mode_default_observe("governs_authority", "require_roadmap_placement_mode") == "observe"
 
 
+def test_repository_policy_keeps_governs_and_cross_harness_gates_in_observe_mode():
+    from pathlib import Path
+
+    policy = json.loads((Path(__file__).parents[1] / ".synlynk" / "policy.json").read_text())
+    overrides = policy["overrides"]
+    assert overrides["governs_authority"]["require_linked_goal_mode"] == "observe"
+    assert overrides["merge_authority"]["cross_harness_review_required_mode"] == "observe"
+
+
 def test_classify_cross_harness_verdict_pass():
     from synlynk.policy_gates import classify_cross_harness_verdict
     verdict, detail = classify_cross_harness_verdict(True, "implementation codex / gpt-5.3-codex reviewed by claude / claude-sonnet-5")
