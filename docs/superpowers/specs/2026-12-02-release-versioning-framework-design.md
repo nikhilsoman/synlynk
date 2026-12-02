@@ -46,10 +46,11 @@ A fourth, structural problem emerged while scoping the fix: dispatching the code
 ```
 bump VERSION → commit → annotated tag → push
   → GitHub release (make_latest resolved by max-semver across all releases, not creation order)
-  → publish to configured target(s) (gated on the same version-match check)
   → sync website/src/_data/release.json
   → roadmap/milestone closeout
 ```
+
+**CI, not the CLI, owns the publish step.** `synlynk release --auto-publish` pushes the tag and cuts the GitHub release; the actual PyPI (or other target) upload happens exclusively in the `push: tags: v*` CI workflow, gated by the same provenance-marker/guard checks from this section — never run from both places, which would otherwise risk a double-publish race. This also directly closes the PyPI silent-skip gap from §1: `vars.PYPI_PUBLISH` is removed from `release-pypi.yml` entirely. A guard-passing tagged release always attempts publish and fails the workflow loudly (red CI) if the upload itself fails — there is no longer a toggle that can silently no-op a Named Release's publish step.
 
 **`/latest` resolution fix:** `fetch_latest_remote_version` (`synlynk/upgrade.py`, `synlynk/doctor.py`) stops trusting `/releases/latest` as ground truth. It lists all non-draft, non-prerelease releases, computes max-semver itself, and only short-circuits to `/latest` when it already agrees with that computation. This is the direct, durable fix for gh:#5618.
 
@@ -58,6 +59,8 @@ bump VERSION → commit → annotated tag → push
 **Problem recap:** `arc_version` values look like package versions but are an independent planning-epoch label. This is purely a presentation/naming confusion, not a GOVERNS mechanics problem — see §6 for confirmation that nothing downstream depends on the string shape.
 
 **Fix:** stop seeding `arc_version` with `vX.Y.Z`-shaped strings going forward; use a non-version-shaped scheme (`arc-1`, `arc-2`, … or short codenames). A one-time migration maps existing `arc_version` values to the new scheme, preserving every goal→arc link — no data loss, only a relabeling. `synlynk roadmap render` / `roadmap.md`'s template gains a small addition: show the arc label alongside the actual shipped-version range it historically corresponded to, so the historical narrative isn't lost, just no longer presented as if the label *were* the version.
+
+**Migration scope includes every direct reader of the `arc_version`/`roadmap_arcs.version` string, not just the view itself.** A DECIDE-panel review of this spec found two real callers that treat the value as a literal, not just a label: `synlynk/tpm_sweep.py` (binds `rel_ver`/`clean_ver` against both `roadmap_arcs.version` and `goals.arc_version` to detect an in-flight release's active stories) and `synlynk/gh_sync.py`'s `_arc_sync_fields` (reads `roadmap_arcs.version` as the GitHub Milestone title for roadmap↔GitHub sync). Both must be updated in the same migration PR to read/write the new arc-label scheme, or they silently stop matching once seeding switches away from `vX.Y.Z`-shaped strings.
 
 **Explicitly out of scope:** how goals get assigned to arcs (unchanged) — only what the resulting label looks like.
 
@@ -104,7 +107,7 @@ Stories already carry a `repo_id` column — the goal/story graph is already wor
 
 ## 10. Rollout Order
 
-1. Release pipeline + CI guards (§4) — closes gh:#5618 for real. Highest urgency; already has a dispatch-ready story (`story-dcb4fc91`) blocked only on the preflight split below.
-2. Preflight gate split (§6) — unblocks the above and all future unplaced-goal dispatches generally. Should land first or alongside #1 since §1's own dispatch is currently stuck on it.
-3. Roadmap arc_version relabeling (§5) — separate PR, different subsystem, non-urgent.
-4. Provenance-contract generalization (§7) and poly-repo shipping model (§8) — follow-on work, not blocking the above; tracked as follow-up issues off gh:#5647 rather than built in the same PR.
+1. **Preflight gate split (§6)** — lands first. It is a small, self-contained dispatch-preflight change with no dependency on anything else in this spec, and item 2 below is currently stuck behind it (`story-dcb4fc91` can't dispatch until this lands).
+2. **Release pipeline + CI guards (§4)** — closes gh:#5618 for real, including the `PYPI_PUBLISH` toggle removal. Highest urgency after #1; its dispatch-ready story (`story-dcb4fc91`) unblocks as soon as #1 merges.
+3. **Roadmap arc_version relabeling (§5)** — separate PR, different subsystem, non-urgent. Must include the `tpm_sweep.py`/`gh_sync.py` caller updates identified above in the same PR as the migration itself.
+4. **Provenance-contract generalization (§7) and poly-repo shipping model (§8)** — follow-on work, not blocking the above; tracked as follow-up issues off gh:#5647 rather than built in the same PR.
