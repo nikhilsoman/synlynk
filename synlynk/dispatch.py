@@ -4523,15 +4523,19 @@ def _preflight_dispatch(
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
+        from synlynk.policy_gates import gate_mode_default_observe
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
-            # gh:#5020 — an unplaced phase follows require_linked_goal_mode.
-            # A missing story or goal still fails closed.
-            if (
-                governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
-                and governs_mode == "observe"
-            ):
+            # gh:#5647/§6 — placement blocking is its own opt-in gate,
+            # independent of require_linked_goal_mode. A missing story or
+            # goal (GOVERNS_LINKAGE_MISSING) still fails closed unconditionally.
+            if governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING":
+                placement_mode = gate_mode_default_observe(
+                    "governs_authority", "require_roadmap_placement_mode"
+                )
+                if placement_mode == "enforce":
+                    return governs_gate
                 print(
                     "  ⚠ [OBSERVE MODE — not blocking] "
                     f"{governs_gate.get('reason')}"
