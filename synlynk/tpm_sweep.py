@@ -1053,14 +1053,24 @@ def _resolve_packaging_target(
     arc_cols = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()} if has_arcs else set()
     goal_cols = {row[1] for row in conn.execute("PRAGMA table_info(goals)").fetchall()} if has_goals else set()
 
+    # The third return value is version-bearing (the caller renders it as the
+    # proposal's release_version), so it must always be the arc's semver release
+    # anchor -- never the sequential arc-N display label that m0043 introduced.
+    arc_gid_sel = "goal_id" if "goal_id" in arc_cols else "NULL"
+    arc_anchor_sel = "release_anchor" if "release_anchor" in arc_cols else "NULL"
+    goal_anchor_sel = (
+        "arc_release_anchor" if "arc_release_anchor" in goal_cols else "NULL"
+    )
+
     # 1. Check if rel_ver is explicitly bound in roadmap_arcs with active stories
     if rel_ver and has_arcs:
         arc_row = conn.execute(
-            "SELECT version, title, goal_id FROM roadmap_arcs WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1" if "goal_id" in arc_cols else "SELECT version, title, NULL FROM roadmap_arcs WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1",
+            f"SELECT version, title, {arc_gid_sel}, {arc_anchor_sel} FROM roadmap_arcs "
+            "WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1",
             (rel_ver, clean_ver),
         ).fetchone()
         if arc_row:
-            aver, title, arc_gid = arc_row[0], arc_row[1], arc_row[2]
+            aver, title, arc_gid, anchor = arc_row[0], arc_row[1], arc_row[2], arc_row[3]
             # Match either via goals.arc_version (when present) or directly via arc_row.goal_id
             has_stories = None
             if "arc_version" in goal_cols:
@@ -1077,20 +1087,22 @@ def _resolve_packaging_target(
                     (arc_gid, arc_gid),
                 ).fetchone()
             if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
+                return has_stories[0], has_stories[1] or title, anchor or aver
 
-    # 2. Find next active arc with uncompleted stories (filtered to >= cur_base_ver so legacy arcs are excluded)
+    # 2. Find next active arc with uncompleted stories, filtering by the real
+    # release anchor rather than parsing the sequential display label.
     if has_arcs:
         active_arcs = conn.execute(
-            "SELECT version, title, goal_id FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL" if "goal_id" in arc_cols else "SELECT version, title, NULL FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
+            f"SELECT version, title, {arc_gid_sel}, {arc_anchor_sel} FROM roadmap_arcs "
+            "WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
         ).fetchall()
         valid_arcs = []
-        for aver, title, arc_gid in active_arcs:
-            s_ver = _parse_semver(aver)
+        for aver, title, arc_gid, anchor in active_arcs:
+            s_ver = _parse_semver(anchor or aver)
             if s_ver and s_ver >= cur_base_ver:
-                valid_arcs.append((s_ver, aver, title, arc_gid))
+                valid_arcs.append((s_ver, aver, title, arc_gid, anchor))
         valid_arcs.sort(key=lambda x: x[0])
-        for _, aver, title, arc_gid in valid_arcs:
+        for _, aver, title, arc_gid, anchor in valid_arcs:
             has_stories = None
             if "arc_version" in goal_cols:
                 has_stories = conn.execute(
@@ -1106,9 +1118,7 @@ def _resolve_packaging_target(
                     (arc_gid, arc_gid),
                 ).fetchone()
             if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
-            if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
+                return has_stories[0], has_stories[1] or title, anchor or aver
 
     # 3. Find active uncompleted goal in goals table with uncompleted stories
     if has_goals:
@@ -1117,16 +1127,20 @@ def _resolve_packaging_target(
         arc_v = "arc_version" if "arc_version" in goal_cols else "NULL"
         r_pri_order = "COALESCE(roadmap_priority, 'P9') ASC," if "roadmap_priority" in goal_cols else ""
         active_goals = conn.execute(
-            f"SELECT goal_id, id, {outcome}, {p_title}, {arc_v} FROM goals "
+            f"SELECT goal_id, id, {outcome}, {p_title}, {arc_v}, {goal_anchor_sel} FROM goals "
             f"WHERE status NOT IN ('done', 'shipped', 'archived') "
             f"ORDER BY {r_pri_order} id ASC"
         ).fetchall()
         valid_goals = []
-        for gid, num_id, outc, ptitle, aver in active_goals:
-            s_ver = _parse_semver(aver)
+        for gid, num_id, outc, ptitle, aver, ganchor in active_goals:
+            # Parse the semver anchor, not the display label: post-m0043 labels are
+            # arc-N, which _parse_semver cannot order and which would silently
+            # disable the legacy "< cur_base_ver" filter below.
+            resolved = ganchor or aver
+            s_ver = _parse_semver(resolved)
             if s_ver and s_ver < cur_base_ver:
                 continue
-            valid_goals.append((s_ver or (999,), gid or str(num_id), outc, ptitle, aver))
+            valid_goals.append((s_ver or (999,), gid or str(num_id), outc, ptitle, resolved))
         valid_goals.sort(key=lambda x: x[0])
         for _, target_gid, outc, ptitle, aver in valid_goals:
             has_stories = conn.execute(
@@ -1148,7 +1162,8 @@ def _resolve_packaging_target(
         aver = None
         if has_goals and "arc_version" in goal_cols:
             grow = conn.execute(
-                "SELECT arc_version FROM goals WHERE goal_id=? OR id=? LIMIT 1",
+                f"SELECT COALESCE({goal_anchor_sel}, arc_version) FROM goals "
+                "WHERE goal_id=? OR id=? LIMIT 1",
                 (target_gid, target_gid),
             ).fetchone()
             if grow and grow[0]:
@@ -1242,8 +1257,14 @@ def package_next_release_proposal(
             p_title = "phase_title" if "phase_title" in goal_cols else "NULL"
             outcome = "outcome" if "outcome" in goal_cols else "NULL"
             arc_v = "arc_version" if "arc_version" in goal_cols else "NULL"
+            # Version-bearing: prefer the semver anchor over the arc-N label.
+            anchor_v = (
+                f"COALESCE(arc_release_anchor, {arc_v})"
+                if "arc_release_anchor" in goal_cols
+                else arc_v
+            )
             grow = conn.execute(
-                f"SELECT {outcome}, {p_title}, {arc_v} FROM goals WHERE goal_id=? OR id=? LIMIT 1",
+                f"SELECT {outcome}, {p_title}, {anchor_v} FROM goals WHERE goal_id=? OR id=? LIMIT 1",
                 (resolved_target_goal, resolved_target_goal),
             ).fetchone()
             if grow:

@@ -9,7 +9,7 @@ def test_goals_table_created():
         "id", "goal_id", "product_id", "outcome", "criterion", "deadline",
         "status", "created_at", "kind", "phase_id", "placement_status",
         "placement_reason", "arc_version", "arc_uid", "phase_title", "phase_uid",
-        "roadmap_priority", "story_id", "notes",
+        "roadmap_priority", "story_id", "notes", "arc_release_anchor",
     }
     conn.close()
 
