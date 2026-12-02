@@ -167,6 +167,7 @@ def publish_github_release(
         )
         if res.returncode == 0:
             rel_url = res.stdout.strip()
+            reconcile_latest_release(repo_root=repo_root)
             return True, rel_url or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
         else:
             err = res.stderr.strip() if hasattr(res, "stderr") else ""
@@ -184,10 +185,59 @@ def publish_github_release(
             timeout=30,
         )
         if res.returncode == 0:
+            reconcile_latest_release(repo_root=repo_root)
             return True, res.stdout.strip() or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
         return False, f"gh release create failed: {res.stderr.strip()}"
     except Exception as exc:
         return False, f"GitHub release creation exception: {exc}"
+
+
+def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
+    """Ensure GitHub's 'latest' release is the highest non-prerelease semver tag.
+
+    GitHub's /releases/latest returns the most-recently-published release,
+    not the highest-semver one — a stale or out-of-order publish can hijack
+    "latest" (gh:#5618). Call this after every publish to self-heal.
+    """
+    import json as _json
+
+    from synlynk.upgrade import _ver_tuple
+
+    try:
+        res = subprocess.run(
+            [
+                "gh", "release", "list", "--limit", "100",
+                "--json", "tagName,isLatest,isDraft,isPrerelease",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if res.returncode != 0:
+            return False, f"gh release list failed: {res.stderr.strip()}"
+        releases = _json.loads(res.stdout)
+    except Exception as exc:
+        return False, f"reconcile_latest_release exception: {exc}"
+
+    eligible = [r for r in releases if not r.get("isDraft") and not r.get("isPrerelease")]
+    if not eligible:
+        return True, "no eligible releases to reconcile"
+
+    max_release = max(eligible, key=lambda r: _ver_tuple(r["tagName"].lstrip("v")))
+    if max_release.get("isLatest"):
+        return True, f"{max_release['tagName']} is already latest"
+
+    edit_res = subprocess.run(
+        ["gh", "release", "edit", max_release["tagName"], "--latest"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if edit_res.returncode != 0:
+        return False, f"gh release edit --latest failed: {edit_res.stderr.strip()}"
+    return True, f"promoted {max_release['tagName']} to latest"
 
 
 def mark_milestone_shipped_in_db(
