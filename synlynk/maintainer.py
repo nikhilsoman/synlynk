@@ -815,8 +815,14 @@ def _ensure_github_issue_for_story(story: dict, repo_root: str = ".", cycle_id: 
     issue_number = int(match.group(1)) if match else None
 
     _append_promotion_audit_log(repo_root, {
-        "cycle_id": cycle_id, "signature": signature, "status": "completed",
-        "ts": time.time(), "issue_number": issue_number,
+        "cycle_id": cycle_id,
+        "signature": signature,
+        # A zero exit code is not proof that GitHub created the issue. Keep
+        # the finding retryable when the write result has no verifiable issue
+        # identifier.
+        "status": "completed" if issue_number is not None else "unverified",
+        "ts": time.time(),
+        "issue_number": issue_number,
     })
     return issue_number
 
