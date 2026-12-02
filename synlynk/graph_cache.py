@@ -23,10 +23,12 @@ _STOPWORDS = {
 
 def write_traversal_cache(repo_root: str) -> dict:
     """Rebuild .synlynk/graph-cache/traversals.json from the current graph."""
-    graph = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json"))
+    from synlynk.graph_schema import load_repo_graph
+
+    graph = load_repo_graph(repo_root)
     manifest = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "manifest.json"))
-    nodes = [node for node in (graph.get("nodes") or []) if isinstance(node, dict) and node.get("id")]
-    edges = [edge for edge in (graph.get("edges") or graph.get("links") or []) if isinstance(edge, dict)]
+    nodes = graph.nodes if graph else []
+    edges = graph.edges if graph else []
     lifecycle = manifest.get("lifecycle")
     if lifecycle not in ("greenfield", "brownfield"):
         lifecycle = "greenfield" if not nodes else "brownfield"
@@ -105,7 +107,7 @@ def _build_paths(nodes: list, edges: list) -> list:
     outbound: dict[str, list[str]] = {}
     inbound: dict[str, list[str]] = {}
     degree: dict[str, int] = {node_id: 0 for node_id in by_id}
-    for edge in edges:
+    for edge in edges:  # adjacency, not call semantics
         source = str(edge.get("source") or "")
         target = str(edge.get("target") or "")
         if source in by_id and target in by_id:
