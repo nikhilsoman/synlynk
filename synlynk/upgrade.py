@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -59,6 +60,16 @@ def _ver_tuple(v: str) -> tuple:
         return (0,)
 
 
+_STABLE_SEMVER_RE = re.compile(r"^v?(\d+)\.(\d+)\.(\d+)$")
+
+
+def _stable_semver_tuple(tag: str) -> Optional[tuple[int, int, int]]:
+    match = _STABLE_SEMVER_RE.fullmatch(tag.strip())
+    if not match:
+        return None
+    return tuple(int(part) for part in match.groups())
+
+
 def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
     """Return the highest-semver non-draft, non-prerelease release tag.
 
@@ -84,13 +95,14 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
         return None
 
     eligible = [
-        r.get("tagName", "").lstrip("v")
+        (r.get("tagName", "").lstrip("v"), _stable_semver_tuple(r.get("tagName", "")))
         for r in releases
         if not r.get("isDraft") and not r.get("isPrerelease") and r.get("tagName")
     ]
+    eligible = [(tag, version) for tag, version in eligible if version is not None]
     if not eligible:
         return None
-    return max(eligible, key=_ver_tuple)
+    return max(eligible, key=lambda item: item[1])[0]
 
 
 def _run_upgrade(latest: str) -> None:

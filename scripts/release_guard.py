@@ -16,7 +16,7 @@ import sys
 
 def _parse_semver(tag: str):
     clean = tag.lstrip("v")
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", clean)
+    match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", clean)
     if not match:
         return None
     return tuple(int(part) for part in match.groups())
