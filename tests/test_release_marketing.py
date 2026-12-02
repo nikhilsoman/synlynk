@@ -149,6 +149,11 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     monkeypatch.setattr("synlynk.policy.check_authority", lambda *args, **kwargs: type("Auth", (), {"allowed": True})())
 
     waives = ["hero=test", "install=test", "links=test", "commands=test"]
+    # The README gate compares website/src/_data/release.json to the version
+    # being cut. Seed it so the dry-run can reach the marketing ceremony.
+    (tmp_path / "website" / "src" / "_data" / "release.json").write_text(
+        json.dumps({"version": "0.19.0"})
+    )
     # Dry-run release should trigger dry-run marketing ceremony
     cmd_release(dry_run=True, version="0.19.0", role="dev", waive=waives)
     # Model the metadata committed with the proposed release before its
