@@ -46,6 +46,19 @@ def test_cloud_init_requires_operator_cidr_when_ssm_is_unavailable():
         driver.build_cloud_init({})
 
 
+def test_cloud_init_rejects_invalid_operator_cidr():
+    driver = HetznerRunnerDriver(
+        config={
+            "token": "test-token",
+            "ssm_available": False,
+            "operator_cidr": "anywhere",
+        }
+    )
+
+    with pytest.raises(ValueError, match="valid IPv4 or IPv6 CIDR"):
+        driver.build_cloud_init({})
+
+
 def test_provision_falls_back_to_cidr_restricted_ssh():
     requests = []
 

@@ -141,6 +141,37 @@ def test_provision_honors_explicit_size_and_environment():
     driver.destroy(server_id)
 
 
+def test_provision_honors_job_bootstrap_and_firewall_overrides():
+    captured_requests = []
+
+    def mock_opener(req, timeout=30):
+        captured_requests.append(req)
+        return MockHTTPResponse({"server": {"id": 1357}})
+
+    driver = HetznerRunnerDriver(
+        config={
+            "token": "fake-token",
+            "firewall_id": 8642,
+            "repo_url": "https://github.com/default/repo.git",
+        },
+        opener=mock_opener,
+    )
+
+    driver.provision(
+        {
+            "repo_url": "https://github.com/example/target repo.git",
+            "git_ref": "feature/quoted ref",
+            "command": ["synlynk", "swarm", "dispatch", "--epic", "epic 123"],
+        }
+    )
+
+    payload = json.loads(captured_requests[0].data.decode("utf-8"))
+    assert payload["firewalls"] == [{"firewall": 8642}]
+    assert "https://github.com/example/target repo.git" in payload["user_data"]
+    assert "synlynk swarm dispatch --epic 'epic 123'" in payload["user_data"]
+    driver.destroy("1357")
+
+
 def test_destroy_cancels_watchdog_and_issues_delete():
     deleted_urls = []
 

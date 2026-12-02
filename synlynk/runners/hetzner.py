@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
 import shlex
@@ -109,46 +110,58 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
 
     def build_cloud_init(self, job_spec: dict) -> str:
         """Build cloud-init user-data script enforcing Layer 1 hardware shutdown watchdog."""
-        # Validate SSM availability vs operator_cidr
         ssm_available = self.config.get("ssm_available", True)
         operator_cidr = self.config.get("operator_cidr")
-        
+
         if not ssm_available and not operator_cidr:
             raise ValueError("operator_cidr is required when ssm_available=False")
-        
-        # Get repo URL and git ref
-        repo_url = self.config.get("repo_url", "https://github.com/nikhilsoman/synlynk.git")
-        git_ref = job_spec.get("git_ref", "main")
-        
-        # Build initialization commands
+        if operator_cidr:
+            try:
+                operator_cidr = str(ipaddress.ip_network(operator_cidr, strict=False))
+            except ValueError as exc:
+                raise ValueError("operator_cidr must be a valid IPv4 or IPv6 CIDR") from exc
+
+        repo_url = job_spec.get(
+            "repo_url",
+            self.config.get("repo_url", "https://github.com/nikhilsoman/synlynk.git"),
+        )
+        git_ref = str(job_spec.get("git_ref", "main"))
+        if not git_ref.strip():
+            raise ValueError("git_ref must not be empty")
+        fetch_ref = git_ref.removeprefix("origin/")
+
         init_commands = [
-            # Clone or fetch synlynk repository
-            f"git clone --depth 1 --branch {shlex.quote(git_ref)} {shlex.quote(repo_url)} /opt/synlynk || true",
-            f"git -C /opt/synlynk fetch --depth 1 origin {shlex.quote(git_ref)}",
-            
-            # Create virtual environment and install synlynk
+            "install -d -m 0755 /opt/synlynk /var/lib/synlynk",
+            "git -C /opt/synlynk init",
+            f"git -C /opt/synlynk remote add origin {shlex.quote(str(repo_url))}",
+            f"git -C /opt/synlynk fetch --depth 1 origin {shlex.quote(fetch_ref)}",
+            "git -C /opt/synlynk checkout --detach FETCH_HEAD",
+            "rm -rf /opt/synlynk/.synlynk",
             "python3 -m venv /opt/synlynk-venv",
             "/opt/synlynk-venv/bin/pip install --upgrade pip setuptools wheel",
             "/opt/synlynk-venv/bin/pip install --no-deps /opt/synlynk",
-            
-            # Verify installation
             "/opt/synlynk-venv/bin/synlynk --version",
             "test -f /opt/synlynk/VERSION",
         ]
-        
-        # Add SSM agent if available
+
         if ssm_available:
             init_commands.append("apt-get install -y amazon-ssm-agent")
-            init_commands.append("ufw --force enable")
+            init_commands.append("ufw default deny incoming")
             init_commands.append("ufw --force deny 22/tcp")
         else:
-            # Use operator CIDR for SSH access
-            init_commands.append("ufw --force enable")
+            init_commands.append("ufw default deny incoming")
             init_commands.append(f"ufw allow from {operator_cidr} to any port 22 proto tcp")
-        
-        # Build the full user data with all initialization steps
+        init_commands.append("ufw --force enable")
+
+        command = job_spec.get("command")
+        if command:
+            if isinstance(command, list):
+                init_commands.append(shlex.join([str(part) for part in command]))
+            else:
+                init_commands.append(str(command))
+
         combined_command = " && ".join(init_commands)
-        
+
         return self._build_user_data(
             runner_id=str(job_spec.get("runner_id", "synlynk-runner")),
             ttl_seconds=self.timeout_seconds,
@@ -182,6 +195,8 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
 
         if self.ssh_key:
             payload["ssh_keys"] = [self.ssh_key]
+        if self.config.get("firewall_id") is not None:
+            payload["firewalls"] = [{"firewall": self.config["firewall_id"]}]
 
         result = self._request("POST", "/servers", payload)
         server = result.get("server", {})
