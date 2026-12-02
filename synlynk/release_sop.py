@@ -67,12 +67,33 @@ def create_and_push_git_tag(
     dry_run: bool = False,
     push: bool = True,
 ) -> tuple[bool, str]:
-    """Create annotated git tag v<version> and optionally push to remote."""
+    """Create annotated git tag v<version> and optionally push to remote.
+
+    Refuses to create a tag at a commit that already carries a different
+    v*-tag (gh:#5618 — one release per commit) and embeds a synlynk-release
+    provenance marker (the tagged commit's sha) in the tag annotation so
+    CI can re-verify it without trusting the local working tree.
+    """
     tag_name = f"v{version.lstrip('v')}"
     if dry_run:
         return True, f"[DRY-RUN] Would create and push tag {tag_name}"
 
     try:
+        points_at_head = subprocess.run(
+            ["git", "tag", "--points-at", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
+        existing_tags_at_head = [
+            t for t in points_at_head.stdout.split() if t.startswith("v") and t != tag_name
+        ]
+        if existing_tags_at_head:
+            return False, (
+                f"refusing to tag {tag_name}: HEAD already carries "
+                f"{existing_tags_at_head} (gh:#5618 — one release per commit)"
+            )
+
         # Check if tag exists locally
         res = subprocess.run(
             ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag_name}"],
@@ -81,9 +102,19 @@ def create_and_push_git_tag(
             text=True,
         )
         if res.returncode != 0:
+            head_sha_res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+            )
+            head_sha = head_sha_res.stdout.strip()
             # Tag does not exist; create it
             create_res = subprocess.run(
-                ["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"],
+                [
+                    "git", "tag", "-a", tag_name, "-m",
+                    f"Release {tag_name}\n\nsynlynk-release: {head_sha}",
+                ],
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
