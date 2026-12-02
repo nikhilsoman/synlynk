@@ -2181,6 +2181,8 @@ Comparing ids and edge triples alone misses changed locations, labels and files,
 
 ```python
 # tests/test_graph_reconcile.py
+import pytest
+
 from synlynk.graph_reconcile import diff_graphs, reconcile
 from tests.graphify_fixture import git, make_fixture_repo, requires_real_graphify, run_real_extract
 
@@ -2215,6 +2217,7 @@ def test_absolute_root_prefix_is_normalized():
 
 
 @requires_real_graphify
+@pytest.mark.usefixtures("no_stub_graphify_extract")   # conftest autouse stub would otherwise replace run_real_extract
 def test_incremental_refresh_matches_clean_rebuild_after_edit_delete_rename(tmp_path):
     repo = make_fixture_repo(tmp_path)
     run_real_extract(repo)
@@ -2647,7 +2650,7 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 
 | Finding | Resolution |
 |---|---|
-| T2 review: `pytestmark = requires_real_graphify` alone is defeated by the autouse `stub_graphify_extract` in `tests/conftest.py` | Every real-Graphify test module (T2, T7, T9, T11) uses `[requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]` |
+| T2 review: `pytestmark = requires_real_graphify` alone is defeated by the autouse `stub_graphify_extract` in `tests/conftest.py` | Every test that runs the real extractor uses it: T2 (`test_graphify_producer_contract.py`), T7 (`test_graph_consumer_contract.py`), T11 (`test_incremental_refresh_matches_clean_rebuild`, as a decorator), T12 (`test_graph_fixtures_matrix.py`), T13 (`test_docgraph_generation.py`); the module-level form is `[requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]` |
 | T4 CI: `test_calculate_dispatch_impact_reads_graphify_reports` fixture edge had no `relation`, so calls-only traversal skipped it | Fixture edge gets `"relation": "calls"` (shipped in #5627); add the file to the impact inventory when a legacy-shape edge is fed to `impact.py` |
 | T6 CI: `test_watch_graph_drift` used a non-git tmp dir and a manifest-only fake extractor | Fixture rewritten as a real git repo with a covering fake graph (shipped in #5646); inventory row added |
 | T6 review 1: rebuild on every non-`current` status re-extracts forever for a repo that cannot reach 100% | `ensure_graph_status_for_head` rebuilds only on `stale` or `unavailable` |
