@@ -1,6 +1,9 @@
 """Tests for universal preflight routing engine."""
 
+import time
+
 import pytest
+from synlynk import preflight
 from synlynk.preflight import evaluate_preflight, estimate_task_complexity
 
 @pytest.fixture
@@ -127,3 +130,25 @@ def test_evaluate_preflight_fallback_empty_pack():
     assert res["task_classification"]["sfia_code"] == "PROG"
     assert "primary" in res["recommendations"]
     assert res["recommendations"]["primary"]["model"] == "default"
+
+
+def test_edge_oracle_routes_from_verified_memory_pack_under_20ms(sample_pack):
+    oracle = preflight.EdgePreflightOracle(sample_pack)
+
+    started = time.perf_counter_ns()
+    result = oracle.evaluate(
+        "Fix race condition in PostgreSQL connection pool during reconnection burst",
+        {"optimize_for": "quality"},
+    )
+    elapsed_ms = (time.perf_counter_ns() - started) / 1_000_000
+
+    assert result["recommendations"]["primary"]["harness"] == "claude"
+    assert result["snapshot_metadata"]["signature_verified"] is True
+    assert elapsed_ms < 20.0
+
+
+def test_edge_oracle_rejects_an_unverified_pack(sample_pack):
+    sample_pack["snapshot_metadata"]["signature_verified"] = False
+
+    with pytest.raises(ValueError, match="verified capability pack"):
+        preflight.EdgePreflightOracle(sample_pack)

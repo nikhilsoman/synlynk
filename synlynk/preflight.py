@@ -7,6 +7,7 @@ and model variants for execution, failover, and budget optimization.
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -24,6 +25,29 @@ COMPLEXITY_KEYWORDS_LOW = {
     "typo", "readme", "comment", "docstring", "lint", "formatting",
     "rename", "bump version", "fix spelling", "clean up"
 }
+
+
+class EdgePreflightOracle:
+    """Warm, database-free preflight evaluator for an edge request handler.
+
+    Signature verification belongs to the capability-pack loading path.  The
+    oracle fails closed unless that path marked the snapshot as verified, then
+    keeps a private in-memory copy so request evaluation performs no I/O.
+    """
+
+    def __init__(self, pack: Dict[str, Any]) -> None:
+        metadata = pack.get("snapshot_metadata", {})
+        if metadata.get("signature_verified") is not True:
+            raise ValueError("edge oracle requires a verified capability pack")
+        self._pack = copy.deepcopy(pack)
+
+    def evaluate(
+        self,
+        prompt: str,
+        preferences: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """Return the shared preflight response contract from warm memory."""
+        return evaluate_preflight(prompt, self._pack, preferences)
 
 
 def estimate_task_complexity(prompt: str) -> str:
