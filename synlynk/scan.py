@@ -11,7 +11,10 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
+
+if TYPE_CHECKING:
+    from synlynk.graph_status import GraphEvaluation
 
 from synlynk._lazy import pkg as _pkg
 from synlynk.tool_installer import is_tool_available, install_tool
@@ -170,30 +173,35 @@ def _read_graph_manifest(repo_root: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def ensure_graph_for_head(repo_root: str) -> bool:
-    """Skeleton for greenfield. Extract for a missing or stale brownfield graph."""
+def ensure_graph_status_for_head(repo_root: str) -> "GraphEvaluation":
+    """Rebuild if the graph is stale or unavailable (unless skipped), then report the TRUE status."""
+    from synlynk.graph_status import GraphStatus, evaluate_graph
+
     if classify_workspace(repo_root) == "greenfield":
-        write_greenfield_skeleton(repo_root)
+        write_greenfield_skeleton(repo_root)       # legacy-only skeleton; never published as a generation
         ensure_docgraph(repo_root)
-        return True
-    graph_path = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
-    manifest = _read_graph_manifest(repo_root)
-    try:
-        from synlynk.discovery import _get_head_commit
-        head = _get_head_commit(repo_root) or ""
-    except Exception:
-        head = ""
-    stamp = str(manifest.get("built_at_commit") or "")
-    if (
-        os.path.isfile(graph_path)
-        and manifest.get("lifecycle") != "greenfield"
-        and stamp == head
-    ):
-        ensure_docgraph(repo_root)
-        return True
-    res = _run_graphify_extract(repo_root)
+        return evaluate_graph(repo_root, "")       # no in-scope files -> unavailable, never current
+    head = _read_git_head_commit_direct(repo_root)
+    result = evaluate_graph(repo_root, head)
+    if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
+        _run_graphify_extract(repo_root)
+        result = evaluate_graph(repo_root, head)
     ensure_docgraph(repo_root)
-    return res
+    return result
+
+
+def ensure_graph_for_head(repo_root: str) -> bool:
+    """Legacy bool. SYNLYNK_SKIP_GRAPHIFY_EXTRACT=1 is an explicit operator opt-out that keeps
+    returning True (tests/e2e depend on it); it makes NO claim about currency — use
+    ensure_graph_status_for_head() for the truth."""
+    from synlynk.graph_status import GraphStatus
+
+    result = ensure_graph_status_for_head(repo_root)
+    if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
+        return True
+    if classify_workspace(repo_root) == "greenfield":
+        return True
+    return result.status in (GraphStatus.CURRENT, GraphStatus.PARTIAL)
 
 
 def ensure_docgraph(repo_root: str, force: bool = False) -> bool:
