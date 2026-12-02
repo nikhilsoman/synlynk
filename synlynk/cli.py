@@ -431,6 +431,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
                              help="GitHub repository name (stored in .synlynk/config.json)")
     init_parser.add_argument("--project-id", default=None, dest="project_id",
                              help="GitHub Projects v2 node ID (fills TODO: PROJECT_ID in harness files)")
+    init_parser.add_argument("--issue-tracking", choices=["github", "state_db_only", "both"],
+                             default=None,
+                             help="Where bugs/stories are filed (default: GitHub when a GitHub origin exists, otherwise state DB only)")
     init_parser.add_argument("--docs-dir", default=None, dest="docs_dir",
                              help="Directory for project docs (default: project-docs). "
                                   "Use '.' for repos that keep docs at the repo root.")
@@ -2806,6 +2809,7 @@ def _dispatch_command(argv=None) -> None:
             wizard_init(
                 dry_run=getattr(args, "dry_run", False),
                 discover=getattr(args, "discover", False),
+                issue_tracking=getattr(args, "issue_tracking", None),
             )
         else:
             agents = [a.strip() for a in args.agents.split(",") if a.strip()]
@@ -2815,6 +2819,7 @@ def _dispatch_command(argv=None) -> None:
                 _update_config({"project_docs_dir": args.docs_dir})
             init(force=args.force, agents=agents, mode=args.mode,
                  org=args.org, repo=args.repo, project_id=args.project_id,
+                 issue_tracking=getattr(args, "issue_tracking", None),
                  non_interactive=getattr(args, "non_interactive", False),
                  dry_run=getattr(args, "dry_run", False),
                  replace_generated_docs=getattr(args, "replace_generated_docs", False))

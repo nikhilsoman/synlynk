@@ -1163,7 +1163,8 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         if key.isdigit() and 1 <= int(key) <= len(tasks):
             return tasks[int(key) - 1]
 
-def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False) -> None:
+def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False,
+                issue_tracking: str = None) -> None:
     """Run the FTUE wizard. All state is held in memory until Screen 6.
 
     scan: pre-built ScanResult dict (used by tests and when called from init()).
@@ -1242,6 +1243,7 @@ def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False
         guard_dirty_worktree()
         ws_name = workspace["workspace_name"]
         config_path = _pkg("write_workspace_config")(workspace, ws_name)
+        _pkg("persist_issue_tracking")(issue_tracking)
         _pkg("generate_structured_context")({**scan, **workspace})
         print(f"\n  {_GREEN}✓{_RESET} workspace config → {config_path}")
 
