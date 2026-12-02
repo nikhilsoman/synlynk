@@ -1,9 +1,6 @@
 name: Publish to PyPI
 
-# The build always runs. Upload runs only after a PyPI pending publisher
-# exists for this workflow and the repository variable PYPI_PUBLISH is true.
-# Without that publisher, PyPI returns invalid-publisher and the tag goes red
-# (gh:#2647). The project name "synlynk" is not on PyPI yet.
+# gh:#5618 — CI unconditionally owns PyPI publish from .github/workflows/release-pypi.yml.
 on:
   release:
     types: [published]
@@ -13,8 +10,20 @@ on:
   workflow_dispatch:
 
 jobs:
+  guard:
+    name: Verify release tag provenance and semver
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run release guard (gh:#5618)
+        run: python3 scripts/release_guard.py "${GITHUB_REF_NAME}"
+
   pypi-publish:
     name: Build and publish to PyPI
+    needs: guard
     runs-on: ubuntu-latest
     permissions:
       id-token: write  # Mandatory for Trusted Publishing to PyPI
@@ -43,16 +52,6 @@ jobs:
           twine check dist/*
 
       - name: Publish to PyPI
-        if: vars.PYPI_PUBLISH == 'true'
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           skip-existing: true
-
-      - name: Skip PyPI publish until the trusted publisher exists
-        if: vars.PYPI_PUBLISH != 'true'
-        run: |
-          echo "PyPI trusted publisher is not enabled (gh:#2647)."
-          echo "The package was built and twine check passed. It was not uploaded."
-          echo "Create a pending publisher on PyPI for nikhilsoman/synlynk,"
-          echo "workflow .github/workflows/release-pypi.yml, with no environment."
-          echo "Then set the repository variable PYPI_PUBLISH to true."
