@@ -864,7 +864,7 @@ def _repo(tmp_path):
 
 
 def test_pack_shows_file_for_real_schema_nodes(tmp_path):
-    pack = synthesize_context_pack(_repo(tmp_path), "change a()")
+    pack = synthesize_context_pack(_repo(tmp_path), "change m_a")   # shipped in #5629; "change a()" reduces to {'change'} and matches nothing
     assert "pkg/m.py" in pack
 
 
@@ -1343,7 +1343,14 @@ def test_impact_finds_file_query_and_only_calls_produce_callers(tmp_path):
 
 def test_pack_references_real_files(tmp_path):
     repo = _built(tmp_path)
-    assert "pkg/m.py" in synthesize_context_pack(str(repo), "change a()")
+    # shipped in #5655: _extract_keywords drops tokens under 3 chars, so "change a()" reduces to {'change'}
+    pack = synthesize_context_pack(str(repo), "change function a in pkg/m.py")
+    assert "pkg/m.py" in pack
+    import re
+
+    paths = set(re.findall(r"\[([^\]:]+\.py):L\d+\]", pack))
+    assert paths, "pack named no source locations"
+    assert all((repo / p).is_file() for p in paths), paths   # every referenced path is a real file
 
 
 def test_traversal_cache_builds_and_is_stamped_with_a_real_commit(tmp_path):
@@ -2649,7 +2656,7 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 | T5 review: a corrupt `graph.json` yields an empty pack with no warning | Accepted until T6/T10 surface status and provenance; do not skip T10 |
 | T1 review: dead `graphify-out/graphify-out` fallback at `intent.py:80`; `SUPPORTED_GRAPHIFY_VERSIONS` unused until T9 | Remove the fallback in T9; wire the constant in T9 |
 | T10: `cmd_pack` provenance print | Guard with `if pack:` |
-| T7 CI/impl: plan's pack query `"change a()"` reduces to `{'change'}` (`_extract_keywords` drops tokens under 3 chars), so the pack is empty on a real graph | Shipped #5655 with `"change function a in pkg/m.py"` plus an all-cited-paths-are-real-files assertion. Fixture symbols a/b/c cannot be searched by name alone |
+| T5/T7: plan's pack query `"change a()"` (T5 L867, T7 L1346; T5 shipped `"change m_a"`, T7 shipped below) reduces to `{'change'}` (`_extract_keywords` drops tokens under 3 chars), so the pack is empty on a real graph | Shipped #5655 with `"change function a in pkg/m.py"` plus an all-cited-paths-are-real-files assertion. Fixture symbols a/b/c cannot be searched by name alone |
 | T7 review N1: `assert "m.py" not in labels` cannot fail (`calculate_impact(repo, "pkg/m.py")` seeds every node in that file, including the module node) | Follow-up: query a symbol (`pkg/m.py::a`), not the whole file, so adding `contains` to `CALL_RELATIONS` fails a test; fold into T11 |
 | T7 review N2: plan Step 1b asked for a shared module-level `make_pack_for` in `tests/test_domaingraph.py`; #5655 defines a private `_make_pack_for` | Step 1b marked superseded; T9/T11 snippets now import `_make_pack_for` from `tests.test_graph_consumer_contract` |
 | T7 review N3: `pack.py` renders `imports`/`contains` edges as "Inbound Callers" on real graphs while `impact.py` filters to `CALL_RELATIONS` | Filed gh:#5658; T10 touches `pack.py` provenance, so fix the edge filter there or in its own PR |
