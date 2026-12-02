@@ -1098,11 +1098,11 @@ def _resolve_packaging_target(
         ).fetchall()
         valid_arcs = []
         for aver, title, arc_gid, anchor in active_arcs:
-            s_ver = _parse_semver(anchor) if anchor else ()
+            s_ver = _parse_semver(anchor or aver)
             if s_ver and s_ver >= cur_base_ver:
-                valid_arcs.append((s_ver, aver, title, arc_gid))
+                valid_arcs.append((s_ver, aver, title, arc_gid, anchor))
         valid_arcs.sort(key=lambda x: x[0])
-        for _, aver, title, arc_gid in valid_arcs:
+        for _, aver, title, arc_gid, anchor in valid_arcs:
             has_stories = None
             if "arc_version" in goal_cols:
                 has_stories = conn.execute(
@@ -1117,8 +1117,6 @@ def _resolve_packaging_target(
                     "WHERE (s.goal_id=? OR s.goal_id=?) AND s.status NOT IN ('done', 'archived') LIMIT 1",
                     (arc_gid, arc_gid),
                 ).fetchone()
-            if has_stories:
-                return has_stories[0], has_stories[1] or title, anchor or aver
             if has_stories:
                 return has_stories[0], has_stories[1] or title, anchor or aver
 

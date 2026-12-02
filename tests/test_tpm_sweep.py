@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
 import synlynk
 from synlynk.db import cmd_story_create, cmd_story_ready
 from synlynk.tpm_sweep import _ready_stories
@@ -481,6 +482,39 @@ def test_resolve_packaging_target_sorts_by_release_anchor_not_label(tmp_path):
     # Must be the semver release anchor, never the arc-N display label: the
     # caller turns this value straight into the proposal's release_version.
     assert resolved_anchor == "0.41.0"
+
+
+@pytest.mark.parametrize(
+    ("story_goal", "expected_version"),
+    [("goal-anchored", "0.41.0"), ("goal-legacy", "0.42.0")],
+)
+def test_resolve_packaging_target_uses_matching_arc_version(tmp_path, story_goal, expected_version):
+    import sqlite3
+
+    from synlynk.tpm_sweep import _resolve_packaging_target
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE roadmap_arcs (version TEXT, title TEXT, goal_id TEXT, release_anchor TEXT, status TEXT)")
+    conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, phase_title TEXT, arc_version TEXT, status TEXT)")
+    conn.execute("CREATE TABLE stories (goal_id TEXT, status TEXT)")
+    conn.executemany(
+        "INSERT INTO roadmap_arcs VALUES (?, ?, ?, ?, 'active')",
+        [("arc-1", "Anchored", "goal-anchored", "0.41.0"),
+         ("0.42.0", "Legacy", "goal-legacy", None)],
+    )
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, status) VALUES (?, ?, ?, 'active')",
+        [("goal-anchored", "Anchored", "arc-1"), ("goal-legacy", "Legacy", "0.42.0")],
+    )
+    # Stage 2 matches stories regardless of goal status; exclude this goal from
+    # the later active-goal fallback so it cannot hide a skipped legacy arc.
+    conn.execute("UPDATE goals SET status='done' WHERE goal_id='goal-legacy'")
+    conn.execute("INSERT INTO stories VALUES (?, 'open')", (story_goal,))
+    (tmp_path / "VERSION").write_text("0.40.0\n", encoding="utf-8")
+
+    assert _resolve_packaging_target(None, conn, repo_root=str(tmp_path)) == (
+        story_goal, "Anchored" if story_goal == "goal-anchored" else "Legacy", expected_version
+    )
 
 
 def test_package_next_release_proposal_uses_release_anchor_after_relabel(tmp_path):
