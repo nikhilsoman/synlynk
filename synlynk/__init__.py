@@ -205,6 +205,11 @@ def _select_launch_tasks(scan: dict) -> list:
     return (core + bonus)[:5]
 
 
+def _prioritize_launch_repos(scan: dict) -> list:
+    from synlynk.launch import prioritize_launch_repos
+    return prioritize_launch_repos(scan)
+
+
 def _render_prompt(template: dict, scan: dict) -> str:
     """Substitutes {variables} in prompt_template from scan data. Missing vars become ''."""
     import datetime as _datetime

@@ -812,6 +812,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "add-repo", help="Register this clone; human still adds the repo in the GitHub install UI"
     )
     workspace_add_repo.add_argument("nwo", nargs="?", help="GitHub name-with-owner, for example org/api")
+    workspace_add = workspace_sub.add_parser("add", help="Guided three-screen add of a repository")
+    workspace_add.add_argument("path", help="Path to the repository")
+    workspace_add.add_argument("--workspace", dest="workspace_name", default=None)
 
     migrate_parser = subparsers.add_parser(
         "migrate", help="Migrate project-docs markdown into state.db and .synlynk/project-docs"
@@ -4289,7 +4292,10 @@ def _dispatch_command(argv=None) -> None:
             no_tui=getattr(args, "no_tui", False),
         )
     elif args.command == "workspace":
-        if getattr(args, "workspace_action", None) == "add-repo":
+        if getattr(args, "workspace_action", None) == "add":
+            from synlynk.workspace import cmd_workspace_add
+            sys.exit(cmd_workspace_add(args))
+        elif getattr(args, "workspace_action", None) == "add-repo":
             from synlynk.workspace import cmd_workspace_add_repo
             sys.exit(cmd_workspace_add_repo(args))
         else:

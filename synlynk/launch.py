@@ -15,6 +15,20 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
+def _repo_urgency(repo: dict) -> float:
+    tests = repo.get("tests") or {}
+    git = repo.get("git") or {}
+    churn = git.get("churn") or []
+    return float(tests.get("gap_count", 0) or 0) + sum(
+        float(item.get("commits", 0) or 0) for item in churn if isinstance(item, dict)
+    )
+
+
+def prioritize_launch_repos(scan: dict) -> list:
+    """Order multi-repo launch candidates by scan urgency, not discovery order."""
+    return sorted(list(scan.get("repos") or []), key=lambda repo: (-_repo_urgency(repo), repo.get("name", "")))
+
+
 def find_top_scan_finding(scan: dict = None, repo_dir: str = ".") -> dict:
     """Identify the highest-confidence low-hanging improvement from the scan.
 

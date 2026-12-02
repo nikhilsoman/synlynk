@@ -10,6 +10,51 @@ from synlynk.product_store import configured_identity_slug, github_apps_dir, rep
 from synlynk.types_registry import load_types
 
 
+def _read_key() -> str:
+    try:
+        return input()
+    except (EOFError, KeyboardInterrupt):
+        return "q"
+
+
+def workspace_add_ftue(repo_path: str, workspace_name: Optional[str] = None) -> dict:
+    """Three-screen guided add flow: detect, summarize, then persist."""
+    from synlynk.scan import run_workspace_scan, write_workspace_config
+    repo = Path(repo_path).expanduser().resolve()
+    if not repo.is_dir() or not (repo / ".git").exists():
+        raise RuntimeError(f"not a git repository: {repo}")
+    scan = run_workspace_scan(roots=[str(repo)], workspace_name=workspace_name or repo.name, deep=True)
+    print(f"\n  Screen 1/3  Repo detected: {repo.name}")
+    print(f"  path: {repo}")
+    if _read_key().strip().lower() in {"q", "n", "no"}:
+        return {"status": "cancelled", "scan": scan}
+    tests = scan.get("tests") or {}
+    git = scan.get("git") or {}
+    churn = git.get("churn", []) if isinstance(git, dict) else []
+    print("\n  Screen 2/3  Scan summary")
+    print(f"  test gaps: {tests.get('gap_count', 0)}  |  churn hotspots: {len(churn)}")
+    if _read_key().strip().lower() in {"q", "n", "no"}:
+        return {"status": "cancelled", "scan": scan}
+    name = workspace_name or scan.get("workspace_name") or repo.name
+    print(f"\n  Screen 3/3  Add {repo.name} to workspace '{name}'? [enter to add]")
+    if _read_key().strip().lower() in {"q", "n", "no"}:
+        return {"status": "cancelled", "scan": scan}
+    config_path = write_workspace_config(scan, name)
+    print(f"  added {repo.name} to workspace '{name}'")
+    return {"status": "added", "scan": scan, "config_path": config_path}
+
+
+def cmd_workspace_add(args) -> int:
+    try:
+        result = workspace_add_ftue(args.path, getattr(args, "workspace_name", None))
+    except RuntimeError as exc:
+        print(f"Error: {exc}")
+        return 1
+    if result["status"] == "added":
+        print(f"  added {args.path} to workspace")
+    return 0
+
+
 def _read_json(path: Path) -> dict:
     try:
         value = json.loads(path.read_text())
