@@ -98,7 +98,8 @@ Swept 2026-12-01 with `grep -rln "_run_graphify_extract\|built_at_commit\|graphi
 | `tests/test_graph_consumer_contract.py` (new in T7) | T9, T10 | corruption test already tolerant of both layouts (T7) | T7 |
 | `tests/test_docgraph.py::test_ensure_docgraph_creates_sidecar` | T13 | replaced (T13 Step 3 item 5) | T13 |
 | `tests/test_discovery_graphify.py`, `test_heal_orphans.py`, `test_lifecycle_graph_sweep.py`, `test_viz_graphify.py` (and the other `graphify-out` readers: `test_heal_cycles`, `test_maintainer`, `test_mesh_*`, `test_multirepo_graph`, `test_worktree_sparse_ast`, `test_intent_capture`, `test_dispatch_model_routing`) | none | they hand-write fixtures straight into the legacy `graphify-out/` layout and read it back; T9's mirror keeps that layout and no task changes those readers (`test_maintainer.py` and `test_intent_capture.py` also read `.synlynk/docgraph.json` directly; T13 mirrors it, so they are unaffected). Checked 2026-12-01: none call `_run_graphify_extract`, `ensure_docgraph` or `locate_graph_artifact`) | none |
-| `tests/test_dispatch.py`, `test_watch_graph_drift.py`, `conftest.py` autouse | none | they patch `_run_graphify_extract` wholesale | none |
+| `tests/test_dispatch.py`, `conftest.py` autouse | none | they patch `_run_graphify_extract` wholesale | none |
+| `tests/test_watch_graph_drift.py::test_watch_detects_head_drift_and_triggers_extract` | T6 (`ensure_graph_for_head` now re-evaluates and returns `True` only for `current`/`partial`) | needs a real git repo (inventory is `git ls-files`) and a fake extractor that writes a graph covering the in-scope file; patching `_run_graphify_extract` alone is not enough | T6 |
 
 **Regression group** (run with `-q`, never `-v`): `tests/test_scan_graphify_auto.py tests/test_graph_refresh_api.py tests/test_graph_currency.py tests/test_graph_traversal_cache.py tests/test_docgraph.py tests/test_dispatch.py tests/test_pack.py tests/test_domaingraph.py tests/test_dispatch_sub3k_gate.py`.
 
@@ -382,11 +383,13 @@ def run_real_extract(repo: Path) -> dict:
 # tests/test_graphify_producer_contract.py
 import json
 
+import pytest
+
 from tests.graphify_fixture import (
     make_fixture_repo, requires_real_graphify, run_real_extract,
 )
 
-pytestmark = requires_real_graphify
+pytestmark = [requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]  # tests/conftest.py autouse stub would otherwise replace the real extractor
 
 
 def test_artifact_is_at_the_path_consumers_read(tmp_path):
@@ -861,7 +864,7 @@ def _repo(tmp_path):
 
 
 def test_pack_shows_file_for_real_schema_nodes(tmp_path):
-    pack = synthesize_context_pack(_repo(tmp_path), "change a()")
+    pack = synthesize_context_pack(_repo(tmp_path), "change m_a")   # shipped in #5629; "change a()" reduces to {'change'} and matches nothing
     assert "pkg/m.py" in pack
 
 
@@ -1254,7 +1257,10 @@ def ensure_graph_status_for_head(repo_root: str):
         return evaluate_graph(repo_root, "")       # no in-scope files -> unavailable, never current
     head = _read_git_head_commit_direct(repo_root)
     result = evaluate_graph(repo_root, head)
-    if result.status is not GraphStatus.CURRENT and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
+    # Rebuild only when a rebuild can help. PARTIAL at a matching HEAD is permanent for a repo that
+    # cannot reach 100% (this one: 60 of 1,078 in-scope files absent), so rebuilding it would re-run
+    # `graphify extract` on every call from watch/daemon/maintainer. (Amended after the T6 qa review.)
+    if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
         _run_graphify_extract(repo_root)
         result = evaluate_graph(repo_root, head)
     ensure_docgraph(repo_root)
@@ -1270,6 +1276,8 @@ def ensure_graph_for_head(repo_root: str) -> bool:
     result = ensure_graph_status_for_head(repo_root)
     if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
         return True
+    if classify_workspace(repo_root) == "greenfield":
+        return True  # the skeleton write succeeded; callers (maintainer, watch) treat False as failure
     return result.status in (GraphStatus.CURRENT, GraphStatus.PARTIAL)
 ```
 The old manifest-SHA body of `ensure_graph_for_head` is deleted. `greenfield` stays on its legacy writer on purpose (scan.py ~L137); it is covered by the `unavailable` result above and gets a regression test in Step 4.
@@ -1301,13 +1309,15 @@ git commit -m "feat(graph): 100%-coverage status with independent stale/partial 
 # tests/test_graph_consumer_contract.py
 import json
 
+import pytest
+
 from synlynk.graph_status import GraphStatus, evaluate_graph
 from synlynk.graph_cache import write_traversal_cache
 from synlynk.impact import calculate_impact
 from synlynk.pack import synthesize_context_pack
 from tests.graphify_fixture import git, make_fixture_repo, requires_real_graphify, run_real_extract
 
-pytestmark = requires_real_graphify
+pytestmark = [requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]  # tests/conftest.py autouse stub would otherwise replace the real extractor
 
 
 def _built(tmp_path):
@@ -1333,7 +1343,14 @@ def test_impact_finds_file_query_and_only_calls_produce_callers(tmp_path):
 
 def test_pack_references_real_files(tmp_path):
     repo = _built(tmp_path)
-    assert "pkg/m.py" in synthesize_context_pack(str(repo), "change a()")
+    # shipped in #5655: _extract_keywords drops tokens under 3 chars, so "change a()" reduces to {'change'}
+    pack = synthesize_context_pack(str(repo), "change function a in pkg/m.py")
+    assert "pkg/m.py" in pack
+    import re
+
+    paths = set(re.findall(r"\[([^\]:]+\.py):L\d+\]", pack))
+    assert paths, "pack named no source locations"
+    assert all((repo / p).is_file() for p in paths), paths   # every referenced path is a real file
 
 
 def test_traversal_cache_builds_and_is_stamped_with_a_real_commit(tmp_path):
@@ -1349,8 +1366,7 @@ def test_domaingraph_consumer_resolves_real_graph_nodes(tmp_path):
     # stack globs at pkg/*.py, then:
     repo = _built(tmp_path)
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for  # helper added in this task: see Step 1b
-    graph = compile_domain_graph(str(repo), make_pack_for(["pkg/*.py"]))
+    graph = compile_domain_graph(str(repo), _make_pack_for(["pkg/*.py"]))   # _make_pack_for is defined in this module (see Step 1b)
     assert any(key.startswith("pkg_") or key == "pkg/m.py" for key in graph.get("code", graph))
 
 
@@ -1365,7 +1381,7 @@ def test_corrupt_graph_makes_consumers_degrade_and_status_unavailable(tmp_path):
     assert calculate_impact(str(repo), "pkg/m.py")["upstream_callers"] == []
 ```
 
-- [ ] **Step 1b: Add the `make_pack_for` helper** — open `tests/test_domaingraph.py`, find how it builds a `DomainPackV2` for `compile_domain_graph` (`grep -n "DomainPackV2\|compile_domain_graph" tests/test_domaingraph.py`), and extract that construction into `make_pack_for(globs: list[str])` at module level there (no behavior change to existing tests). The assertion above must then be tightened to the real result shape of `compile_domain_graph` once you have run it once: it must name a node id that came from the real Graphify graph, proving `source_file` → `file` resolution worked in the consumer.
+- [x] **Step 1b: SUPERSEDED (shipped in #5655).** No shared helper is added to `tests/test_domaingraph.py`. The helper that shipped is the private `_make_pack_for(globs)` defined in `tests/test_graph_consumer_contract.py`; later tasks import it from there. The tightened assertion shipped as `code_index["pkg_m_a"]["file"] == "pkg/m.py"`.
 
 - [ ] **Step 2: Run**
 
@@ -2054,7 +2070,7 @@ def test_cache_with_empty_stamps_is_never_served(tmp_path):
 
 def test_domain_graph_carries_provenance(tmp_path):
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for   # extracted in T7 Step 1b
+    from tests.test_graph_consumer_contract import _make_pack_for as make_pack_for   # shipped in #5655
     _published(tmp_path)
     graph = compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))
     assert graph["graph"]["generation"] == "g1" and graph["graph"]["status"] in {s.value for s in GraphStatus}
@@ -2062,7 +2078,7 @@ def test_domain_graph_carries_provenance(tmp_path):
 
 def test_domain_graph_states_unavailable_when_no_graph(tmp_path):
     from synlynk.domaingraph import compile_domain_graph
-    from tests.test_domaingraph import make_pack_for
+    from tests.test_graph_consumer_contract import _make_pack_for as make_pack_for
     assert compile_domain_graph(str(tmp_path), make_pack_for(["*.py"]))["graph"]["status"] == "unavailable"
 ```
 
@@ -2165,6 +2181,8 @@ Comparing ids and edge triples alone misses changed locations, labels and files,
 
 ```python
 # tests/test_graph_reconcile.py
+import pytest
+
 from synlynk.graph_reconcile import diff_graphs, reconcile
 from tests.graphify_fixture import git, make_fixture_repo, requires_real_graphify, run_real_extract
 
@@ -2199,6 +2217,7 @@ def test_absolute_root_prefix_is_normalized():
 
 
 @requires_real_graphify
+@pytest.mark.usefixtures("no_stub_graphify_extract")   # conftest autouse stub would otherwise replace run_real_extract
 def test_incremental_refresh_matches_clean_rebuild_after_edit_delete_rename(tmp_path):
     repo = make_fixture_repo(tmp_path)
     run_real_extract(repo)
@@ -2324,7 +2343,7 @@ from synlynk.graph_generation import current_generation
 from synlynk.graph_status import GraphStatus, evaluate_graph
 from tests.graphify_fixture import FILES, git, make_fixture_repo, requires_real_graphify, run_real_extract
 
-pytestmark = requires_real_graphify
+pytestmark = [requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]  # tests/conftest.py autouse stub would otherwise replace the real extractor
 
 
 def test_add_edit_delete_rename_keep_status_current(tmp_path):
@@ -2484,11 +2503,13 @@ git commit -m "ci(graph): fixture matrix and reconciliation on pinned graphify (
 import json
 import subprocess
 
+import pytest
+
 from synlynk.graph_generation import current_generation, writer_lock
 from synlynk.scan import _extract_and_publish_locked, ensure_docgraph
 from tests.graphify_fixture import requires_real_graphify, make_fixture_repo, git
 
-pytestmark = requires_real_graphify
+pytestmark = [requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]  # tests/conftest.py autouse stub would otherwise replace the real extractor
 
 
 def test_docgraph_is_an_artifact_of_the_same_generation(tmp_path):
@@ -2585,7 +2606,7 @@ git commit -m "feat(docgraph): publish DocGraph inside the shared generation, ha
 | Reconciliation incl. attributes; CI matrix; no silent skip; serialized build proven | T11, T12 |
 | Code + DocGraph as one generation | T13 (claimed only at its gate) |
 
-**2. Placeholder scan:** no TBD/TODO steps. Two spots intentionally say "build it exactly as the existing test does" (`make_pack_for` in T7/T10, `build_docgraph` signature in T13) because the exact construction lives in files this plan only names; each gives the grep that locates it and the assertion to make.
+**2. Placeholder scan:** no TBD/TODO steps. Two spots intentionally say "build it exactly as the existing test does" (`make_pack_for` (resolved: private `_make_pack_for` shipped in #5655), `build_docgraph` signature in T13) because the exact construction lives in files this plan only names; each gives the grep that locates it and the assertion to make.
 
 **3. Type consistency:** `Graph`, `GraphSchemaError`, `load_graph`, `load_repo_graph`, `resolve_graph_path` (T3/T6/T9), `CALL_RELATIONS`/`INFERRED_RELATIONS`, `Coverage`/`InventoryError`/`dirty_in_scope_paths` (T6), `GraphStatus`/`GraphEvaluation`(`stale`,`partial`)/`evaluate_graph` (T6), `build_manifest`/`fingerprint`/`generation_id` (T8), `writer_lock`/`publish_generation`/`current_generation` (T9), `graph_provenance`/`provenance_line` (T10), `stage_generation`/`GOOD_GRAPH` fixtures (T9) are used with the same names and signatures downstream. `repo_graph_path` is kept as an alias of `resolve_graph_path` until T9.
 
@@ -2624,3 +2645,22 @@ Panel: Codex + Agy (Grok unavailable: 402 billing exhausted). Record: `project-d
 5. **Graphify drift:** pin in `_constants.SUPPORTED_GRAPHIFY_VERSIONS`; upgrade procedure lives in the T12 workflow header.
 6. **Dirty-worktree generations** stay out of scope (spec §9): a dirty in-scope tree builds but is `stale`, never `current`.
 7. **Symbol/edge completeness** is not proven by file coverage; T7/T11 are the only evidence for it.
+
+## Amendments from implementation review (T1-T6, 2026-12-02)
+
+| Finding | Resolution |
+|---|---|
+| T2 review: `pytestmark = requires_real_graphify` alone is defeated by the autouse `stub_graphify_extract` in `tests/conftest.py` | Every test that runs the real extractor uses it: T2 (`test_graphify_producer_contract.py`), T7 (`test_graph_consumer_contract.py`), T11 (`test_incremental_refresh_matches_clean_rebuild`, as a decorator), T12 (`test_graph_fixtures_matrix.py`), T13 (`test_docgraph_generation.py`); the module-level form is `[requires_real_graphify, pytest.mark.usefixtures("no_stub_graphify_extract")]` |
+| T4 CI: `test_calculate_dispatch_impact_reads_graphify_reports` fixture edge had no `relation`, so calls-only traversal skipped it | Fixture edge gets `"relation": "calls"` (shipped in #5627); add the file to the impact inventory when a legacy-shape edge is fed to `impact.py` |
+| T6 CI: `test_watch_graph_drift` used a non-git tmp dir and a manifest-only fake extractor | Fixture rewritten as a real git repo with a covering fake graph (shipped in #5646); inventory row added |
+| T6 review 1: rebuild on every non-`current` status re-extracts forever for a repo that cannot reach 100% | `ensure_graph_status_for_head` rebuilds only on `stale` or `unavailable` |
+| T6 review 2: greenfield made `ensure_graph_for_head()` return `False`, so `maintainer.py` exited 1 | Legacy bool stays `True` on the greenfield skeleton path; status stays `unavailable` |
+| T6 review 3: an untracked or dirty in-scope file can still read `current` | Deferred to T8 (generation manifest, clean-worktree identity), gh:#5648; `dirty_in_scope_paths` wired there |
+| T5 review: a corrupt `graph.json` yields an empty pack with no warning | Accepted until T6/T10 surface status and provenance; do not skip T10 |
+| T1 review: dead `graphify-out/graphify-out` fallback at `intent.py:80`; `SUPPORTED_GRAPHIFY_VERSIONS` unused until T9 | Remove the fallback in T9; wire the constant in T9 |
+| T10: `cmd_pack` provenance print | Guard with `if pack:` |
+| T5/T7: plan's pack query `"change a()"` (T5 L867, T7 L1346; T5 shipped `"change m_a"`, T7 shipped below) reduces to `{'change'}` (`_extract_keywords` drops tokens under 3 chars), so the pack is empty on a real graph | Shipped #5655 with `"change function a in pkg/m.py"` plus an all-cited-paths-are-real-files assertion. Fixture symbols a/b/c cannot be searched by name alone |
+| T7 review N1: `assert "m.py" not in labels` cannot fail (`calculate_impact(repo, "pkg/m.py")` seeds every node in that file, including the module node) | Follow-up: query a symbol (`pkg/m.py::a`), not the whole file, so adding `contains` to `CALL_RELATIONS` fails a test; fold into T11 |
+| T7 review N2: plan Step 1b asked for a shared module-level `make_pack_for` in `tests/test_domaingraph.py`; #5655 defines a private `_make_pack_for` | Step 1b marked superseded; T9/T11 snippets now import `_make_pack_for` from `tests.test_graph_consumer_contract` |
+| T7 review N3: `pack.py` renders `imports`/`contains` edges as "Inbound Callers" on real graphs while `impact.py` filters to `CALL_RELATIONS` | Filed gh:#5658; T10 touches `pack.py` provenance, so fix the edge filter there or in its own PR |
+

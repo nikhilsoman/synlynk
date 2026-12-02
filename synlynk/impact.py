@@ -3,8 +3,14 @@
 import json
 import os
 from collections import deque
-from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
+
+from synlynk.graph_schema import (
+    CALL_RELATIONS,
+    INFERRED_RELATIONS,
+    edges_with_relation,
+    load_repo_graph,
+)
 
 
 def _is_test_node(node: Dict[str, Any]) -> bool:
@@ -38,19 +44,14 @@ def calculate_impact(
         "upstream_callers": [],
         "downstream_callees": [],
         "associated_tests": [],
+        "inferred_callers": [],
     }
 
-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
-    if not graph_path.is_file():
+    graph = load_repo_graph(repo_root)
+    if graph is None:
         return empty_report
-
-    try:
-        data = json.loads(graph_path.read_text(errors="ignore"))
-    except Exception:
-        return empty_report
-
-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
+    nodes = graph.nodes
+    edges = edges_with_relation(graph, CALL_RELATIONS)
 
     if not nodes:
         return empty_report
@@ -140,12 +141,26 @@ def calculate_impact(
                 downstream_nodes.append(child)
                 queue.append((cid, depth + 1))
 
+    inferred = edges_with_relation(graph, INFERRED_RELATIONS)
+    # 1-hop sources of inferred edges that point at any matched target node
+    inferred_callers = [
+        {
+            "label": node_by_id[str(e["source"])].get("label"),
+            "file": node_by_id[str(e["source"])].get("file"),
+            "relation": e["relation"],
+            "inferred": True,
+        }
+        for e in inferred
+        if str(e.get("target")) in target_ids and str(e.get("source")) in node_by_id
+    ]
+
     return {
         "target": target,
         "target_nodes": matched_nodes,
         "upstream_callers": upstream_nodes,
         "downstream_callees": downstream_nodes,
         "associated_tests": associated_tests,
+        "inferred_callers": inferred_callers,
     }
 
 
@@ -169,17 +184,11 @@ def slice_1hop_impact(
         "associated_tests": [],
     }
 
-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
-    if not graph_path.is_file():
+    graph = load_repo_graph(repo_root)
+    if graph is None:
         return empty_report
-
-    try:
-        data = json.loads(graph_path.read_text(errors="ignore"))
-    except Exception:
-        return empty_report
-
-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
+    nodes = graph.nodes
+    edges = edges_with_relation(graph, CALL_RELATIONS)
 
     if not nodes:
         return empty_report
@@ -284,17 +293,11 @@ def export_topological_features(
         "risk_level": "low",
     }
 
-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
-    if not graph_path.is_file():
+    graph = load_repo_graph(repo_root)
+    if graph is None:
         return default_features
-
-    try:
-        data = json.loads(graph_path.read_text(errors="ignore"))
-    except Exception:
-        return default_features
-
-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
+    nodes = graph.nodes
+    edges = edges_with_relation(graph, CALL_RELATIONS)
     if not nodes:
         return default_features
 
