@@ -16,6 +16,7 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
+<<<<<<< HEAD
 def _scan_metric(scan: dict, metric: str) -> int:
     if metric == "coverage":
         tests = scan.get("tests") or {}
@@ -71,6 +72,22 @@ def _returning_launch_summary(scan: dict, repo_dir: str = ".", db_path: str = No
         "typed_delta": _scan_metric(scan, "typed") - _scan_metric(previous_scan, "typed"),
         "next_template": next_template,
     }
+def _repo_urgency(repo: dict, fallback: dict = None) -> float:
+    tests = repo.get("tests") or {}
+    git = repo.get("git") or {}
+    if fallback and not tests and not git:
+        tests = fallback.get("tests") or {}
+        git = fallback.get("git") or {}
+    churn = git.get("churn") or []
+    return float(tests.get("gap_count", 0) or 0) + sum(
+        float(item.get("commits", 0) or 0) for item in churn if isinstance(item, dict)
+    )
+
+
+def prioritize_launch_repos(scan: dict) -> list:
+    """Order multi-repo launch candidates by scan urgency, not discovery order."""
+    repos = list(scan.get("repos") or [])
+    return sorted(repos, key=lambda repo: (-_repo_urgency(repo, scan), repo.get("name", "")))
 
 
 def find_top_scan_finding(scan: dict = None, repo_dir: str = ".") -> dict:
