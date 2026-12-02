@@ -437,6 +437,27 @@ def test_package_next_release_proposal_derives_version_from_active_arc(tmp_path)
         conn.close()
 
 
+def test_resolve_packaging_target_sorts_by_release_anchor_not_label(tmp_path):
+    import sqlite3
+
+    from synlynk.tpm_sweep import _resolve_packaging_target
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, phase_title TEXT, arc_version TEXT, arc_release_anchor TEXT, status TEXT, placement_status TEXT)")
+    conn.execute("CREATE VIEW roadmap_arcs AS SELECT arc_version AS version, outcome AS title, goal_id, status, arc_release_anchor AS release_anchor FROM goals WHERE placement_status='placed' GROUP BY arc_version")
+    conn.execute("CREATE TABLE stories (story_id TEXT, goal_id TEXT, status TEXT, rowid_ignore INTEGER)")
+    conn.executemany("INSERT INTO goals (goal_id, outcome, arc_version, arc_release_anchor, status, placement_status) VALUES (?, ?, ?, ?, 'active', 'placed')", [("goal-old", "Old Arc", "arc-1", "0.26.9"), ("goal-new", "New Arc", "arc-2", "0.41.0")])
+    conn.executemany("INSERT INTO stories (story_id, goal_id, status) VALUES (?, ?, 'open')", [("story-old", "goal-old"), ("story-new", "goal-new")])
+    conn.commit()
+    (tmp_path / "VERSION").write_text("0.40.0\n")
+
+    target_goal, theme, resolved_anchor = _resolve_packaging_target(None, conn, repo_root=str(tmp_path))
+
+    assert target_goal == "goal-new"
+    assert theme == "New Arc"
+    assert resolved_anchor == "arc-2"
+
+
 
 def test_package_next_release_proposal_packages_thirteen_stories_whole(tmp_path):
     import sqlite3
