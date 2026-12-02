@@ -101,21 +101,26 @@ def test_write_greenfield_skeleton_has_no_symbols(tmp_path):
     assert pointer["lifecycle"] == "greenfield"
 
 
-def test_ensure_graph_for_head_noop_when_stamp_matches(tmp_path, monkeypatch):
+def test_ensure_graph_for_head_noop_when_stamp_matches(tmp_path):
     import json
     from synlynk.scan import ensure_graph_for_head
+    from tests.graphify_fixture import make_fixture_repo
 
-    (tmp_path / "app.py").write_text("x = 1\n")
-    out = tmp_path / ".synlynk" / "graphify-out"
+    repo = make_fixture_repo(tmp_path)
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+    out = repo / ".synlynk" / "graphify-out"
     out.mkdir(parents=True)
-    (out / "graph.json").write_text('{"nodes":[{"id":"a"}],"edges":[]}')
-    (out / "manifest.json").write_text(json.dumps({
-        "built_at_commit": "abc123",
-        "lifecycle": "brownfield",
+    covered = ("pkg/m.py", "pkg/n.py", "tests/test_m.py")
+    (out / "graph.json").write_text(json.dumps({
+        "nodes": [{"id": f"n{i}", "source_file": f} for i, f in enumerate(covered)],
+        "links": [],
+        "built_at_commit": head,
     }))
-    monkeypatch.setattr("synlynk.discovery._get_head_commit", lambda root: "abc123")
+    (out / "generation.json").write_text(json.dumps({"commit": head}))
     with patch("synlynk.scan._run_graphify_extract") as mock_extract:
-        ensure_graph_for_head(str(tmp_path))
+        assert ensure_graph_for_head(str(repo)) is True
         mock_extract.assert_not_called()
 
 
