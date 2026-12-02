@@ -676,6 +676,12 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 charter, revision = agent_store.read_charter(entry.get("agent_id", ""))
             except Exception:
                 charter, revision = "", 0
+            if not charter:
+                try:
+                    from synlynk import agent_cli
+                    charter = agent_cli.SEED_CHARTERS.get(role, "")
+                except Exception:
+                    charter = ""
             metadata = {}
             body = charter
             if charter.startswith("---\n"):
