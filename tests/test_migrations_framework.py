@@ -41,6 +41,38 @@ def test_m0043_relabels_arc_version_sequentially_by_semver(tmp_path):
     assert labels["goal-2"] == ("arc-3", "0.40.0")
 
 
+def test_m0043_next_index_skips_gaps_in_existing_arc_labels(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, placement_status TEXT)"
+    )
+    # Existing arc-N labels have a gap (arc-1, arc-3): a count-based next index
+    # would reuse arc-3 and collide with the existing arc.
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES (?, ?, ?, 'placed')",
+        [
+            ("goal-a", "already labelled", "arc-1"),
+            ("goal-b", "already labelled", "arc-3"),
+            ("goal-c", "needs label", "0.41.0"),
+        ],
+    )
+    conn.commit()
+
+    _up(conn)
+
+    rows = dict(
+        conn.execute("SELECT goal_id, arc_version FROM goals ORDER BY goal_id").fetchall()
+    )
+    assert rows["goal-a"] == "arc-1"
+    assert rows["goal-b"] == "arc-3"
+    assert rows["goal-c"] == "arc-4"
+
+
 def test_m0043_is_idempotent(tmp_path):
     import sqlite3
 

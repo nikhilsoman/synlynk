@@ -478,7 +478,39 @@ def test_resolve_packaging_target_sorts_by_release_anchor_not_label(tmp_path):
     )
 
     assert target_goal == "goal-new"
-    assert resolved_anchor in ("arc-2", "0.41.0")
+    # Must be the semver release anchor, never the arc-N display label: the
+    # caller turns this value straight into the proposal's release_version.
+    assert resolved_anchor == "0.41.0"
+
+
+def test_package_next_release_proposal_uses_release_anchor_after_relabel(tmp_path):
+    from synlynk.db import _get_db
+    from synlynk.tpm_sweep import package_next_release_proposal
+
+    (tmp_path / "VERSION").write_text("0.40.0\n", encoding="utf-8")
+
+    conn = _get_db()
+    try:
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, "
+            "arc_release_anchor, placement_status) "
+            "VALUES ('goal-anchor-relabel', 'Post-relabel arc', 'criterion', 'active', "
+            "'arc-2', '0.41.0', 'placed')"
+        )
+        conn.execute(
+            "INSERT INTO stories (story_id, title, role, goal_id, status, readiness) "
+            "VALUES ('story-anchor-1', 'Anchor story', 'dev', 'goal-anchor-relabel', "
+            "'open', 'ready')"
+        )
+        conn.commit()
+
+        proposal = package_next_release_proposal(conn=conn, repo_root=str(tmp_path))
+        assert proposal is not None
+        assert proposal["target_goal_id"] == "goal-anchor-relabel"
+        # Not "varc-2": the arc-N label must never leak into the release version.
+        assert proposal["release_version"] == "v0.41.0"
+    finally:
+        conn.close()
 
 
 

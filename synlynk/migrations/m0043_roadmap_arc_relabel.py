@@ -6,6 +6,9 @@ from synlynk.migrations import Migration
 
 
 def _parse_semver_sort_key(value):
+    """Sort key for an arc label. Every unparseable (non-semver) label collapses
+    to (0,), so multiple legacy labels relabel in stable-sort order among
+    themselves — deterministic per run, but not semantically ordered."""
     if not value:
         return (0,)
     clean = value.lstrip("v").strip().split("-")[0]
@@ -35,13 +38,16 @@ def _up(conn: sqlite3.Connection) -> None:
     ]
     distinct_versions.sort(key=_parse_semver_sort_key)
 
-    existing_arc_n = [
-        row[0]
-        for row in conn.execute(
-            "SELECT DISTINCT arc_version FROM goals WHERE arc_version LIKE 'arc-%'"
-        ).fetchall()
-    ]
-    next_index = len(existing_arc_n) + 1
+    # Derive the next index from MAX(N), not COUNT(*): existing arc-N labels can
+    # have gaps (arc-1, arc-3) and a count-based index would collide with one.
+    existing_indexes = []
+    for row in conn.execute(
+        "SELECT DISTINCT arc_version FROM goals WHERE arc_version LIKE 'arc-%'"
+    ).fetchall():
+        suffix = (row[0] or "").split("arc-", 1)[-1]
+        if suffix.isdigit():
+            existing_indexes.append(int(suffix))
+    next_index = (max(existing_indexes) + 1) if existing_indexes else 1
 
     for old_version in distinct_versions:
         conn.execute(
