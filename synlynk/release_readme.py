@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -12,7 +13,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from synlynk.taxonomy import COMMAND_TAXONOMY
 
 WAIVABLE_CHECKS = frozenset(
-    {"test_count", "hero", "install", "links", "commands"}
+    {"test_count", "hero", "install", "links", "commands", "release_json"}
 )
 ALL_CHECKS = frozenset({"version"}) | WAIVABLE_CHECKS
 PLANNED_MARKERS = (
@@ -503,6 +504,37 @@ def validate_readme_for_release(
             )
         )
 
+    release_json_path = os.path.join(root, "website", "src", "_data", "release.json")
+    if os.path.isfile(release_json_path):
+        try:
+            with open(release_json_path, "r", encoding="utf-8") as f:
+                release_data = json.load(f)
+            release_json_version = str(release_data.get("version", "")).lstrip("v")
+        except Exception as exc:
+            findings.append(
+                ReadmeFinding(
+                    "release_json",
+                    f"could not parse website/src/_data/release.json: {exc}",
+                )
+            )
+        else:
+            if release_json_version != expected_version.lstrip("v"):
+                findings.append(
+                    ReadmeFinding(
+                        "release_json",
+                        f"website/src/_data/release.json version ({release_json_version!r}) "
+                        f"does not match release version (v{expected_version.lstrip('v')})",
+                    )
+                )
+    else:
+        findings.append(
+            ReadmeFinding(
+                "release_json",
+                "website/src/_data/release.json is missing — run "
+                "`synlynk release-marketing sync` or `synlynk release` to regenerate it",
+            )
+        )
+
     return _apply_waivers(findings, waivers)
 
 
@@ -537,6 +569,7 @@ def format_readme_check_report(
         ("install", "install instructions"),
         ("links", "command/documentation links"),
         ("commands", "shipped vs planned commands"),
+        ("release_json", "website release.json sync"),
     )
     for check, label in labels:
         if check in failed:
