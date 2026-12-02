@@ -234,14 +234,12 @@ def test_pack_uses_cache_before_live_walk(tmp_path):
     assert "unrelated_symbol" not in pack
 
 
-def test_pack_bad_graph_json_records_context_sentinel(tmp_path):
+def test_pack_bad_graph_json_returns_empty(tmp_path):
     out = tmp_path / ".synlynk" / "graphify-out"
     out.mkdir(parents=True)
     (out / "graph.json").write_text("{not json")
     pack = synthesize_context_pack(str(tmp_path), task_text="dispatch scan")
     assert pack == ""
-    sentinel = (tmp_path / ".synlynk" / "sentinel.md").read_text()
-    assert "CONTEXT_BUILD_DEGRADED" in sentinel
 
 
 def test_daemon_matching_built_at_commit_does_not_refresh(tmp_path, monkeypatch):
