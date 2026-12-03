@@ -4704,10 +4704,12 @@ def cmd_roadmap_add(
         if phase_title is None:
             if arc_row:
                 conn.execute(
-                    "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, release_anchor=?, notes=? "
+                    "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, notes=? "
                     "WHERE version=?",
-                    (title, status, target_date, release_anchor, notes, version),
+                    (title, status, target_date, notes, version),
                 )
+                if release_anchor is not None:
+                    conn.execute("UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'", (release_anchor, version))
                 if goal_id:
                     current_goal = conn.execute(
                         "SELECT goal_id FROM roadmap_arcs WHERE version=?", (version,)
@@ -4802,7 +4804,7 @@ def cmd_roadmap_update(
             if not arc_row:
                 raise ValueError(f"No roadmap arc found matching arc={arc!r}")
             conn.execute(
-                "UPDATE roadmap_arcs SET release_anchor=? WHERE version=?",
+                "UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'",
                 (release_anchor, arc),
             )
             conn.commit()

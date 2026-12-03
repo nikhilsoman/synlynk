@@ -66,3 +66,25 @@ def test_cmd_roadmap_add_sets_release_anchor_and_preserves_goal_link(project_dir
     ).fetchone()
     conn.close()
     assert row == ("goal-release", "arc-7", "0.41.0")
+
+
+def test_anchor_update_preserves_individual_goal_statuses(project_dir, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.db import cmd_roadmap_update
+
+    monkeypatch.setattr("synlynk.db._try_sync_arc_by_version", lambda *args: None)
+    conn = _get_db()
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, "
+        "arc_release_anchor, placement_status) VALUES (?, ?, 'criterion', ?, 'arc-7', 'v1', 'placed')",
+        [("goal-a", "Active", "active"), ("goal-b", "Planned", "planned")],
+    )
+    conn.commit()
+    conn.close()
+    cmd_roadmap_update(arc="arc-7", release_anchor="v2")
+    conn = _get_db()
+    rows = conn.execute(
+        "SELECT goal_id, status, arc_release_anchor FROM goals WHERE arc_version='arc-7' ORDER BY goal_id"
+    ).fetchall()
+    conn.close()
+    assert rows == [("goal-a", "active", "v2"), ("goal-b", "planned", "v2")]
