@@ -4064,7 +4064,8 @@ def _generate_roadmap_md() -> None:
 
     conn = _get_db()
     arcs = conn.execute(
-        "SELECT version, title, status, target_date, notes FROM roadmap_arcs ORDER BY id ASC"
+        "SELECT version, title, status, target_date, release_anchor, arc_uid, notes "
+        "FROM roadmap_arcs ORDER BY id ASC"
     ).fetchall()
     phases_by_arc = {}
     for arc_version, phase_title, status, priority, story_id, notes in conn.execute(
@@ -4079,9 +4080,17 @@ def _generate_roadmap_md() -> None:
         "# Roadmap (generated - source of truth is state.db)\n",
         "# Edit via: synlynk roadmap add | Do NOT hand-edit this file\n\n",
     ]
-    for version, title, status, target_date, notes in arcs:
+    for version, title, status, target_date, release_anchor, arc_uid, notes in arcs:
         date_str = f" (target: {target_date})" if target_date else ""
-        lines.append(f"## {version} — {title or version} [{status}]{date_str}\n\n")
+        identity = []
+        if release_anchor:
+            identity.append(f"release: {release_anchor}")
+        if arc_uid:
+            identity.append(f"uid: {arc_uid}")
+        identity_str = f" ({'; '.join(identity)})" if identity else ""
+        lines.append(
+            f"## {version} — {title or version} [{status}]{date_str}{identity_str}\n\n"
+        )
         if notes:
             lines.append(f"{notes}\n\n")
         for phase_title, p_status, priority, story_id, p_notes in phases_by_arc.get(version, []):
@@ -4656,16 +4665,24 @@ def cmd_story_create(title: str, engg_domain: str = None,
     )
     return story_id
 
+def _validate_release_anchor(anchor):
+    if anchor is not None:
+        import re
+        if not re.fullmatch(r"v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", anchor):
+            raise ValueError("release anchor must be a stable semantic version such as v1.2.3")
+
+
 def cmd_roadmap_add(
     version: str,
     title: str = None,
-    status: str = "planned",
+    status: str = None,
     target_date: str = None,
     notes: str = None,
     phase_title: str = None,
     priority: str = None,
     story_id: str = None,
     goal_id: str = None,
+    release_anchor: str = None,
     role: str = "pm",
 ) -> None:
     """Add or update a roadmap arc, or a phase within an existing arc.
@@ -4685,6 +4702,10 @@ def cmd_roadmap_add(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and phase_title is not None:
+        raise ValueError("release anchor applies to an arc, not a phase")
+
     conn = _get_db()
     try:
         arc_row = conn.execute(
@@ -4693,10 +4714,8 @@ def cmd_roadmap_add(
 
         if phase_title is None:
             if arc_row:
-                conn.execute(
-                    "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, notes=? WHERE version=?",
-                    (title, status, target_date, notes, version),
-                )
+                if status is not None:
+                    conn.execute("UPDATE roadmap_arcs SET status=? WHERE version=?", (status, version))
                 if goal_id:
                     current_goal = conn.execute(
                         "SELECT goal_id FROM roadmap_arcs WHERE version=?", (version,)
@@ -4715,11 +4734,14 @@ def cmd_roadmap_add(
                             "UPDATE goals SET arc_version=?, placement_status='placed' WHERE goal_id=?",
                             (version, goal_id),
                         )
+                if release_anchor is not None:
+                    conn.execute("UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'", (release_anchor, version))
             else:
                 conn.execute(
-                    "INSERT INTO roadmap_arcs (version, title, status, target_date, notes, goal_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (version, title, status, target_date, notes, goal_id),
+                    "INSERT INTO roadmap_arcs "
+                    "(version, title, status, target_date, release_anchor, notes, goal_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (version, title, status or "planned", target_date, release_anchor, notes, goal_id),
                 )
         else:
             if not arc_row:
@@ -4727,7 +4749,7 @@ def cmd_roadmap_add(
             conn.execute(
                 "INSERT INTO roadmap_phases (arc_version, phase_title, status, priority, story_id, notes) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (version, phase_title, status, priority, story_id, notes),
+                (version, phase_title, status or "planned", priority, story_id, notes),
             )
         conn.commit()
     finally:
@@ -4751,6 +4773,7 @@ def cmd_roadmap_update(
     priority: str | None = None,
     story_id: str | None = None,
     notes: str | None = None,
+    release_anchor: str | None = None,
     role: str = "pm",
 ) -> None:
     """Update or reassign an existing roadmap phase.
@@ -4767,7 +4790,17 @@ def cmd_roadmap_update(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
-    if phase_id is None and (not arc or not phase_title):
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and (phase_id is not None or phase_title is not None or any(value is not None for value in (target_arc, title, status, priority, story_id, notes))):
+        raise ValueError("release anchor update cannot be combined with phase or other updates")
+
+    updating_arc_anchor = (
+        phase_id is None
+        and bool(arc)
+        and phase_title is None
+        and release_anchor is not None
+    )
+    if not updating_arc_anchor and phase_id is None and (not arc or not phase_title):
         raise ValueError("Must specify either --phase-id or both --arc and --phase-title")
 
     allowed_statuses = {"planned", "in_progress", "done", "deferred", "superseded"}
@@ -4775,6 +4808,32 @@ def cmd_roadmap_update(
         raise ValueError(f"Invalid phase status: {status!r}. Allowed: {sorted(allowed_statuses)}")
 
     conn = _get_db()
+    if updating_arc_anchor:
+        try:
+            arc_row = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE version=?", (arc,)
+            ).fetchone()
+            if not arc_row:
+                raise ValueError(f"No roadmap arc found matching arc={arc!r}")
+            conn.execute(
+                "UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'",
+                (release_anchor, arc),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        _generate_roadmap_md()
+        try:
+            _try_sync_arc_by_version(arc)
+        except Exception:
+            pass
+        print(
+            f"  {_GREEN}✓{_RESET} Roadmap arc updated — {arc}: "
+            f"release anchor {release_anchor}"
+        )
+        return
+
     try:
         if phase_id is not None:
             row = conn.execute(
