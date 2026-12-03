@@ -17,7 +17,7 @@ def _workspace(tmp_path, name, product_id, *, with_goal=True):
     if with_goal:
         conn.execute(
             "INSERT INTO goals (goal_id, outcome, criterion, product_id, status) VALUES (?, ?, ?, ?, 'active')",
-            ("goal-shared", "Same outcome", "same criterion", product_id),
+            ("goal-shared", "Same durable outcome", "same criterion", product_id),
         )
         conn.execute(
             "INSERT INTO goal_aliases (goal_id, pattern, product_id) VALUES (?, ?, ?)",
@@ -52,20 +52,20 @@ def test_multi_workspace_matrix(case, tmp_path):
         assert a.execute("SELECT product_id FROM goals WHERE goal_id='goal-shared'").fetchone() == ("prod-a",)
         assert b.execute("SELECT product_id FROM goals WHERE goal_id='goal-shared'").fetchone() == ("prod-b",)
     elif case == "M5":
-        a.execute("INSERT INTO stories (story_id, title) VALUES ('story-a', 'Same outcome')")
-        b.execute("INSERT INTO stories (story_id, title) VALUES ('story-b', 'Same outcome')")
-        assert associate_story(a, "story-a", title="Same outcome", emit=False).goal_id == "goal-shared"
-        assert associate_story(b, "story-b", title="Same outcome", emit=False).goal_id == "goal-shared"
+        a.execute("INSERT INTO stories (story_id, title) VALUES ('story-a', 'Same durable outcome')")
+        b.execute("INSERT INTO stories (story_id, title) VALUES ('story-b', 'Same durable outcome')")
+        assert associate_story(a, "story-a", title="Same durable outcome", emit=False).goal_id == "goal-shared"
+        assert associate_story(b, "story-b", title="Same durable outcome", emit=False).goal_id == "goal-shared"
         assert a.execute("SELECT goal_id FROM stories WHERE story_id='story-a'").fetchone() == ("goal-shared",)
         assert b.execute("SELECT goal_id FROM stories WHERE story_id='story-b'").fetchone() == ("goal-shared",)
     elif case == "M6":
         legacy = sqlite3.connect(str(tmp_path / "legacy.db"))
         _migrate_db(legacy)
-        legacy.execute("INSERT INTO goals (goal_id, outcome, criterion, status) VALUES ('goal-legacy', 'Legacy goal', 'legacy criterion', 'active')")
-        legacy.execute("INSERT INTO stories (story_id, title) VALUES ('legacy-story', 'Legacy goal')")
+        legacy.execute("INSERT INTO goals (goal_id, outcome, criterion, status) VALUES ('goal-legacy', 'Legacy durable outcome', 'legacy criterion', 'active')")
+        legacy.execute("INSERT INTO stories (story_id, title) VALUES ('legacy-story', 'Legacy durable outcome')")
         legacy.commit()
         assert scoped_goals(legacy)[0]["goal_id"] == "goal-legacy"
-        assert associate_story(legacy, "legacy-story", title="Legacy goal", emit=False).goal_id == "goal-legacy"
+        assert associate_story(legacy, "legacy-story", title="Legacy durable outcome", emit=False).goal_id == "goal-legacy"
     elif case == "M7":
         a.execute("INSERT INTO goals (goal_id, outcome, criterion, product_id, status) VALUES ('goal-phantom', 'x', 'Auto-reconciled during GOVERNS sweep', 'prod-a', 'active')")
         a.commit()

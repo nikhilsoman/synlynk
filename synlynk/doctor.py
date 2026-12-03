@@ -1872,6 +1872,26 @@ def _print_health_check_report(checks: _List) -> bool:
     return bool(failed)
 
 
+def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
+    """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
+    from synlynk.governs_cli import (
+        detect_goal_bucket_drift,
+        format_goal_bucket_drift_warnings,
+    )
+    from synlynk.release_packaging import load_limits
+
+    effective_ceiling = ceiling
+    if effective_ceiling is None:
+        effective_ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+    warnings = format_goal_bucket_drift_warnings(
+        detect_goal_bucket_drift(db_conn, ceiling=effective_ceiling),
+        effective_ceiling,
+    )
+    for warning in warnings:
+        print(f"  {_YELLOW}⚠{_RESET}  {warning}")
+    return warnings
+
+
 def cmd_doctor(args=None, checks: _List = None) -> int:
     """Runs all registered health checks and prints a formatted report.
 
@@ -1914,6 +1934,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
+    emit_goal_bucket_drift_warnings(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False

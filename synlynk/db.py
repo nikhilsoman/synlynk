@@ -5340,6 +5340,13 @@ def cmd_goal_create(outcome: str, criterion: str, deadline: str = None, role: st
     from synlynk.policy import check_authority
     import hashlib as _hashlib
 
+    outcome = (outcome or "").strip()
+    criterion = (criterion or "").strip()
+    if not criterion:
+        raise ValueError("goal criterion is required")
+    if criterion.casefold() == outcome.casefold():
+        raise ValueError("goal criterion must differ from outcome")
+
     if kind not in ("feature", "loop"):
         kind = "feature"
 
