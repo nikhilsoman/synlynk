@@ -1904,7 +1904,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_add_parser = roadmap_sub.add_parser("add", help="Add or update a roadmap arc or phase")
     roadmap_add_parser.add_argument("--version", required=True)
     roadmap_add_parser.add_argument("--title", default=None)
-    roadmap_add_parser.add_argument("--status", default="planned")
+    roadmap_add_parser.add_argument("--status", default=None)
     roadmap_add_parser.add_argument("--target-date", default=None, dest="target_date")
     roadmap_add_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_add_parser.add_argument("--notes", default=None)
