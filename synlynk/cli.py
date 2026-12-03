@@ -1906,6 +1906,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_add_parser.add_argument("--title", default=None)
     roadmap_add_parser.add_argument("--status", default="planned")
     roadmap_add_parser.add_argument("--target-date", default=None, dest="target_date")
+    roadmap_add_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_add_parser.add_argument("--notes", default=None)
     roadmap_add_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_add_parser.add_argument("--priority", default=None)
@@ -1918,6 +1919,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_update_parser.add_argument("--arc", default=None)
     roadmap_update_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_update_parser.add_argument("--target-arc", default=None, dest="target_arc")
+    roadmap_update_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_update_parser.add_argument("--title", default=None)
     roadmap_update_parser.add_argument("--status", default=None)
     roadmap_update_parser.add_argument("--priority", default=None)
@@ -3714,6 +3716,7 @@ def _dispatch_command(argv=None) -> None:
                     title=args.title,
                     status=args.status,
                     target_date=args.target_date,
+                    release_anchor=args.release_anchor,
                     notes=args.notes,
                     phase_title=args.phase_title,
                     priority=args.priority,
@@ -3731,6 +3734,7 @@ def _dispatch_command(argv=None) -> None:
                     arc=args.arc,
                     phase_title=args.phase_title,
                     target_arc=args.target_arc,
+                    release_anchor=args.release_anchor,
                     title=args.title,
                     status=args.status,
                     priority=args.priority,
