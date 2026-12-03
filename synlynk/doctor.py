@@ -886,25 +886,16 @@ def _hc_instruction_files() -> HealthCheck:
 
 
 def _hc_version_current() -> HealthCheck:
-    """Compares installed VERSION against latest GitHub release tag (best-effort, timeout 5s)."""
-    url = "https://api.github.com/repos/nikhilsoman/synlynk/releases/latest"
+    """Compares installed VERSION against the highest-semver GitHub release tag (gh:#5618)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"synlynk/{VERSION}"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-        latest_tag = data.get("tag_name", "").lstrip("v")
+        from synlynk.upgrade import _ver_tuple, resolve_max_semver_release_tag
+
+        latest_tag = resolve_max_semver_release_tag(timeout=5)
         if not latest_tag:
-            return HealthCheck("version_current", "warn", "Could not parse latest release tag")
+            return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
         if latest_tag == VERSION:
             return HealthCheck("version_current", "ok", f"synlynk {VERSION} is up to date")
-
-        def _ver(s):
-            try:
-                return tuple(int(x) for x in s.split("."))
-            except ValueError:
-                return (0,)
-
-        if _ver(latest_tag) > _ver(VERSION):
+        if _ver_tuple(latest_tag) > _ver_tuple(VERSION):
             return HealthCheck(
                 "version_current",
                 "warn",
@@ -912,8 +903,6 @@ def _hc_version_current() -> HealthCheck:
                 fix="Run: synlynk upgrade",
             )
         return HealthCheck("version_current", "ok", f"synlynk {VERSION} (latest: {latest_tag})")
-    except (urllib.error.URLError, OSError):
-        return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
     except Exception:
         return HealthCheck("version_current", "warn", "Version check failed (unexpected error)")
 
@@ -1883,6 +1872,26 @@ def _print_health_check_report(checks: _List) -> bool:
     return bool(failed)
 
 
+def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
+    """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
+    from synlynk.governs_cli import (
+        detect_goal_bucket_drift,
+        format_goal_bucket_drift_warnings,
+    )
+    from synlynk.release_packaging import load_limits
+
+    effective_ceiling = ceiling
+    if effective_ceiling is None:
+        effective_ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+    warnings = format_goal_bucket_drift_warnings(
+        detect_goal_bucket_drift(db_conn, ceiling=effective_ceiling),
+        effective_ceiling,
+    )
+    for warning in warnings:
+        print(f"  {_YELLOW}⚠{_RESET}  {warning}")
+    return warnings
+
+
 def cmd_doctor(args=None, checks: _List = None) -> int:
     """Runs all registered health checks and prints a formatted report.
 
@@ -1925,6 +1934,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
+    emit_goal_bucket_drift_warnings(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False

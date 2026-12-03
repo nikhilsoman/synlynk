@@ -2903,6 +2903,10 @@ def _docs_keep_readme_synchronized_readme(
     from scripts.generate_command_docs import render_reference_doc
 
     commands_md.write_text(render_reference_doc())
+    import json
+    website_data_dir = root / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True, exist_ok=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": version}))
     section = (
         "<!-- commands:start -->\n\n- `synlynk init`\n\n<!-- commands:end -->"
         if stale_commands

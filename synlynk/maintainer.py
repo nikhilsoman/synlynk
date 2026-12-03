@@ -979,6 +979,24 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
             all_proposals.append({**proposal, "action": action_name})
     _persist_maintainer_proposals(all_proposals, repo_root=repo_root)
 
+    try:
+        from synlynk import _get_db, _write_sentinel_alert
+        from synlynk.governs_cli import detect_goal_bucket_drift, format_goal_bucket_drift_warnings
+        from synlynk.release_packaging import load_limits
+
+        ceiling = load_limits(repo_root)["goal_story_ceiling"]
+        conn = _get_db()
+        try:
+            findings = detect_goal_bucket_drift(conn, ceiling=ceiling, repo_root=repo_root)
+        finally:
+            conn.close()
+        sentinel_path = os.path.join(repo_root, ".synlynk", "sentinel.md")
+        for warning in format_goal_bucket_drift_warnings(findings, ceiling):
+            _write_sentinel_alert("WARN", "GOAL_BUCKET_DRIFT", warning, sentinel_path)
+        results["goal_bucket_drift"] = {"findings": findings}
+    except Exception:
+        pass
+
     return results
 
 
