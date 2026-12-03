@@ -66,6 +66,26 @@ def test_release_checklist_resolves_relabelled_arc_by_release_anchor(tmp_path, m
     assert sync_calls == ["arc-7"]
 
 
+def test_closeout_does_not_mark_incomplete_goals_shipped(project_dir, monkeypatch):
+    import pytest
+    import synlynk
+    monkeypatch.setattr(synlynk, "_try_sync_arc_by_version", lambda *args: None)
+    conn = synlynk._get_db()
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, "
+        "arc_release_anchor, placement_status) VALUES (?, ?, 'criterion', ?, 'arc-7', 'v1.2.4', 'placed')",
+        [("goal-a", "Active", "active"), ("goal-b", "Planned", "planned")],
+    )
+    conn.commit()
+    conn.close()
+    with pytest.raises(RuntimeError, match="incomplete"):
+        synlynk._mark_roadmap_arc_shipped("1.2.4")
+    conn = synlynk._get_db()
+    rows = conn.execute("SELECT status FROM goals WHERE arc_version='arc-7' ORDER BY goal_id").fetchall()
+    conn.close()
+    assert rows == [("active",), ("planned",)]
+
+
 def test_release_dry_run_does_not_mark_roadmap_arc_shipped(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 

@@ -2943,7 +2943,7 @@ def checkpoint() -> None:
         print(f"  Archived: {names}")
     print(f"  Budget: ${total_usd:.2f} / ${limit_usd:.2f} ({pct:.0f}%)  ·  {total_requests} requests")
 
-def _mark_roadmap_arc_shipped(version: str) -> None:
+def _mark_roadmap_arc_shipped(version: str) -> bool:
     """Flip the single arc anchored to a package version to shipped."""
     clean_version = version.lstrip("v")
     anchored_version = f"v{clean_version}"
@@ -2970,8 +2970,18 @@ def _mark_roadmap_arc_shipped(version: str) -> None:
                 f"{arc_versions}"
             )
         if not arc_versions:
-            return
+            return False
         arc_version = arc_versions[0]
+        view = conn.execute("SELECT type FROM sqlite_master WHERE name='roadmap_arcs'").fetchone()
+        if view and view[0] == 'view':
+            incomplete = conn.execute(
+                "SELECT COUNT(*) FROM goals WHERE arc_version=? AND placement_status='placed' "
+                "AND status NOT IN ('done', 'shipped')", (arc_version,)
+            ).fetchone()[0]
+            if incomplete:
+                raise RuntimeError(f"Release closeout refused: {incomplete} incomplete goals in {arc_version}")
+            _try_sync_arc_by_version(arc_version)
+            return True
         conn.execute(
             "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (arc_version,)
         )
@@ -2979,6 +2989,7 @@ def _mark_roadmap_arc_shipped(version: str) -> None:
     finally:
         conn.close()
     _try_sync_arc_by_version(arc_version)
+    return True
 
 
 def _commit_release_changes(root: str, version: str) -> tuple[bool, str]:
@@ -3039,6 +3050,11 @@ def cmd_release(
         root = os.getcwd()
     else:
         root = _get_project_root()
+
+    if auto_publish and not dry_run:
+        state = subprocess.run(["git", "status", "--porcelain"], cwd=root, capture_output=True, text=True)
+        if state.returncode or state.stdout.strip():
+            raise RuntimeError("Auto-publish requires a clean Git worktree before release generation")
 
     version_path = os.path.join(root, "VERSION")
     changelog_path = os.path.join(root, "CHANGELOG.md")
@@ -3325,6 +3341,9 @@ merged: YYYY-MM-DD (or status: open)
         print(f"[{'x' if commit_ok else ' '}] release commit v{next_version}: {commit_msg}")
         if not commit_ok:
             raise RuntimeError(commit_msg)
+        push = subprocess.run(["git", "push"], cwd=root, capture_output=True, text=True)
+        if push.returncode:
+            raise RuntimeError(f"release branch push failed: {push.stderr.strip()}")
         tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
         print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
         if not tag_ok:
@@ -3333,8 +3352,10 @@ merged: YYYY-MM-DD (or status: open)
         print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
         if not gh_ok:
             raise RuntimeError(gh_msg)
-        _mark_roadmap_arc_shipped(next_version)
-        print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
+        if _mark_roadmap_arc_shipped(next_version):
+            print(f"  [x] Roadmap closeout completed — {next_version}")
+        else:
+            print(f"  [ ] No roadmap arc matched — {next_version}")
     else:
         print(f"[ ] git tag v{next_version} && git push --tags")
         print(f"[ ] gh release create v{next_version}")

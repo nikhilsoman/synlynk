@@ -312,6 +312,43 @@ def test_cmd_release_auto_publish_commits_release_before_tagging_in_isolated_rep
     assert events == ["publish", ("closeout", "1.2.4")]
 
 
+def test_auto_publish_refuses_dirty_worktree_before_modifying_release_files(tmp_path, monkeypatch):
+    repo, _ = _init_release_repo(tmp_path)
+    (repo / "unrelated.txt").write_text("user work")
+    _stub_release_dependencies(monkeypatch, [])
+    monkeypatch.chdir(repo)
+    with pytest.raises(RuntimeError, match="clean"):
+        cmd_release(version="1.2.4", role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.3\n"
+    assert (repo / "unrelated.txt").read_text() == "user work"
+
+
+def test_auto_publish_pushes_release_commit_to_remote_branch(tmp_path, monkeypatch):
+    repo, remote = _init_release_repo(tmp_path)
+    _stub_release_dependencies(monkeypatch, [])
+    monkeypatch.chdir(repo)
+    cmd_release(version="1.2.4", role="pm", auto_publish=True)
+    branch_head = subprocess.check_output(
+        ["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"], text=True
+    ).strip()
+    tag_head = subprocess.check_output(
+        ["git", "--git-dir", str(remote), "rev-list", "-n", "1", "v1.2.4"], text=True
+    ).strip()
+    assert branch_head == tag_head
+
+
+def test_auto_publish_stops_when_release_branch_push_fails(tmp_path, monkeypatch):
+    repo, remote = _init_release_repo(tmp_path)
+    events = []
+    _stub_release_dependencies(monkeypatch, events)
+    subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
+    monkeypatch.chdir(repo)
+    with pytest.raises(RuntimeError, match="branch push failed"):
+        cmd_release(version="1.2.4", role="pm", auto_publish=True)
+    assert events == []
+    assert subprocess.run(["git", "--git-dir", str(remote), "rev-parse", "--verify", "refs/tags/v1.2.4"], capture_output=True).returncode != 0
+
+
 def test_cmd_release_auto_publish_stops_before_publication_and_closeout_when_tag_fails(
     tmp_path, monkeypatch
 ):
