@@ -49,3 +49,16 @@ def test_doctor_emits_goal_bucket_drift_warning(tmp_path, capsys):
     doctor.emit_goal_bucket_drift_warnings(conn, ceiling=30)
 
     assert "WARN GOAL_BUCKET_DRIFT goal-drift has 31 active stories" in capsys.readouterr().out
+
+
+def test_story_create_override_plumbs_allow_terminal(monkeypatch):
+    from synlynk import cli
+
+    captured = {}
+    monkeypatch.setattr("synlynk.cmd_story_create", lambda *a, **kw: captured.update(kw) or "story-1")
+    cli.main(["story", "create", "--title", "Test override", "--override"])
+    assert captured["allow_terminal"] is True
+
+    captured.clear()
+    cli.main(["story", "create", "--title", "Test no override"])
+    assert captured["allow_terminal"] is False

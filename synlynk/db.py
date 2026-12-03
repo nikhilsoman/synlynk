@@ -4615,7 +4615,8 @@ def cmd_story_create(title: str, engg_domain: str = None,
                      role: str = None,
                      stage: str = None,
                      story_id: str = None,
-                     db_path: str = None) -> str:
+                     db_path: str = None,
+                     allow_terminal: bool = False) -> str:
     """Creates a story record in state.db. Returns the generated story_id."""
     from synlynk import _GREEN, _RESET, _generate_todo_md, _get_db, load_config
     import hashlib as _hashlib
@@ -4645,7 +4646,7 @@ def cmd_story_create(title: str, engg_domain: str = None,
          tags_json, stack_tags_json, industry, phase, estimated_tokens)
     )
     from synlynk.governs_engine import associate_story
-    associate_story(conn, story_id, title=title, emit=False)
+    associate_story(conn, story_id, title=title, emit=False, allow_terminal=allow_terminal)
     conn.commit()
     conn.close()
     _generate_todo_md()

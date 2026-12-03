@@ -1757,6 +1757,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--stack-tags", nargs="*", default=None, dest="stack_tags",
         help="Workspace stack tags; auto-detected when omitted"
     )
+    story_create_parser.add_argument(
+        "--override", action="store_true", default=False,
+        help="Allow attaching to a terminal (done/shipped/archived/cancelled) goal"
+    )
     story_sub.add_parser("list", help="List all stories")
     story_ready_parser = story_sub.add_parser("ready", help="Mark a story ready for scheduling")
     story_ready_parser.add_argument("story_id", nargs="?", default=None)
@@ -3523,8 +3527,9 @@ def _dispatch_command(argv=None) -> None:
                     discipline=getattr(args, "discipline", None),
                     role=getattr(args, "role", None),
                     stage=getattr(args, "stage", None),
+                    allow_terminal=getattr(args, "override", False),
                 )
-            except ValueError as e:
+            except (ValueError, RuntimeError) as e:
                 print(f"Error: {e}")
                 sys.exit(1)
         elif args.story_action == "list":
