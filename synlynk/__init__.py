@@ -2944,16 +2944,62 @@ def checkpoint() -> None:
     print(f"  Budget: ${total_usd:.2f} / ${limit_usd:.2f} ({pct:.0f}%)  ·  {total_requests} requests")
 
 def _mark_roadmap_arc_shipped(version: str) -> None:
-    """Flip a roadmap arc to shipped and sync its Milestone closed."""
+    """Flip the single arc anchored to a package version to shipped."""
+    clean_version = version.lstrip("v")
+    anchored_version = f"v{clean_version}"
     conn = _get_db()
     try:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()
+        }
+        if "release_anchor" in columns:
+            rows = conn.execute(
+                "SELECT version FROM roadmap_arcs "
+                "WHERE release_anchor IN (?, ?) OR version IN (?, ?)",
+                (clean_version, anchored_version, clean_version, anchored_version),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE version IN (?, ?)",
+                (clean_version, anchored_version),
+            ).fetchall()
+        arc_versions = sorted({row[0] for row in rows})
+        if len(arc_versions) > 1:
+            raise RuntimeError(
+                f"Release closeout refused: {version!r} resolves to multiple roadmap arcs: "
+                f"{arc_versions}"
+            )
+        if not arc_versions:
+            return
+        arc_version = arc_versions[0]
         conn.execute(
-            "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (version,)
+            "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (arc_version,)
         )
         conn.commit()
     finally:
         conn.close()
-    _try_sync_arc_by_version(version)
+    _try_sync_arc_by_version(arc_version)
+
+
+def _commit_release_changes(root: str, version: str) -> tuple[bool, str]:
+    """Commit the generated release tree before an annotated tag is created."""
+    add_result = subprocess.run(
+        ["git", "add", "-A"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if add_result.returncode != 0:
+        return False, f"git add release changes failed: {add_result.stderr.strip()}"
+    commit_result = subprocess.run(
+        ["git", "commit", "-m", f"chore(release): v{version.lstrip('v')}"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+    )
+    if commit_result.returncode != 0:
+        return False, f"git commit release changes failed: {commit_result.stderr.strip()}"
+    return True, commit_result.stdout.strip()
 
 
 def cmd_release(
@@ -3275,18 +3321,27 @@ merged: YYYY-MM-DD (or status: open)
     print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
     if auto_publish and not dry_run:
         from synlynk.release_sop import create_and_push_git_tag, publish_github_release
+        commit_ok, commit_msg = _commit_release_changes(root, next_version)
+        print(f"[{'x' if commit_ok else ' '}] release commit v{next_version}: {commit_msg}")
+        if not commit_ok:
+            raise RuntimeError(commit_msg)
         tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
         print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
+        if not tag_ok:
+            raise RuntimeError(tag_msg)
         gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
         print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
+        if not gh_ok:
+            raise RuntimeError(gh_msg)
+        _mark_roadmap_arc_shipped(next_version)
+        print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
     else:
         print(f"[ ] git tag v{next_version} && git push --tags")
         print(f"[ ] gh release create v{next_version}")
-    if dry_run:
-        print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
-    else:
-        _mark_roadmap_arc_shipped(next_version)
-        print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
+        if dry_run:
+            print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
+        else:
+            print(f"  [ ] Roadmap row not marked shipped — publication is pending for {next_version}")
 
 
 def cmd_marketing_ceremony(
