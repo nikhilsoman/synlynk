@@ -173,20 +173,88 @@ def _read_graph_manifest(repo_root: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def ensure_graph_status_for_head(repo_root: str) -> "GraphEvaluation":
-    """Rebuild if the graph is stale or unavailable (unless skipped), then report the TRUE status."""
-    from synlynk.graph_status import GraphStatus, evaluate_graph
+_DIRTY_EXTRACT_FINGERPRINTS: dict[str, tuple[str, bool]] = {}
+
+
+def _dirty_fingerprint_marker_path(repo_root: str) -> str:
+    return os.path.join(repo_root, ".synlynk", "graph", "dirty-fingerprint.json")
+
+
+def _read_dirty_fingerprint_marker(repo_root: str) -> str | None:
+    path = _dirty_fingerprint_marker_path(repo_root)
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                data = json.load(handle)
+            fp = data.get("fingerprint") if isinstance(data, dict) else None
+            return fp if isinstance(fp, str) and fp else None
+        except (OSError, json.JSONDecodeError, ValueError):
+            return None
+    entry = _DIRTY_EXTRACT_FINGERPRINTS.get(os.path.realpath(repo_root))
+    if entry is not None and not entry[1]:
+        return entry[0]
+    return None
+
+
+def _write_dirty_fingerprint_marker(repo_root: str, fp: str) -> None:
+    path = _dirty_fingerprint_marker_path(repo_root)
+    persisted = False
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            json.dump({"fingerprint": fp}, handle)
+        persisted = True
+    except OSError:
+        persisted = False
+    _DIRTY_EXTRACT_FINGERPRINTS[os.path.realpath(repo_root)] = (fp, persisted)
+
+
+def _safe_fingerprint(repo_root: str) -> str | None:
+    try:
+        from synlynk.graph_coverage import InventoryError
+        from synlynk.graph_generation import fingerprint
+
+        return fingerprint(repo_root)
+    except (InventoryError, OSError):
+        return None
+
+
+def _ensure_graph_status_for_head(repo_root: str) -> tuple["GraphEvaluation", bool]:
+    """Rebuild if needed (skipping unchanged dirty-only STALE) and report status + dirty readiness."""
+    from synlynk.graph_status import GraphStatus, evaluate_graph, is_dirty_only_stale
 
     if classify_workspace(repo_root) == "greenfield":
         write_greenfield_skeleton(repo_root)       # legacy-only skeleton; never published as a generation
         ensure_docgraph(repo_root)
-        return evaluate_graph(repo_root, "")       # no in-scope files -> unavailable, never current
+        return evaluate_graph(repo_root, ""), True  # no in-scope files -> unavailable, never current
     head = _read_git_head_commit_direct(repo_root)
     result = evaluate_graph(repo_root, head)
-    if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") != "1":
-        _run_graphify_extract(repo_root)
-        result = evaluate_graph(repo_root, head)
+    skip_extract = os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1"
+    dirty_ready = False
+    if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and not skip_extract:
+        should_extract = True
+        if is_dirty_only_stale(result, head):
+            current_fp = _safe_fingerprint(repo_root)
+            recorded_fp = _read_dirty_fingerprint_marker(repo_root)
+            if current_fp is not None and recorded_fp == current_fp:
+                should_extract = False
+                dirty_ready = True
+        if should_extract:
+            pre_fp = _safe_fingerprint(repo_root)
+            extract_ok = bool(_run_graphify_extract(repo_root))
+            result = evaluate_graph(repo_root, head)
+            if extract_ok and is_dirty_only_stale(result, head):
+                post_fp = _safe_fingerprint(repo_root)
+                if pre_fp is not None and post_fp == pre_fp:
+                    _write_dirty_fingerprint_marker(repo_root, post_fp)
+                dirty_ready = True
     ensure_docgraph(repo_root)
+    return result, dirty_ready
+
+
+def ensure_graph_status_for_head(repo_root: str) -> "GraphEvaluation":
+    """Rebuild if the graph is stale or unavailable (unless skipped), then report the TRUE status."""
+    result, _ = _ensure_graph_status_for_head(repo_root)
     return result
 
 
@@ -194,14 +262,17 @@ def ensure_graph_for_head(repo_root: str) -> bool:
     """Legacy bool. SYNLYNK_SKIP_GRAPHIFY_EXTRACT=1 is an explicit operator opt-out that keeps
     returning True (tests/e2e depend on it); it makes NO claim about currency — use
     ensure_graph_status_for_head() for the truth."""
-    from synlynk.graph_status import GraphStatus
+    from synlynk.graph_status import GraphStatus, is_dirty_only_stale
 
-    result = ensure_graph_status_for_head(repo_root)
+    result, dirty_ready = _ensure_graph_status_for_head(repo_root)
     if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
         return True
     if classify_workspace(repo_root) == "greenfield":
         return True
-    return result.status in (GraphStatus.CURRENT, GraphStatus.PARTIAL)
+    if result.status in (GraphStatus.CURRENT, GraphStatus.PARTIAL):
+        return True
+    head = _read_git_head_commit_direct(repo_root)
+    return dirty_ready and is_dirty_only_stale(result, head)
 
 
 def ensure_docgraph(repo_root: str, force: bool = False) -> bool:
