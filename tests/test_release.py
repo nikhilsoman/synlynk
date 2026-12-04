@@ -297,3 +297,103 @@ def test_validate_readme_for_release_passes_release_json_when_version_matches(tm
 def test_release_json_check_is_waivable():
     from synlynk.release_readme import WAIVABLE_CHECKS
     assert "release_json" in WAIVABLE_CHECKS
+
+
+def test_cmd_release_auto_publish_blocked_before_file_or_external_side_effects(tmp_path, monkeypatch):
+    import synlynk as synlynk_init
+    import synlynk.release_marketing as release_marketing
+    import synlynk.release_readme as release_readme
+    import synlynk.release_sop as release_sop
+
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("0.10.0\n", encoding="utf-8")
+    changelog_file = tmp_path / "CHANGELOG.md"
+    original_changelog = "# Changelog\n\n## [0.9.0] - 2026-06-01\n"
+    changelog_file.write_text(original_changelog, encoding="utf-8")
+    blog_dir = tmp_path / "docs" / "blog"
+    blog_dir.mkdir(parents=True)
+
+    monkeypatch.chdir(tmp_path)
+    _write_synced_readme(tmp_path, "0.10.1")
+
+    side_effects = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: side_effects.append(("subprocess.run", a)),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        lambda *a, **k: side_effects.append(("subprocess.check_output", a)) or b"",
+    )
+    monkeypatch.setattr(
+        release_readme,
+        "sync_readme_for_release",
+        lambda *a, **k: side_effects.append(("sync_readme", a)),
+    )
+    monkeypatch.setattr(
+        release_marketing,
+        "execute_release_ceremony",
+        lambda *a, **k: side_effects.append(("ceremony", a)),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: side_effects.append(("git_tag", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: side_effects.append(("gh_release", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        synlynk_init,
+        "_mark_roadmap_arc_shipped",
+        lambda *a, **k: side_effects.append(("mark_shipped", a)),
+    )
+
+    exc_cls = getattr(release_sop, "ReleasePublicationBlocked", RuntimeError)
+    with pytest.raises(exc_cls, match="#5706") as exc_info:
+        cmd_release(auto_publish=True, dry_run=False, role="pm")
+    assert isinstance(exc_info.value, release_sop.ReleasePublicationBlocked)
+
+    assert side_effects == []
+    assert version_file.read_text(encoding="utf-8").strip() == "0.10.0"
+    assert changelog_file.read_text(encoding="utf-8") == original_changelog
+    assert list(blog_dir.glob("*.md")) == []
+
+
+def test_cmd_release_auto_publish_dry_run_still_allowed(tmp_path, monkeypatch):
+    import synlynk.release_sop as release_sop
+
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("0.10.0\n", encoding="utf-8")
+    changelog_file = tmp_path / "CHANGELOG.md"
+    original_changelog = "# Changelog\n\n## [0.9.0] - 2026-06-01\n"
+    changelog_file.write_text(original_changelog, encoding="utf-8")
+    blog_dir = tmp_path / "docs" / "blog"
+    blog_dir.mkdir(parents=True)
+
+    monkeypatch.chdir(tmp_path)
+    _write_synced_readme(tmp_path, "0.10.1")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: b"")
+
+    pub_calls = []
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: pub_calls.append(("git_tag", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: pub_calls.append(("gh_release", a)) or (True, "ok"),
+    )
+
+    cmd_release(auto_publish=True, dry_run=True, role="pm")
+
+    assert pub_calls == []
+    assert version_file.read_text(encoding="utf-8").strip() == "0.10.0"
+    assert changelog_file.read_text(encoding="utf-8") == original_changelog
+    assert list(blog_dir.glob("*.md")) == []
