@@ -30,6 +30,7 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
     "org": {"org_id": None, "teams": [], "sso_provider": None, "seat_limits": None},
     "defaults": {
         "role_task_type_compat": ROLE_TASK_TYPE_COMPAT,
+        "workspace_discretion": {"governs": 3, "review": 3, "charter": 3},
         "roadmap_authority": {
             "can_edit_roadmap": ["pm"],
             "can_create_goals": ["pm", "architect"],
