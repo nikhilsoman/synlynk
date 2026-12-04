@@ -3187,9 +3187,9 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             from synlynk.pack import synthesize_context_pack
             pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
         else:
-            from synlynk.pack import synthesize_sub3k_context_pack
+            from synlynk.pack import pack_body, synthesize_sub3k_context_pack
             pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
-            if not pack_text:
+            if not pack_body(pack_text):
                 from synlynk.pack import synthesize_context_pack
                 pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
