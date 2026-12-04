@@ -1113,8 +1113,15 @@ def _start_server(port: int) -> http.server.HTTPServer:
     os.makedirs(meta_dir, exist_ok=True)
     os.makedirs(_pkg().VIZ_CACHE_DIR, exist_ok=True)
     server = http.server.HTTPServer(("127.0.0.1", port), VizorHandler)
-    # Pin the standalone workspace at startup, never from a request argument.
-    server.workspace_repo_path = os.path.abspath(os.getcwd())
+    # Pin the registered workspace at startup, never from request arguments or
+    # a cwd that may refer to a different repository. Unknown fails closed.
+    try:
+        from synlynk.vizor_daemon import _registered_workspaces
+
+        slug = _pkg()._current_workspace_slug()
+        server.workspace_repo_path = (_registered_workspaces().get(slug) or {}).get("repo_path")
+    except Exception:
+        server.workspace_repo_path = None
     meta = {"port": port, "serving": True}
     with open(_pkg().VIZ_META_PATH, "w") as f:
         json.dump(meta, f)

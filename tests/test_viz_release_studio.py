@@ -98,6 +98,49 @@ def test_standalone_scoped_url_never_falls_back_to_default_workspace(server, mon
     assert request(httpd, "/totally/bogus/prefix/api/release_studio?ref=HEAD&version=1")[0] == 404
 
 
+def test_standalone_server_pins_registered_workspace_not_cwd(tmp_path, monkeypatch):
+    import synlynk.viz as viz
+    from synlynk import vizor_daemon
+    from synlynk.viz.server import _start_server
+
+    repo = tmp_path / "registered"
+    repo.mkdir()
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    monkeypatch.setattr(viz, "VIZ_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(viz, "VIZ_META_PATH", str(tmp_path / "meta.json"))
+    monkeypatch.setattr(viz, "_current_workspace_slug", lambda: "home")
+    monkeypatch.setattr(vizor_daemon, "_registered_workspaces", lambda: {"home": {"repo_path": str(repo)}})
+    monkeypatch.setattr("synlynk.local_http_auth.ensure_local_token", lambda: "test")
+    httpd = _start_server(0)
+    try:
+        assert httpd.workspace_repo_path == str(repo)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
+def test_standalone_server_missing_registry_never_uses_cwd(tmp_path, monkeypatch):
+    import synlynk.viz as viz
+    from synlynk import vizor_daemon
+    from synlynk.viz.server import _start_server
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(viz, "VIZ_CACHE_DIR", str(tmp_path / "cache"))
+    monkeypatch.setattr(viz, "VIZ_META_PATH", str(tmp_path / "meta.json"))
+    monkeypatch.setattr(viz, "_current_workspace_slug", lambda: "missing")
+    monkeypatch.setattr(vizor_daemon, "_registered_workspaces", lambda: {})
+    monkeypatch.setattr("synlynk.local_http_auth.ensure_local_token", lambda: "test")
+    httpd = _start_server(0)
+    try:
+        assert httpd.workspace_repo_path is None
+        assert request(httpd, "/api/release_studio?ref=HEAD&version=1")[0] == 422
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 def test_unborn_repository_is_blocked(server):
     httpd, repo = server
     empty = repo.parent / "empty"
