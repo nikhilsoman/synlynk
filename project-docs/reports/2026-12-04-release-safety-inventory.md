@@ -7,6 +7,8 @@
 - **Inspected Branch / Commit:** `dispatch/agy/job-763ea187` at `5b2b51f1` (merged `origin/main` `42b86229` into `chore/release-roadmap-reconciliation`)
 - **Scope & Safety:** Read-only inventory only. No runtime code, releases, tags, branches, GitHub rulesets, secrets, or artifacts were modified. No credentials, tokens, or secret values were queried or disclosed. Inaccessible settings and unverified downstream publishers are explicitly marked **unknown** rather than inferred.
 
+**Independent QA and Maintainer control verdict: Unknown.** The available evidence does not establish whether the verification and release-operator credentials are independently controlled. Role names and separate app identities alone do not demonstrate independent control; live installation permissions and credential control were not verified. Phase 1 publication remains blocked until independence is demonstrated under the approved release policy.
+
 ---
 
 ## 1. Configured Publishers and Call Chains
