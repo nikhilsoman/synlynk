@@ -263,6 +263,11 @@ def cmd_launch_ftue(
 
     tasks = _pkg("_select_launch_tasks")(scan)
 
+    from synlynk.scan import format_scan_delta
+    scan_delta = format_scan_delta()
+    if scan_delta:
+        print(f"  {_CYAN}{scan_delta}{_RESET}\n")
+
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
               f"{_DIM}workspace: {scan.get('workspace_name', 'unknown')}{_RESET}\n")

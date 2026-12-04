@@ -87,6 +87,26 @@ def test_cmd_launch_dry_run_prints_tasks_no_dispatch(monkeypatch, capsys, tmp_pa
     assert not called
 
 
+def test_cmd_launch_dry_run_surfaces_scan_delta(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(
+        '{"delta": {"coverage_pct": 8}, "typed_pct": 71, '
+        '"git": {"churn_trend": "down"}}'
+    )
+
+    synlynk.cmd_launch_ftue(dry_run=True, workspace={
+        "workspace_name": "delta-ws", "repos": [], "test_ratio": 1.0,
+        "readme_word_count": 100, "has_ci": True, "has_docs": True,
+        "has_type_hints": True, "has_orm": False,
+    })
+
+    out = capsys.readouterr().out
+    assert "coverage +8% since last scan" in out
+    assert "typed 71%" in out
+    assert "git churn trend: down" in out
+
+
 def test_cmd_launch_list_prints_only_visible_templates(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
     synlynk.cmd_launch_ftue(dry_run=False, list_mode=True)
