@@ -85,6 +85,19 @@ def test_unavailable_workspace_does_not_fall_back(server, monkeypatch):
     assert "Workspace is unavailable" in body
 
 
+def test_standalone_scoped_url_never_falls_back_to_default_workspace(server, monkeypatch):
+    from synlynk import vizor_daemon
+
+    httpd, repo = server
+    monkeypatch.setattr(httpd.RequestHandlerClass, "_workspace_repo_path", None)
+    httpd.workspace_repo_path = str(repo)
+    monkeypatch.setattr(vizor_daemon, "_registered_workspaces", lambda: {"home": {"repo_path": str(repo)}})
+    assert request(httpd, "/api/release_studio?ref=HEAD&version=1")[0] == 200
+    assert request(httpd, "/w/home/api/release_studio?ref=HEAD&version=1")[0] == 200
+    assert request(httpd, "/w/other/api/release_studio?ref=HEAD&version=1")[0] == 404
+    assert request(httpd, "/totally/bogus/prefix/api/release_studio?ref=HEAD&version=1")[0] == 404
+
+
 def test_unborn_repository_is_blocked(server):
     httpd, repo = server
     empty = repo.parent / "empty"

@@ -5,6 +5,7 @@ from synlynk.release_candidate import snapshot_candidate
 
 def generate_release_studio_html(port: int) -> str:
     """Render a static shell; candidate data is inserted as text, never HTML."""
+    # The relative API URL preserves the workspace prefix and current port.
     return """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Release Studio</title><style>

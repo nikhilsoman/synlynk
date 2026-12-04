@@ -131,16 +131,27 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
-        if path == "/api/release_studio" or path.endswith("/api/release_studio"):
+        release_scope = re.fullmatch(r"/(?:w/)?([^/]+)/api/release_studio", path)
+        if path == "/api/release_studio" or release_scope:
             from synlynk.release_candidate import CandidateError
             from synlynk.viz.release_studio import snapshot_candidate
 
             params = parse_qs(parsed.query, keep_blank_values=True)
-            root = getattr(self, "_workspace_repo_path", None) or getattr(self.server, "workspace_repo_path", None)
+            if release_scope:
+                # A scoped URL always resolves its own registered workspace;
+                # never fall back to a server-wide or different workspace.
+                try:
+                    from synlynk.vizor_daemon import _registered_workspaces
+
+                    root = (_registered_workspaces().get(release_scope.group(1)) or {}).get("repo_path")
+                except Exception:
+                    root = None
+            else:
+                root = getattr(self, "_workspace_repo_path", None) or getattr(self.server, "workspace_repo_path", None)
             if set(params) != {"ref", "version"} or any(len(v) != 1 for v in params.values()):
                 status, payload = 400, {"error": "ref and version are required; workspace overrides are not accepted"}
             elif not root:
-                status, payload = 422, {"error": "Workspace is unavailable"}
+                status, payload = (404 if release_scope else 422), {"error": "Workspace is unavailable"}
             else:
                 try:
                     payload = {"candidate": snapshot_candidate(str(root), params["ref"][0], params["version"][0])}
