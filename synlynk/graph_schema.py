@@ -41,8 +41,13 @@ def _line_number(location: Any) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def normalize_graph(data: Any) -> Graph:
-    """Validate and normalize a raw Graphify or legacy graph payload."""
+def normalize_graph(data: Any, *, strict: bool = False) -> Graph:
+    """Validate and normalize a raw Graphify or legacy graph payload.
+
+    When ``strict=True``, malformed node or edge entries (such as a node missing
+    ``id`` or an edge missing ``source``/``target``) raise ``GraphSchemaError``
+    instead of being skipped.
+    """
     if not isinstance(data, dict):
         raise GraphSchemaError("graph document is not an object")
     raw_nodes = data.get("nodes")
@@ -51,7 +56,13 @@ def normalize_graph(data: Any) -> Graph:
         raise GraphSchemaError("graph needs list-valued 'nodes' and 'links'/'edges'")
     nodes: list[dict[str, Any]] = []
     for raw in raw_nodes:
-        if not isinstance(raw, dict) or not raw.get("id"):
+        if not isinstance(raw, dict):
+            if strict:
+                raise GraphSchemaError("graph node is not an object")
+            continue
+        if not raw.get("id"):
+            if strict:
+                raise GraphSchemaError("graph node missing required 'id'")
             continue
         node = dict(raw)
         if not node.get("file") and node.get("source_file"):
@@ -62,7 +73,11 @@ def normalize_graph(data: Any) -> Graph:
     edges: list[dict[str, Any]] = []
     for raw in raw_edges:
         if not isinstance(raw, dict):
+            if strict:
+                raise GraphSchemaError("graph edge is not an object")
             continue
+        if strict and (raw.get("source") is None or raw.get("target") is None):
+            raise GraphSchemaError("graph edge missing required 'source' or 'target'")
         edge = dict(raw)
         if not edge.get("relation") and edge.get("kind"):
             edge["relation"] = edge["kind"]  # legacy fixtures/graphs
@@ -75,13 +90,13 @@ def normalize_graph(data: Any) -> Graph:
     return Graph(nodes, edges, str(data.get("built_at_commit") or ""), problems)
 
 
-def load_graph(path: str | Path) -> Graph:
+def load_graph(path: str | Path, *, strict: bool = False) -> Graph:
     """Load and normalize a graph JSON file, raising GraphSchemaError on failure."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8", errors="ignore"))
     except (OSError, json.JSONDecodeError) as exc:
         raise GraphSchemaError(f"cannot read graph: {exc}") from exc
-    return normalize_graph(data)
+    return normalize_graph(data, strict=strict)
 
 
 def resolve_graph_path(repo_root: str) -> str:
