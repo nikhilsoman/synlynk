@@ -131,6 +131,29 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        if path == "/api/release_studio" or path.endswith("/api/release_studio"):
+            from synlynk.release_candidate import CandidateError
+            from synlynk.viz.release_studio import snapshot_candidate
+
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            root = getattr(self, "_workspace_repo_path", None) or getattr(self.server, "workspace_repo_path", None)
+            if set(params) != {"ref", "version"} or any(len(v) != 1 for v in params.values()):
+                status, payload = 400, {"error": "ref and version are required; workspace overrides are not accepted"}
+            elif not root:
+                status, payload = 422, {"error": "Workspace is unavailable"}
+            else:
+                try:
+                    payload = {"candidate": snapshot_candidate(str(root), params["ref"][0], params["version"][0])}
+                    status = 200
+                except (ValueError, CandidateError):
+                    status, payload = 422, {"error": "Candidate unavailable; check the repository, ref and version"}
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
         if path == "/api/daemon/stream":
             serve_daemon_stream(self, repo_path=None)
             return
@@ -1079,6 +1102,8 @@ def _start_server(port: int) -> http.server.HTTPServer:
     os.makedirs(meta_dir, exist_ok=True)
     os.makedirs(_pkg().VIZ_CACHE_DIR, exist_ok=True)
     server = http.server.HTTPServer(("127.0.0.1", port), VizorHandler)
+    # Pin the standalone workspace at startup, never from a request argument.
+    server.workspace_repo_path = os.path.abspath(os.getcwd())
     meta = {"port": port, "serving": True}
     with open(_pkg().VIZ_META_PATH, "w") as f:
         json.dump(meta, f)
