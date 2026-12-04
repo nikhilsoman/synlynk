@@ -13,6 +13,9 @@
 ## Global Constraints
 
 - Phase 0 blocks real release and hotfix publication until a separately verified authorized path exists; it does not stop ordinary work or PR merges.
+- Emergency response: Maintainer escalates to Nikhil with the affected candidate, evidence and proposed narrowly scoped hold change. A separately reviewed PR and explicit human authorization are required before changing or removing the hold; QA verifies it and the release evidence. No bypass or release is authorized by this plan, and no time-to-publish SLA is promised.
+- Existing TPM and Maintainer charter text and release policy still advertise prior authority. Runtime holds contain the inspected paths, but do not correct those instructions or prove server-side credential separation. Their migration and enforcement are required before Phase 1 publication; record the residual risk and do not treat charter text as an authorization.
+- PR #5701's auto-publish repair must not merge as an independent publication path during the hold. Phase 0 supersedes its auto-publish behavior; reconcile or close #5701 only after its useful non-conflicting changes and #5690 are accounted for. Phase 0 must remain authoritative regardless of merge order, and conflicting assertions must be updated to assert the hold.
 - Do not publish, tag, push release branches, change GitHub rulesets/secrets, modify historical artifacts, or delete branches during testing.
 - Use isolated worktrees, independent reviewer, QA merge authority and repo attribution rules; no bypass flags.
 - Do not use work-start proposal approval as permission to publish.
@@ -28,7 +31,7 @@
 
 ## Task 1: Characterize publisher entry points and hold them closed
 
-**Files:** Modify `synlynk/release_sop.py`, `synlynk/__init__.py`, `synlynk/tpm_sweep.py`, `synlynk/cli.py` only where needed; test `tests/test_release.py`, `tests/test_release_sop.py`, `tests/test_tpm_sweep.py`.
+**Files:** Modify `synlynk/release_sop.py`, `synlynk/__init__.py`, `synlynk/tpm_sweep.py`, `synlynk/cli.py` only where needed; modify `tests/test_release.py`, `tests/test_release_sop.py`, `tests/test_tpm_sweep.py` and, where conflicting behavior exists, `tests/test_release_checklist.py`.
 
 **Interfaces:** Introduce `ReleasePublicationBlocked(RuntimeError)` and `assert_release_publication_enabled() -> None` in `synlynk/release_sop.py`; in this phase it always raises with a concise message identifying #5706 and that publication is disabled pending an authorized release coordinator. Calling it must not open the database, write files, invoke git, or contact a network.
 
@@ -36,11 +39,11 @@
 - [ ] Run `pytest -q tests/test_release.py tests/test_release_sop.py tests/test_tpm_sweep.py`; verify new tests fail for the missing hold rather than setup errors.
 - [ ] Add the hold to each public mutation boundary before release-file generation or external effects; ensure TPM reports blocked publication without aborting its unrelated wake-cycle work. Retain dry-run behavior. Do not assume a caller-specific guard covers direct helper calls.
 - [ ] Re-run the same command and `pytest -q tests/test_policy.py tests/test_release_checklist.py`; require all to pass. Check no real repository or external service was modified.
-- [ ] Commit on the task branch with a conventional message and required Codex attribution trailer.
+- [ ] Commit on the task branch with a conventional message and the executing harness's required attribution trailer.
 
 ## Task 2: Make CI publisher holds explicit and test event coverage
 
-**Files:** Modify `.github/workflows/release-pypi.yml`, `.github/workflows/release-vscode.yml`; test `tests/test_release_pypi_workflow.py` and create `tests/test_release_vscode_workflow.py` if absent.
+**Files:** Modify `.github/workflows/release-pypi.yml`, `.github/workflows/release-vscode.yml`, `tests/test_release_pypi_workflow.py` and `tests/test_release_vscode_workflow.py`. Update the earlier unconditional-publish assertions to encode the explicitly superseding temporary hold.
 
 **Interfaces:** A required `publication-hold` job exits nonzero with `Release publication disabled pending gh:#5706` for every event configured for the workflow. Publishing jobs cannot run while the hold is active. Preserve unrelated PR CI workflows.
 
@@ -58,6 +61,7 @@
 
 - [ ] Inventory repository workflows and code paths using `rg`; record exact file paths and call chains.
 - [ ] Query GitHub/PyPI metadata read-only where permitted. Distinguish inaccessible protection settings and unverified package publication from negative findings. Do not create resources or request secrets.
+- [ ] State whether independently controlled QA and Maintainer credentials are demonstrated, absent, or unknown; role names alone are not evidence of independent control.
 - [ ] Compare observations with the approved spec and enumerate which phase-0 paths are contained and which external bypasses remain unknown.
 - [ ] Review the report against the Review Focus and run `git diff --check`.
 - [ ] Commit the report and required attribution trailer.

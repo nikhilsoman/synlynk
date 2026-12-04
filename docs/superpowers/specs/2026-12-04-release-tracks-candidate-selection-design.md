@@ -4,7 +4,7 @@
 
 **Status:** Approved by Nikhil in conversation on 2026-12-04; implementation follows committed phase plans. The approved design content is recorded at commit `df992a9d`.
 
-**Scope:** Synlynk's own package first, with a product-neutral release model. This proposal takes precedence over conflicting parts of the draft `2026-12-04-release-cut-authorization-and-recovery-design.md`, including default-tip equality, candidate creation, single-active-run scope and pre-tag artifact assumptions. Approval-channel, protected-environment and registry mechanisms are proposed controls whose final design remains unresolved; do not silently inherit contradictory details from that draft. Neither draft authorizes a release.
+**Scope:** Synlynk's own package first, with a product-neutral release model. An approved candidate need not remain equal to the integration tip; candidates are created independently of publication; serialization is scoped to the immutable version and target rather than all runs in a repository; and exact artifact identity is established by the trusted prepublication handoff described below. Approval-channel, protected-environment and registry mechanisms remain to be designed. This design does not authorize a release.
 
 ## Intent and user outcome
 
@@ -30,7 +30,7 @@ The panel's "tag bypass" finding is therefore a missing **human/QA authorization
 | Continuous integration plus immutable candidates and stable/preview channels | Development continues; each candidate has explicit contents, evidence, and promotion state; channels express the user-facing promise. | Requires candidate/channel metadata and explicit distribution, upgrade, and rollback behavior. |
 | Candidate-only releases without distinct user channels | Least implementation work initially. | Does not give users an ongoing stable versus preview preference. |
 
-**Recommendation, not a settled user decision:** use continuous integration plus immutable candidates, with snapshot composition as the default and curated release branches for selected fixes/backports. Treat track identity as a product-level policy, not a hard-coded branch name. Maintain stable and opt-in preview channels; choose an integration branch per workspace. This preserves the original safety outcome without presuming the old branches should be revived. A decision on actual adoption, channel cadence, soak threshold, and branch names remains open.
+**Approved direction:** continuous integration and immutable candidates, with execution independent of release membership, staged adoption and stable plus opt-in preview as the target. Snapshot composition is the initial design target; curated release branches are deferred. Track identity is product-level policy, not a hard-coded branch name. Channel cadence, soak threshold, branch names and the detailed adoption choices below remain open.
 
 ## Proposed workspace-agent operating contract
 
@@ -74,7 +74,7 @@ The initial product is **local Vizor**, projecting the workspace's release state
 
 ### Release Studio delivery and verification
 
-Release Studio is a required alternative surface for viewing and managing the governed stable-release workflow, not an implied existing feature. **Proposed sequencing for confirmation:** Phase 1 delivers a minimally usable local UI for viewing the proposal, QA evidence, status and recovery, with a link to the GitHub issue for human approval or hold. GitHub is the sole human-approval surface in this phase. A missing, inaccessible, or stale issue link and failed synchronization must be visible; neither a click nor cached state can authorize publication. Richer visualization, direct Vizor approval, bulk operations, multi-product views and hosted accounts can follow after their own reviewed identity and security design; UI polish may not block unrelated execution.
+Release Studio is a required alternative surface for viewing and managing the governed stable-release workflow, not an implied existing feature. **Approved sequencing:** Phase 1 targets a minimally usable local UI for viewing the proposal, QA evidence, status and recovery, with a link to the GitHub issue for human approval or hold. GitHub is the sole human-approval surface in this phase. A missing, inaccessible, or stale issue link and failed synchronization must be visible; neither a click nor cached state can authorize publication. Richer visualization, direct Vizor approval, bulk operations, multi-product views and hosted accounts can follow after their own reviewed identity and security design; UI polish may not block unrelated execution.
 
 Acceptance requires a single issue throughout propose -> QA -> human decision -> publication -> verified closeout. Release Studio links to the correct issue and reflects the verified GitHub decision and actor for the same revision; approval is performed on GitHub. Test duplicate wake and webhook events, failed sync and replay, offline/stale rendering, user identity spoofing, issue closure without approval, wrong revision/digest, candidate change after approval, QA and Maintainer identity collision, lost QA receipt, server-side publication bypass, partial publication and recovery, and unrelated work continuing while a release is held. Confirm the prepublication build/artifact evidence visible to the human is exactly what is subsequently published.
 
@@ -123,6 +123,7 @@ The recommendation is intentionally staged. Phase 0 must not stop normal plannin
 ### Phase 0: contain publication bypass and inventory
 
 - Identify all paths able to create a tag, GitHub release, PyPI distribution or VS Code distribution, including direct CI triggers, TPM and `--post-release`. Implement a common fail-closed publication boundary and server-side enforcement before enabling autonomous publication; do not assume a local CLI check can guard direct tag pushes.
+- The temporary hold deliberately supersedes the unconditional PyPI publication contract in gh:#5618 and gh:#5647 section 4. It must fail visibly rather than silently skip; the replacement governed publisher needs a separately reviewed contract.
 - Record a read-only inventory of branch/tag protections, roles and independently controlled credentials, published artifacts and current installation sources. Preserve old branches and releases. A release may be blocked by missing authorization/evidence; work execution is unaffected.
 - Cost dimensions: identity/ruleset configuration, engineering and test time, and CI checks. Establish a baseline and operator-approved budget in the plan.
 
@@ -171,6 +172,6 @@ The recommendation is intentionally staged. Phase 0 must not stop normal plannin
 
 **Technical choices to resolve in the plan, within this contract:** exact trusted channel registry and bootstrap, authentication and authorization evidence format, independent verifier identity and credential separation, CI provenance, Python installer compatibility, safe rollback given state migrations, and evidence rules when preview and stable artifacts differ. These remain design dependencies requiring explicit documented decisions; they are not already implemented.
 
-**Decisions requested together:** (1) accept the staged scope and defer automated preview/curated selection until the relevant phase, (2) confirm the trusted prepublication build-once handoff as the design target or request the source-plus-recipe alternative, (3) set the human stable approver identity and provisional approval expiry, (4) choose the provisional stable soak and who may waive it, and (5) decide whether preview may advance automatically after independent verification. An explicit human decision on exact release scope and phase budgets can follow evidence from the rehearsal; no current draft approves spend or publication.
+**Decisions still open for later phases:** (1) confirm the trusted prepublication build-once handoff as the design target or request the source-plus-recipe alternative, (2) set the human stable approver identity and provisional approval expiry, (3) choose the provisional stable soak and who may waive it, and (4) decide whether preview may advance automatically after independent verification. These do not gate Phase 0. Exact release scope and phase budgets can follow evidence from the rehearsal; this design does not approve publication.
 
-This is a design proposal only. Commit plus Nikhil's signoff is required before a plan or implementation under repository policy.
+Nikhil approved the staged direction and Phase 0 in conversation on 2026-12-04. The open decisions above must be resolved before the dependent later-phase capabilities are enabled; no release is authorized by that signoff.

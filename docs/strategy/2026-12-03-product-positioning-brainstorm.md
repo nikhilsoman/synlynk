@@ -134,4 +134,4 @@ The launch should prove one connected journey: an understandable objective, a vi
 
 The audience question remains open: prioritize a developer coordinating personal agents, a founder managing a whole product, or an engineering leader responsible for a team? This choice affects the entry experience, proof points and release sequencing. The user asked for an interactive session to consider these roadmap trade-offs; this document records the current position and does not decide the audience or approve a release plan.
 
-Related artifacts: `project-docs/reports/2026-12-03-release-roadmap-reconciliation.md`, `docs/superpowers/specs/2026-11-13-synlynk-constitution-charter-governance-design.md`, `docs/superpowers/specs/2026-11-13-intent-based-product-development-design.md`, and `docs/superpowers/specs/2026-11-28-domain-pack-framework-v2.md`.
+Related artifacts: `docs/superpowers/specs/2026-11-13-synlynk-constitution-charter-governance-design.md`, `docs/superpowers/specs/2026-11-13-intent-based-product-development-design.md`, and `docs/superpowers/specs/2026-11-28-domain-pack-framework-v2.md`.
