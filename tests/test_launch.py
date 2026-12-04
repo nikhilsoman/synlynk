@@ -1,6 +1,7 @@
 import sys
 import os
 import sqlite3
+import json
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import synlynk
 from synlynk.taxonomy import entries_for_tier
@@ -85,6 +86,54 @@ def test_cmd_launch_dry_run_prints_tasks_no_dispatch(monkeypatch, capsys, tmp_pa
     out = capsys.readouterr().out
     assert "arch-review" in out or "architecture" in out.lower()
     assert not called
+
+
+def test_returning_launch_summary_uses_prior_job_and_scan_delta(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir(exist_ok=True)
+    scan_path.write_text(json.dumps({
+        "test_ratio": 0.50,
+        "source": [{"typed_pct": 40}],
+    }))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+
+    summary = synlynk._returning_launch_summary(
+        {"test_ratio": 0.62, "source": [{"typed_pct": 55}]},
+        repo_dir=str(tmp_path),
+        db_path=str(tmp_path / "state.db"),
+    )
+
+    assert summary["last_job"]["status"] == "completed"
+    assert summary["coverage_delta"] == 12
+    assert summary["typed_delta"] == 15
+
+
+def test_cmd_launch_shows_welcome_back_card_before_picker(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    import synlynk.wizard as wizard
+    summary = {"last_job": {"status": "completed"}, "coverage": 62, "typed": 55,
+               "coverage_delta": 12, "typed_delta": 15,
+               "next_template": {"title": "Architecture review"}}
+    monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
+    monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: None)
+    monkeypatch.setattr(wizard, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
+    monkeypatch.setattr(wizard, "_pkg", lambda name: {
+        "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
+        "_select_launch_tasks": lambda scan: [],
+        "_returning_launch_summary": lambda scan, repo_dir=".": summary,
+    }.get(name, getattr(synlynk, name)))
+
+    synlynk.cmd_launch_ftue()
+    out = capsys.readouterr().out
+    assert "Welcome back" in out
+    assert "12%" in out
+    assert "15%" in out
+    assert "Architecture review" in out
 
 
 def test_cmd_launch_list_prints_only_visible_templates(monkeypatch, capsys, tmp_path):
