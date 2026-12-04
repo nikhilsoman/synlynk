@@ -240,3 +240,45 @@ def _mirror_legacy(repo_root: str, generation_dir: Path, gen_id: str) -> bool:
             file=sys.stderr,
         )
         return False
+
+
+def graph_provenance(repo_root: str) -> dict:
+    """Printable statement of which graph an answer came from, and how far to trust it."""
+    from synlynk.graph_status import evaluate_graph
+
+    result = evaluate_graph(repo_root, _head(repo_root))
+    gen = current_generation(repo_root)
+    manifest: dict = {}
+    if gen and result.status.value != "unavailable":
+        try:
+            loaded = json.loads((_store(repo_root) / "generations" / gen / MANIFEST_NAME).read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                manifest = loaded
+        except (OSError, json.JSONDecodeError):
+            manifest = {}
+    cov = manifest.get("coverage") or {}
+    return {
+        "generation": gen if manifest else "",
+        "commit": manifest.get("commit", ""),
+        "release_id": manifest.get("release_id", ""),
+        "coverage": f"{cov.get('covered', 0)}/{cov.get('total', 0)}" if cov else "",
+        "extractor": manifest.get("extractor", ""),
+        "status": result.status.value,
+        "stale": result.stale,
+        "partial": result.partial,
+        "reasons": result.reasons,
+    }
+
+
+def provenance_line(prov: dict, *, compact: bool = False) -> str:
+    """Render a one- or two-line markdown provenance header from a graph_provenance dict."""
+    gen = (prov.get("generation") or "")[:12] or "-"
+    cov = prov.get("coverage") or "-"
+    status = prov.get("status") or "unavailable"
+    if compact:  # sub-3k pack has a hard token ceiling
+        return f"> graph:{status}@{gen} {cov}"
+    line = f"> graph: {status} · generation {gen} · coverage {cov}"
+    if status != "current":
+        reasons = "; ".join(prov.get("reasons") or []) or "no detail"
+        line += f"\n> ⚠ graph is {status} ({reasons}); treat results as unverified"
+    return line

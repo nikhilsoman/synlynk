@@ -23,18 +23,33 @@ _STOPWORDS = {
 
 def write_traversal_cache(repo_root: str) -> dict:
     """Rebuild .synlynk/graph-cache/traversals.json from the current graph."""
+    from synlynk.graph_generation import MANIFEST_NAME, current_generation
     from synlynk.graph_schema import load_repo_graph
 
     graph = load_repo_graph(repo_root)
-    manifest = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "manifest.json"))
+    pointer_exists = os.path.exists(os.path.join(repo_root, ".synlynk", "graph", "current.json"))
+    gen = current_generation(repo_root)
+    legacy_manifest = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "manifest.json"))
+    if pointer_exists:
+        gen_manifest = (
+            _read_json(os.path.join(repo_root, ".synlynk", "graph", "generations", gen, MANIFEST_NAME))
+            if gen
+            else {}
+        )
+        built_at_commit = str(gen_manifest.get("commit") or "")
+        lifecycle = None
+    else:
+        built_at_commit = str(legacy_manifest.get("built_at_commit") or (graph.built_at_commit if graph else "") or "")
+        lifecycle = legacy_manifest.get("lifecycle")
+
     nodes = graph.nodes if graph else []
     edges = graph.edges if graph else []
-    lifecycle = manifest.get("lifecycle")
     if lifecycle not in ("greenfield", "brownfield"):
         lifecycle = "greenfield" if not nodes else "brownfield"
     cache = {
         "schema": 1,
-        "built_at_commit": str(manifest.get("built_at_commit") or ""),
+        "generation": gen,
+        "built_at_commit": built_at_commit,
         "lifecycle": lifecycle,
         "paths": _build_paths(nodes, edges) if nodes else [],
     }
@@ -63,9 +78,20 @@ def lookup_traversal(repo_root: str, keywords) -> dict | None:
     cache = _read_json(os.path.join(repo_root, ".synlynk", "graph-cache", "traversals.json"))
     if cache.get("schema") != 1:
         return None
-    manifest = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "manifest.json"))
-    if str(cache.get("built_at_commit") or "") != str(manifest.get("built_at_commit") or ""):
-        return None
+    pointer_exists = os.path.exists(os.path.join(repo_root, ".synlynk", "graph", "current.json"))
+    cache_commit = str(cache.get("built_at_commit") or "")
+    if pointer_exists:
+        from synlynk.graph_generation import current_generation
+
+        cur_gen = current_generation(repo_root)
+        cache_gen = str(cache.get("generation") or "")
+        if not cur_gen or not cache_gen or not cache_commit or cache_gen != cur_gen:
+            return None
+    else:
+        manifest = _read_json(os.path.join(repo_root, ".synlynk", "graphify-out", "manifest.json"))
+        manifest_commit = str(manifest.get("built_at_commit") or "")
+        if not cache_commit or not manifest_commit or cache_commit != manifest_commit:
+            return None
     query = {str(word).lower() for word in keywords if str(word).strip()}
     best = None
     best_rank = None
