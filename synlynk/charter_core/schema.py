@@ -1,11 +1,11 @@
-"""Charter v3.0 structural schema — pure shape/enum validation, no semantic resolution.
+"""Charter v3.0 structural schema validation.
 
-Semantic checks that need synlynk-specific data (constitution.py's real law/tier
-enums, .synlynk/github_apps/ identity records) live in
-synlynk/charter_constitution_adapter.py, not here, per the standalone-extraction
-constraint: this module must stay resolvable with zero synlynk imports.
+This module validates shape and enum values only.  Semantic checks that need
+Synlynk-specific state belong in an adapter layer, keeping this core suitable
+for standalone extraction.
 """
 from __future__ import annotations
+
 
 CHARTER_V3_REQUIRED_BLOCKS = (
     "schema_version",
@@ -19,18 +19,45 @@ CHARTER_V3_REQUIRED_BLOCKS = (
     "migration_provenance",
 )
 
-CHARTER_V3_REQUIRED_CORE_KEYS = ("charter_id", "mandate", "authorities", "escalation", "sop")
-CHARTER_V3_REQUIRED_GOVERNANCE_KEYS = ("tools", "credentials", "evidence_contracts")
-CHARTER_V3_REQUIRED_CONSTITUTION_KEYS = ("tier_acknowledgements", "law_refs", "evidence_ref")
+CHARTER_V3_REQUIRED_CORE_KEYS = (
+    "charter_id",
+    "mandate",
+    "authorities",
+    "escalation",
+    "sop",
+)
+CHARTER_V3_REQUIRED_GOVERNANCE_KEYS = (
+    "tools",
+    "credentials",
+    "evidence_contracts",
+)
+CHARTER_V3_REQUIRED_CONSTITUTION_KEYS = (
+    "tier_acknowledgements",
+    "law_refs",
+    "evidence_ref",
+)
 
 VALID_OPERATIONS = ("delegate", "request", "notify", "escalate")
-VALID_TRANSPORTS = ("dispatch_job", "gh_pr_comment", "gh_issue", "state_db_table", "queue")
+VALID_TRANSPORTS = (
+    "dispatch_job",
+    "gh_pr_comment",
+    "gh_issue",
+    "state_db_table",
+    "queue",
+)
 VALID_AUTONOMY_LEVELS = ("none", "supervised", "scoped", "full")
 
 
-def validate_structure(data: dict, known_roles: list) -> list:
-    """Return a list of human-readable error strings; empty list means structurally valid."""
+def validate_structure(data: dict, known_roles: list) -> list[str]:
+    """Return structural validation errors; an empty list means valid.
+
+    The validator deliberately reports all independently discoverable errors
+    rather than failing on the first missing or malformed block.
+    """
     errors = []
+
+    if not isinstance(data, dict):
+        return ["charter: expected a mapping"]
 
     for block in CHARTER_V3_REQUIRED_BLOCKS:
         if block not in data:
@@ -49,6 +76,8 @@ def validate_structure(data: dict, known_roles: list) -> list:
         for key in CHARTER_V3_REQUIRED_GOVERNANCE_KEYS:
             if key not in governance:
                 errors.append(f"governance: missing required key '{key}'")
+    elif "governance" in data:
+        errors.append("governance: expected a mapping")
 
     identity = data.get("identity", {})
     if isinstance(identity, dict):
@@ -56,6 +85,8 @@ def validate_structure(data: dict, known_roles: list) -> list:
             errors.append("identity: missing required key 'app_ref'")
         elif not isinstance(identity["app_ref"], str) or ":" not in identity["app_ref"]:
             errors.append("identity.app_ref: must be a typed URI string, e.g. 'github-app:<role>'")
+    elif "identity" in data:
+        errors.append("identity: expected a mapping")
 
     coordination = data.get("coordination", {})
     if isinstance(coordination, dict):
@@ -69,7 +100,9 @@ def validate_structure(data: dict, known_roles: list) -> list:
                     continue
                 to_role = edge.get("to_role")
                 if to_role not in known_roles:
-                    errors.append(f"coordination.handoffs[{i}]: to_role '{to_role}' is not a known role")
+                    errors.append(
+                        f"coordination.handoffs[{i}]: to_role '{to_role}' is not a known role"
+                    )
                 operation = edge.get("operation")
                 if operation not in VALID_OPERATIONS:
                     errors.append(
@@ -80,16 +113,22 @@ def validate_structure(data: dict, known_roles: list) -> list:
                     errors.append(
                         f"coordination.handoffs[{i}]: transport '{transport}' not in {VALID_TRANSPORTS}"
                     )
+    elif "coordination" in data:
+        errors.append("coordination: expected a mapping")
 
     constitution_binding = data.get("constitution_binding", {})
     if isinstance(constitution_binding, dict):
         for key in CHARTER_V3_REQUIRED_CONSTITUTION_KEYS:
             if key not in constitution_binding:
                 errors.append(f"constitution_binding: missing required key '{key}'")
+    elif "constitution_binding" in data:
+        errors.append("constitution_binding: expected a mapping")
 
     requirements = data.get("requirements", {})
     if isinstance(requirements, dict):
         if "task_types" not in requirements:
             errors.append("requirements: missing required key 'task_types'")
+    elif "requirements" in data:
+        errors.append("requirements: expected a mapping")
 
     return errors
