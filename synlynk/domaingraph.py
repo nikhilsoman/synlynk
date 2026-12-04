@@ -182,7 +182,9 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
     mtimes = _input_mtimes(root, pack, active)
     fresh = _load_fresh(output, mtimes)
     if fresh is not None:
-        return fresh
+        from synlynk.graph_generation import graph_provenance
+
+        return dict(fresh, graph=graph_provenance(str(root)))
 
     code_index = _build_code_index(root, pack, active)
     doc_graph = build_docgraph(str(root))
@@ -231,7 +233,9 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
-    return graph
+    from synlynk.graph_generation import graph_provenance
+
+    return dict(graph, graph=graph_provenance(str(root)))
 
 
 def query_code_domain(graph: dict, file_path: str) -> Optional[dict]:
