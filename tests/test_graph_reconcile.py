@@ -1,4 +1,6 @@
 # tests/test_graph_reconcile.py
+from pathlib import Path
+
 import pytest
 
 from synlynk.graph_reconcile import diff_graphs, reconcile
@@ -83,27 +85,60 @@ def test_diff_graphs_accepts_normalized_graph_and_legacy_edge_kind():
     assert diff_graphs(inc, full).clean
 
 
-def test_reconcile_fails_closed_on_node_missing_id(tmp_path):
+_VALID_GRAPH_JSON = (
+    '{"nodes": [{"id": "a", "source_file": "pkg/m.py", "source_location": "L1", "label": "a"}], "links": []}'
+)
+_MISSING_ID_GRAPH_JSON = '{"nodes": [{"source_file": "pkg/m.py"}], "links": []}'
+
+
+def _write_legacy_graph(root: Path, content: str) -> None:
+    out = root / ".synlynk" / "graphify-out"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "graph.json").write_text(content)
+
+
+def _stub_clean_rebuild_graph(monkeypatch, repo: Path, clean_content: str) -> None:
+    """Seed ``clean_content`` during clean-rebuild extraction while keeping incremental as-is."""
+    def fake_extract(target_root: str) -> bool:
+        target = Path(target_root)
+        if target.resolve() != repo.resolve():
+            _write_legacy_graph(target, clean_content)
+        return True
+
+    monkeypatch.setattr("synlynk.scan._run_graphify_extract", fake_extract)
+
+
+def test_reconcile_fails_closed_on_node_missing_id(tmp_path, monkeypatch):
     repo = make_fixture_repo(tmp_path)
-    out = repo / ".synlynk" / "graphify-out"
-    out.mkdir(parents=True)
-    (out / "graph.json").write_text('{"nodes": [{"source_file": "pkg/m.py"}], "links": []}')
-    with pytest.raises(GraphSchemaError, match="id"):
+    _write_legacy_graph(repo, _MISSING_ID_GRAPH_JSON)
+    _stub_clean_rebuild_graph(monkeypatch, repo, _VALID_GRAPH_JSON)
+    with pytest.raises(GraphSchemaError, match=r"^incremental graph invalid: graph node missing required 'id'$"):
         reconcile(str(repo))
 
 
-def test_reconcile_fails_closed_on_corrupt_legacy_graph(tmp_path):
+def test_reconcile_fails_closed_on_clean_rebuild_node_missing_id(tmp_path, monkeypatch):
     repo = make_fixture_repo(tmp_path)
-    out = repo / ".synlynk" / "graphify-out"
-    out.mkdir(parents=True)
-    (out / "graph.json").write_text("{corrupt")
-    with pytest.raises(GraphSchemaError):
+    _write_legacy_graph(repo, _VALID_GRAPH_JSON)
+    _stub_clean_rebuild_graph(monkeypatch, repo, _MISSING_ID_GRAPH_JSON)
+    with pytest.raises(GraphSchemaError, match=r"^clean rebuild graph invalid: graph node missing required 'id'$"):
         reconcile(str(repo))
 
 
-def test_reconcile_fails_closed_on_missing_graph(tmp_path):
+def test_reconcile_fails_closed_on_corrupt_legacy_graph(tmp_path, monkeypatch):
     repo = make_fixture_repo(tmp_path)
-    with pytest.raises(GraphSchemaError):
+    _write_legacy_graph(repo, "{corrupt")
+    _stub_clean_rebuild_graph(monkeypatch, repo, _VALID_GRAPH_JSON)
+    with pytest.raises(GraphSchemaError, match=r"^incremental graph invalid: cannot read graph: Expecting"):
+        reconcile(str(repo))
+
+
+def test_reconcile_fails_closed_on_missing_graph(tmp_path, monkeypatch):
+    repo = make_fixture_repo(tmp_path)
+    _stub_clean_rebuild_graph(monkeypatch, repo, _VALID_GRAPH_JSON)
+    with pytest.raises(
+        GraphSchemaError,
+        match=r"^incremental graph invalid: cannot read graph: .*(?:No such file or directory|cannot find).*graph\.json",
+    ):
         reconcile(str(repo))
 
 
