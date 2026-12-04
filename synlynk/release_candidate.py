@@ -30,6 +30,21 @@ def _resolve(repo_root: str, expression: str) -> str:
     return oid
 
 
+def _working_tree_state(repo_root: str) -> str:
+    try:
+        result = subprocess.run(
+            ["git", "--no-optional-locks", "status", "--porcelain"],
+            cwd=repo_root,
+            text=True,
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return "dirty" if result.stdout else "clean"
+
+
 def snapshot_candidate(repo_root: str, ref: str, version: str) -> dict:
     """Resolve a commit/tree snapshot; this is not a release or approval."""
     if not isinstance(ref, str) or not ref.strip() or not isinstance(version, str) or not version.strip():
@@ -42,6 +57,7 @@ def snapshot_candidate(repo_root: str, ref: str, version: str) -> dict:
         **identity,
         "source_ref": ref,
         "candidate_id": hashlib.sha256(canonical).hexdigest(),
+        "working_tree": _working_tree_state(repo_root),
         "verification": "not_available",
         "human_approval": "not_available",
         "publication": "not_available",

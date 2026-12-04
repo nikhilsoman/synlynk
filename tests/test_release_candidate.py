@@ -26,12 +26,14 @@ def test_snapshot_is_content_bound_and_stays_fixed_as_work_continues(repo):
     assert first == snapshot_candidate(str(repo), "HEAD", "1.0.0")
     assert first["verification"] == first["human_approval"] == first["publication"] == "not_available"
     assert first["track"] == "stable"
+    assert first["working_tree"] == "clean"
     assert len(first["candidate_id"]) == 64
     assert git(repo, "status", "--porcelain") == before
     assert first["candidate_id"] != snapshot_candidate(str(repo), "HEAD", "1.0.1")["candidate_id"]
     (repo / "file.txt").write_text("uncommitted\n")
     (repo / "untracked.txt").write_text("untracked\n")
     dirty = snapshot_candidate(str(repo), "HEAD", "1.0.0")
+    assert dirty["working_tree"] == "dirty"
     assert dirty["candidate_id"] == first["candidate_id"]
     git(repo, "add", "file.txt")
     git(repo, "commit", "-qm", "next")
@@ -39,6 +41,21 @@ def test_snapshot_is_content_bound_and_stays_fixed_as_work_continues(repo):
     assert after["candidate_id"] != first["candidate_id"]
     assert after["tree"] != first["tree"]
     assert first["commit"] != after["commit"]
+
+
+def test_unavailable_worktree_status_is_unknown_and_not_identity(repo, monkeypatch):
+    original = subprocess.run
+    expected = snapshot_candidate(str(repo), "HEAD", "1.0.0")
+
+    def fail_status(args, **kwargs):
+        if "status" in args:
+            raise subprocess.TimeoutExpired(args, 15)
+        return original(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", fail_status)
+    draft = snapshot_candidate(str(repo), "HEAD", "1.0.0")
+    assert draft["working_tree"] == "unknown"
+    assert draft["candidate_id"] == expected["candidate_id"]
 
 
 @pytest.mark.parametrize("ref,version", [("", "1.0"), ("HEAD", ""), ("   ", "1"), ("HEAD", "  "), (None, "1")])
