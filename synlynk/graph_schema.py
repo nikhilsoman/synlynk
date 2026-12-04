@@ -9,6 +9,7 @@ generation manifest (see ``synlynk._constants.SUPPORTED_GRAPHIFY_VERSIONS``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -84,8 +85,37 @@ def load_graph(path: str | Path) -> Graph:
 
 
 def resolve_graph_path(repo_root: str) -> str:
-    """Where consumers read the graph. T9 extends this to the verified published generation."""
-    return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+    """The published, hash-verified graph. Fails closed once a pointer exists.
+
+    No pointer  -> legacy .synlynk/graphify-out/graph.json (pre-migration repos only).
+    Pointer     -> that generation, or GraphSchemaError (never a silent legacy fallback).
+    """
+    pointer = Path(repo_root, ".synlynk", "graph", "current.json")
+    if not pointer.exists():
+        return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+    try:
+        pointer_doc = json.loads(pointer.read_text(encoding="utf-8"))
+        if not isinstance(pointer_doc, dict):
+            raise GraphSchemaError("pointer document is not an object")
+        gen = pointer_doc.get("generation")
+        if not isinstance(gen, str) or not gen or "/" in gen or ".." in gen:
+            raise GraphSchemaError("pointer missing valid generation id")
+        gdir = Path(repo_root, ".synlynk", "graph", "generations", gen)
+        manifest = json.loads((gdir / "generation.json").read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise GraphSchemaError("generation manifest is not an object")
+        artifacts = manifest.get("artifacts")
+        if not isinstance(artifacts, dict):
+            raise GraphSchemaError("generation manifest missing artifacts")
+        graph = gdir / "graph.json"
+        digest = hashlib.sha256(graph.read_bytes()).hexdigest()
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
+        if isinstance(exc, GraphSchemaError):
+            raise
+        raise GraphSchemaError(f"published generation unreadable: {exc}") from exc
+    if artifacts.get("graph.json") != digest:
+        raise GraphSchemaError("published graph.json hash does not match its manifest")
+    return str(graph)
 
 
 repo_graph_path = resolve_graph_path  # T3 name kept until all callers move

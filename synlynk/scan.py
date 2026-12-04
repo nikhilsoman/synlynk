@@ -197,12 +197,12 @@ def _read_dirty_fingerprint_marker(repo_root: str) -> str | None:
 
 
 def _write_dirty_fingerprint_marker(repo_root: str, fp: str) -> None:
+    from synlynk.graph_generation import atomic_write_text
+
     path = _dirty_fingerprint_marker_path(repo_root)
     persisted = False
     try:
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path, "w", encoding="utf-8") as handle:
-            json.dump({"fingerprint": fp}, handle)
+        atomic_write_text(path, json.dumps({"fingerprint": fp}))
         persisted = True
     except OSError:
         persisted = False
@@ -384,6 +384,100 @@ def locate_graph_artifact(store_dir: str) -> str:
     return path
 
 
+def graphify_version() -> str:
+    """Return the installed Graphify CLI version string, or empty string if unavailable."""
+    try:
+        res = subprocess.run(["graphify", "--version"], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if res.returncode != 0:
+        return ""
+    out = (res.stdout or "").strip() if isinstance(res.stdout, str) else ""
+    return out.split()[-1] if out else ""
+
+
+def _resolve_release_id(repo_root: str) -> str:
+    """Return tag at HEAD, installed wheel version (if site-packages), or 12-char commit."""
+    res = subprocess.run(
+        ["git", "describe", "--tags", "--exact-match"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if res.returncode == 0 and isinstance(res.stdout, str) and res.stdout.strip():
+        return res.stdout.strip()
+    if any(part in ("site-packages", "dist-packages") for part in Path(__file__).resolve().parts):
+        try:
+            from importlib.metadata import version as _pkg_version
+
+            return _pkg_version("synlynk")
+        except Exception:
+            pass
+    return (_read_git_head_commit_direct(repo_root) or "")[:12]
+
+
+def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
+    """Run Graphify extraction and atomically publish an immutable generation under writer_lock."""
+    from synlynk.graph_generation import (
+        MANIFEST_NAME,
+        build_manifest,
+        fingerprint,
+        generation_id,
+        publish_generation,
+    )
+
+    before = fingerprint(repo_root)
+    store_dir = os.path.join(repo_root, ".synlynk")
+    out_dir = os.path.join(store_dir, GRAPHIFY_OUT_DIRNAME)
+    os.makedirs(out_dir, exist_ok=True)
+    # One-time migration: the old layout passed out_dir as --out, which made
+    # Graphify write a second graphify-out/ inside the first. Drop that copy.
+    nested = os.path.join(out_dir, GRAPHIFY_OUT_DIRNAME)
+    if os.path.isdir(nested):
+        shutil.rmtree(nested, ignore_errors=True)
+    res = subprocess.run(
+        ["graphify", "extract", repo_root, "--code-only", "--out", store_dir],
+        capture_output=True,
+        text=True,
+        timeout=120,
+    )
+    if res.returncode != 0:
+        _emit_graphify_extract_failed(repo_root, res.stderr or res.stdout or f"exit {res.returncode}")
+        return False
+    try:
+        graph_path = Path(locate_graph_artifact(store_dir))
+    except FileNotFoundError as exc:
+        _emit_graphify_extract_failed(repo_root, str(exc))
+        return False
+    if fingerprint(repo_root) != before:
+        _emit_graphify_extract_failed(repo_root, "worktree changed during extraction; nothing published")
+        return False
+    manifest = build_manifest(
+        repo_root,
+        graph_path,
+        extractor=f"graphify {version}",
+        release_id=_resolve_release_id(repo_root),
+    )
+    gen_id = generation_id(manifest)
+    staging = Path(store_dir) / "graph" / "generations" / f"{gen_id}.staging"
+    shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir(parents=True)
+    shutil.copyfile(graph_path, staging / "graph.json")
+    (staging / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    try:
+        publish_generation(repo_root, staging, gen_id)
+    except ValueError as exc:
+        _emit_graphify_extract_failed(repo_root, str(exc))
+        return False
+    try:
+        from synlynk.graph_cache import write_traversal_cache
+
+        write_traversal_cache(repo_root)
+    except Exception as exc:
+        print(f"  ⚠ graph cache: {exc}", file=sys.stderr)
+    return True
+
+
 def _run_graphify_extract(repo_root: str) -> bool:
     """Ensure Graphify is installed and execute deterministic AST extraction."""
     if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
@@ -409,63 +503,18 @@ def _run_graphify_extract(repo_root: str) -> bool:
             _emit_graphify_extract_failed(repo_root, str(exc))
             return False
 
-    store_dir = os.path.join(repo_root, ".synlynk")
-    out_dir = os.path.join(store_dir, GRAPHIFY_OUT_DIRNAME)
-    os.makedirs(out_dir, exist_ok=True)
-    # One-time migration: the old layout passed out_dir as --out, which made
-    # Graphify write a second graphify-out/ inside the first. Drop that copy.
-    nested = os.path.join(out_dir, GRAPHIFY_OUT_DIRNAME)
-    if os.path.isdir(nested):
-        shutil.rmtree(nested, ignore_errors=True)
+    from synlynk._constants import SUPPORTED_GRAPHIFY_VERSIONS
+    from synlynk import graph_generation
+
+    version = graphify_version()
+    if version not in SUPPORTED_GRAPHIFY_VERSIONS:
+        _emit_graphify_extract_failed(repo_root, f"unsupported graphify version {version or 'unknown'}")
+        return False
     try:
-        res = subprocess.run(
-            ["graphify", "extract", repo_root, "--code-only", "--out", store_dir],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if res.returncode == 0:
-            try:
-                locate_graph_artifact(store_dir)
-            except FileNotFoundError as exc:
-                _emit_graphify_extract_failed(repo_root, str(exc))
-                return False
-            manifest_file = os.path.join(out_dir, "manifest.json")
-            graph_file = os.path.join(out_dir, "graph.json")
-            try:
-                from unittest.mock import Mock
-                import synlynk.discovery as _disc_mod
-                if hasattr(_disc_mod, "_get_head_commit") and isinstance(_disc_mod._get_head_commit, Mock):
-                    head_sha = _disc_mod._get_head_commit(repo_root)
-                else:
-                    head_sha = _read_git_head_commit_direct(repo_root)
-                    if not head_sha and os.path.exists(os.path.join(repo_root, ".git")):
-                        head_sha = _disc_mod._get_head_commit(repo_root)
-                if head_sha:
-                    if os.path.isfile(manifest_file):
-                        with open(manifest_file, "r", encoding="utf-8") as f:
-                            mdata = json.load(f)
-                        if isinstance(mdata, dict):
-                            mdata["built_at_commit"] = head_sha
-                            with open(manifest_file, "w", encoding="utf-8") as f:
-                                json.dump(mdata, f, indent=2)
-                    if os.path.isfile(graph_file):
-                        with open(graph_file, "r", encoding="utf-8") as f:
-                            gdata = json.load(f)
-                        if isinstance(gdata, dict):
-                            gdata["built_at_commit"] = head_sha
-                            with open(graph_file, "w", encoding="utf-8") as f:
-                                json.dump(gdata, f)
-            except Exception:
-                pass
-            if os.path.isfile(graph_file):
-                try:
-                    from synlynk.graph_cache import write_traversal_cache
-                    write_traversal_cache(repo_root)
-                except Exception as exc:
-                    print(f"  ⚠ graph cache: {exc}", file=sys.stderr)
-            return True
-        _emit_graphify_extract_failed(repo_root, res.stderr or res.stdout or f"exit {res.returncode}")
+        with graph_generation.writer_lock(repo_root):
+            return _extract_and_publish_locked(repo_root, version)
+    except TimeoutError:
+        _emit_graphify_extract_failed(repo_root, "another graph build holds the lock")
         return False
     except Exception as exc:
         _emit_graphify_extract_failed(repo_root, str(exc))

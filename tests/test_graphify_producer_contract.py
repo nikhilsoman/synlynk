@@ -70,3 +70,19 @@ def test_deleted_file_disappears_after_reextract(tmp_path):
     git(repo, "add", "-A"); git(repo, "commit", "-qm", "rm n")
     graph = run_real_extract(repo)
     assert "pkg/n.py" not in {n.get("source_file") for n in graph["nodes"]}
+
+
+def test_real_extract_publishes_verified_current_generation(tmp_path):
+    from synlynk.graph_generation import current_generation
+    from synlynk.graph_schema import resolve_graph_path
+    from synlynk.graph_status import GraphStatus, evaluate_graph
+    from tests.graphify_fixture import git
+
+    repo = make_fixture_repo(tmp_path)
+    run_real_extract(repo)
+    gen_id = current_generation(str(repo))
+    assert gen_id
+    resolved = resolve_graph_path(str(repo))
+    assert f"generations/{gen_id}/graph.json" in resolved.replace("\\", "/")
+    head = git(repo, "rev-parse", "HEAD")
+    assert evaluate_graph(str(repo), head).status is GraphStatus.CURRENT
