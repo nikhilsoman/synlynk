@@ -45,8 +45,6 @@ jobs:
         working-directory: clients/vscode
 
       - name: Publish to Visual Studio Marketplace
-        if: env.VSCE_PAT != ''
-        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Visual Studio Marketplace..."
@@ -56,8 +54,6 @@ jobs:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX Registry
-        if: env.OVSX_PAT != ''
-        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Open VSX Registry..."
