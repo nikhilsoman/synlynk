@@ -432,6 +432,20 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
                 if live_models and harness in ("agy", "grok", "codex"):
                     return _pick_discovered_tier_model(harness, tier, model_id, live_models)
                 return model_id
+        if harness in ("agy", "grok", "codex"):
+            unclassified_models = [
+                row["model_id"]
+                for row in get_active_harness_models(conn, harness=harness)
+                if row.get("complexity_tier") is None
+                and is_plausible_model_id(row.get("model_id"))
+                and row["model_id"] in allowlisted
+            ]
+            if unclassified_models:
+                fallback = _pick_discovered_tier_model(
+                    harness, tier, "", unclassified_models
+                )
+                if fallback:
+                    return fallback
         # No allowlisted discovery row: fall through to the curated static
         # fallback below instead of returning a scraped or retired model.
 
