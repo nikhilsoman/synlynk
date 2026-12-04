@@ -4,7 +4,7 @@
 
 **Status:** Proposed amendment for Nikhil's review; not approved for implementation.
 
-**Scope:** Synlynk's own package first, with a product-neutral release model. Proposes to supersede sections 4.1, 4.3 and 4.5 of the draft `2026-12-04-release-cut-authorization-and-recovery-design.md` wherever they require the current default-branch tip or exclude curated candidate preparation. Other provisions are subject to reconciliation with this amendment; neither draft authorizes a release.
+**Scope:** Synlynk's own package first, with a product-neutral release model. This proposal takes precedence over conflicting parts of the draft `2026-12-04-release-cut-authorization-and-recovery-design.md`, including default-tip equality, candidate creation, single-active-run scope and pre-tag artifact assumptions. Approval-channel, protected-environment and registry mechanisms are proposed controls whose final design remains unresolved; do not silently inherit contradictory details from that draft. Neither draft authorizes a release.
 
 ## Intent and user outcome
 
@@ -22,6 +22,24 @@ The earlier layered protocol (`2026-09-10-layered-release-autonomous-operations-
 
 **Recommendation, not a settled user decision:** use continuous integration plus immutable candidates, with snapshot composition as the default and curated release branches for selected fixes/backports. Treat track identity as a product-level policy, not a hard-coded branch name. Maintain stable and opt-in preview channels; choose an integration branch per workspace. This preserves the original safety outcome without presuming the old branches should be revived. A decision on actual adoption, channel cadence, soak threshold, and branch names remains open.
 
+## Proposed workspace-agent operating contract
+
+The human sets product direction and approves a concrete stable release; ongoing planning and execution proceed independently. The release operator owns coordination, not verification of its own work or the authority to grant human approval. Workspace agent identity, executing harness, and model are distinct; policy chooses eligible execution and preserves non-author independence.
+
+| Workspace role | Accountability | Hard boundary |
+| --- | --- | --- |
+| Maintainer | Accountable release operator: inspect repository health; propose and assemble a candidate; collect readiness evidence; request independent verification; execute only an authorized release; reconcile and escalate uncertain effects. | Cannot self-verify, grant human release authorization, force an immutable artifact, or treat merged work as automatic publication permission. |
+| QA | Independent verifier: verify candidate contents, provenance, tests and soak before release; verify actual target artifacts and channel state after publication. Return ready, blocked, or human decision required with evidence. | Must not be the candidate author or release operator; cannot substitute QA approval for required human release approval. |
+| TPM | Maintain goals, stories, dependencies, PR state and execution tracking; supply work-state evidence and continue dispatching unrelated work. | No release publication trigger merely because stories or PRs finish; cannot authorize or attest its own release. |
+| PM | Assess user impact, timing, known issues and release narrative; present a concise evidence-backed recommendation to Nikhil. | Cannot claim human approval or certify missing evidence. |
+| Nikhil / configured human authority | Approve or hold the exact proposed stable release after seeing candidate, version, manifest, verification, risk and targets. | No approval of one candidate implicitly authorizes a changed candidate. |
+
+The release coordinator is an enforcement service invoked by the Maintainer, not a free-form agent instruction. It must validate principal, role, policy, candidate identity, independent QA evidence, and every policy-required authorization at every publication entry point, including CLI, TPM automation, CI and direct helpers. Human approval is mandatory for stable; whether preview may publish automatically after its gates is an explicit policy decision in the review bundle. Verification and provenance are mandatory for both. Verifier evidence is immutable and bound to candidate version, commit/tree, build recipe, artifact digest, policy version, required targets and verification results. QA independence means an independently authenticated principal distinct from candidate author and release operator, not merely a different role label under the same actor. Code review and release verification are separate attestations. An LLM report or exit status alone does not satisfy the verifier contract. After publication, QA verifies actual remote tag, artifact digest, target state and channel state; only confirmed required effects permit release completion. Missing, stale, conflicting, or inaccessible evidence blocks that release and yields an actionable status while unrelated work continues.
+
+Existing charter conflicts must be explicitly migrated: TPM's current `release_trigger` and post-merge instruction must become a candidate-readiness notification, not a tag/release instruction; Maintainer's `release_cut` must mean execute an already-authorized action, never authorize it. The policy and credential checks must enforce these constraints rather than relying on charter wording. A dedicated Release agent is an extraction option if multi-product volume, concurrent trains, distinct credentials, or operational workload justify it; no new role is required for the initial design.
+
+For Nikhil, PM presents one reviewable decision: version and channel, candidate identity and actual constituent changes, QA verdict, meaningful user-facing risks, required targets, and exact action requested. Nikhil may approve or hold; the system must preserve evidence of the actual authenticated approval. Work-start proposal approval is a separate decision and cannot stand in for release-cut authorization.
+
 ## Independence and source selection
 
 Goals, roadmap arcs, stories, reviews, and merged changes have their own lifecycle. Release membership is optional and many-to-many. No story is blocked from planning, execution, review, or merge merely because it lacks a release assignment; ordinary governance and safety gates still apply.
@@ -32,11 +50,13 @@ The candidate is frozen at a concrete commit/tree and manifest digest. New commi
 
 ## Tracks, distribution, and user experience
 
-Track states are separate from Git branches and package versions: `integration` (internal work), `candidate` (frozen release under test/soak), `preview` (opt-in distribution), and `stable` (deliberate production promotion). A branch may help assemble a candidate but is not itself proof of promotion. Each transition records the same candidate identity, required target artifacts, verification evidence, policy version and actor. A failure or candidate change resets only the affected candidate's evidence, never freezes unrelated execution.
+Track states are separate from Git branches and package versions: `integration` (internal work), `candidate` (frozen release under test/soak), `preview` (opt-in distribution), and `stable` (deliberate production promotion). A branch may help assemble a candidate but is not itself proof of promotion. Each transition records the candidate family and exact immutable revision, required target artifacts, verification evidence, policy version and actor. A failure or candidate change resets only the affected candidate's evidence, never freezes unrelated execution.
 
 For Synlynk's Python distribution, stable installs and upgrades must resolve only stable, verified releases by default. Preview is an explicit opt-in with visible installed channel, exact version, and an easy switch back. Use package-index-compatible pre-release versions for preview and test the actual pip/pipx/uv resolution behavior; a PyPI pre-release and a GitHub prerelease are separate states that must agree. Do not relabel a published prerelease as a final version: a final version is a distinct immutable package. If binaries differ because final version metadata changes, build and verify the final artifact separately; record its relationship to the source candidate and do not assert byte-identical promotion without hash evidence. Users pinned to a version or constraint must not be silently upgraded across channels.
 
 Preview and stable artifacts with different version metadata are separate immutable candidate revisions in a linked candidate family, each with its own tree/commit, version, artifact hashes, target verification, and human release authorization when policy requires it. Re-run candidate tests for the stable revision. Soak evidence may carry forward only under an approved rule that identifies unchanged inputs and the limits of that evidence; otherwise the stable revision needs a fresh soak. The exact carry-forward rule is a decision, not an existing guarantee.
+
+The proposed initial artifact handoff is build once before publication in trusted isolated CI, retain the content-addressed artifacts and test/QA evidence, obtain any required human authorization bound to those hashes, then promote those same files without rebuilding. CI publication must verify the authorization and hashes before upload. If the chosen publisher cannot promote prebuilt artifacts or verify approval without creating a public tag first, implementation must stop and return a revised design; do not claim that a prepublication approval covered hashes that did not exist yet.
 
 A trusted, authenticated channel registry must map each track to exact version, candidate, required targets, artifact hashes, promotion evidence, policy version, and withdrawal/yank status. Upgrade must verify this record and reconcile it with the package index; a highest-version query alone cannot establish stable verification. If registry or corroboration is unavailable, preserve the installed version and report the inability to determine a safe upgrade; never silently fall back to an unverified newer version. Registry distribution, trust roots, offline behavior, and bootstrapping require concrete design and tests before implementation.
 
@@ -75,13 +95,15 @@ Do not equate `goal complete`, `candidate includes change`, `package published`,
 - Crash and timeout at every external stage reconciles by probing; divergent tags/artifacts halt; no duplicate immutable publish; concurrent attempts cannot claim the same release.
 - A work-start approval cannot authorize a release cut; a version/commit/track/manifest mismatch cannot publish. Unauthorized entry points and CI triggers fail closed.
 - Release inclusion and verified artifact publication do not falsely close unrelated or incomplete goals. User-visible rollback and hotfix/backport paths are tested with representative schema migrations.
+- Maintainer cannot self-verify or self-authorize; QA must be an independently attributable non-author and cannot publish as a substitute for the human. TPM cannot trigger a release cut by completing stories. Missing, mismatched, replayed or expired QA/human evidence fails closed at every release-capable entry point and server-side publication boundary.
+- Operator handoff, crash recovery, stale verifier receipts, verifier unavailability, bypass attempts and post-publication artifact mismatch each produce a visible hold or escalation without halting unrelated work. Confirm that both the GitHub and PyPI paths enforce the same artifact and authority contract, and that a sandbox rehearsal performs no live publication.
 
-## Decisions for Nikhil
+## Single review bundle for Nikhil
 
-1. Is curated commit selection a normal release capability or an exception for hotfixes/backports?
-2. Which user-facing stable and preview cadence/support commitments are appropriate for initial users?
-3. Should the historic 48-hour soak be the initial stable gate, and what evidence and waiver authority should apply?
-4. Which branch topology should host integration and protected candidates, and should the old branches be retained?
-5. How should preview-to-stable versioning, compatibility and supported rollback behave for Synlynk's package and state database?
+**Direction expressed in this session:** continuous planning and execution independent of release membership; Maintainer is the accountable release operator; QA independently verifies; TPM owns work-graph and state accuracy; the human retains stable-release authority. A dedicated Release role is deferred until workload or isolation justifies it.
+
+**Recommended defaults needing confirmation:** snapshot candidates normally; curated selection for hotfixes/backports and other justified exceptions; stable by default with an opt-in preview channel; preview publication may be automated after its own independent verification and policy gates; stable publication requires explicit human approval and is never automatic; retain the historical 48-hour soak as a starting proposal, subject to measured signals and a defined waiver authority; preserve existing `unstable` and `staging` branch tips pending a separate migration decision. No fixed release calendar or downgrade guarantee is implied.
+
+**Technical choices to resolve in the plan, within this contract:** exact trusted channel registry and bootstrap, authentication and authorization evidence format, independent verifier identity and credential separation, CI provenance, Python installer compatibility, safe rollback given state migrations, and evidence rules when preview and stable artifacts differ. These remain design dependencies requiring explicit documented decisions; they are not already implemented.
 
 This is a design proposal only. Commit plus Nikhil's signoff is required before a plan or implementation under repository policy.
