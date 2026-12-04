@@ -578,11 +578,25 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
         pending = pending_count_row[0] if pending_count_row else 0
 
         if pending == 0:
-            logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
-            from synlynk.release_sop import execute_post_release_sop
+            from synlynk.release_sop import (
+                ReleasePublicationBlocked,
+                assert_release_publication_enabled,
+                execute_post_release_sop,
+            )
 
-            res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
-            return {"release_version": release_ver, "sop_result": res}
+            try:
+                assert_release_publication_enabled()
+                logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
+                res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
+                return {"release_version": release_ver, "sop_result": res}
+            except ReleasePublicationBlocked as exc:
+                logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)
+                return {
+                    "release_version": release_ver,
+                    "blocked": True,
+                    "status": "blocked",
+                    "reason": str(exc),
+                }
         return None
     except Exception as exc:
         logger.warning("check_and_trigger_post_release failed: %s", exc)

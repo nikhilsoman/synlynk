@@ -2987,6 +2987,11 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
 
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
+
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
     if os.path.exists(os.path.join(os.getcwd(), "VERSION")):

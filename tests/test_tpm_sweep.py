@@ -976,3 +976,60 @@ def test_live_35_packaging_regression(tmp_path):
         conn.close()
 
 
+def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
+    isolated_db, project_dir, monkeypatch
+):
+    import json
+    import synlynk.release_sop as release_sop
+
+    story_id = cmd_story_create(title="ready unrelated story", story_id="story-unrelated-1")
+    cmd_story_ready(story_id)
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO stories (story_id, title, role, status, readiness) "
+            "VALUES ('story-rel-1', 'Release constituent', 'dev', 'done', 'ready')"
+        )
+        conn.execute(
+            "INSERT INTO approval_tickets (story_id, action, issue_url, status, constituent_story_ids) "
+            "VALUES ('v0.33.0', 'release_proposal', 'https://github.com/x/y/issues/99', 'approved', ?)",
+            (json.dumps(["story-rel-1"]),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pub_calls = []
+    monkeypatch.setattr(
+        release_sop,
+        "execute_post_release_sop",
+        lambda *a, **k: pub_calls.append((a, k)) or {"success": True},
+    )
+
+    with patch("synlynk.tpm_sweep.archive_superseded_stories"), \
+            patch("synlynk.tpm_sweep.ingest_backlog") as mock_ingest, \
+            patch("synlynk.tpm_sweep.triage_backlog") as mock_triage, \
+            patch("synlynk.tpm_sweep.poll_and_process_proposal_comments", return_value=None), \
+            patch("synlynk.tpm_sweep.poll_and_capture_github_intents", return_value={"captured": 0}), \
+            patch("synlynk.maintainer.run_backlog_burndown_sweep", return_value={"status": "staged"}), \
+            patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
+        mock_ingest.return_value = {"ingested": 0, "duplicates": 0}
+        mock_triage.return_value = []
+        mock_auth.return_value = MagicMock(allowed=True, requires_approval=False)
+        mock_dispatch.return_value = {"id": "job-unrelated", "agent": "codex"}
+
+        result = run_tpm_wake_cycle()
+
+    assert pub_calls == []
+    assert result["post_release"] is not None
+    assert result["post_release"]["release_version"] == "v0.33.0"
+    assert result["post_release"]["blocked"] is True
+    assert result["post_release"]["status"] == "blocked"
+    assert "#5706" in result["post_release"]["reason"]
+    assert result["sweep"]["advanced"] == 1
+    mock_dispatch.assert_called_once()
+    assert result["burndown"] == {"status": "staged"}
+
+
