@@ -2,6 +2,7 @@
 import pytest
 
 from synlynk.graph_reconcile import diff_graphs, reconcile
+from synlynk.graph_schema import Graph, GraphSchemaError
 from tests.graphify_fixture import git, make_fixture_repo, requires_real_graphify, run_real_extract
 
 
@@ -59,6 +60,51 @@ def test_absolute_root_prefix_is_normalized():
     inc = _g([("/tmp/x/a", "a.py", "L1")])
     full = _g([("/var/y/a", "a.py", "L1")])
     assert diff_graphs(inc, full, roots=("/tmp/x/", "/var/y/")).clean
+
+
+def test_strip_is_prefix_anchored_and_does_not_mangle_mid_path():
+    inc = _g([("/var/tmp/x/real/a.py", "/var/tmp/x/real/a.py", "L1")])
+    full = _g([("/varreal/a.py", "/varreal/a.py", "L1")])
+    d = diff_graphs(inc, full, roots=("/tmp/x/",))
+    assert not d.clean
+    assert d.extra_nodes == ["/var/tmp/x/real/a.py"]
+    assert d.missing_nodes == ["/varreal/a.py"]
+
+
+def test_diff_graphs_accepts_normalized_graph_and_legacy_edge_kind():
+    inc = Graph(
+        nodes=[{"id": "a", "file": "a.py", "line": 1, "source_file": "a.py", "source_location": "L1", "label": "a"}],
+        edges=[{"source": "a", "target": "a", "relation": "calls"}],
+    )
+    full = {
+        "nodes": [{"id": "a", "source_file": "a.py", "source_location": "L1", "label": "a"}],
+        "edges": [{"source": "a", "target": "a", "kind": "calls"}],
+    }
+    assert diff_graphs(inc, full).clean
+
+
+def test_reconcile_fails_closed_on_node_missing_id(tmp_path):
+    repo = make_fixture_repo(tmp_path)
+    out = repo / ".synlynk" / "graphify-out"
+    out.mkdir(parents=True)
+    (out / "graph.json").write_text('{"nodes": [{"source_file": "pkg/m.py"}], "links": []}')
+    with pytest.raises(GraphSchemaError, match="id"):
+        reconcile(str(repo))
+
+
+def test_reconcile_fails_closed_on_corrupt_legacy_graph(tmp_path):
+    repo = make_fixture_repo(tmp_path)
+    out = repo / ".synlynk" / "graphify-out"
+    out.mkdir(parents=True)
+    (out / "graph.json").write_text("{corrupt")
+    with pytest.raises(GraphSchemaError):
+        reconcile(str(repo))
+
+
+def test_reconcile_fails_closed_on_missing_graph(tmp_path):
+    repo = make_fixture_repo(tmp_path)
+    with pytest.raises(GraphSchemaError):
+        reconcile(str(repo))
 
 
 @requires_real_graphify
