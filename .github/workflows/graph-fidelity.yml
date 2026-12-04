@@ -1,0 +1,33 @@
+name: graph-fidelity
+# Upgrade procedure: bump SUPPORTED_GRAPHIFY_VERSIONS in synlynk/_constants.py and the matrix
+# below in ONE PR; the contract, consumer, matrix and reconcile suites must pass on the new
+# version before merge. Never widen the pin without running them.
+on:
+  pull_request:
+    paths:
+      - "synlynk/scan.py"
+      - "synlynk/graph_*.py"
+      - "synlynk/impact.py"
+      - "synlynk/pack.py"
+      - "synlynk/domaingraph.py"
+      - "tests/*graph*"
+      - ".github/workflows/graph-fidelity.yml"
+  schedule:
+    - cron: "17 6 * * 1"
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        graphify: ["0.9.67"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
+      # Missing or unsupported Graphify must make CI red, never silently skip.
+      - run: echo "SYNLYNK_REQUIRE_REAL_GRAPHIFY=1" >> "$GITHUB_ENV"
+      - run: pip install pytest "graphifyy==${{ matrix.graphify }}"
+      - run: test "$(graphify --version | awk '{print $NF}')" = "${{ matrix.graphify }}"
+      - run: graphify --version
+      - run: python3 -m pytest -q tests/test_graphify_producer_contract.py tests/test_graph_consumer_contract.py tests/test_graph_fixtures_matrix.py tests/test_graph_writer_lock_lifecycle.py tests/test_graph_reconcile.py
