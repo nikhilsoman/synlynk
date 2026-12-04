@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-04
 
-**Status:** Proposed amendment for Nikhil's review; not approved for implementation.
+**Status:** Approved by Nikhil in conversation on 2026-12-04; implementation follows committed phase plans. The approved design content is recorded at commit `df992a9d`.
 
 **Scope:** Synlynk's own package first, with a product-neutral release model. This proposal takes precedence over conflicting parts of the draft `2026-12-04-release-cut-authorization-and-recovery-design.md`, including default-tip equality, candidate creation, single-active-run scope and pre-tag artifact assumptions. Approval-channel, protected-environment and registry mechanisms are proposed controls whose final design remains unresolved; do not silently inherit contradictory details from that draft. Neither draft authorizes a release.
 
