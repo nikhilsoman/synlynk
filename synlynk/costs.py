@@ -678,6 +678,16 @@ def extract_verifier_meta(output_text: str) -> Optional[dict]:
     return meta if "quality" in meta else None
 
 
+def _repo_root_path():
+    from pathlib import Path
+    import subprocess
+    try:
+        out = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
+        return Path(out).resolve().parent
+    except (OSError, subprocess.SubprocessError):
+        return Path.cwd()
+
+
 _DEFAULT_MODEL_RATE = {"input": 0.003, "output": 0.015, "cache_read": 0.0000003}
 _EXPECTED_RATE_UNIT = "usd_per_1k_tokens"
 _HARDCODED_FALLBACK_RATES = {
