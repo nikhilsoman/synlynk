@@ -21,11 +21,60 @@ CONTEXT_COMPACTION_SETTINGS_SCHEMA = {
         "pack_token_budget": {"type": "integer", "required": False},
     },
 }
-
 import hashlib
 from pathlib import Path
 import re
 import subprocess
+
+
+def measure_context_window_growth(
+    samples,
+    window_tokens: int,
+    *,
+    warning_ratio: float = 0.75,
+    preempt_ratio: float = 0.85,
+) -> dict:
+    """Measure observed context growth and return a bounded action signal.
+
+    ``samples`` are aggregate context-token observations in chronological
+    order.  The function is deliberately harness-agnostic: callers can feed
+    telemetry from any harness, while the returned ratios provide one shared
+    policy for warning and preemptive compaction decisions.
+    """
+    if window_tokens <= 0:
+        raise ValueError("window_tokens must be positive")
+    if not 0 < warning_ratio <= preempt_ratio <= 1:
+        raise ValueError("ratios must satisfy 0 < warning_ratio <= preempt_ratio <= 1")
+
+    values = [max(0, int(value)) for value in samples]
+    current = values[-1] if values else 0
+    peak = max(values, default=0)
+    usage_ratio = min(1.0, peak / window_tokens)
+    if not values:
+        status = "unknown"
+    elif usage_ratio >= preempt_ratio:
+        status = "preempt"
+    elif usage_ratio >= warning_ratio:
+        status = "warn"
+    else:
+        status = "ok"
+
+    remaining = max(0, window_tokens - peak)
+    recommended_budget = (
+        max(0, int(remaining * preempt_ratio))
+        if status == "preempt"
+        else int(window_tokens * warning_ratio)
+    )
+    return {
+        "current_tokens": current,
+        "peak_tokens": peak,
+        "growth_tokens": max(0, peak - values[0]) if values else 0,
+        "window_tokens": window_tokens,
+        "usage_ratio": round(usage_ratio, 4),
+        "status": status,
+        "remaining_tokens": remaining,
+        "recommended_budget": recommended_budget,
+    }
 
 
 _MARKER_PREFIX = "<!-- SYNLYNK_CONTEXT_COMPACTION_RESUME"
