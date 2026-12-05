@@ -18,7 +18,7 @@ Root causes:
 
 ## 2. Goals and non-goals
 
-Goals: every captured row is priced, or loudly flagged; rates are versioned and CWD-independent; existing rows are repriced; PM session spend is attributed to work where a signal exists; the running session cost is visible at task boundaries.
+Goals: every captured row is priced, or loudly flagged; rates are versioned and CWD-independent; existing rows are repriced; PM session spend is attributed to work where a link exists; the running session cost is available to task-boundary surfaces.
 
 Non-goals: computing `actual_usd` for subscription accounts and the daily/weekly/monthly reports (gh:#5738); changing dispatched-job capture; any network rate fetch.
 
@@ -63,24 +63,26 @@ New tracked file `synlynk/data/model_rates.json`:
 
 ### 3.4 Attribution of PM sessions to work
 
-At `SessionEnd` (budget 5 s) and during `sweep`, derive a link for the session, first match wins:
+`capture` already records session-to-PR links in `session_pr_links` (measured 2026-12-05: 755 rows; sources `pr-link` 111, `tool-use` 644, `manual` 1). None of it reaches `cost_entries`: 0 of 502 `transcript_derived` rows have `pr_number`. This design propagates the link. It does not add a new extractor.
 
-1. An explicit link already in `session_pr_links` (written by `native_capture.link_session`, e.g. from `cost log --pr`).
-2. PR numbers from `gh` tool calls in the transcript, using the existing `_GH_PR_RE` extractor (`tool_pr_links`). When more than one PR appears, the session is split by day-bucket only if the data supports it; otherwise it links to the PR with the most calls and records `link_confidence='heuristic'`.
-3. The session's branch name resolved to a story, if the transcript's cwd branch matches `feat|fix|chore/...` and a story references it.
+`native_capture.attribute_session(conn, session_id)` runs at the end of a complete `capture` and from `sweep`:
 
-Writes `pr_number` and `story_id` on the session's rows, plus `link_confidence` in `turn_usage_json` (`explicit`, `heuristic`). A session with no signal stays unattributed and is counted as such in reports. Nothing is guessed.
+1. Choose one PR for the session: highest-priority source wins (`manual`, then `pr-link`, then `tool-use`); ties go to the PR with the most links, then the lowest PR number. Record `link_confidence` in each row's `turn_usage_json`: `explicit` for `manual`/`pr-link`, `heuristic` for `tool-use`.
+2. Set `cost_entries.pr_number` on the session's rows. Never overwrite a non-NULL `pr_number`.
+3. Inherit `story_id` from any `cost_entries` row for the same `pr_number` that has one (dispatched work on that PR). If none exists, leave it NULL. Stories carry no PR column, so branch-name derivation is not attempted.
 
-### 3.5 Task-boundary surfacing
+A session with no link stays unattributed and is counted as such. Nothing is guessed.
 
-The task-boundary context injection (gh:#2603) gains one line: `session cost so far: $X API-equivalent (N tokens)`. It reads the current session's rows (single indexed query on `session_id`), adds no new hook, and must stay inside the existing hook time budgets. If the session has unpriced rows it shows `unpriced: <model>` instead of a figure. Actual vs API-equivalent display is gh:#5738.
+### 3.5 Session cost visibility
+
+The task-boundary context injection (gh:#2603) is still OPEN and has no implementation, so there is no existing seam to extend. This design ships the data side only: `native_capture.session_cost_line(conn, session_id)` returns `session cost so far: $X API-equivalent (N tokens)`, or `unpriced: <model>` when any row is unpriced, and `synlynk cost session [--session ID]` prints it. #2603 consumes `session_cost_line` when it lands. Actual vs API-equivalent display is gh:#5738.
 
 ## 4. Phasing
 
 1. Rate table, unit conversion, `price_usd` cache_write, tests, `doctor` check. Merged first; stops new unpriced rows.
 2. `cost reprice` plus running it against the 502 rows (dry run first, reviewed).
 3. Attribution at SessionEnd/sweep.
-4. Boundary surfacing line.
+4. `session_cost_line` plus `synlynk cost session`.
 
 Each phase is its own PR with one dispatched implementer and a cross-harness `qa` review.
 
@@ -92,8 +94,8 @@ Each phase is its own PR with one dispatched implementer and a cross-harness `qa
 - Override merge: local file overrides one model without dropping the tracked others.
 - Unknown model yields `unpriced:<model>` and `doctor` fails on it; adding the model clears it.
 - Reprice: dry run writes nothing; real run prices all selected rows; second run is a no-op; a row with an unknown model is skipped and reported.
-- Attribution: explicit link beats heuristic; no signal leaves PR NULL; multi-PR session records `heuristic`.
-- Boundary line: priced, unpriced, and no-session cases.
+- Attribution: explicit link beats heuristic; no link leaves PR NULL; an existing `pr_number` is never overwritten; `story_id` is inherited from a dispatched row on the same PR.
+- `session_cost_line`: priced, unpriced, and no-session cases.
 - A mutant check per phase: reverting the core change must fail at least one new test.
 
 ## 6. Risks
