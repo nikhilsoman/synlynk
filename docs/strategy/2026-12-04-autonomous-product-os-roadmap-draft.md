@@ -373,4 +373,26 @@ MAP DIY→Outcome is Steward tightening the loop: DIY = Originator approves each
 
 ---
 
+## 13. Resource ontology — every type of resource is subscribable; constitution is supreme
+
+*Added 2026-12-05: closes the remaining gap under the uber-goal — the autonomous product org recruits synthetic & biological agents and subscribes to harnesses, infra, tools, data, and capital as typed resources. This section makes that first-class and makes T11 testable: no resource request can violate the product's constitution or its approved intent.*
+
+**One `Resource` contract for every subscribable type.** A product does not “configure a harness” or “add a team member”. It **subscribes** to a `Resource` with one schema: `{ id, kind, provides, requires, residency, permissions, cost_model, lifecycle, provenance }`. All kinds share metering, residency, and policy checks in-path.
+
+| `kind` | Examples (`provides` / `requires`) | Marketplace on synlynk.com | Lifecycle (`subscribe → provision → meter → scale → decommission`) |
+|---|---|---|---|
+| **Synthetic agent** | `arch: charter-bound Claude`, `provides: {role: architect, durability: durable}`, `requires: {harness: claude, pack: fintech-lite}` | `synthetic-arch-fin-4x` (charter + `capability_ratings` profile), `synthetic-build-2x` | Charter bind → `capability_backfill` → dispatched → `pr_review_cycles` scored → reputation accrues → charter retired. Same `SAMPLE_SIZE_FLOOR=5`. |
+| **Biological agent** | `bio-deep-fintech-8x` (see §12.4), `provides: {context_depth:0.85, governance:0.9}`, `requires: {pack: fintech-deep}` | `synlynk.com/marketplace/bio` instance types — see §12.4 dimensions (12 dims 0.0–1.0, `bio_capability_ratings`). | `synlynk bio calibrate` → profile → product subscribes to instance type → platform binds verified human → live scored per story → `bio_capability_ratings`. |
+| **Harness / model** | `harness: codex:pro`, `provides: {model: gpt-5, ctx: 200k}`, `requires: {cap: capability_aware}` | `harness-codex-pro`, `harness-claude-sonnet` — like an EC2 instance family | Subscribed per product (or per story via `routing.py`), `quota_capture` metered, fallback `openrouter` if unavailable. |
+| **Infra / compute** | `infra: hetzner-cx33`, `provides: {cpu:4, ram:16, disk:80, residency: eu}`, `requires: {cap: gpu?}` | `infra-hetzner`, `infra-fly`, `infra-aws:g5` — each with `provision/deploy/secrets/observe` neutral contract. | `synlynk swarm lease` → ephemeral VM/container → `wal_ledger` heartbeat → torn down. |
+| **Tool / SaaS adapter** | `tool: jira`, `provides: {api: issue.write}`, `requires: {infra: hosted_relay}` | `tool-jira`, `tool-slack`, `tool-mixpanel` (MCP/skill, vault ref, no embedded secret). | Credential vault → permissioned `run:shell`-style grant → audited path → safe disable if unavailable. |
+| **Data / artifact** | `data: graphify-out`, `provides: {graph: domaingraph.json, lineage: commit→artifact}`, `requires: {residency: eu}` | `data:state-db-snapshot`, `data:docgraph` — with `lineage: source→commit→artifact digest`. | Snapshot → version-pinned → residency-checked → consumed as `requires: data` by a Deep pack oracle. |
+| **Capital / budget** | `budget: wallet-7`, `provides: {usd: 200, cap: 50/day}`, `requires: {org: acme}` | `wallet` per `product × resource_type` (MAP, Teams, Enterprise). | `FinOps wallets` + `cost_entries` + `circuit_breaker` — spend of every other `kind` debits here; breach → `need_approval` Nudge, not silent overrun. |
+
+**Constitution supremacy is a gate, not guidance.** Every `subscribe` and every `provision` is checked in-path against `laws 0–3 + GOVERNS invariants` and the `product intent` (`goals` with human approval `commit/tree/digest`). A request that would violate `law-0` (secrets) or dispatch without a `goal_id` is rejected with `need_approval` and an explicit human action, even if the resource is “cheaper” or “more capable”. This is the same preflight that blocks `dispatch` today, lifted to every `kind` — T11 is not a value statement, it is a `policy check` with a test.
+
+**Why this closes the uber-goal gap:** With one `Resource` contract, the product org is not “a team with tools”. It is an org that **recruits** (synthetic + bio via charters + bio marketplace) and **subscribes** (harnesses, infra, tools, data, capital) as the same operation — each with cost, residency, and provenance — and no operation can outrank the constitution + intent it serves. Teams scales the org (more `Resource` subscriptions, shared wallet, collaborative Studios); Enterprise hardens it (SSO, `audit_retention`, approved infra lists, on-prem) — neither forks the OS.
+
+---
+
 *Next step per governing SOP: commit this draft to a feature branch, file a `spec-approval-pending` issue, and run the Decide panel (agreed via `synlynk decide --record`) before any implementation — especially for the MAP intent-only UX which has no prior brainstorm.*
