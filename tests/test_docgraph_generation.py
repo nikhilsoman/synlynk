@@ -147,6 +147,56 @@ def test_docgraph_build_failure_does_not_publish_or_leave_staging(tmp_path, monk
     assert not list(generations.glob("*.staging"))
 
 
+@pytest.mark.parametrize("mutation", ["untracked", "tracked"])
+def test_docgraph_input_change_during_build_does_not_publish(tmp_path, monkeypatch, mutation):
+    repo = make_fixture_repo(tmp_path)
+    _publish(repo)
+    prior = current_generation(str(repo))
+    real_build = __import__("synlynk.docgraph", fromlist=["build_docgraph"]).build_docgraph
+
+    def build_then_mutate(*args, **kwargs):
+        result = real_build(*args, **kwargs)
+        if mutation == "untracked":
+            (repo / "created-during-build.md").write_text("new\n")
+        else:
+            (repo / "pkg" / "m.py").write_text("def changed():\n    return 2\n")
+        return result
+
+    monkeypatch.setattr("synlynk.docgraph.build_docgraph", build_then_mutate)
+    with writer_lock(str(repo)):
+        assert _extract_and_publish_locked(str(repo), "0.9.67") is False
+
+    assert current_generation(str(repo)) == prior
+    generations = repo / ".synlynk" / "graph" / "generations"
+    assert not list(generations.glob("*.staging"))
+
+
+def test_stray_file_at_building_staging_does_not_wedge_build(tmp_path):
+    repo = make_fixture_repo(tmp_path)
+    staging = repo / ".synlynk" / "graph" / "generations" / ".building.staging"
+    staging.parent.mkdir(parents=True)
+    staging.write_text("stray\n")
+
+    _publish(repo)
+
+    assert current_generation(str(repo))
+    assert not staging.exists()
+
+
+def test_repository_snapshot_oserror_fails_closed_without_publication(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo(tmp_path)
+
+    def fail_snapshot(*args, **kwargs):
+        raise OSError("file vanished")
+
+    monkeypatch.setattr("synlynk.scan._repository_snapshot", fail_snapshot)
+    with writer_lock(str(repo)):
+        assert _extract_and_publish_locked(str(repo), "0.9.67") is False
+
+    assert current_generation(str(repo)) == ""
+    assert "file vanished" in capsys.readouterr().err
+
+
 def test_legacy_docgraph_mirror_failure_is_non_fatal(tmp_path, monkeypatch):
     repo = make_fixture_repo(tmp_path)
     real_write = __import__("synlynk.graph_generation", fromlist=["atomic_write_text"]).atomic_write_text
