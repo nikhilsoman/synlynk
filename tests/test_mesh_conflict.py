@@ -65,6 +65,82 @@ def test_detect_worktree_ast_conflicts_warns_and_continues_after_bad_worktree():
     }]
 
 
+def test_detect_worktree_ast_conflicts_propagates_type_error():
+    with patch(
+        "synlynk.mesh.get_worktree_modified_symbols",
+        side_effect=TypeError("logic bug"),
+    ):
+        with pytest.raises(TypeError, match="logic bug"):
+            detect_worktree_ast_conflicts(worktrees=["/tmp/bad"])
+
+
+def test_cmd_multirepo_mesh_prints_skipped_worktree_with_conflict(capsys):
+    report = {
+        "status": "CONFLICT",
+        "analyzed_worktrees": 2,
+        "worktrees": [],
+        "critical_conflicts": [{
+            "file": "synlynk/mesh.py",
+            "worktree_a": "/tmp/a",
+            "branch_a": "feat/a",
+            "worktree_b": "/tmp/b",
+            "branch_b": "feat/b",
+            "conflicting_symbols": ["cmd_multirepo_mesh"],
+            "recommendation": "Serialize merge order.",
+        }],
+        "warnings": [{
+            "worktree": "/tmp/skipped-worktree",
+            "error": "Unable to inspect worktree: unreadable diff",
+        }],
+        "ast_compatible": [],
+    }
+
+    with patch("synlynk.mesh.detect_worktree_ast_conflicts", return_value=report):
+        ret = cmd_multirepo_mesh(MagicMock(
+            conflicts=True,
+            json=False,
+            worktrees=None,
+            repo_root=".",
+            base="main",
+            fail_on_conflict=False,
+        ))
+
+    assert ret == 0
+    output = capsys.readouterr().out
+    assert "Worktrees skipped (1):" in output
+    assert "- /tmp/skipped-worktree: Unable to inspect worktree: unreadable diff" in output
+
+
+def test_cmd_multirepo_mesh_prints_skipped_worktree_without_conflicts(capsys):
+    report = {
+        "status": "WARNING",
+        "analyzed_worktrees": 0,
+        "worktrees": [],
+        "critical_conflicts": [],
+        "warnings": [{
+            "worktree": "/tmp/clean-but-skipped",
+            "error": "Unable to inspect worktree: unreadable diff",
+        }],
+        "ast_compatible": [],
+    }
+
+    with patch("synlynk.mesh.detect_worktree_ast_conflicts", return_value=report):
+        ret = cmd_multirepo_mesh(MagicMock(
+            conflicts=True,
+            json=False,
+            worktrees=None,
+            repo_root=".",
+            base="main",
+            fail_on_conflict=False,
+        ))
+
+    assert ret == 0
+    output = capsys.readouterr().out
+    assert "Worktrees skipped (1):" in output
+    assert "- /tmp/clean-but-skipped: Unable to inspect worktree: unreadable diff" in output
+    assert "No overlapping modified files or AST symbol collisions" not in output
+
+
 def test_extract_file_ast_symbols():
     code = """
 import os

@@ -435,7 +435,7 @@ def detect_worktree_ast_conflicts(
     for wt in discovered_worktrees:
         try:
             data = get_worktree_modified_symbols(wt, base_ref=base_ref)
-        except Exception as exc:
+        except (UnicodeDecodeError, OSError, subprocess.SubprocessError) as exc:
             warnings.append({
                 "worktree": wt,
                 "error": f"Unable to inspect worktree: {exc}",
@@ -541,6 +541,11 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Colliding Symbols: {', '.join(c['conflicting_symbols'])}")
                 print(f"      💡 Recommendation: {c['recommendation']}")
 
+        if report["warnings"]:
+            print(f"\n  Worktrees skipped ({len(report['warnings'])}):")
+            for warning in report["warnings"]:
+                print(f"    - {warning['worktree']}: {warning['error']}")
+
         if report["ast_compatible"]:
             print(f"\n  ✅ AST-Compatible Concurrent Edits ({len(report['ast_compatible'])}):")
             for comp in report["ast_compatible"]:
@@ -549,7 +554,7 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Branch B: {comp['branch_b']} -> {', '.join(comp['symbols_b'][:3])}")
                 print(f"      Status: Disjoint AST symbols (Parallel-safe)")
 
-        if not report["critical_conflicts"] and not report["ast_compatible"]:
+        if not report["critical_conflicts"] and not report["ast_compatible"] and not report["warnings"]:
             print("  No overlapping modified files or AST symbol collisions across active worktrees.")
 
         print()
