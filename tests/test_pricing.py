@@ -24,10 +24,21 @@ def test_override_merges_and_rejects_legacy_unit(tmp_path, monkeypatch, capsys):
     assert "usd_per_mtok" in capsys.readouterr().err
 
 
+def test_override_is_loaded_from_current_project_without_git(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    override_path = tmp_path / ".synlynk" / "model_rates.json"
+    override_path.parent.mkdir()
+    override_path.write_text(
+        json.dumps({"unit": "usd_per_mtok", "models": {"project-model": {"input": 1}}})
+    )
+
+    assert "project-model" in pricing.load_rate_table()["models"]
+
+
 def test_known_model_prices_all_four_token_kinds(monkeypatch):
     monkeypatch.setattr(pricing, "load_rate_table", lambda: {"models": {"m1": {"input": 3.0, "output": 15.0, "cache_read": 0.3}}})
     usd = pricing.price_usd("m1", input_tokens=1000, output_tokens=1000, cache_read_tokens=1_000_000, cache_creation_tokens=1000)
-    # 1000*0.003/1000 + 1000*0.015/1000 + 1e6*0.0000003/1000 + 1000*(0.003*1.25)/1000
+    # Per-MTok rates: input + output + cache read + inferred cache write.
     assert abs(usd - (0.003 + 0.015 + 0.3 + 0.00375)) < 1e-9
 
 
@@ -49,3 +60,32 @@ def test_sourced_models_and_rate_ordering():
         assert 0 < rate["cache_read"] < rate["input"] < rate["output"], name
         assert rate["cache_write"] >= rate["input"], name
         assert rate["source"] and rate["effective_date"], name
+
+
+def test_legacy_grok_and_muse_models_remain_priced():
+    rates = pricing.load_rate_table()["models"]
+
+    assert rates["grok-build"] == {
+        "input": 1.0,
+        "output": 2.0,
+        "cache_read": 0.2,
+        "cache_write": 1.25,
+        "source": "https://docs.x.ai/developers/pricing (grok-build-0.1 alias)",
+        "effective_date": "2026-12-05",
+    }
+    assert rates["grok-composer-2.5-fast"] == {
+        "input": 2.0,
+        "output": 10.0,
+        "cache_read": 0.5,
+        "cache_write": 2.5,
+        "source": "https://cursor.com/docs/models-and-pricing (legacy rates; cache read from Composer 2.5 Fast)",
+        "effective_date": "2026-12-05",
+    }
+    assert rates["muse-spark-1.3"] == {
+        "input": 1.25,
+        "output": 4.25,
+        "cache_read": 0.15,
+        "cache_write": 1.5625,
+        "source": "legacy hardcoded rate; no published vendor pricing page found",
+        "effective_date": "2026-12-05",
+    }

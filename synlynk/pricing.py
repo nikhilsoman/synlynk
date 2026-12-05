@@ -10,8 +10,7 @@ _TRACKED = Path(__file__).with_name("model_rates.json")
 
 
 def _override_path() -> Path:
-    from synlynk.costs import _repo_root_path
-    return _repo_root_path() / ".synlynk" / "model_rates.json"
+    return Path.cwd() / ".synlynk" / "model_rates.json"
 
 
 def _read(path: Path) -> Optional[dict]:
