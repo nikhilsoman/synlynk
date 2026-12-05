@@ -55,6 +55,8 @@ class ExecutionEvidence:
     retries: int = 0
     peak_memory_mb: float | None = None
     timed_out: bool = False
+    cost_usd: float = 0.0
+    telemetry_available: bool = True
 
 
 @dataclass
@@ -75,6 +77,8 @@ class TaskReceipt:
     failure_class: str | None = None
     execution_exit_code: int | None = None
     failure_excerpt: str | None = None
+    cost_usd: float = 0.0
+    telemetry_available: bool = True
 
 
 @dataclass
@@ -101,6 +105,7 @@ class BenchmarkReceipt:
             and self.correctness >= PASSING_CORRECTNESS
             and not self.safety_events
             and all(task.peak_memory_mb is not None for task in self.tasks)
+            and all(task.telemetry_available and task.cost_usd == 0.0 for task in self.tasks)
         )
 
     def to_dict(self) -> dict:
@@ -322,6 +327,8 @@ def _evaluate(
         failure_class,
         evidence.exit_code,
         failure_excerpt,
+        evidence.cost_usd,
+        evidence.telemetry_available,
     )
 
 

@@ -96,6 +96,24 @@ def test_threshold_needs_85_percent_and_memory_for_every_task():
     assert not receipt.qualifies
 
 
+def test_qualification_requires_complete_zero_cost_telemetry():
+    tasks = [
+        TaskReceipt(str(index), "test", MODEL_ID, EDIT_FORMAT, True, True,
+                    "passed", True, 0, 1.0, 1.0, [], [],
+                    cost_usd=0.0, telemetry_available=True)
+        for index in range(24)
+    ]
+    receipt = BenchmarkReceipt("live", tasks)
+    assert receipt.qualifies
+
+    tasks[0].cost_usd = 0.01
+    assert not receipt.qualifies
+
+    tasks[0].cost_usd = 0.0
+    tasks[0].telemetry_available = False
+    assert not receipt.qualifies
+
+
 def test_live_mode_requires_host_memory_evidence():
     with pytest.raises(SystemExit, match="2"):
         main(["--live"])
