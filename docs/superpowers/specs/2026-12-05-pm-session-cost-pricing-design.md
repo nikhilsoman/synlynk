@@ -26,7 +26,7 @@ Non-goals: computing `actual_usd` for subscription accounts and the daily/weekly
 
 ### 3.1 Rate table (versioned, per-MTok)
 
-New tracked file `synlynk/data/model_rates.json`:
+New tracked file `synlynk/model_rates.json (added to package-data)`:
 
 ```json
 {
