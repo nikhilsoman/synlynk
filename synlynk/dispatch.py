@@ -2866,7 +2866,11 @@ def _render_task_receipt_instruction(task_sha256: Optional[str]) -> str:
         "Before doing anything else, print this exact line as your very "
         "first output:\n"
         f"SYNLYNK_TASK_RECEIVED: {task_sha256}\n"
-        "Then proceed with the task below.\n\n"
+        "Then proceed with the task below.\n"
+        "Also repeat that exact line as a complete line in your final "
+        "response, so it survives terminal-only structured capture. The "
+        "final-result copy is recorded as final-only evidence and does not "
+        "replace the first-output line above.\n\n"
     )
 
 
@@ -2883,7 +2887,11 @@ def _render_instruction_receipt_instruction(instruction_file: Optional[str]) -> 
         "SYNLYNK_INSTRUCTION_VERSION: <version>\n"
         "where <version> is the version string from your instruction file (e.g. from `synlynk:start version=\"...\"` or `synlynk:harness ...`).\n"
         "If no instruction file is loaded, print:\n"
-        "SYNLYNK_INSTRUCTION_VERSION: none\n\n"
+        "SYNLYNK_INSTRUCTION_VERSION: none\n"
+        "Repeat that same line as a complete line in your final response as "
+        "well, so it survives terminal-only structured capture. A "
+        "final-result copy is a self-report, not proof that the file was "
+        "read.\n\n"
     )
 
 
