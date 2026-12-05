@@ -7,6 +7,11 @@ Design approved via brainstorm, 2026-11-18. Separate spec from, and sequenced **
 and is not blocked by that work. Closes the "fold in vs. defer" question on issue #5367 (folded in, as the
 structural centerpiece of this spec, not patched separately).
 
+**Validation dependency:** Track #5728 under Full Fleet Harness Parity (#5054). Before finalizing
+harness-specific permission and dispatch guidance, validate it against that investigation's actual
+grant translation, enforcement, denial and cross-harness findings. Apply any reviewed instruction or
+native-skill changes identified there; a declared scope or prompt is not proof of enforcement.
+
 ## Problem Statement
 
 Two related problems, both load-bearing enough to fix together:
