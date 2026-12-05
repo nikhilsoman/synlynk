@@ -675,3 +675,166 @@ def test_contradictory_instruction_values_are_unverifiable(
         f"Expected {expected_observation} for {result_text}, "
         f"got {obs['instruction_observation']}"
     )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1b: Fence indentation rules - openers with leading spaces
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Fence opener with 0 leading spaces: valid fence (marker inside)
+        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Fence opener with 1 leading space: valid fence (marker inside)
+        (f" ```\n{MARKER} {GOOD}\n ```\n", "absent"),
+        # Fence opener with 2 leading spaces: valid fence (marker inside)
+        (f"  ```\n{MARKER} {GOOD}\n  ```\n", "absent"),
+        # Fence opener with 3 leading spaces: valid fence (marker inside)
+        (f"   ```\n{MARKER} {GOOD}\n   ```\n", "absent"),
+        # Fence opener with 4 leading spaces: indented code block, NOT a fence
+        # (marker should still be found as it's not really inside a code fence)
+        (f"    ```\n{MARKER} {GOOD}\n    ```\n", "final_only"),
+        # Fence opener with tab: indented code block, NOT a fence
+        (f"\t```\n{MARKER} {GOOD}\n\t```\n", "final_only"),
+    ],
+)
+def test_fence_indentation_rules(result_text, expected_classification):
+    """Fence openers must have 0-3 leading spaces. 4+ spaces or tab makes it
+    an indented code block, not a fence, so markers inside are still recognized."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for indentation case, "
+        f"got {obs['task_classification']}"
+    )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1c: Fence closers with info text should not close the fence
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Fence closer with no trailing text: closes the fence
+        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Fence closer with trailing spaces only: closes the fence (whitespace OK)
+        (f"```\ncode\n```  \n{MARKER} {GOOD}\n", "final_only"),
+        # Fence closer with trailing tab: closes the fence (whitespace OK)
+        (f"```\ncode\n```\t\n{MARKER} {GOOD}\n", "final_only"),
+        # Fence closer with info string (e.g., language identifier):
+        # Does NOT close the fence, marker stays inside
+        (f"```python\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Fence closer with mixed info text: does NOT close
+        (f"```\ncode\n``` some text\n{MARKER} {GOOD}\n", "absent"),
+    ],
+)
+def test_fence_closer_info_text(result_text, expected_classification):
+    """Fence closers with info text after the delimiter should not close the fence.
+    Only whitespace is allowed after the closing delimiter."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for fence closer with info text, "
+        f"got {obs['task_classification']}"
+    )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1d: Fence delimiter length variations
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Opener with 3 backticks, closer with 3 backticks: valid, marker inside
+        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Opener with 4 backticks, closer with 3 backticks: 3 >= 4? No, invalid
+        # So 3 backticks opens a NEW fence, doesn't close the first
+        (f"````\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Opener with 3 backticks, closer with 4 backticks: 4 >= 3? Yes, closes
+        # So marker is inside the fence
+        (f"```\n{MARKER} {GOOD}\n````\n", "absent"),
+        # Opener with 3 backticks, closer with 5 backticks: 5 >= 3? Yes, closes
+        (f"```\n{MARKER} {GOOD}\n`````\n", "absent"),
+        # Opener with 4 backticks, closer with 4 backticks: 4 >= 4? Yes, closes
+        # So marker is inside the fence
+        (f"````\n{MARKER} {GOOD}\n````\n", "absent"),
+        # Opener with 4 backticks, closer with 5 backticks: 5 >= 4? Yes, closes
+        (f"````\n{MARKER} {GOOD}\n`````\n", "absent"),
+    ],
+)
+def test_fence_delimiter_length_matching(result_text, expected_classification):
+    """Closing fence delimiter must be >= opening delimiter in length.
+    Shorter closers open a new fence instead of closing the existing one."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for fence length case, "
+        f"got {obs['task_classification']}"
+    )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1e: Real markers after closed mixed fences remain observable
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Properly closed backtick fence, marker outside: observable
+        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Properly closed tilde fence, marker outside: observable
+        (f"~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "final_only"),
+        # Mixed fences (backtick opener, tilde closer): backtick fence never closes
+        # So marker inside is not observable
+        (f"```\ncode\n~~~\n{MARKER} {GOOD}\n", "absent"),
+        # Multiple fences: first closed properly, marker outside
+        (f"```\ncode1\n```\n~~~\ncode2\n~~~\n{MARKER} {GOOD}\n", "final_only"),
+        # Multiple fences: first unopened, second closed properly, marker outside
+        (f"~~~\ncode1\n~~~\n```\ncode2\n```\n{MARKER} {GOOD}\n", "final_only"),
+    ],
+)
+def test_markers_after_closed_fences_remain_observable(
+    result_text, expected_classification
+):
+    """Properly closed fences do not capture markers placed after them.
+    Mismatched fences keep any markers inside them inside (unobservable)."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for marker-after-fence case, "
+        f"got {obs['task_classification']}"
+    )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1f: Ambiguous/edge cases fail safely
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Unclosed fence with marker: marker not observable (stays inside open fence)
+        (f"```\n{MARKER} {GOOD}\n", "absent"),
+        # Fence opener followed immediately by identical closer
+        # (the second one closes the first per Markdown spec)
+        # Result: empty closed fence, marker outside, so marker is observable
+        (f"```\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Fence opener followed by fence of different type, then matching closer
+        # (the first ``` is never closed because ~~~ closes ~~~ instead, leaving ``` open)
+        # Result: marker inside the unclosed backtick fence, not observable
+        (f"```\n~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "absent"),
+    ],
+)
+def test_ambiguous_fence_scenarios_fail_safely(result_text, expected_classification):
+    """Ambiguous or malformed fence scenarios are handled safely per Markdown spec.
+    Consecutive identical delimiters close each other (empty fences). Mismatched
+    delimiters leave the original fence open (markers inside stay hidden)."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for ambiguous case, "
+        f"got {obs['task_classification']}"
+    )

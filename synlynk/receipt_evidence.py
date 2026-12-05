@@ -72,9 +72,10 @@ _TASK_LINE_RE = re.compile(r"\A" + _TASK_MARKER + r"[ \t]+([0-9A-Za-z]+)\Z")
 _INSTRUCTION_LINE_RE = re.compile(
     r"\A" + _INSTRUCTION_MARKER + r"[ \t]+([0-9A-Za-z<][0-9A-Za-z._+\-<>]*)\Z"
 )
-#: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes.
-#: Captures the delimiter type (char) and count.
-_FENCE_DELIM_RE = re.compile(r"\A(`{3,}|~{3,})")
+#: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes,
+#: optionally followed by info string or trailing whitespace only.
+#: Captures the delimiter type (char), count, and any trailing content.
+_FENCE_DELIM_RE = re.compile(r"\A(`{3,}|~{3,})(?:[ \t]*(?P<info>\S.*))?[ \t]*\Z")
 #: A Markdown indented code block (tab, or four or more spaces).  Its content
 #: is a quotation of a line, not the line itself.
 _INDENTED_CODE_RE = re.compile(r"\A(?: {0,3}\t| {4,})")
@@ -146,20 +147,42 @@ def _receipt_lines(text: str):
 
     Fenced code blocks must have matching delimiters: ``` cannot be closed by ~~~,
     and backtick or tilde fences cannot be closed by mismatched counts.
+
+    Fence openers must have 0-3 leading spaces. 4+ spaces or a tab makes the line
+    an indented code block, not a fence. Fence closers must not have info strings
+    (only trailing whitespace is allowed after the closing delimiter).
     """
     fence_stack = []  # Stack of (delimiter_char, delimiter_count) tuples
     for raw_line in _physical_lines(text):
+        # Check for indented code blocks BEFORE checking for fences
+        # Indented code blocks are 4+ spaces or a tab followed by anything
+        if _INDENTED_CODE_RE.match(raw_line):
+            # Markdown indented code block: skip it and any markers inside
+            if fence_stack:
+                # We're already inside a fence, so this is just content
+                continue
+            else:
+                # No fence open, so this is an indented code block
+                continue
+
         line = raw_line.strip()
         fence_match = _FENCE_DELIM_RE.match(line)
         if fence_match:
             delimiter = fence_match.group(1)
             delim_char = delimiter[0]
             delim_count = len(delimiter)
+            info_string = fence_match.group("info")
 
             # Check if this closes an open fence
             if fence_stack and fence_stack[-1][0] == delim_char and delim_count >= fence_stack[-1][1]:
-                # Matching closing fence
-                fence_stack.pop()
+                # This could be a closing fence, but only if it has no info string
+                # (closers cannot have info text, only openers can)
+                if info_string is None:
+                    # Matching closing fence with no trailing content
+                    fence_stack.pop()
+                else:
+                    # Closer with info string: treat as opening a new fence
+                    fence_stack.append((delim_char, delim_count))
             else:
                 # No matching open fence, or mismatch in delimiter type/count: treat as opening
                 fence_stack.append((delim_char, delim_count))
@@ -171,11 +194,6 @@ def _receipt_lines(text: str):
 
         # Skip empty lines
         if not line:
-            continue
-
-        # Skip indented code blocks
-        if _INDENTED_CODE_RE.match(raw_line):
-            # Markdown indented code block: a quotation of the line, not the line itself.
             continue
 
         # Skip lines that share a physical line with something else
