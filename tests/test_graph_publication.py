@@ -226,6 +226,7 @@ def test_unsupported_graphify_version_refuses(tmp_path, monkeypatch):
     assert current_generation(str(repo)) == ""
     sentinel = (repo / ".synlynk" / "sentinel.md").read_text()
     assert "unsupported graphify version 0.8.0" in sentinel
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
 
 
 def test_resolve_release_id_prefers_tag_then_commit(tmp_path, monkeypatch):
