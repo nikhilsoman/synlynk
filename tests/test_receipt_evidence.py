@@ -417,7 +417,10 @@ def test_all_classifications_are_declared():
         (f"{IMARKER} none", VERSION, "none"),
         (f"{IMARKER} NONE", VERSION, "none"),
         ("no instruction marker", VERSION, "absent"),
-        (f"{IMARKER} 0.1.0\n{IMARKER} {VERSION}", VERSION, "matching"),
+        # Multiple matching values (duplicates OK)
+        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
+        # Contradictory values: mismatch followed by matching = unverifiable
+        (f"{IMARKER} 0.1.0\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
         (f"I printed {IMARKER} {VERSION} inline", VERSION, "absent"),
         (f"```\n{IMARKER} {VERSION}\n```", VERSION, "absent"),
         (f"{IMARKER} {VERSION}", None, "not_applicable"),
@@ -581,3 +584,94 @@ def test_formatted_prompt_scopes_final_result_request_to_claude(agent, tmp_path,
 
     assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in prompt
     assert ("final response" in prompt) is (agent == "claude")
+
+
+# --------------------------------------------------------------------------
+# QA Finding 1: Fenced Markdown markers must never match with mismatched
+# fence delimiters, and closing fences must match opening type/length
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_reason",
+    [
+        # Backticks inside a tilde fence must not match
+        (f"~~~\n{MARKER} {GOOD}\n```\n", "no_marker_in_result"),
+        # Tilde fence inside backticks must not match
+        (f"```\n~~~\n{MARKER} {GOOD}\n~~~\n```\n", "no_marker_in_result"),
+        # Mixed fence delimiters (opening backticks, closing tildes)
+        (f"```\n{MARKER} {GOOD}\n~~~\n", "no_marker_in_result"),
+        # Mixed fence delimiters (opening tildes, closing backticks)
+        (f"~~~\n{MARKER} {GOOD}\n```\n", "no_marker_in_result"),
+        # Backtick fence that never closes (marker not consumed by mismatched closer)
+        (f"```\n{MARKER} {GOOD}\nmore text\n", "no_marker_in_result"),
+        # Tilde fence that never closes
+        (f"~~~\n{MARKER} {GOOD}\nmore text\n", "no_marker_in_result"),
+    ],
+)
+def test_fence_mismatch_does_not_produce_receipt(result_text, expected_reason):
+    """Fences must have matching delimiters. Mismatched fences should keep the
+    marker inside the fence, never matching."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent"
+    assert obs["reason"] == expected_reason
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Properly matched backticks around marker: marker is inside fence
+        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Properly matched tildes around marker: marker is inside fence
+        (f"~~~\n{MARKER} {GOOD}\n~~~\n", "absent"),
+        # Marker outside fence after proper close (backticks)
+        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Marker outside fence after proper close (tildes)
+        (f"~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "final_only"),
+    ],
+)
+def test_matched_fence_delimiters_work_correctly(result_text, expected_classification):
+    """When fence delimiters properly match, the marker is correctly identified
+    as inside or outside the fence."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification
+
+
+# --------------------------------------------------------------------------
+# QA Finding 2: Contradictory instruction self-report values must never
+# yield matching and should report unverifiable conflict
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_instruction, expected_observation",
+    [
+        # Matching value first, then conflicting wrong value = conflict
+        (f"{IMARKER} {VERSION}\n{IMARKER} 0.1.0", VERSION, "unverifiable"),
+        # Wrong value first, then matching value = conflict
+        (f"{IMARKER} 0.1.0\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
+        # Matching value mixed with none = conflict
+        (f"{IMARKER} {VERSION}\n{IMARKER} none", VERSION, "unverifiable"),
+        (f"{IMARKER} none\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
+        # None value mixed with wrong value = conflict
+        (f"{IMARKER} none\n{IMARKER} 0.1.0", VERSION, "unverifiable"),
+        (f"{IMARKER} 0.1.0\n{IMARKER} none", VERSION, "unverifiable"),
+        # Multiple matching values (duplicates OK) should not be unverifiable
+        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
+        # Multiple none values (duplicates OK) should stay as none
+        (f"{IMARKER} none\n{IMARKER} none", VERSION, "none"),
+        # Multiple wrong values (same wrong) should stay as mismatch
+        (f"{IMARKER} 0.1.0\n{IMARKER} 0.1.0", VERSION, "mismatch"),
+    ],
+)
+def test_contradictory_instruction_values_are_unverifiable(
+    result_text, expected_instruction, expected_observation
+):
+    """Contradictory instruction values (matching vs wrong, matching vs none,
+    none vs wrong) must be reported as unverifiable conflict, not coerced into
+    any single classification."""
+    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
+    assert obs["instruction_observation"] == expected_observation, (
+        f"Expected {expected_observation} for {result_text}, "
+        f"got {obs['instruction_observation']}"
+    )

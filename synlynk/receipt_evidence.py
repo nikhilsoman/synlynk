@@ -72,7 +72,9 @@ _TASK_LINE_RE = re.compile(r"\A" + _TASK_MARKER + r"[ \t]+([0-9A-Za-z]+)\Z")
 _INSTRUCTION_LINE_RE = re.compile(
     r"\A" + _INSTRUCTION_MARKER + r"[ \t]+([0-9A-Za-z<][0-9A-Za-z._+\-<>]*)\Z"
 )
-_FENCE_RE = re.compile(r"\A(?:```|~~~)")
+#: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes.
+#: Captures the delimiter type (char) and count.
+_FENCE_DELIM_RE = re.compile(r"\A(`{3,}|~{3,})")
 #: A Markdown indented code block (tab, or four or more spaces).  Its content
 #: is a quotation of a line, not the line itself.
 _INDENTED_CODE_RE = re.compile(r"\A(?: {0,3}\t| {4,})")
@@ -141,23 +143,47 @@ def _receipt_lines(text: str):
     links are excluded by requiring a complete newline-delimited line that is
     nothing but the marker (optionally wrapped in a single matched pair of bold
     delimiters).
+
+    Fenced code blocks must have matching delimiters: ``` cannot be closed by ~~~,
+    and backtick or tilde fences cannot be closed by mismatched counts.
     """
-    in_fence = False
+    fence_stack = []  # Stack of (delimiter_char, delimiter_count) tuples
     for raw_line in _physical_lines(text):
         line = raw_line.strip()
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
+        fence_match = _FENCE_DELIM_RE.match(line)
+        if fence_match:
+            delimiter = fence_match.group(1)
+            delim_char = delimiter[0]
+            delim_count = len(delimiter)
+
+            # Check if this closes an open fence
+            if fence_stack and fence_stack[-1][0] == delim_char and delim_count >= fence_stack[-1][1]:
+                # Matching closing fence
+                fence_stack.pop()
+            else:
+                # No matching open fence, or mismatch in delimiter type/count: treat as opening
+                fence_stack.append((delim_char, delim_count))
             continue
-        if in_fence or not line:
+
+        # If we're inside a fence, skip this line
+        if fence_stack:
             continue
+
+        # Skip empty lines
+        if not line:
+            continue
+
+        # Skip indented code blocks
         if _INDENTED_CODE_RE.match(raw_line):
-            # Markdown indented code block: a quotation of the line, not the
-            # line itself.
+            # Markdown indented code block: a quotation of the line, not the line itself.
             continue
+
+        # Skip lines that share a physical line with something else
         if _NON_NEWLINE_BREAKS_RE.search(raw_line):
             # Something else shares this physical line, separated only by a
             # character this parser does not treat as a line break.
             continue
+
         yield _strip_single_bold_pair(line)
 
 
@@ -196,9 +222,31 @@ def _observe_instruction(result_text: str, expected_instruction: Optional[str]) 
             values.append(match.group(1))
     if not values:
         return "absent"
-    if any(value == expected_instruction for value in values):
+
+    # Detect conflicts: contradictory values in the result.
+    # Classify each value:
+    # - "matching": matches expected_instruction (case-sensitive)
+    # - "none": normalized-to-lowercase equals "none"
+    # - "mismatch": everything else
+    classifications = []
+    for value in values:
+        if value == expected_instruction:
+            classifications.append("matching")
+        elif value.lower() == "none":
+            classifications.append("none")
+        else:
+            classifications.append("mismatch")
+
+    # Detect conflicts: if we have more than one distinct classification,
+    # that's a contradiction (e.g., matching + mismatch, or none + mismatch)
+    unique_classes = set(classifications)
+    if len(unique_classes) > 1:
+        return "unverifiable"
+
+    # No conflict: all values fall into the same category
+    if classifications[0] == "matching":
         return "matching"
-    if values[-1].lower() == "none":
+    if classifications[0] == "none":
         return "none"
     return "mismatch"
 
