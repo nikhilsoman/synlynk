@@ -271,4 +271,66 @@ Post-Launch ladder (each needs its own spec + measurement):
 
 ---
 
+## 12. Foundational tenets — the future bio-agent experience
+
+*Added 2026-12-05 per owner direction: north-star addendum for the front-end consolidation brainstorm. This section defines Synlynk from first principles, not from SOTA comparison (SOTA evolved by copying biological agent behaviours/preferences — chat → thread → tool → review). It anchors the OS and the autonomous-product-org vision: the org recruits synthetic & biological agents and subscribes to harnesses/infra as resources; no resource outranks the product's constitution and intent.*
+
+### 12.1 Uniqueness as an OS — intrinsic attributes (not comparative)
+
+Synlynk is not a harness, IDE, or orchestrator. A harness runs a model; an IDE edits files; an orchestrator runs tasks. An **OS** owns four things across reboots and provider churn: **identity, state, policy, and time.**
+
+| Attribute | What it means | Capability |
+|---|---|---|
+| **Product as durable organism** | A product is a **workspace** that survives sessions, worktrees, and model replacements — with its own `.synlynk/state.db`, `workspace.json`, `docgraph.json`, `viz-cache`. | Clone a product and its `goals→stories→jobs→provenance` comes with it. Laptop dies → `state.db` DR restores the organism. No harness holds product memory. |
+| **Intent as executable primitive** | Intent is not a prompt. It is a typed `goal {outcome, criterion, deadline, kind}` with lifecycle (`open→active→done/shipped`) and a `goal_id` every downstream artifact must reference. | `intent capture → associate → synthesize → approve` yields a machine-routable goal. A dispatch without `goal_id` is a policy violation. |
+| **Organization as constitution** | Roles are not system prompts. They are **charters** with mandate, authorities, escalation triggers, and `durability` bound to a constitution (laws 0–3 + GOVERNS invariants) injected via `SessionStart`. | Workspace agents are **accountable**, not helpful. Authority is bounded, auditable, revocable (`policy check-merge`, `editions.py`). |
+| **Planning as studio** | Roadmap is not a queue. It is **Roadmap Studio** — arcs/phases/goals/stories/deps/decisions as a navigable, verifiable graph with drift gates. | `goal→arc→phase→story→job→candidate→release` with `release_split_approvals` and `candidate→human approval (commit/tree/digest)` as first-class. |
+| **Intelligence as measurable allocation** | Harness/model is not “which LLM”. It is **capability evidence** (`capability_ratings`, `cost_entries`, `quota_capture`, sample floors) + availability + policy, scored per `harness×task_type`. | `routing.py SAMPLE_SIZE_FLOOR=5` — eligible harness with evidence wins, else round-robin. Cost is provenance, not estimate. |
+| **Expertise as composable packs** | Knowledge is not `CLAUDE.md` bloat. It is **Lite vs Deep packs** composed `Core<industry_core<domain(Lite)<domain(Deep)<infra<tool<project` with entitlements `domain_packs_lite`/`domain_packs_deep`. | Lite = inert ≤1.5K slice (Personal). Deep = verified `TaskDefinition` + `StackDefinition.tools` + Tri-Graph as a permissioned tool (`run:shell`-style), signed for MAPs. |
+| **Accountability as ledger** | Evidence is not logs. It is **lifecycle records + verification + review provenance + signed release receipts** (`ledger`, `provenance attestation`, `release tracks` candidate `commit/tree/manifest digest + QA receipt + human auth`). | A merged PR without provenance is not “done”. Rollback is a ledger transition, not a tag delete. |
+| **Local control as default** | Workspace is local-first; hosted is opt-in. `vizor_daemon` on `:33333`, `state.db` on-disk, `GH_CONFIG_DIR` isolated per role, secrets are vault refs. | Audit every row, kill the daemon, air-gap a workspace, still dispatch. Hosted (Relay→Hetzner→Fly) projects the same local Vizor, not a migration. |
+
+### 12.2 Future of Autonomous Product Management & MAPs — bio-agent experience
+
+Bio agents are not prompt-typers. They are in 4 durable roles, each experiencing the same OS differently (same 6 layers, different renderer):
+
+| Bio role | Job | Future experience | Primary surface & cadence |
+|---|---|---|---|
+| **Originator** (founder/PM) | Declares outcome — “fintech ledger that clears T+1 with SOC 2” — and approves the shaped product. | **Intent studio, not issue creation.** Types 1 paragraph in Roadmap Studio (local or `app.synlynk.com`), watches Synlynk synthesize 3–5 goals + arcs + chartered fleet, drags a dependency or rejects a goal. No ticket writing. | **Synlynk.com intent capture → Roadmap Studio** (visual, drag). Same view in local Vizor. **Episodic** — few goal approvals/week; OS runs continuously between. |
+| **Steward** (tech lead) | Guards policy, quality, budget, residency. | **Ambient governance.** `companion.py` `[Signal][Context][Nudge][Deep Links]` surfaces a `[Nudge]` only when a GOVERNS invariant or wallet cap would be violated, with one-tap `Deep Link` to Approve/Hold on the Release ticket. No polling. | **TUI bell + Vizor toast + Slack DM** → deep-link → Workspace API. **Interrupt-driven.** `notify` in GOVERNS means the OS pages you. |
+| **Maker** (builder) | Shapes a story's spec/plan. | **Studio handoff, not chat handoff.** Opens `Agent Studio` in Vizor, sees mandate + authorities + `skills/synlynk` that will be injected, edits charter or Lite/Deep choice, hits Dispatch — OS streams `uxcore` live. Maker never picks a model. | **VSCode webview = hosted Vizor** (same `/api/v1/*`) + **TUI** `a`/`k`. **Bursty** — a story at a time, async. |
+| **Witness** (auditor/operator/customer) | Trusts what shipped. | **Provenance as product.** Opens a **Release receipt** — candidate `commit/tree + artifact digest + QA receipt + human auth + cost provenance` + Deep oracle output. | **Synlynk.com release page + Vizor Efficiency + state.db export**. **On-release**, immutable. |
+
+MAP DIY→Outcome is Steward tightening the loop: DIY = Originator approves each goal charter; Outcome = Originator approves **outcome contract + budget ceiling once**, Steward holds waiver authority for `verification_command` failures and residency choices.
+
+### 12.3 Foundational tenets for the future product OS
+
+*Durability doctrine — governs the uber-goal: build the autonomous product org that recruits synthetic & biological agents and subscribes to harnesses/infra as subscribable resources; every resource is usable and has a place; nothing outranks the product's constitution and intent.*
+
+**T1 — Intent is the system of record, not conversation.** A goal exists before a ticket. Tickets/PRs/jobs are *contributions* to a goal (`goal_contributions`), not the goal. Roadmap Studio is the source of intent, GitHub/Jira mirrors.
+
+**T2 — Workspace is the organism; harnesses are organs.** Product survives a session, provider sunset, or laptop loss. Harnesses are replaceable backends with measured `capability×cost` — product memory never lives in a harness.
+
+**T3 — Governance is ambient, not gated.** Policy (`editions.py`, `policy.json`) is enforced in-path (`preflight`, `check-merge`, `release candidate`), not taught. `synlynk doctor` distinguishes enforced vs advisory and never false-greens. A block explains the next human action.
+
+**T4 — Studios over queues.** Planning (Roadmap), org (Agent), release (Release) are studios — whiteboards to see/drag/approve — not queues to triage. `intent→visible plan→chartered role→explained dispatch→evidence→release→operation` is one traceable thread.
+
+**T5 — Lite Add-in, Deep Opt-in — per vertical, per pack.** Knowledge (Lite, ≤1.5K, Personal) bundled; verified expertise (Deep, oracle+tools+Tri-Graph, `domain_packs_deep`) opt-in, signed, metered, per Industry/Domain. No vertical is first-class because it ships a prompt; it is first-class because its Deep verification is trusted.
+
+**T6 — The same Vizor, two origins.** Local `http://localhost:33333/w/<slug>` and hosted `https://app.synlynk.com/w/<slug>` are **the same app + same `/api/v1/*`**. Hosted does not reimplement local; it projects it. CLI, TUI, VSCode, Slack are renderers of the same `uxcore` over that API.
+
+**T7 — One writer, many readers.** `state.db`/`wal_ledger` is the only writer; TUI, Vizor, synlynk.com, Jira are readers (or API writers). No second truth, no “which merge wins”.
+
+**T8 — Provenance is the interface.** Every effect carries `(who, with-what-harness/model, at-what-cost, under-which-goal, verified-by-whom)`. Cost, review cycles, verification state are first-class UI, not `--json` flags.
+
+**T9 — Async by default, sync by consent.** Default cadence is **pulse** (daemon heartbeat 15s, `poll_once`, SSE, `ensure` backoff), not poll. Humans are interrupted only on `need_approval`, `need_decision`, or `cap/budget breach` — via Companion `[Signal]→Deep Link`. Everything else is inspectable, not interruptive.
+
+**T10 — Teams scales the organism, Enterprise hardens it.** Teams = same organism, more seats + shared runners + collaborative Studios. Enterprise = same organism, hardened boundaries (SSO, `sso`/`rbac`/`audit_retention`/`data_residency`, approved infra lists, on-prem). Neither forks the OS.
+
+**T11 — Every resource is subscribable; constitution is supreme.** Synthetic agents, bio agents, harnesses (Claude/Codex/Agy/Grok), infra (Hetzner/Fly/AWS), tools (Jira/Slack), data, and capital are all **first-class subscribable resources** with a typed contract (`provides`/`requires`, cost, residency, permissions). The product's **constitution + intent** outranks every resource — no harness capability, infra convenience, or agent preference can violate a constitutional invariant or a human-approved goal.
+
+**IA & cadence summary (for front-end spec):** IA `Intent → Goals (Roadmap Studio) → Agents/Charters (Agent Studio) → Pack Tray (Lite vs Deep) → Dispatch → Review → Release (Release Studio) → Operate (Vizor Gantt + Efficiency)` — same IA in TUI (keys `1–6`), Vizor (tabs), VSCode (sidebar). Cadence `Pulse (15s daemon) → Nudge (on invariant/budget) → Inspect (when curious) → Approve (on release, human-bound commit/tree/digest) → Operate (snapshot/rollback)` — OS busy continuously; bio agent busy rarely, intentionally.
+
+---
+
 *Next step per governing SOP: commit this draft to a feature branch, file a `spec-approval-pending` issue, and run the Decide panel (agreed via `synlynk decide --record`) before any implementation — especially for the MAP intent-only UX which has no prior brainstorm.*
