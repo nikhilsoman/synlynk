@@ -1,4 +1,27 @@
 from synlynk import pricing
+import json
+from pathlib import Path
+
+
+def test_tracked_table_and_token_classes():
+    table = json.loads((Path(pricing.__file__).parent / "model_rates.json").read_text())
+    assert table["unit"] == "usd_per_mtok"
+    rate = table["models"]["claude-haiku-4-5-20251001"]
+    for index, key in enumerate(("input", "output", "cache_read", "cache_write")):
+        tokens = [0, 0, 0, 0]
+        tokens[index] = 1_000_000
+        assert pricing.price_usd("claude-haiku-4-5-20251001", *tokens) == rate[key]
+
+
+def test_override_merges_and_rejects_legacy_unit(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "override.json"
+    monkeypatch.setattr(pricing, "_override_path", lambda: path)
+    path.write_text(json.dumps({"unit": "usd_per_mtok", "models": {"test-model": {"input": 1}}}))
+    assert "test-model" in pricing.load_rate_table()["models"]
+    assert "claude-haiku-4-5-20251001" in pricing.load_rate_table()["models"]
+    path.write_text(json.dumps({"unit": "usd_per_1k_tokens", "models": {"test-model": {"input": 9}}}))
+    assert "test-model" not in pricing.load_rate_table()["models"]
+    assert "usd_per_mtok" in capsys.readouterr().err
 
 
 def test_known_model_prices_all_four_token_kinds(monkeypatch):
