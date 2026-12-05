@@ -190,6 +190,36 @@ def test_codex_reads_config_file_and_falls_back_when_absent(monkeypatch, tmp_pat
     conn.close()
 
 
+def test_catalog_recovery_uses_declarative_project_models_when_probe_is_empty(monkeypatch, tmp_path):
+    """An empty probe must recover the project's catalog, not only builtins."""
+    catalog_dir = tmp_path / ".synlynk"
+    catalog_dir.mkdir()
+    (catalog_dir / "models.json").write_text(json.dumps({
+        "schema_version": 1,
+        "tiers": {"fast": {"claude": "claude-project-fast"}},
+        "models": [{
+            "model_id": "claude-project-fast",
+            "family": "claude-project",
+            "harness": "claude",
+            "context_window": 123456,
+        }],
+    }))
+    monkeypatch.chdir(tmp_path)
+    _only(monkeypatch, "claude")
+    monkeypatch.setattr("synlynk.models.probe_cli_harness", lambda *args, **kwargs: [])
+
+    conn = _conn()
+    from synlynk.models import run_model_catalog_discovery
+
+    rows = run_model_catalog_discovery(conn)
+
+    assert [row["model_id"] for row in rows] == ["claude-project-fast"]
+    assert rows[0]["discovery_source"] == "curated_fallback"
+    assert rows[0]["context_window_tokens"] == 123456
+    assert _row(conn, "claude", "claude-project-fast")["status"] == "active"
+    conn.close()
+
+
 def test_local_runtime_hit_skips_curated_fallback(monkeypatch):
     _only(monkeypatch, "local")
     monkeypatch.setattr(
