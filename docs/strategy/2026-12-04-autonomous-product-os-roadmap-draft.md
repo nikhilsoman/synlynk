@@ -1,0 +1,274 @@
+# Autonomous Product OS — Roadmap Draft
+
+**Date:** 2026-12-04
+**Status:** Draft for review — not approved, not scheduled. Builds on [2026-12-03 Product Positioning Brainstorm](./2026-12-03-product-positioning-brainstorm.md) and the inspected 6-layer audit (2026-12-04).
+**Authors:** Synthesized from inspected code + specs (`synlynk-native-skill`, `release-tracks`, `domain-pack v2`, `constitution/charter`, `routing`, `intent`) — no new implementation authorized.
+**Prior decision anchors:** `goal-483f99a3` (native skill, 24 tasks), release-tracks `commit df992a9d` (stable/preview + Maintainer/QA/human separation), multi-layer pack `dec-c78d95ab` (two-axis model).
+
+---
+
+## 1. Vision recap
+
+> **Synlynk is the locally controlled operating system for AI-powered product development. It turns product intent into coordinated work performed by a governed team of workspace agents, using suitable available harnesses, models, and domain expertise, with decisions, execution, and evidence connected throughout the product lifecycle.**
+
+Short line: *From product intent to accountable outcomes.*
+
+6-layer operating model (positioning § product operating model):
+
+| # | Layer | Question | Synlynk concept |
+|---|-------|----------|-----------------|
+| 1 | **Intent** | What outcome, why? | Goals + intent-based PM (capture → associate → approve → link) |
+| 2 | **Organization** | Who is responsible, what authority? | Workspace agents, charters, constitution (laws 0-3), invariants |
+| 3 | **Planning** | What happens, in what order? | Roadmap Studio, goals→stories→deps→decisions→arcs |
+| 4 | **Intelligence** | Which harness/model should do it? | Capability/cost/availability/policy-aware dispatch |
+| 5 | **Expertise** | What domain practices/tools? | Domain packs + contextual knowledge (two-axis: knowledge vs capability) |
+| 6 | **Accountability** | What happened, evidence? | Lifecycle records, verification, review, provenance, release gates |
+
+This roadmap gets that model from **mechanism exists** to **autonomous experience provable** for two delivery modes:
+
+- **(4a) Core + Personal Edition** — green/brown-field project **initiated locally by the user**; autonomy runs on their machine/workstation.
+- **(4b) Managed Autonomous Product (MAP)** — user supplies **intent on synlynk.com**; Synlynk transforms/builds and **operates the product** (hosted execution, billed, observable via Vizor).
+
+Team & Enterprise tenancy/governance is explicitly **deferred** (see §7).
+
+---
+
+## 2. Gap inventory — what hasn't been brainstormed / designed / planned / implemented
+
+Audited 2026-12-04 against `synlynk/*.py` (253 modules), `docs/superpowers/specs/*.md` (358), `tests/*.py`, and `state.db` schema. Categories per layer.
+
+### 2.1 By maturity stage
+
+| Stage | Meaning | Examples (by layer) |
+|-------|---------|---------------------|
+| **Not brainstormed** | No agenda/charter exists | End-to-end **intent-only creation** for MAP: user writes “build me a fintech ledger with Stripe + Postgres” on synlynk.com and a managed product repo + infra appears — no spec defines that onboarding, scoping, or budget-consent UX. Cross-domain composition at runtime (fintech core + payments domain + AWS + Jira stacking order) is decided (`dec-c78d95ab` = two-axis) but **not brainstormed as a running UX**. **Residency / data-boundary** product choice for MAP local-control claim — undefined. |
+| **Brainstormed, not designed** | Agenda exists, no approved spec | **Intent semantic association**: `intent.py` uses token overlap; LLM-enriched association + human confirm/reject UX is not brainstormed. **Offline local-control proof**: which data leaves machine per pack/harness is not designed. **Managed product cost-metering UX** (FinOps wallets) — no approved UX spec. |
+| **Designed, not planned** | Spec approved (Draft or Approved), no implementation plan committed | **Release Tracks** ([2026-12-04-release-tracks-candidate-selection-design.md](../superpowers/specs/2026-12-04-release-tracks-candidate-selection-design.md)) — approved 2026-12-04 but Phase 0 not planned ticket-by-ticket; **Multi-layer pack 2-axis** (`dec-c78d95ab` approved) and **Domain Pack Framework v2 + Tri-Graph** (schemas shipped, composition not planned); **Constitution/charter v2** binding to dispatch injection — designed, loader not in dispatch path. |
+| **Planned, not implemented** | Plan committed, stories not merged | **Native Skill Stage 0** (`skills/synlynk/`, 13 forked + 4 new skills, `instruction_sync.py`, manifests, `SessionStart` hook — [native-skill design](../superpowers/specs/2026-11-18-synlynk-native-skill-design.md) + [plan](../superpowers/plans/2026-11-18-synlynk-native-skill.md), 24 stories, 0 merged). **Harness routing manifest mechanics** (§2 of that design). **Release Tracks Phase 0** inventory + publication boundary — planned in design, no PRs. **Vizor interactive HUD + `state.db` DR snapshot/restore** (`goal-70317121`) — spec only. |
+| **Implemented, not robust** | Code + tests exist, gates in observe / sample floors unmet | **Intent capture** ([intent.py](../..//synlynk/intent.py)) — heuristic, not verified semantic; **Routing** ([routing.py](../..//synlynk/routing.py) `SAMPLE_SIZE_FLOOR=5`) — mostly round-robin in prod; **Policy gates** (`require_linked_goal_mode`, `require_roadmap_placement_mode=observe`) — advisory; **Domain packs** (`domain_packs/*.json` 1.5K skeletons + `packs/mobile_applications.json`) — schema ready, content thin; **Provenance** ([provenance.py](../..//synlynk/provenance.py) requires `local-cli` + `attested_by`) — legacy jobs un-backfilled; **Vizor Gantt** — renders `goals` but no single-issue release ticket yet. |
+
+### 2.2 Layer-by-layer gaps
+
+**L1 Intent:** No non-interactive `synlynk intent capture` → auto `goal create` → human approve loop; threshold for auto-link (`>0.6` token score) not calibrated; GitHub issue intent capture (`capture_github_intents`) exists but not wired to FTUE for MAP.
+
+**L2 Organization:** Only `Support Engineer` durable via cron; `TPM`/`Release`/`PM` wake cycles spec'd but not durable per-project fleets; `Agent Charter` dataclass exists but charter→dispatch injection is file-based, not policy-enforced; floor-of-5 exception for capability routing not yet measured.
+
+**L3 Planning:** `story_dependencies` table exists but Roadmap Studio has no drag/reorder with cycle detection; `decisions → goals → arcs` drift gate exists but requires `synlynk decide --record` linking to pass — not yet a normal FTUE step; `release_split_approvals` not surfaced.
+
+**L4 Intelligence:** Live router ready, empirical data thin (cost_entries/capability_ratings below floor); quota/availability comes from `quota_capture.py` but not from live harness probes; sub_floor `deploy/infra` guard defaults `observe`.
+
+**L5 Expertise:** Two-axis decided, only knowledge-axis skeletons shipped; infra-provider pack (AWS thin interface `provision/deploy/secrets/observe`) and business-tool pack (GitHub/Jira least-privilege adapter) not shipped; Tri-Graph compiler (`domaingraph.py`) computes `code_to_domain`/`doc_to_domain` but no pack-selects-charter binding.
+
+**L6 Accountability:** Ledger is SQLite `state.db` + `wal_ledger`; no signed channel record linking `(track, version, commit/tree, artifact digest)`; `release_vscode.yml` / `release_pypi.yml` not yet under common coordinator; cost attribution per MAP tenant not designed.
+
+---
+
+## 3. Improvements already planned (or needing a plan)
+
+| Theme | Planned via | What it fixes | Needs a new plan? |
+|-------|-------------|---------------|-------------------|
+| **Native Skill Stage 0** — `skills/synlynk/` (13 ceremonies forked from superpowers + `using-synlynk`, `using-agent-studio`, `using-github`, `managing-work-items`, `using-memory-and-devlogs`), `instruction_sync.py` collapsing `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursorrules`, per-harness manifests + `SessionStart` hook | [native-skill design](../superpowers/specs/2026-11-18-synlynk-native-skill-design.md) + [24-task plan](../superpowers/plans/2026-11-18-synlynk-native-skill.md) — **not yet implemented** | Harness parity + instruction adherence (the 18% constitution not drifting from 82% generic craft) — prerequisite for claiming “governed team behaves same everywhere” | **No** — plan exists, needs execution (split per §3 of this doc for Core vs MAP) |
+| **Harness Routing Manifest Mechanics** | Same design §2, `harness_manifest.py`, live router `SAMPLE_SIZE_FLOOR=5` | Deterministic harness→task_type eligibility + capability fallback | No — task 24 of native-skill plan |
+| **Instruction Adherence Verification** | Deferred issue #5353 (“Spec B”, harness-parity thread) — **no design yet** | Proves agents actually loaded `using-synlynk` vs claimed it | **Yes — needs brainstorm → spec** (defer until Stage 0 lands) |
+| **Release Tracks Phase 0–1** — immutable candidates, Maintainer/QA/human separation, probe-before-retry, stable/preview channels | [release-tracks design](../superpowers/specs/2026-12-04-release-tracks-candidate-selection-design.md), `release_authority.py`, `release_candidate.py`, `release_packaging.py` | “Accountability” pillar: promotion is evidence-bound, not branch-name magic; required for both Core (local release) and MAP (hosted publish) | **Yes — break Design § Phase 0/1 into a 6-task plan** (inventory → publication boundary → inventory gate → coordinator → single-issue Release Studio) |
+| **Domain Pack v2 + Multi-Layer (two-axis) → Lite vs Deep** — `DomainPackV2` schema, `domain_pack_loader.py` precedence, Lite = Add-in (≤1.5K, no host, `domain_packs_lite`), Deep = Opt-in per Industry/Domain (verified `TaskDefinition` + `StackDefinition.tools` + Tri-Graph, `domain_packs_deep`/signed MAP registry; see 2026-11-30 strategy amendment) | [domain-pack-framework-v2](../superpowers/specs/2026-11-28-domain-pack-framework-v2.md) + [v2.1](../superpowers/specs/2026-11-30-domain-pack-framework-v2-1-multimodal-and-multi-layer.md) + [`dec-c78d95ab` + 2026-11-30 Lite/Deep amendment](../strategy/2026-11-30-multi-layer-pack-and-maps-strategy.md) | **Expertise** pillar: Lite bundled with Personal (heuristics), Deep billed per vertical with permissioned infra + audit | Amended — Lite shipped as `v0.40.0-A` Add-in, Deep validated as `v0.42–0.45-B` Opt-in with one AWS + one GitHub pack first |
+| **Intent Semantic Upgrade** | Not yet planned — gap in §2.1 | L1 token overlap → LLM-enriched + human confirm | **Yes — small spec** (keep heuristic as fallback, add optional LLM scorer behind flag) |
+| **Cloudflare edges (non-runner)** | [cloudflare-fit](../strategy/2026-12-02-cloudflare-fit.md) (exploratory, not amending platform vision) | MAP relay: Tunnel+Access fronting NATS hub, Worker as webhook witness, DO fan-out for Vizor — supports “local discovery with Tunnel” without replacing runner | No — treat as MAP Pillar 3 options, not Core prerequisite |
+
+---
+
+## 4. What must be made more robust to **prove** the claims
+
+Positioning doc § *Message pillars and evidence required* already says: do not claim governance/intelligence/domain value/local-control without demonstrated coverage. Robustness checklist (each becomes a release gate):
+
+**Governance (L2/L6):**
+- Charter scoping + invariant violated → blocked, with **independently attributable review** visible in one workflow (spec → plan → dispatched implement vs non-author reviewer → `synlynk policy check-merge` provenance). Gate in `enforce` not `observe` for Core.
+- `synlynk doctor` distinguishes **enforced vs advisory** and where gaps remain; no false green.
+
+**Intelligence (L4):**
+- Show routing inputs → selection → sample size → cost estimate vs actual for every dispatched story; publish `capability_ratings`/`cost_entries` sample floor and cold-start round-robin explicitly. Never promise optimal/cheapest without comparative evidence.
+
+**Intent→Roadmap continuity (L1/L3):**
+- Demo **objective → goal → stories → chartered role → dispatch → review → evidence → release → operation** in one connected journey, with incomplete/unplaced work and human decision points visible in Roadmap Studio. Goal-to-candidate links are many-to-many; closing a release does not auto-close a goal.
+
+**Domain packs (L5 — Lite Add-in vs Deep Opt-in):**
+- **Lite (Add-in, pre-Launch):** Prove with an actual Lite pack per Industry/Domain (e.g., `broadcast_ott_video` Lite, `fintech_core` Lite) — deterministic `core < industry_core < domain(Lite) < project` precedence, ≤1.5K, selection visible in `domain_packs_lite` (Personal-bundled). No host, no verification.
+- **Deep (Opt-in, post-Launch with Hosted):** Prove with one Deep variant per vertical (Lite + `TaskDefinition.verification_command` + `StackDefinition.tools`) — requires `domain_packs_deep` (+ `infra-aws`/`tool-github` fulfilment), permission grant + audited path, signed registry for MAPs, metered. Deep’s verification runs as a tool, not a slice, so the ceiling holds.
+
+**Local control & traceability (L1–L6):**
+- Table of what workspace controls locally (rules, context, data, harness choice, execution settings) vs where data leaves machine (hosted harness TX even when “local”). Full provenance is a goal until coverage demonstrated.
+
+**Release integrity (L6):**
+- Candidate = `(repo, track, version, commit/tree, artifact manifest digest, required targets, policy version, QA receipt)`. Human stable approval bound to that tuple; new commit or new digest → new revision → fresh soak/QA. Build-once in trusted CI → promote same files (no rebuild); CI verifies authorization+hashes before upload. Upgrade verifies signed channel record; missing record → preserve installed version, never silent fallthrough.
+
+Each robustness item maps to a **falsifiable test** in `tests/` (see release-tracks § Verification contract — parallel freeze, snapshot fidelity, channel selection, soak/severity/target gates, no duplicate publish, work-start approval ≠ release-cut).
+
+---
+
+## 5. Dual-track delivery — (4a) Core + Personal and (4b) Managed Autonomous Product
+
+### 5.1 Shared substrate (both tracks)
+
+- **Native Skill substrate slice** (harness parity + instruction adherence) — the only thing both tracks need before anything else. Without it, “governed team” diverges per harness.
+- **Release Tracks Phase 0** — non-publish blocking boundary (inventory branch/tag protections, roles, publisher paths, `skip-existing` trap) so autonomous operation cannot silently publish.
+- **Policy profile `personal` default** — `require_linked_goal_mode`/`require_roadmap_placement_mode` gated via `editions.py`, clean `init` output, `governs_enabled` flag opt-in per `dec-XXX` editions spec.
+- **Lite Domain Packs (Add-in substrate)** — `domain_packs_lite` bundled with Personal (inert knowledge packs ≤1.5K). Lite is the Expertise add-in; Deep is not substrate — it is a Hosted opt-in (see §5.3 + strategy amendment).
+
+### 5.2 Track A: Core + Personal — green/brown-field autonomous experience initiated by the user
+
+**User outcome:** `synlynk init` (greenfield) or `synlynk init --brownfield` on a local repo → **autonomous product loop** runs locally: intent capture → `synthesize_greenfield_goals` / `synthesize_brownfield_goals` → human approves goals → `using-synlynk` drives brainstorm→spec→plan→GOVERNS-linked stories → capability-aware dispatch to any **one or more** of Claude/Codex/Agy/Grok (or single harness) → non-author review → candidate → human-approved `stable` (local). No accounts, no cloud.
+
+**Needs (from §3):** Native Skill substrate + harnessed FTUE + **Lite Domain Packs as Add-in**. Deep packs and hosted infra deferred.
+
+**Key specs to wire:** `greenfield_blueprints.py` + `brownfield_synthesizer.py` + `intent.py` (semantic upgrade) + `routing.py` + `roadmap_studio.py` (Studio as local evidence ledger) + `first_win.py`/`first_win_loop.py` + `domain_pack_loader.py` (`domain_packs_lite` bundled, no host).
+
+**Add-in bundle (pre-Launch, Personal-bundled):** GOVERNS + Agent/Roadmap/Release Studios + **Lite Domain Pack per Industry/Domain** (e.g., `media_core` + `broadcast_ott_video` Lite — ≤1.5K, curated, no credentials). This is the §B.2 Lite tier per strategy amendment.
+
+**FTUE gate (per editions spec):** 5 harnesses × (greenfield + brownfield) VM matrix, all green, zero GOVERNS strings in output when personal. `synlynk doctor` warns, never blocks. Lite pack selection visible (`domain_packs_lite` loaded) but not required for green first-run. Wingman/companion fenced behind explicit opt-in (`synlynk enable companion`), leaves no residual state if declined.
+
+### 5.3 Track B: Managed Autonomous Product — intent → product built & operated by synlynk.com
+
+**User outcome:** On **synlynk.com** user provides intent (“build an X with Y constraints”) → platform **synthesizes a product workspace** (goals, roadmap, charters), provisions an **ephemeral MAP workspace** (Fleet Templates → Hetzner host via `synlynk swarm lease` / Fly runner), dispatches through the same governed loop, surfaces live progress in **Vizor** (Gantt + state.db snapshot), and on stable promotion **publishes + operates** the product (artifacts, channel, rollback) under a billed tenant.
+
+**Needs (from §3 + §5.1):** Everything in Track A **plus** Website + Platform + Payments + Hosted execution (see §6) + **Deep Domain Packs (Opt-in per Industry/Domain)**. MAPs are **permissioned**: signed, version-pinned packs from a **curated registry** only (per `dec-c78d95ab` + Lite/Deep amendment).
+
+**Opt-in bundle (with Hosted Infra, per Industry/Domain):** Hosted Infra (Relay → Hetzner Node → Fly Swarms) **and** **Deep Domain Packs** (`domain_packs_deep` — Lite + verified `TaskDefinition` + `StackDefinition.tools` + Tri-Graph, e.g., `broadcast_ott_video` Deep with CMAF oracle). Deep runs as a permissioned tool (not a prompt slice), requires `domain_packs_deep` entitlement (billed), at least one `infra_provider` fulfilment, metered per tenant. MAP DIY consumes Lite+Deep from registry; MAP Outcome-based adds outcome-verification on top.
+
+**MAP-specific design still missing (must be brainstormed before spec):**
+- MAP workspace lifecycle (intent form → scoped goal synthesis → human goal approval → auto dispatch consent + budget ceiling).
+- Deep pack selection + consent UX per Industry/Domain (which Lite is bundled vs which Deep is opt-in + priced).
+- Tenant isolation, secrets boundary, and data residency choice UX.
+- Hosted runner contract (Hetzner VM vs Fly ephemeral vs future BYO-cloud) behind provider-neutral `provision/deploy/secrets/observe`.
+- Cost attribution + budget-cap enforcement (wallets) per tenant — blocks “operate” claim.
+
+**Forgotten-items check (2026-12-04, per editions-inventory):** All other capabilities slot cleanly: `capability_pack` export / SWE Oracle → Core (export) with signed attestation as Hosted; `context compaction` / `autonomous_tpm_daemon` / `greenfield_genesis` / `organogram_canvas` → Core; `vizor_local` / `mcp_server_local` → Core add-ins; `audit_retention`/`sso`/`rbac`/`data_residency`/`swarm_cloud_provisioning`/`ibpd_tier2/3` → deferred to Team/Enterprise (see §7) or Hosted opt-in. No new pillar needed beyond Lite/Deep split above.
+
+---
+
+## 6. Website, Platform + Payments — required for (4b)
+
+All from **Synlynk.com Platform Vision** ([2026-10-23-synlynk-com-platform-vision-design.md](../superpowers/specs/2026-10-23-synlynk-com-platform-vision-design.md), approved 2026-10-23). Phased to avoid blocking Core:
+
+| Phase | Ships | Connects to | Why order matters |
+|-------|-------|-------------|-------------------|
+| **P2-W1 Website** | `synlynk.com` off GitHub Pages (Eleventy static), Eleventy + login shell (public narrative — “operating system” pitch + docs) | No identity dep; can ship in parallel with Core hardening | No `accounts` yet — static site is the only piece with no identity dependency (per 2026-11-20 panel) |
+| **P2-W2 Platform Identity + Entitlements** | Accounts, orgs, entitlements, discovery (Phase 1 per vision) | Replaces honor-system `edition` string; `editions.py` becomes entitlement-checked | Must precede billing and any hosted publish — entitlement gating is the MAP control plane |
+| **P2-W3 Billing + Metering** | Stripe usage plans, plan-aware capability gating, metering layer (FinOps wallets lite) | Every paid MAP needs metering (per `dec-c78d95ab` trust model: MAP requires strongest controls) | Billing before paid add-ons — relay/nodes/swarms otherwise run without attribution |
+| **P2-W4 Connected Vizor + State Backup** | Interactive HUD (local Vizor projecting workspace state) + cloud `state.db` snapshot/restore ([disaster-recovery runbook](../runbooks/state-db-disaster-recovery.md), `goal-70317121`) | Requires linked identity from W2; Agent Studio opt-in appears here | Vizor is MAP observability; snapshot is the “your workspace survives machine loss” proof for local-control claim |
+
+**Status today:** All P2 specs **approved**, none published as a live platform — treat as **deferred until after Core FTUE green** (see §8 sequencing).
+
+---
+
+## 7. Deferred — Team & Enterprise dependencies
+
+Explicitly out of the Autonomous Product OS scope; track but do not design/plan yet:
+
+- **Team:** Multi-seat licensing, shared runner pools, org-level RBAC over roles, collaborative Roadmap Studio (concurrent architects/PMs), team-level cost wallets and budget arbitration.
+- **Enterprise:** SSO, residency guarantees, audit retention + export, policy-as-code charter enforcement at org scale, sovereignty/air-gap edition, portable execution-provider contracts.
+- **Research horizontals:** Multi-repo mesh (federated polyrepo swarms), sovereign recovery phrases, decentralized verification marketplace, community marketplace (platform Phase 5), model-cost optimization beyond metering.
+
+These are **blocked on P2-W2/W3** (identity + billing) — no team seat can exist without an `org` and an entitlement. Attempting them before Core FTUE + MAP Wallets outruns measurement (`capability_ratings`/`cost_entries` floor).
+
+---
+
+## 8. Phased roadmap draft (sequence, not dates)
+
+Uses the panel’s pillar order + the approved **stable/preview + immutable-candidate** release model (no long-lived `unstable`→`staging` soak as branch promotion; soak is **candidate-specific evidence**). `pre-X` is preview channel, `X` is stable.
+
+```
+Track S (Substrate) ──────────────────────────────────────────────────────────────
+  v0.39.0-S  Harness Substrate (narrow slice of goal-483f99a3)
+    From 24-task tree: manifest adapters (claude/codex/cursor/gemini) + using-synlynk
+    meta-skill + instruction_sync.py + SessionStart hook only. Add-ins below (GOVERNS,
+    Studios, Lite packs) stay behind the opt-in gate and ride v0.40.0-A.
+    Gate: 4-harness FTUE can render instruction pointers without drift; spec adherence
+    is structurally possible.
+    Depends on: harness-routing-manifest mechanics (§2 of native-skill design).
+
+Track A (Core + Personal Autonomous OS — Add-ins bundled) ─────────────────────
+  v0.40.0-A  Core + Personal FTUE — the autonomous loop locally + Lite Add-ins
+    Unified init (greenfield blueprint + brownfield synthesizer) → intent capture
+    (heuristic now, LLM scorer behind flag) → goal synthesis → human approve →
+    GOVERNS-linked stories → live-routed dispatch (5-harness, single-harness proven) →
+    non-author review → doctor checks.
+    Add-ins bundled (Personal): GOVERNS + Agent/Roadmap/Release Studios + Lite Domain
+    Pack per Industry/Domain (≤1.5K, `domain_packs_lite`, no host — e.g. media_core +
+    broadcast_ott_video Lite). Fenced Wingman opt-in. Editions gate (personal default).
+    Gate: VM matrix 5×2 all green, 100% first-run, zero GOVERNS strings when declined;
+    Lite pack selection visible but not required for green first-run. This is the “prove
+    one connected journey” release per positioning.
+  v0.41.0-A  Support Loop Hardening (bridge to platform)
+    Redaction audit + trace-attach UX + diagnostic resolution plan posted to GitHub
+    issue (support_engineer.py hardened). Lite packs remain Add-ins; no Deep/hosted yet.
+    Gate: redacted bundle + markdown plan on a live issue, no secrets leaked.
+
+────────────────────────────────────  Launch  ────────────────────────────────────
+  Public promise = Track A (Core + Add-ins). Hosted Opt-ins available self-serve,
+  not required for the announcement. Soak/waiver authority for stable not yet enforced.
+
+Track B (Managed Autonomous Projects — Opt-ins, per Industry/Domain) ────────────
+  Requires Track A green + §6. Hosted infra + Deep packs are Opt-ins, not defaults.
+  v0.42.0-B  Public Surface (website) — synlynk.com off GitHub Pages
+    New marketing surface (platform vision Phase 0). No account dep. Parallelizable.
+  v0.43.0-B  Identity + Monetization — accounts/orgs/entitlements + Stripe + metering
+    + domain_packs_lite vs domain_packs_deep entitlements.
+    Replaces edition string; FinOps metering lands here. Gate: entitlement check gates
+    any MAP or Deep action; reuse editions.py interface.
+  v0.44.0-B  Connected Vizor + State Backup — HUD + cloud state.db snapshot/restore
+    Requires linked identity (v0.43). Studios opt-in appears here post-onboarding.
+  v0.45.0-B  Managed Execution + Deep Packs — Hosted Relay (NATS hub) → Hetzner Node
+    (arc-goal-01C3FA0F) → Fly Dev Boost + Deep Domain Pack Opt-ins per Industry/Domain
+    (Lite + TaskDefinition oracle + Stack.tools, signed registry, metered — e.g.
+    broadcast_ott_video Deep with CMAF check). Validated with 1× infra-aws + 1×
+    tool-github first. Relay → node → boost because relay extends GitHub flow, nodes
+    need isolation proven, swarms need caps.
+  v0.46.0-B  Hosted Swarms + Wallets — AWS/GCP swarm drivers + wallet UX + budget caps
+    (platform Phase 4, goal-9897a44d) + MAP DIY → Outcome-based split: DIY = user steers
+    each goal, Outcome-based = user declares outcome, Synlynk verifies delivery against
+    Deep’s oracle. Caps mandatory (cost-inflation precedent).
+
+Post-Launch ladder (each needs its own spec + measurement):
+  v0.47+ Team — expansion of Personal to Team (multi-seat, shared runners, collaborative
+           Studio, org RBAC — reuses MAP’s org + wallet).
+  v0.48+ Enterprise — SOC 2 + approved Cloud/Local Infra (residency, audit retention/export,
+           SSO, policy-as-code, approved infra lists, on-prem — blocked on wallet isolation).
+```
+
+**Version note:** The earlier ledger’s `.39.1 Hetzner` / `.45.0 native skills` slots are **retired** — reconciled into the pillar order above (per 2026-11-20 panel: withdraw held proposals #18–#23 and re-theme into this sequence or Later bucket).
+
+**Channel cadence (per release-tracks):** Preview advances when its gates pass (no human required if policy allows, still needs independent QA receipt); stable needs **explicit human approval** of the exact `(repo, track, version, commit/tree, manifest digest, targets, QA receipt)` on **one GitHub Release ticket** (Release Studio links to it, does not proxy the approval). New `integration` commits do not invalidate an approved stable candidate; new `candidate` digest does.
+
+---
+
+## 9. Cross-cutting gates before any “Autonomous Product OS” claim
+
+- **Release Tracks Phase 0** inventory done (branch/tag protections, publisher paths, roles/credentials, `skip-existing` trap) and the common **fail-closed publication boundary** enforced at every publisher (including TPM/`--post-release`) before any hosted publish is enabled.
+- **Native-skill triage** complete: 24 tasks binned “substrate / post-launch / drop” per the FTUE-dependency cut rule — post-launch tasks (GOVERNS-coupled ceremonies, Vizor skill) re-slotted to v0.45+, not blocking Core.
+- **Knowledge-pack composition (Lite Add-in vs Deep Opt-in)** proven with `Core < industry_core < domain(Lite) < domain(Deep) < infra < tool < project` precedence: one Lite Add-in (≤1.5K, Personal) + one Deep Opt-in (per Industry/Domain, permissioned, signed) + one infra (AWS) + one tool (GitHub) before MAP widens to GCP/Cloudflare/on-prem — otherwise token ceiling + trust asymmetry are unproven.
+- **Measurement floors**: no harness×task_type pair claims “capability-optimal” below 5 merged samples; no Deep/hosted entitlement claimed without Lite provenance; wallets/caps not claimed before one rehearsal with fake package/GitHub endpoints.
+
+---
+
+## 10. What to brainstorm / design / plan next — concrete asks
+
+1. **Brainstorm: MAP intent-only creation UX** (user gives intent on synlynk.com → scoped product workspace + budget consent + auto-dispatch authorization, including Lite vs Deep pack choice per Industry/Domain). Output: charter + UX flow. Owner: architect + PM. Blocks v0.45.0-B.
+2. **Spec: Release Tracks Phase 0 inventory plan** — turn design §§ Phase 0/1 into a 6-task plan (inventory → boundary → coordinator → verification → Release Studio ticket lifecycle). Owner: architect. Blocks any hosted publish.
+3. **Spec: Instruction Adherence Verification (#5353, Spec B)** — how `using-synlynk` injection is proven (not just `CLAUDE.md` exists). Owner: architect. Blocks claiming “instruction adherence” pillar.
+4. **Plan slice: Native Skill substrate** — execute v0.39.0-S (manifests + `using-synlynk` + `instruction_sync.py` + SessionStart) before Core FTUE. Owner: TPM + codex.
+5. **Spec: Domain pack Lite vs Deep** — tiered validation in `domain_pack_schema.py` (`Lite` subset vs `Deep` extension), `domain_packs_lite` vs `domain_packs_deep` entitlements, and Deep’s Tri-Graph + verification-oracle binding that runs as a permissioned tool (not a slice). Blocks Expertise proof for both Core Add-ins and Hosted Opt-ins.
+6. **Spec: Domain pack loader → dispatch binding (Lite add-in slice)** — how `load_domain_pack` precedence + `domaingraph` selection becomes a ≤1.5K prompt prior in `dispatch_pipeline.py`. Owner: architect. Thin slice; deep verification follows after wallet isolation proven.
+7. **Defer explicitly:** Team/Enterprise SSO/RBAC/residency, community marketplace, multi-repo mesh — file as `Later` bucket, no spec work until MAP wallets have one measured cycle.
+
+---
+
+## 11. Risks & open decisions (still unresolved)
+
+- **Cut rule for FTUE vs substrate:** if native-skill substrate or support MVP isn’t ready, `v0.40.0-A` still ships as technical release but **public launch announcement waits for v0.41.0-A** — patch-versioning policy forbids feature-bearing `v0.40.1`.
+- **Website vs accounts order:** website has no identity dep, so it can parallelize with Core hardening — but public launch should not promise accounts before `entitlements` replace the edition string.
+- **Soak/waiver authority** for stable channel (48-hour proposal is historical, not enforced) and **preview auto-publish policy** — must be explicitly approved before preview channel enabled.
+- **TRI-Graph persistence** on top of `state.db` consolidation risk (`#1926` spread + shard sprawl `#1831`) — persistence for `domaingraph.json`/`graphify-out/graph.json` should not land before storage consolidation is reconciled.
+
+---
+
+*Next step per governing SOP: commit this draft to a feature branch, file a `spec-approval-pending` issue, and run the Decide panel (agreed via `synlynk decide --record`) before any implementation — especially for the MAP intent-only UX which has no prior brainstorm.*
