@@ -1,14 +1,11 @@
-from synlynk.costs import _HARDCODED_FALLBACK_RATES, _model_rate_for_version
+from synlynk import costs, pricing
 
 
-def test_muse_rate_is_not_the_generic_default():
-    muse_rate = _HARDCODED_FALLBACK_RATES["models"]["muse-spark-1.3"]
-    claude_sonnet_rate = _HARDCODED_FALLBACK_RATES["models"]["claude-sonnet-4-6"]
-    assert muse_rate != claude_sonnet_rate, (
-        "muse-spark-1.3 must not silently reuse the Claude Sonnet rate shape"
-    )
+def test_unsourced_muse_rate_is_not_in_tracked_table():
+    assert "muse-spark-1.3" not in pricing.load_rate_table()["models"]
+    assert pricing.price_usd("muse-spark-1.3", 1000, 0, 0, 0) is None
 
 
-def test_model_rate_for_version_returns_real_muse_rate():
-    rate = _model_rate_for_version("muse-spark-1.3", agent="muse")
-    assert rate == {"input": 0.00125, "output": 0.00425, "cache_read": 0.00015}
+def test_legacy_fallback_remains_available():
+    assert costs._HARDCODED_FALLBACK_RATES["models"] == {}
+    assert costs._model_rate_for_version("muse-spark-1.3", agent="muse") == costs._DEFAULT_MODEL_RATE

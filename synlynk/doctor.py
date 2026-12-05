@@ -439,6 +439,24 @@ def _hc_todo_drift() -> HealthCheck:
     return HealthCheck("todo_drift", "ok", "todo.md is synchronized")
 
 
+def _hc_pricing_coverage(conn=None) -> HealthCheck:
+    """Report unpriced ledger models that have no known rate."""
+    from synlynk import pricing
+    if conn is None:
+        from synlynk import _get_db
+        conn = _get_db()
+    rows = conn.execute(
+        "SELECT model, COUNT(*) FROM cost_entries WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
+    ).fetchall()
+    known = pricing.load_rate_table()["models"]
+    missing = [(model, count) for model, count in rows if model not in known]
+    if missing:
+        names = ", ".join(f"{model} ({count} rows)" for model, count in missing)
+        return HealthCheck("pricing_coverage", "fail", f"No rate for: {names}",
+                           fix="Add the model to synlynk/model_rates.json, then run: synlynk cost reprice")
+    return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
+
+
 def _hc_native_capture() -> HealthCheck:
     """Checks native session cost capture hooks, error log, and pending transcripts."""
     from synlynk import session_hooks as sh
@@ -1818,6 +1836,7 @@ HEALTH_CHECKS = [
     _hc_docs_dir,
     _hc_todo_drift,
     _hc_native_capture,
+    _hc_pricing_coverage,
     _hc_roadmap_merge_parity,
     _hc_roadmap_decision_drift,
     _hc_roadmap_uid_consistency,
