@@ -22,12 +22,20 @@ from synlynk.receipt_evidence import (
 
 GOOD = "a" * 64
 OTHER = "b" * 64
+UPPER_OTHER = "B" * 64
+MIXED_OTHER = ("aB" * 32)[:64]
 MARKER = "SYNLYNK_TASK_RECEIVED:"
 IMARKER = "SYNLYNK_INSTRUCTION_VERSION:"
 VERSION = "0.23.0-dev"
 
+#: U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR.  ``str.splitlines()``
+#: treats these as line breaks but JSON does not, and Node's
+#: ``JSON.stringify`` emits them raw inside strings.
+LS = chr(0x2028)
+PS = chr(0x2029)
 
-def envelope(result_text, **overrides):
+
+def envelope(result_text, raw_unicode=False, **overrides):
     """One physical line holding a Claude terminal success envelope."""
     obj = {
         "type": "result",
@@ -37,7 +45,8 @@ def envelope(result_text, **overrides):
         "usage": {"input_tokens": 1, "output_tokens": 2},
     }
     obj.update(overrides)
-    return (json.dumps(obj) + "\n").encode()
+    text = json.dumps(obj, ensure_ascii=not raw_unicode) + "\n"
+    return text.encode()
 
 
 def observe(raw, expected_task=GOOD, expected_instruction=None):
@@ -102,6 +111,66 @@ def test_marker_shapes_classify(result_text, expected_class, expected_reason):
 )
 def test_non_receipt_shapes_are_not_matches(result_text):
     obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent"
+    assert obs["reason"] == "no_marker_in_result"
+
+
+@pytest.mark.parametrize(
+    "indent",
+    [
+        "    ",          # 4-space Markdown indented code block
+        "        ",      # 8-space nested indented code block
+        "\t",            # tab-indented code block
+        "\t\t",
+        "  \t",
+    ],
+)
+def test_indented_code_block_marker_is_not_a_receipt(indent):
+    """An indented Markdown code block is a quotation, not a receipt."""
+    obs = observe(envelope(f"Example of the line I printed:\n\n{indent}{MARKER} {GOOD}\n"))
+    assert obs["task_classification"] == "absent"
+    assert obs["reason"] == "no_marker_in_result"
+
+
+@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
+def test_up_to_three_spaces_is_still_a_receipt_line(indent):
+    """Below the 4-space code-block threshold the line is still a bare line."""
+    obs = observe(envelope(f"{indent}{MARKER} {GOOD}"))
+    assert obs["task_classification"] == "final_only"
+
+
+@pytest.mark.parametrize("wrong", [OTHER, UPPER_OTHER, MIXED_OTHER, GOOD.upper()])
+def test_wrong_digest_in_any_hex_case_is_a_mismatch(wrong):
+    """A complete marker line with a different 64-hex digest must not read as
+    'no marker at all', whatever case the hex is written in."""
+    obs = observe(envelope(f"{MARKER} {wrong}"))
+    assert obs["task_classification"] == "mismatch"
+    assert obs["reason"] == "wrong_digest"
+
+
+@pytest.mark.parametrize("wrong", [UPPER_OTHER, MIXED_OTHER, GOOD.upper()])
+def test_matching_plus_wrong_case_insensitive_digest_conflicts(wrong):
+    obs = observe(envelope(f"{MARKER} {GOOD}\n{MARKER} {wrong}"))
+    assert obs["task_classification"] == "unverifiable"
+    assert obs["reason"] == "conflicting_markers"
+
+
+@pytest.mark.parametrize("sep", [LS, PS])
+def test_unicode_line_separator_inside_result_does_not_break_the_envelope(sep):
+    """JSON strings may carry raw U+2028/U+2029; the envelope is still one
+    physical line, so a real receipt must still be observed."""
+    raw = envelope(f"notes{sep}more notes\n{MARKER} {GOOD}\n", raw_unicode=True)
+    assert raw.count(b"\n") == 1
+    obs = observe(raw)
+    assert obs["task_classification"] == "final_only"
+    assert obs["reason"] == "final_result_marker"
+
+
+@pytest.mark.parametrize("sep", [LS, PS])
+def test_unicode_line_separator_is_not_a_line_break_for_markers(sep):
+    """A marker is a receipt only on a complete newline-delimited line."""
+    raw = envelope(f"I printed this:{sep}{MARKER} {GOOD}", raw_unicode=True)
+    obs = observe(raw)
     assert obs["task_classification"] == "absent"
     assert obs["reason"] == "no_marker_in_result"
 
@@ -233,6 +302,22 @@ def test_oversized_result_text_is_unverifiable():
     assert obs["reason"] == "result_text_too_large"
 
 
+def test_line_bound_is_not_tighter_than_the_total_bound():
+    """Claude's terminal JSON is a single physical line, so the whole accepted
+    artifact can legitimately be one line.  A per-line bound below the total
+    bound would reject valid captures; it exists only as a belt-and-braces
+    guard for a pathological line, so ``line_too_large`` is unreachable while
+    the two are equal.
+    """
+    from synlynk.receipt_evidence import MAX_LINE_BYTES
+
+    assert MAX_LINE_BYTES >= MAX_TOTAL_BYTES
+
+    whole_artifact_on_one_line = envelope(f"{MARKER} {GOOD}")
+    assert whole_artifact_on_one_line.count(b"\n") == 1
+    assert observe(whole_artifact_on_one_line)["task_classification"] == "final_only"
+
+
 def test_reasons_never_leak_log_contents():
     secret = "SECRET-TOKEN-ABCDEF"
     raw = envelope(f"{secret}\n{MARKER} {GOOD}")
@@ -250,6 +335,48 @@ def test_unusable_expected_digest_is_unverifiable(expected):
 def test_accepts_str_input_as_well_as_bytes():
     raw = envelope(f"{MARKER} {GOOD}").decode()
     assert observe(raw)["task_classification"] == "final_only"
+
+
+@pytest.mark.parametrize("ctor", [bytearray, memoryview])
+def test_accepts_other_byte_buffers(ctor):
+    raw = ctor(envelope(f"{MARKER} {GOOD}"))
+    assert observe(raw)["task_classification"] == "final_only"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        123,
+        1.5,
+        True,
+        {"result": "SECRET-TOKEN-ABCDEF"},
+        ["SECRET-TOKEN-ABCDEF"],
+        object(),
+    ],
+)
+def test_unsupported_raw_types_fail_safely_without_leaking(raw):
+    """An unsupported capture type must not raise and must not echo content."""
+    obs = classify_claude_receipts(raw, GOOD, VERSION)
+    assert obs["task_classification"] == "unverifiable"
+    assert obs["reason"] == "unsupported_input_type"
+    assert obs["source_shape"] == "unknown"
+    assert obs["instruction_observation"] == "unverifiable"
+    assert "SECRET-TOKEN-ABCDEF" not in json.dumps(obs)
+
+
+def test_strided_buffer_cannot_raise_or_match():
+    """A strided buffer is not the captured artifact; whether the runtime can
+    flatten it or not, the observation must be unverifiable, never a match,
+    and must not raise."""
+    base = memoryview(envelope(f"{MARKER} {GOOD}"))
+    obs = classify_claude_receipts(base[::2], GOOD, None)
+    assert obs["task_classification"] == "unverifiable"
+    assert obs["reason"] in (
+        "undecodable_input",
+        "invalid_utf8",
+        "malformed_json_candidate",
+        "no_terminal_result",
+    )
 
 
 # --------------------------------------------------------------------------
@@ -364,10 +491,13 @@ def test_legacy_task_receipt_check_is_unchanged_by_this_work():
 # Prompt: request the markers in the final result as well
 # --------------------------------------------------------------------------
 
+OTHER_HARNESSES = ["codex", "agy", "grok", "local", "muse", None]
+
+
 def test_task_receipt_prompt_keeps_first_output_and_adds_final_result_request():
     import synlynk.dispatch as dispatch_mod
 
-    text = dispatch_mod._render_task_receipt_instruction(GOOD)
+    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
 
     assert "very first output" in text
     assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in text
@@ -378,7 +508,7 @@ def test_task_receipt_prompt_keeps_first_output_and_adds_final_result_request():
 def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_request():
     import synlynk.dispatch as dispatch_mod
 
-    text = dispatch_mod._render_instruction_receipt_instruction("CLAUDE.md")
+    text = dispatch_mod._render_instruction_receipt_instruction("CLAUDE.md", harness="claude")
 
     assert "## Instruction Receipt (required)" in text
     assert "second output line" in text
@@ -390,5 +520,64 @@ def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_req
 def test_prompt_does_not_claim_final_result_proves_first_output():
     import synlynk.dispatch as dispatch_mod
 
-    text = dispatch_mod._render_task_receipt_instruction(GOOD)
+    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
     assert "does not replace" in text.lower()
+
+
+@pytest.mark.parametrize("harness", OTHER_HARNESSES)
+def test_task_receipt_prompt_for_other_harnesses_is_the_legacy_text(harness):
+    """Only Claude has a terminal-only structured capture to compensate for;
+    every other harness prompt stays byte-identical to the legacy text."""
+    import synlynk.dispatch as dispatch_mod
+
+    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness=harness)
+
+    assert text == (
+        "## Task Receipt (required)\n"
+        "Before doing anything else, print this exact line as your very "
+        "first output:\n"
+        f"SYNLYNK_TASK_RECEIVED: {GOOD}\n"
+        "Then proceed with the task below.\n\n"
+    )
+
+
+@pytest.mark.parametrize("harness", OTHER_HARNESSES)
+def test_instruction_receipt_prompt_for_other_harnesses_is_the_legacy_text(harness):
+    import synlynk.dispatch as dispatch_mod
+
+    text = dispatch_mod._render_instruction_receipt_instruction("CLAUDE.md", harness=harness)
+
+    assert "final response" not in text
+    assert "structured capture" not in text
+    assert text.endswith("SYNLYNK_INSTRUCTION_VERSION: none\n\n")
+
+
+def test_prompt_default_harness_is_unchanged_from_legacy():
+    """Callers that do not know the harness (e.g. fleet live receipt checks)
+    must keep the legacy prompt rather than silently opt in."""
+    import synlynk.dispatch as dispatch_mod
+
+    assert dispatch_mod._render_task_receipt_instruction(
+        GOOD
+    ) == dispatch_mod._render_task_receipt_instruction(GOOD, harness="codex")
+
+
+@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
+def test_formatted_prompt_scopes_final_result_request_to_claude(agent, tmp_path, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    monkeypatch.chdir(tmp_path)
+    prompt = dispatch_mod._format_prompt_for_agent(
+        agent,
+        "",
+        "story-1",
+        "do the thing",
+        "",
+        "",
+        cwd_hint=str(tmp_path),
+        task_sha256=GOOD,
+        instruction_file="CLAUDE.md",
+    )
+
+    assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in prompt
+    assert ("final response" in prompt) is (agent == "claude")

@@ -22,7 +22,7 @@ this module.
 
 import json
 import re
-from typing import Optional, Union
+from typing import Optional
 
 PARSER_VERSION = "claude-terminal-v1"
 
@@ -42,19 +42,43 @@ INSTRUCTION_OBSERVATIONS = frozenset(
 
 # Bounds.  Streamed capture is future work: over-limit input is rejected rather
 # than truncated, because a truncated artifact cannot support any outcome.
+#
+# ``MAX_LINE_BYTES`` deliberately equals ``MAX_TOTAL_BYTES``: Claude's terminal
+# JSON envelope is a single physical line, so the entire accepted artifact can
+# legitimately *be* one line.  Any tighter per-line bound would reject valid
+# captures.  The per-line check is therefore belt-and-braces only — it bounds
+# JSON-decoding work on a pathological line if the two limits ever diverge, and
+# is unreachable while they are equal.  Lower it only together with a streamed
+# (chunked) reader that does not need the whole line in memory.
 MAX_TOTAL_BYTES = 8 * 1024 * 1024
 MAX_LINE_BYTES = 8 * 1024 * 1024
 MAX_RESULT_TEXT_BYTES = 4 * 1024 * 1024
 
+#: Capture types this parser accepts.  Anything else is ``unverifiable`` with
+#: an ``unsupported_input_type`` reason rather than a raised exception, so a
+#: caller mis-wiring the seam cannot crash a job or leak the object's content.
+_SUPPORTED_RAW_TYPES = (str, bytes, bytearray, memoryview)
+
 _TASK_MARKER = "SYNLYNK_TASK_RECEIVED:"
 _INSTRUCTION_MARKER = "SYNLYNK_INSTRUCTION_VERSION:"
 
+#: The expected digest is always produced lowercase by synlynk itself.
 _DIGEST_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+#: Digest *shape* in any hex case.  A complete marker line carrying a 64-hex
+#: token that is not the expected digest is a wrong digest (``mismatch``), not
+#: "no marker at all" — case must not downgrade that to ``absent``.
+_HEX64_SHAPE_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
 _TASK_LINE_RE = re.compile(r"\A" + _TASK_MARKER + r"[ \t]+([0-9A-Za-z]+)\Z")
 _INSTRUCTION_LINE_RE = re.compile(
     r"\A" + _INSTRUCTION_MARKER + r"[ \t]+([0-9A-Za-z<][0-9A-Za-z._+\-<>]*)\Z"
 )
 _FENCE_RE = re.compile(r"\A(?:```|~~~)")
+#: A Markdown indented code block (tab, or four or more spaces).  Its content
+#: is a quotation of a line, not the line itself.
+_INDENTED_CODE_RE = re.compile(r"\A(?: {0,3}\t| {4,})")
+#: Characters ``str.splitlines()`` treats as line breaks but JSON, and this
+#: parser's "complete physical line" notion, do not.
+_NON_NEWLINE_BREAKS_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 
 _MISSING = object()
 
@@ -95,20 +119,44 @@ def _strip_single_bold_pair(line: str) -> str:
     return line
 
 
+def _physical_lines(text: str):
+    """Splits *text* on newline only.
+
+    ``str.splitlines()`` also breaks on U+2028, U+2029, U+0085 and the
+    vertical-tab/form-feed/information-separator range.  JSON does not: those
+    characters are ordinary content inside a JSON string, and Node's
+    ``JSON.stringify`` (which produces Claude's capture) emits U+2028/U+2029
+    raw.  Splitting on them would cut a single valid envelope line in half —
+    reported as ``malformed_json_candidate`` — and would also let a marker
+    that is not on its own newline-delimited line read as a complete line.
+    """
+    for line in text.split("\n"):
+        yield line[:-1] if line.endswith("\r") else line
+
+
 def _receipt_lines(text: str):
     """Yields candidate receipt lines from result text, outside code fences.
 
-    Fenced blocks, quotations, list framing, prose and links are excluded by
-    requiring a complete line that is nothing but the marker (optionally
-    wrapped in a single matched pair of bold delimiters).
+    Fenced blocks, indented code blocks, quotations, list framing, prose and
+    links are excluded by requiring a complete newline-delimited line that is
+    nothing but the marker (optionally wrapped in a single matched pair of bold
+    delimiters).
     """
     in_fence = False
-    for raw_line in text.splitlines():
+    for raw_line in _physical_lines(text):
         line = raw_line.strip()
         if _FENCE_RE.match(line):
             in_fence = not in_fence
             continue
         if in_fence or not line:
+            continue
+        if _INDENTED_CODE_RE.match(raw_line):
+            # Markdown indented code block: a quotation of the line, not the
+            # line itself.
+            continue
+        if _NON_NEWLINE_BREAKS_RE.search(raw_line):
+            # Something else shares this physical line, separated only by a
+            # character this parser does not treat as a line break.
             continue
         yield _strip_single_bold_pair(line)
 
@@ -123,8 +171,9 @@ def _classify_task_markers(result_text: str, expected_task: str):
         digest = match.group(1)
         if digest == expected_task:
             matching += 1
-        elif _DIGEST_RE.match(digest):
-            # A complete marker line carrying a different 64-hex digest.
+        elif _HEX64_SHAPE_RE.match(digest):
+            # A complete marker line carrying a different 64-hex digest, in
+            # any hex case.  Case alone must not demote this to ``absent``.
             conflicting += 1
         # Anything else (partial hash, non-hex token) is not a complete
         # receipt marker and is deliberately ignored.
@@ -154,13 +203,30 @@ def _observe_instruction(result_text: str, expected_instruction: Optional[str]) 
     return "mismatch"
 
 
-def _decode(raw: Union[bytes, bytearray, str]) -> Optional[str]:
+def _input_byte_length(raw) -> Optional[int]:
+    """Returns the artifact's byte length, or ``None`` for unsupported types."""
     if isinstance(raw, str):
-        return raw
+        return len(raw.encode("utf-8", "surrogatepass"))
+    if isinstance(raw, (bytes, bytearray)):
+        return len(raw)
+    if isinstance(raw, memoryview):
+        return raw.nbytes
+    return None
+
+
+def _decode(raw) -> tuple:
+    """Returns ``(text, error_reason)``; never raises and never echoes input."""
+    if isinstance(raw, str):
+        return raw, None
     try:
-        return bytes(raw).decode("utf-8")
+        data = bytes(raw)
+    except Exception:
+        # e.g. a non-contiguous or non-byte-format buffer.
+        return None, "undecodable_input"
+    try:
+        return data.decode("utf-8"), None
     except UnicodeDecodeError:
-        return None
+        return None, "invalid_utf8"
 
 
 def _find_terminal_candidates(text: str):
@@ -175,7 +241,7 @@ def _find_terminal_candidates(text: str):
     more than one candidate is ambiguous rather than trusted.
     """
     candidates = []
-    for line in text.splitlines():
+    for line in _physical_lines(text):
         stripped = line.strip()
         if not stripped.startswith("{"):
             continue
@@ -191,30 +257,40 @@ def _find_terminal_candidates(text: str):
 
 
 def classify_claude_receipts(
-    raw: Union[bytes, bytearray, str, None],
+    raw: object,
     expected_task: Optional[str],
     expected_instruction: Optional[str] = None,
 ) -> dict:
     """Observes receipt markers in a captured Claude terminal JSON artifact.
+
+    *raw* is the captured artifact as ``str`` or a byte buffer (``bytes``,
+    ``bytearray``, ``memoryview``); any other type is ``unverifiable`` /
+    ``unsupported_input_type`` rather than an exception.
 
     Returns a dict with ``task_classification`` (one of
     :data:`TASK_CLASSIFICATIONS`), ``reason``, ``source_shape``,
     ``instruction_observation`` (one of :data:`INSTRUCTION_OBSERVATIONS`) and
     ``parser_version``.  No artifact content is included in the result.
     """
-    if not raw:
+    if raw is None:
         return _observation("unverifiable", "empty_input")
-    total_bytes = (
-        len(raw.encode("utf-8", "surrogatepass")) if isinstance(raw, str) else len(raw)
-    )
+    if not isinstance(raw, _SUPPORTED_RAW_TYPES):
+        return _observation("unverifiable", "unsupported_input_type")
+    total_bytes = _input_byte_length(raw)
+    if total_bytes is None:
+        return _observation("unverifiable", "unsupported_input_type")
+    if total_bytes == 0:
+        return _observation("unverifiable", "empty_input")
     if total_bytes > MAX_TOTAL_BYTES:
         return _observation("unverifiable", "input_too_large")
-    if not expected_task or not _DIGEST_RE.match(expected_task):
+    if not expected_task or not isinstance(expected_task, str) or not _DIGEST_RE.match(
+        expected_task
+    ):
         return _observation("unverifiable", "invalid_expected_digest")
 
-    text = _decode(raw)
+    text, decode_error = _decode(raw)
     if text is None:
-        return _observation("unverifiable", "invalid_utf8")
+        return _observation("unverifiable", decode_error or "invalid_utf8")
 
     candidates, error_reason = _find_terminal_candidates(text)
     if error_reason:
