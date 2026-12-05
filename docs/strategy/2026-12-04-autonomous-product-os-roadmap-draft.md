@@ -331,6 +331,46 @@ MAP DIY→Outcome is Steward tightening the loop: DIY = Originator approves each
 
 **IA & cadence summary (for front-end spec):** IA `Intent → Goals (Roadmap Studio) → Agents/Charters (Agent Studio) → Pack Tray (Lite vs Deep) → Dispatch → Review → Release (Release Studio) → Operate (Vizor Gantt + Efficiency)` — same IA in TUI (keys `1–6`), Vizor (tabs), VSCode (sidebar). Cadence `Pulse (15s daemon) → Nudge (on invariant/budget) → Inspect (when curious) → Approve (on release, human-bound commit/tree/digest) → Operate (snapshot/rollback)` — OS busy continuously; bio agent busy rarely, intentionally.
 
+### 12.4 Biological agent capability marketplace — synlynk.com instance catalog for bio resources
+
+*Added 2026-12-05 per owner direction: bio resources are first-class subscribable resources on synlynk.com, like an AWS/GCP instance list — not a static team roster. Each bio instance has a typed capability profile measurable via onboarding/calibration tests and continuously scored from contributed work.*
+
+**Why a marketplace, not a roster:** The uber-goal requires the product org to **recruit** bio agents the same way it subscribes to a harness or an infra node — with a contract, cost, residency, and measurable `capability × cost`. A roster says “Alice is on the team”; a marketplace says “`bio-deep-product-8xlarge` provides `domain_depth: fintech=0.9, context_width: 7` at `$X/hr` with `residency: EU` and `verified: true`”. MAP Outcome-based needs this to price and staff a managed product without hand-matching people.
+
+**Marketplace shape (synlynk.com):** `synlynk.com/marketplace/bio` lists **Bio Instance Types** (e.g., `bio-lite-general-2x`, `bio-deep-fintech-8x`, `bio-steward-soc2-4x`) — each is a *role + capability profile*, not a named person. A product subscribes to an instance type; the platform binds a verified human (or a bio-agent pool) that satisfies the profile, same as `infra-aws` satisfies `requires: gpu`. Instance types are versioned and priced; Deep packs require Deep bio instances.
+
+**Capability dimensions (measurable, scored):**
+
+*Owner-suggested core (4) + 8 complementary — all scored 0.0–1.0 via calibration + live work, not self-assessed.*
+
+| Dimension | What it measures | How it is calibrated (onboarding) | How it is scored live |
+|---|---|---|---|
+| **Context width** *(owner)* | How many concurrent contexts/domains the bio can hold without loss (e.g., 3 parallel product threads). | Multi-context synthesis exercise: synthesize 3 conflicting product briefs into one roadmap in 30 min; scored on coherence vs drop. | `context_width_live = f(active goals + stories handled concurrently, without rework)` from `state.db` (stories touched in parallel without `blocked` churn). |
+| **Context depth** *(owner)* | Depth of hold inside one context (can reconstruct the full intent chain 3 decisions deep). | Deep-recall test: given a prior `goal→decision→story` chain, reproduce rationale + rejected alternatives; scored on intent fidelity. | `context_depth_live = trace reconstruction accuracy` on jobs they approve — does their review catch drift from the approved goal? |
+| **Domain depth** *(owner)* | Expertise depth in a vertical (e.g., fintech ledger vs generic CRUD). | Domain pack calibration: Lite vs Deep verification tasks per Industry/Domain (e.g., fintech double-entry oracle, media `ffmpeg -check_cmaf`). Pass rate → depth. | `domain_depth_live = Deep verification pass rate` on their stories + `protons` from domain packs they author. |
+| **Domain graph distance** *(owner)* | Ability to work across adjacent domains (fintech → payments is 1 hop, fintech → broadcast is 3). | Cross-domain transfer test: solve a story that composes two domains via their **interface** (e.g., OTIO between `video_editing_nle` ↔ `broadcast_ott_video`). Scored on interface-only correctness. | `domain_graph_live = success rate on stories spanning >1 domain pack` vs single-domain baseline (Tri-Graph distance as ground truth). |
+| **Deliberation depth** | Rigor vs speed — tendency to ask one more “why” vs ship. | Gated decision exercise: time-boxed spec review with planted ambiguity; scored on `questions_asked × decision_quality / time`. | `deliberation_live = rework rate` (low deliberation → high rework; high → high `pr_review_cycles` but low `bug reopen`). |
+| **Synthesis breadth** | Combines distant signals into one outcome (the Originator skill). | Synthesis exercise: merge 4 stakeholder intents into 1 outcome + criterion; scored on criterion testability. | `synthesis_live = goal approval rate` (goals they author that survive Decide panel vs dropped). |
+| **Communication bandwidth** | Precision × empathy in reviews, charters, nudges. | Charter-writing + review-writing calibration: write a charter and a `pr review` comment; scored by 2 reviewers blind. | `comm_live = review acceptance rate` + `nudge_adopt_rate` from Companion telemetry. |
+| **Decision latency** | Time to approve/hold a Release ticket or governance gate. | Timed approval simulation: 3 release tickets with varying `soak`/`severity`; scored on `correctness / latency`. | `latency_live = median `need_approval → decision` hours` from `release candidate` ledger. |
+| **Governance sensitivity** | Detects constitution/invariant tension before it ships. | Invariant-violation spotting test: 5 diffs, 2 plant a `law-0` (secrets) or `law-1` (identity) violation; scored on catch rate. | `governance_live = `drift gate` catches` on their watched workspaces. |
+| **Tool fluency** | Effective use of the full surface (CLI, TUI, Vizor Studio, GitHub, packs). | Tool-belt exercise: complete `init → intent → goal → Studio → dispatch` using each surface once; scored on path completion without CLI escape. | `fluency_live = surface coverage` (did they approve via TUI `a`, Vizor drag, *and* CLI `pr check` at least once). |
+| **Reliability / consistency** | Variance of above scores over time. | N/A (baseline from calibration suite). | `reliability = 1 - stddev(scores_last_20_stories)` — low variance is a first-class dimension, not a footnote. |
+| **Learning rate** | Improvement slope after feedback. | Retake one failed calibration task after feedback; `delta = score_retake - score_first`. | `learning_rate = slope` of any dimension over last 10 stories (positive = invests). |
+
+**Scoring & lifecycle:** Each dimension is **0.0–1.0**, measured twice:
+
+1. **Onboarding / calibration** — a short, pack-aware test battery (30–60 min total, per Industry/Domain + role) run on `synlynk.com` via `synlynk bio calibrate --pack fintech --role steward` — produces a **Bio Capability Profile** (like `capability_ratings` for harnesses, but for bio). This is the “instance spec” that the marketplace shows.
+2. **Ongoing live scoring** — every dispatched job they touch (author, review, approve, steward) emits `contributed effort` → updates the same dimensions in `state.db` + `cost_entries` (bio cost is time × rate, not tokens). Reconciliation matches the harness pattern: `capability_ratings` for synthetic, `bio_capability_ratings` for bio — same `SAMPLE_SIZE_FLOOR=5` floor before “capability-optimal” is claimed. Degraded scores surface as a **Companion Nudge**, not a dashboard.
+
+**Instance catalog examples:**
+
+*   `bio-lite-general-2x` — `context_width 0.6, depth 0.5, domain_depth 0.4, graph 0.5` — batched triage, light governance — `$` Personal.
+*   `bio-deep-fintech-8x` — `domain_depth fintech 0.92, context_depth 0.85, governance 0.9, deliberation 0.8` — MAP fintech Outcome-based, SOC 2 hold authority — `$$` — requires `domain_packs_deep: fintech`.
+*   `bio-steward-soc2-4x` — `governance 0.95, latency 0.8 (fast but correct), reliability 0.9` — Enterprise `audit_retention` gate approver.
+
+**Implications for the roadmap:** Bio marketplace is a **Platform + Enterprise** capability (needs `accounts/orgs`, `bio_capability_ratings` table, metered billing per bio-instance-hour, and `synlynk.com` catalog UI) — so it slots **with P2-W2/W3 Identity + Billing** and **Wallets (MAP) / RBAC (Teams)**. Lite bio profiles can be *Add-ins* (self-assessed, local), but **marketplace-verified Deep bio instances are Opt-ins per Industry/Domain** (like Deep packs) — same `signed registry, version-pinned, billed` discipline. Nothing outranks constitution — a bio Deep fintech instance cannot approve a goal that violates `law-0` even if its `domain_depth` is 0.95.
+
 ---
 
 *Next step per governing SOP: commit this draft to a feature branch, file a `spec-approval-pending` issue, and run the Decide panel (agreed via `synlynk decide --record`) before any implementation — especially for the MAP intent-only UX which has no prior brainstorm.*
