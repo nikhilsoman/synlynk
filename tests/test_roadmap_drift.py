@@ -124,3 +124,40 @@ def test_classify_roadmap_drift_warn_when_findings_present():
     )
     assert status == "warn"
     assert "dec-1" in detail
+
+
+def test_backlog_disposition_report_accounts_for_active_ungoverned_stories(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import backlog_disposition_report
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, goal_id, gh_issue) "
+            "VALUES ('story-ungoverned', 'Needs a home', 'open', NULL, NULL)"
+        )
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion) "
+            "VALUES ('goal-1', 'Place governed work', 'Work is linked')"
+        )
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, goal_id, gh_issue) "
+            "VALUES ('story-governed', 'Already placed', 'open', 'goal-1', '42')"
+        )
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, superseded_by) "
+            "VALUES ('story-superseded', 'Old work', 'open', 'story-governed')"
+        )
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status) "
+            "VALUES ('story-done', 'Finished', 'done')"
+        )
+        conn.commit()
+
+        report = backlog_disposition_report(conn)
+    finally:
+        conn.close()
+
+    assert [row["story_id"] for row in report] == ["story-superseded", "story-ungoverned"]
+    assert report[0]["disposition"] == "superseded"
+    assert report[0]["successor_id"] == "story-governed"
+    assert report[1]["disposition"] == "needs_goal_and_issue"
