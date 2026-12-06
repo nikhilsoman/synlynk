@@ -2856,35 +2856,72 @@ def _write_job_summary(job_id: str, agent: str, story_id: Optional[str],
     return summary
 
 
-def _render_task_receipt_instruction(task_sha256: Optional[str]) -> str:
+#: Harnesses whose structured capture is terminal-only, so a marker printed as
+#: the first output line is not recoverable from the captured artifact and the
+#: final response is additionally asked for.  Every other harness keeps the
+#: legacy prompt verbatim (gh:#4327, spec 2026-12-04).
+_FINAL_RESULT_RECEIPT_HARNESSES = frozenset({"claude"})
+
+
+def _render_task_receipt_instruction(
+    task_sha256: Optional[str], harness: Optional[str] = None
+) -> str:
     """Returns a prompt-prepend block instructing the agent to echo the
-    task digest as its literal first output line (see #720 receipt protocol)."""
+    task digest as its literal first output line (see #720 receipt protocol).
+
+    For a harness in :data:`_FINAL_RESULT_RECEIPT_HARNESSES` the block also
+    asks for the same line in the final response, as supplementary final-only
+    evidence.  ``harness=None`` keeps the legacy text, so a caller that does
+    not know the harness never opts a harness in by accident.
+    """
     if not task_sha256:
         return ""
-    return (
+    block = (
         "## Task Receipt (required)\n"
         "Before doing anything else, print this exact line as your very "
         "first output:\n"
         f"SYNLYNK_TASK_RECEIVED: {task_sha256}\n"
-        "Then proceed with the task below.\n\n"
+        "Then proceed with the task below.\n"
     )
+    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
+        block += (
+            "Also repeat that exact line as a complete line in your final "
+            "response, so it survives terminal-only structured capture. The "
+            "final-result copy is recorded as final-only evidence and does not "
+            "replace the first-output line above.\n"
+        )
+    return block + "\n"
 
 
-def _render_instruction_receipt_instruction(instruction_file: Optional[str]) -> str:
+def _render_instruction_receipt_instruction(
+    instruction_file: Optional[str], harness: Optional[str] = None
+) -> str:
     """Returns a prompt-prepend block instructing the agent to confirm that
     its project instruction file was loaded by echoing its version tag
-    (see #347 instruction-receipt protocol)."""
+    (see #347 instruction-receipt protocol).
+
+    As with :func:`_render_task_receipt_instruction`, the final-response ask is
+    scoped to terminal-only-capture harnesses; all others keep the legacy text.
+    """
     if not instruction_file:
         return ""
-    return (
+    block = (
         "## Instruction Receipt (required)\n"
         f"Confirm that your project instruction file ({instruction_file}) is loaded.\n"
         "Print this exact line as your second output line (immediately after SYNLYNK_TASK_RECEIVED if present):\n"
         "SYNLYNK_INSTRUCTION_VERSION: <version>\n"
         "where <version> is the version string from your instruction file (e.g. from `synlynk:start version=\"...\"` or `synlynk:harness ...`).\n"
         "If no instruction file is loaded, print:\n"
-        "SYNLYNK_INSTRUCTION_VERSION: none\n\n"
+        "SYNLYNK_INSTRUCTION_VERSION: none\n"
     )
+    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
+        block += (
+            "Repeat that same line as a complete line in your final response "
+            "as well, so it survives terminal-only structured capture. A "
+            "final-result copy is a self-report, not proof that the file was "
+            "read.\n"
+        )
+    return block + "\n"
 
 
 _PR_REVIEW_RETRY_GUARD = (
@@ -3160,8 +3197,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
     requires_gh_write = bool(
         requires_gh_write or _task_requires_gh_write(task)
     )
-    receipt_instruction = _render_task_receipt_instruction(task_sha256)
-    instruction_receipt = _render_instruction_receipt_instruction(instruction_file)
+    receipt_instruction = _render_task_receipt_instruction(task_sha256, harness=agent)
+    instruction_receipt = _render_instruction_receipt_instruction(
+        instruction_file, harness=agent
+    )
     headers = f"{receipt_instruction}{instruction_receipt}"
 
     repo_root = cwd_hint or os.getcwd()
