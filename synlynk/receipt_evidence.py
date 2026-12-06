@@ -151,14 +151,17 @@ def _receipt_lines(text: str):
     Fence openers must have 0-3 leading spaces. 4+ spaces or a tab makes the line
     an indented code block, not a fence. Fence closers must not have info strings
     (only trailing whitespace is allowed after the closing delimiter).
+
+    Inside a fence, only a valid matching closer closes it. Other delimiter lines
+    are treated as literal content and never open nested fences.
     """
-    fence_stack = []  # Stack of (delimiter_char, delimiter_count) tuples
+    active_fence = None  # None or (delimiter_char, delimiter_count) tuple
     for raw_line in _physical_lines(text):
         # Check for indented code blocks BEFORE checking for fences
         # Indented code blocks are 4+ spaces or a tab followed by anything
         if _INDENTED_CODE_RE.match(raw_line):
             # Markdown indented code block: skip it and any markers inside
-            if fence_stack:
+            if active_fence:
                 # We're already inside a fence, so this is just content
                 continue
             else:
@@ -174,22 +177,23 @@ def _receipt_lines(text: str):
             info_string = fence_match.group("info")
 
             # Check if this closes an open fence
-            if fence_stack and fence_stack[-1][0] == delim_char and delim_count >= fence_stack[-1][1]:
-                # This could be a closing fence, but only if it has no info string
-                # (closers cannot have info text, only openers can)
-                if info_string is None:
-                    # Matching closing fence with no trailing content
-                    fence_stack.pop()
-                else:
-                    # Closer with info string: treat as opening a new fence
-                    fence_stack.append((delim_char, delim_count))
+            if active_fence:
+                # We're inside a fence. Check if this delimiter closes it.
+                if active_fence[0] == delim_char and delim_count >= active_fence[1]:
+                    # This could be a closing fence, but only if it has no info string
+                    # (closers cannot have info text, only openers can)
+                    if info_string is None:
+                        # Valid closing fence: close it
+                        active_fence = None
+                    # else: closer with info string is treated as content, fence stays open
+                # else: mismatched delimiter type or count - treated as content, fence stays open
             else:
-                # No matching open fence, or mismatch in delimiter type/count: treat as opening
-                fence_stack.append((delim_char, delim_count))
+                # No fence is currently open. This line opens a new fence.
+                active_fence = (delim_char, delim_count)
             continue
 
         # If we're inside a fence, skip this line
-        if fence_stack:
+        if active_fence:
             continue
 
         # Skip empty lines

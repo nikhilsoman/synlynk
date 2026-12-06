@@ -838,3 +838,69 @@ def test_ambiguous_fence_scenarios_fail_safely(result_text, expected_classificat
         f"Expected {expected_classification} for ambiguous case, "
         f"got {obs['task_classification']}"
     )
+
+
+# --------------------------------------------------------------------------
+# QA Finding 5: Mixed-fence edge cases and instruction value edge cases
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Mixed fence: backtick opener, later a tilde closer should NOT close it
+        # (tildes don't match backticks)
+        (f"```\n{MARKER} {GOOD}\n~~~\n", "absent"),
+        # Mixed fence: opening backticks with 4 count, closing with 3 count
+        # (3 < 4, so it doesn't close, marker stays inside)
+        (f"````\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Fence with info string followed by fence of different type
+        # (info string on backtick means we don't close, tilde doesn't match anyway)
+        (f"``` python\n{MARKER} {GOOD}\n~~~\n", "absent"),
+        # Backtick fence, then tilde fence attempt, then backtick closer
+        # (The backtick closer matches the original backtick fence)
+        (f"```\n~~~\n{MARKER} {GOOD}\n```\n", "absent"),
+        # Multiple fence types in sequence without proper closing
+        # (backticks open, tildes are content, backticks never close, marker inside)
+        (f"```\n~~~python\n{MARKER} {GOOD}\n~~~\n```text\n", "absent"),
+    ],
+)
+def test_mixed_fence_edge_cases_should_not_open_nested_fences(
+    result_text, expected_classification
+):
+    """When inside a fence, mismatched delimiters should NOT open nested fences.
+    They are treated as literal content. Only valid matching closers close the fence."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for mixed fence case, "
+        f"got {obs['task_classification']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_instruction, expected_observation",
+    [
+        # Instruction marker in backtick fence (marker inside fence, not observable)
+        (f"```\n{IMARKER} {VERSION}\n```\n", VERSION, "absent"),
+        # Instruction marker after fence closes (outside fence, observable)
+        (f"```\ncode\n```\n{IMARKER} {VERSION}\n", VERSION, "matching"),
+        # Mixed fence: instruction marker inside but mixed fence types (stays inside)
+        (f"```\n{IMARKER} {VERSION}\n~~~\n", VERSION, "absent"),
+        # Multiple instruction markers with fence boundaries, same value
+        (f"```\ncode\n```\n{IMARKER} {VERSION}\n{IMARKER} {VERSION}\n", VERSION, "matching"),
+        # Instruction marker visible outside fence with wrong value, plus hidden marker
+        (f"```\n{IMARKER} {VERSION}\n```\n{IMARKER} 0.1.0\n", VERSION, "mismatch"),
+        # Two markers outside fence with conflicting values
+        (f"```\ncode\n```\n{IMARKER} 0.1.0\n{IMARKER} {VERSION}\n", VERSION, "unverifiable"),
+    ],
+)
+def test_instruction_markers_with_fence_boundaries(
+    result_text, expected_instruction, expected_observation
+):
+    """Instruction markers must be recognized outside fences only.
+    Fences constrain which markers are observable for instruction verification too."""
+    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
+    assert obs["instruction_observation"] == expected_observation, (
+        f"Expected {expected_observation} for instruction fence case, "
+        f"got {obs['instruction_observation']}"
+    )
