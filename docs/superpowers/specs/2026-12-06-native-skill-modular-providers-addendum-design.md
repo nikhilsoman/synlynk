@@ -115,10 +115,21 @@ class from finding 1.2.
    minimum for its mode, target artifacts generate cleanly into a staging directory).
 2. Write the staged artifacts to a temp file beside each target and validate them (marker present exactly
    once, version stamp parses, kernel hash matches).
-3. Update `.synlynk/config.json` (demote old owner to `shadow`, promote target to `on`) via a single
-   write-then-rename, and swap the staged files into place.
-4. On any failure in steps 1-3, leave the previous owner `on` and the previous files untouched, discard the
-   staging area, and exit non-zero with the failing check. No intermediate state is ever persisted.
+3. **Commit in a fixed order with a journal.** Write `.synlynk/switch-journal.json` first (previous owner,
+   target, and a backup copy of every file and of `config.json` that will change). Then swap the staged
+   instruction files into place one at a time (each a write-then-rename). **`config.json` is updated last**,
+   also by write-then-rename, because it is the single record of who owns the slot: until it flips, the
+   previous owner is still authoritative. Delete the journal only after the config rename succeeds.
+4. **Failure and recovery.** POSIX offers no multi-file atomic rename, so atomicity is provided by the journal
+   rather than assumed:
+   - A failure in steps 1-2 leaves nothing changed (staging area discarded).
+   - A failure in step 3 after some files were swapped triggers an immediate rollback from the journal's
+     backups (files restored, config untouched), then a non-zero exit naming the failing check.
+   - If the process dies mid-step 3, the next `synlynk modules` command or `doctor` run finds the journal,
+     restores from its backups, and reports the interrupted switch. Dispatch refuses to start while a journal
+     exists.
+   - Observable guarantee: a reader sees either the previous owner with its previous files or the target with
+     its files after recovery; the journal bounds the inconsistent window and makes it self-healing.
 
 `modules set` on an exclusive-slot module that would create zero or two `on` owners is refused; use
 `switch`. Rollback is the same command with the old owner as target.
