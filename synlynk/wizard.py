@@ -18,6 +18,7 @@ from synlynk.launch import (
     find_top_scan_finding,
     prompt_first_win_remediation,
     dispatch_first_win_remediation,
+    _returning_launch_summary,
 )
 from synlynk.taxonomy import entries_for_tier
 
@@ -262,6 +263,16 @@ def cmd_launch_ftue(
         scan = workspace
 
     tasks = _pkg("_select_launch_tasks")(scan)
+
+    summary = _returning_launch_summary(scan)
+    if summary:
+        last = summary["last_job"]
+        template = summary.get("next_template") or {}
+        print(f"\n  {_BOLD}{_CYAN}◆ Welcome back{_RESET}")
+        print(f"  {_DIM}Last job: {last['status']} · coverage {summary['coverage']}% ({summary['coverage_delta']:+d}%) · "
+              f"typed {summary['typed']}% ({summary['typed_delta']:+d}%) vs last scan{_RESET}")
+        if template:
+            print(f"  {_GREEN}Next recommended template:{_RESET} {template.get('title', template.get('id', ''))}\n")
 
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
