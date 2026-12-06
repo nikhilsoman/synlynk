@@ -12,7 +12,9 @@ harness artifact.  It is deliberately not a trust decision:
 * Captured logs and prompts live in the job's own writable worktree, so even a
   matching marker is non-adversarial diagnostic evidence, never proof.
 * Ambiguous, malformed, oversized or unsupported artifacts are
-  ``unverifiable`` — never ``absent`` and never a match.
+  ``unverifiable`` — never ``absent`` and never a match.  That includes a
+  terminal object that repeats a key (two ``result`` fields, say): the decoder
+  refuses it rather than silently taking the last duplicate.
 * Nothing from the artifact's text is placed in the returned reason or payload.
 
 Markers inside code fences, indented code blocks and list/blockquote framing
@@ -98,8 +100,14 @@ _CONTAINER_MARKER_RE = re.compile(
 #: ``> - ``` `` or ``> > ``` `` reduces to its content.  Blockquote markers need
 #: no following space; list markers do (so a thematic break like ``---`` is
 #: never mistaken for list framing).
+#:
+#: Exactly *one* container level per match, so repeated stripping also counts
+#: nesting depth: ``> > ``` `` is depth 2, not depth 1.  Collapsing nesting to a
+#: boolean let a delimiter in a deeper blockquote close an outer fence (QA
+#: finding 1, PR #5750), which made the real closer open a fresh fence and
+#: swallow a genuine marker printed outside every container.
 _CONTAINER_PREFIX_RE = re.compile(
-    r"\A(?: {0,3}(?:>[ \t]*)+| {0,3}(?:[-*+]|\d+[.)])(?:[ \t]+|\Z))"
+    r"\A {0,3}(?:>[ \t]*|(?:[-*+]|\d+[.)])(?:[ \t]+|\Z))"
 )
 #: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes,
 #: optionally followed by info string or trailing whitespace only.
@@ -113,6 +121,34 @@ _INDENTED_CODE_RE = re.compile(r"\A(?: {0,3}\t| {4,})")
 _NON_NEWLINE_BREAKS_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
 
 _MISSING = object()
+
+
+class _DuplicateJSONKey(ValueError):
+    """Raised when a decoded JSON object repeats a key.
+
+    Carries no key name or value: nothing from the artifact may reach a
+    reason string or payload.
+    """
+
+
+def _reject_duplicate_keys(pairs):
+    """``object_pairs_hook`` that refuses any object with a repeated key.
+
+    ``json.loads`` otherwise keeps the *last* duplicate silently, so an
+    envelope with two ``result`` keys resolves to whichever the producer wrote
+    last and reversing their order flips the observation (QA finding 2, PR
+    #5750).  Such an artifact is ambiguous, and ambiguous evidence must be
+    ``unverifiable`` — never a match and never ``absent``.  The hook runs for
+    every object, so nested objects are covered too.  It is bounded by the
+    decoder itself: each object's pairs are inspected once, with a ``set`` of
+    its own keys, and the first duplicate aborts the decode.
+    """
+    seen = set()
+    for key, _value in pairs:
+        if key in seen:
+            raise _DuplicateJSONKey("duplicate key in JSON object")
+        seen.add(key)
+    return dict(pairs)
 
 
 def _observation(
@@ -166,14 +202,24 @@ def _physical_lines(text: str):
         yield line[:-1] if line.endswith("\r") else line
 
 
-def _strip_container_prefixes(raw_line: str) -> str:
-    """Removes every leading list-item/blockquote prefix from *raw_line*."""
+def _split_container_prefixes(raw_line: str) -> tuple:
+    """Returns ``(content, depth)`` for *raw_line*.
+
+    *content* is *raw_line* with every leading list-item/blockquote prefix
+    removed; *depth* is how many such prefixes were removed, i.e. the line's
+    container nesting level (``> > x`` is depth 2).  Depth is what makes fence
+    boundaries decidable: a delimiter deeper than the fence's opener is fence
+    content, not a closer.
+    """
     line = raw_line
+    depth = 0
     while True:
         stripped = _CONTAINER_PREFIX_RE.sub("", line, count=1)
         if stripped == line:
-            return line
+            return line, depth
         line = stripped
+        depth += 1
+
 
 
 def _receipt_lines(text: str):
@@ -199,14 +245,18 @@ def _receipt_lines(text: str):
     line, any markers inside are treated conservatively: they are hidden to prevent
     false positives from ambiguous container parsing.
 
-    A fence opened on a container line is closed by a matching closer in either
-    form — container-prefixed (``> ``` ``) or bare — so the container's own
-    closer ends it and a genuine marker printed after the container is still
-    observable.  A fence opened at top level is *not* closed by a
-    container-prefixed closer: that pairing is ambiguous, and ambiguity stays
-    hidden rather than being promoted to a match.
+    A fence opened on a container line is closed by a matching closer at the
+    same container depth (``> ``` `` for a ``> ``` `` opener) or at a shallower
+    one — including bare, top-level form — because the enclosing container
+    having ended also ends the fence inside it.  A genuine marker printed after
+    the container is therefore still observable.  A *deeper* delimiter is fence
+    content, never a closer (``> > ``` `` inside a ``> ``` `` fence): closing on
+    it made the real closer open a second fence that swallowed the rest of the
+    artifact (QA finding 1, PR #5750).  A fence opened at top level is likewise
+    not closed by any container-prefixed closer: that pairing is ambiguous, and
+    ambiguity stays hidden rather than being promoted to a match.
     """
-    # None, or (delimiter_char, delimiter_count, opened_inside_container).
+    # None, or (delimiter_char, delimiter_count, opener_container_depth).
     active_fence = None
     for raw_line in _physical_lines(text):
         # Check for indented code blocks BEFORE checking for fences.
@@ -218,8 +268,13 @@ def _receipt_lines(text: str):
         line = raw_line.strip()
         # Container framing (list item / blockquote, possibly nested or mixed)
         # is stripped so a fence delimiter behind it is still seen as a fence.
+        # ``depth`` is the line's nesting level, which decides fence pairing.
         in_container = bool(_CONTAINER_MARKER_RE.match(raw_line))
-        content = _strip_container_prefixes(raw_line).strip() if in_container else line
+        if in_container:
+            stripped_content, depth = _split_container_prefixes(raw_line)
+            content = stripped_content.strip()
+        else:
+            content, depth = line, 0
 
         fence_match = _FENCE_DELIM_RE.match(content)
         if fence_match:
@@ -231,21 +286,24 @@ def _receipt_lines(text: str):
             if active_fence:
                 # We're inside a fence.  It closes only on a matching delimiter
                 # type, a long-enough run, no info string (closers carry none),
-                # and a compatible container level.
+                # and a container depth no deeper than the opener's.  A deeper
+                # delimiter is content inside the fence, not its closer; a
+                # shallower one means the enclosing container itself ended,
+                # which ends the fence with it.
                 closes = (
                     active_fence[0] == delim_char
                     and delim_count >= active_fence[1]
                     and info_string is None
-                    and (active_fence[2] or not in_container)
+                    and depth <= active_fence[2]
                 )
                 if closes:
                     active_fence = None
                 # else: treated as literal content; the fence stays open and
                 # never opens a nested fence.
             else:
-                # Opens a new fence.  Remember whether it was opened inside
-                # container framing, because that decides which closers apply.
-                active_fence = (delim_char, delim_count, in_container)
+                # Opens a new fence.  Remember the container depth it was
+                # opened at, because that decides which closers apply.
+                active_fence = (delim_char, delim_count, depth)
             continue
 
         # If we're inside a fence, skip this line
@@ -376,7 +434,9 @@ def _find_terminal_candidates(text: str):
     decoder rather than a regex.  A line that looks like the start of a JSON
     object but does not decode is a malformed candidate (this also covers
     truncated objects and unsupported multi-line JSON); ordinary non-JSON
-    noise is ignored.  JSON shape is not authentication: noise on a merged
+    noise is ignored.  A decodable object that repeats a key anywhere, nested
+    objects included, is ``duplicate_json_keys`` — ambiguous, hence
+    ``unverifiable`` — rather than silently resolving to the last duplicate.  JSON shape is not authentication: noise on a merged
     stdout/stderr stream can forge a result-shaped line, which is exactly why
     more than one candidate is ambiguous rather than trusted.
     """
@@ -388,7 +448,11 @@ def _find_terminal_candidates(text: str):
         if len(stripped.encode("utf-8", "surrogatepass")) > MAX_LINE_BYTES:
             return [], "line_too_large"
         try:
-            obj = json.loads(stripped)
+            obj = json.loads(stripped, object_pairs_hook=_reject_duplicate_keys)
+        except _DuplicateJSONKey:
+            # Ambiguous envelope: which value of the repeated key is the real
+            # one is unknowable from the artifact.
+            return [], "duplicate_json_keys"
         except ValueError:
             return [], "malformed_json_candidate"
         if isinstance(obj, dict) and obj.get("type") == "result":

@@ -1360,3 +1360,261 @@ def test_finding_a_disposition_preserves_observe_only_contract():
         # No artifact content ever leaks into the observation.
         assert GOOD not in json.dumps(obs)
         assert OTHER not in json.dumps(obs)
+
+
+# --------------------------------------------------------------------------
+# Formal QA review of head 86f9fbf4 (PR #5750) — two confirmed defects.
+#
+# QA finding 1 — container depth was reduced to a *boolean*
+# (``opened_inside_container``), so any container-prefixed fence delimiter
+# closed a container fence regardless of nesting level.  A delimiter line in a
+# *deeper* blockquote is fence content, not a closer; treating it as a closer
+# made the real closer open a brand-new fence, which then swallowed a genuine
+# marker printed outside every container (false negative, ``absent``).
+# Container nesting depth is now preserved: a closer closes only at the
+# opener's depth or shallower (the container itself having ended).  A deeper
+# delimiter stays content, so the interior marker is never exposed either.
+#
+# QA finding 2 — ``json.loads`` silently keeps the *last* of duplicate object
+# keys, so a terminal envelope carrying two ``result`` keys (one wrong digest,
+# one expected) resolved to whichever came last.  Reversing the key order
+# flipped the outcome.  That artifact is ambiguous, and the spec requires
+# ambiguous evidence to be ``unverifiable``: duplicate keys anywhere in a
+# candidate object are now rejected outright.
+# --------------------------------------------------------------------------
+
+
+def raw_object_line(pairs):
+    """Builds one physical JSON-object line from literal ``(key, value)`` pairs.
+
+    ``json.dumps`` cannot emit duplicate keys, so the line is assembled by
+    hand.  Values are JSON-encoded; keys are emitted in the given order,
+    duplicates included.
+    """
+    body = ",".join(f"{json.dumps(k)}:{json.dumps(v)}" for k, v in pairs)
+    return ("{" + body + "}\n").encode()
+
+
+# --- QA finding 1: nested container depth ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # QA repro, verbatim shape: depth-1 opener, depth-2 delimiter (content),
+        # depth-1 closer, then a genuine bare marker outside every container.
+        (
+            f"> ```\n> > ```\n> {MARKER} {GOOD}\n> ```\n{MARKER} {GOOD}\n",
+            "final_only",
+        ),
+        # Reverse digest order inside: the quoted interior digest is excluded
+        # either way, the genuine outside marker still matches.
+        (
+            f"> ```\n> > ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n",
+            "final_only",
+        ),
+        # Depth-2 opener, depth-3 delimiter (content), depth-2 closer.
+        (
+            f"> > ```\n> > > ```\n> > {MARKER} {OTHER}\n> > ```\n{MARKER} {GOOD}\n",
+            "final_only",
+        ),
+        # Mixed nesting: blockquote wrapping a list item, deeper delimiter.
+        (
+            f"> - ```\n> - - ```\n> - {MARKER} {OTHER}\n> - ```\n{MARKER} {GOOD}\n",
+            "final_only",
+        ),
+        # Shallower closer: the enclosing container has ended, so the fence
+        # ends with it and the later outside marker stays observable.
+        (f"> > ```\n> > quoted\n> ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Top-level closer for a container fence (lazy continuation) — the
+        # pre-existing release path, unchanged by the depth fix.
+        (f"> > ```\n> > quoted\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # A deeper delimiter alone does NOT close: the fence is still open at
+        # the end of the artifact, so the later bare marker is NOT promoted.
+        (f"> ```\n> > ```\n{MARKER} {GOOD}\n", "absent"),
+        (f"> ```\n> > ```\n> > quoted\n{MARKER} {GOOD}\n", "absent"),
+        # A top-level fence is still not closed by a deeper (container) closer.
+        (f"```\nquoted\n> > ```\n{MARKER} {GOOD}\n", "absent"),
+        # The interior marker in the nested-delimiter region is never exposed
+        # when nothing closes the fence.
+        (f"> ```\n> > ```\n> > {MARKER} {GOOD}\n", "absent"),
+    ],
+)
+def test_qa_nested_container_depth_task_evidence(result_text, expected_classification):
+    """QA finding 1: fence boundaries respect container nesting depth."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for nested container fence, "
+        f"got {obs['task_classification']}/{obs['reason']}"
+    )
+    if expected_classification == "absent":
+        assert obs["reason"] == "no_marker_in_result"
+        assert obs["task_marker_count"] == 0
+    # The quoted marker never surfaces in the observation payload.
+    assert GOOD not in json.dumps(obs)
+    assert OTHER not in json.dumps(obs)
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_observation",
+    [
+        # QA repro on the instruction dimension.
+        (
+            f"> ```\n> > ```\n> {IMARKER} 0.1.0\n> ```\n{IMARKER} {VERSION}\n",
+            "matching",
+        ),
+        # Nested quoted ``none`` must not conflict with the genuine value.
+        (
+            f"> > ```\n> > > ```\n> > {IMARKER} none\n> > ```\n{IMARKER} {VERSION}\n",
+            "matching",
+        ),
+        # Shallower closer releases the instruction marker too.
+        (f"> > ```\n> > quoted\n> ```\n{IMARKER} {VERSION}\n", "matching"),
+        # Deeper delimiter does not close: the marker stays hidden.
+        (f"> ```\n> > ```\n{IMARKER} {VERSION}\n", "absent"),
+        # A genuine mismatching value outside a closed nested fence is still a
+        # plain mismatch, not conflated with the quoted interior value.
+        (
+            f"> ```\n> > ```\n> {IMARKER} {VERSION}\n> ```\n{IMARKER} 0.1.0\n",
+            "mismatch",
+        ),
+    ],
+)
+def test_qa_nested_container_depth_instruction_evidence(
+    result_text, expected_observation
+):
+    """QA finding 1: instruction observations see the same depth-aware bounds."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == expected_observation, (
+        f"Expected {expected_observation} for nested container fence, "
+        f"got {obs['instruction_observation']}"
+    )
+    assert VERSION not in json.dumps(obs)
+
+
+# --- QA finding 2: duplicate keys in the terminal JSON --------------------
+
+
+def test_duplicate_result_keys_are_unverifiable_in_both_orders():
+    """QA finding 2: two ``result`` keys are ambiguous, whichever order."""
+    wrong_then_right = raw_object_line(
+        [
+            ("type", "result"),
+            ("subtype", "success"),
+            ("is_error", False),
+            ("result", f"{MARKER} {OTHER}"),
+            ("result", f"{MARKER} {GOOD}"),
+        ]
+    )
+    right_then_wrong = raw_object_line(
+        [
+            ("type", "result"),
+            ("subtype", "success"),
+            ("is_error", False),
+            ("result", f"{MARKER} {GOOD}"),
+            ("result", f"{MARKER} {OTHER}"),
+        ]
+    )
+    for raw in (wrong_then_right, right_then_wrong):
+        obs = observe(raw)
+        assert obs["task_classification"] == "unverifiable", obs
+        assert obs["reason"] == "duplicate_json_keys"
+        assert obs["task_marker_count"] == 0
+        assert obs["duplicate_task_markers"] is False
+        assert GOOD not in json.dumps(obs)
+        assert OTHER not in json.dumps(obs)
+
+
+@pytest.mark.parametrize(
+    "pairs, nested_duplicate",
+    [
+        # duplicate ``type``
+        (
+            [
+                ("type", "result"),
+                ("type", "assistant"),
+                ("subtype", "success"),
+                ("is_error", False),
+                ("result", f"{MARKER} {GOOD}"),
+            ],
+            False,
+        ),
+        # duplicate ``subtype``
+        (
+            [
+                ("type", "result"),
+                ("subtype", "error_during_execution"),
+                ("subtype", "success"),
+                ("is_error", False),
+                ("result", f"{MARKER} {GOOD}"),
+            ],
+            False,
+        ),
+        # duplicate ``is_error``
+        (
+            [
+                ("type", "result"),
+                ("subtype", "success"),
+                ("is_error", True),
+                ("is_error", False),
+                ("result", f"{MARKER} {GOOD}"),
+            ],
+            False,
+        ),
+        # duplicate key inside a nested object
+        (
+            [
+                ("type", "result"),
+                ("subtype", "success"),
+                ("is_error", False),
+                ("result", f"{MARKER} {GOOD}"),
+            ],
+            True,
+        ),
+    ],
+)
+def test_duplicate_envelope_fields_are_unverifiable(pairs, nested_duplicate):
+    """Any duplicated key in a candidate object makes the artifact ambiguous."""
+    raw = raw_object_line(pairs)
+    if nested_duplicate:
+        line = raw.decode().rstrip("\n")[:-1]
+        raw = (line + ',"usage":{"input_tokens":1,"input_tokens":2}}\n').encode()
+    obs = observe(raw)
+    assert obs["task_classification"] == "unverifiable", obs
+    assert obs["reason"] == "duplicate_json_keys"
+    assert GOOD not in json.dumps(obs)
+
+
+def test_unique_keys_still_parse_after_duplicate_rejection():
+    """Control: the duplicate-key guard does not reject well-formed envelopes."""
+    raw = raw_object_line(
+        [
+            ("type", "result"),
+            ("subtype", "success"),
+            ("is_error", False),
+            ("result", f"{MARKER} {GOOD}"),
+            ("usage", {"input_tokens": 1, "output_tokens": 2}),
+        ]
+    )
+    obs = observe(raw)
+    assert obs["task_classification"] == "final_only"
+    assert obs["reason"] == "final_result_marker"
+    assert obs["source_shape"] == "claude_terminal_json"
+
+
+def test_duplicate_keys_reuse_the_declared_unverifiable_outcome():
+    """The duplicate-key path adds no new classification value."""
+    raw = raw_object_line(
+        [
+            ("type", "result"),
+            ("subtype", "success"),
+            ("is_error", False),
+            ("result", f"{MARKER} {GOOD}"),
+            ("result", f"{MARKER} {GOOD}"),
+        ]
+    )
+    obs = observe(raw)
+    assert obs["task_classification"] in TASK_CLASSIFICATIONS
+    assert obs["task_classification"] == "unverifiable"
+    assert obs["capture_covers_start"] is False
+    assert obs["instruction_observation"] == "unverifiable"
