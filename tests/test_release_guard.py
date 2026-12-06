@@ -99,3 +99,18 @@ def test_release_guard_fails_when_version_file_mismatch(tmp_path):
     )
     assert result.returncode == 1
     assert "VERSION file" in result.stdout + result.stderr
+
+
+def test_release_guard_rejects_prerelease_tag(tmp_path):
+    _init_repo(tmp_path)
+    sha = _commit_version_file(tmp_path, "1.0.0-rc1")
+    subprocess.run(
+        ["git", "tag", "-a", "v1.0.0-rc1", "-m", f"Release v1.0.0-rc1\n\nsynlynk-release: {sha}"],
+        cwd=tmp_path, check=True,
+    )
+    result = subprocess.run(
+        [sys.executable, str(SCRIPT), "v1.0.0-rc1"],
+        cwd=tmp_path, capture_output=True, text=True,
+    )
+    assert result.returncode == 1
+    assert "semver tag" in result.stdout + result.stderr
