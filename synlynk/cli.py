@@ -1888,6 +1888,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 
     reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
     reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+    cost_session = cost_sub.add_parser("session", help="Show captured API-equivalent session cost")
+    cost_session.add_argument("--session", dest="session_id", help="Captured session ID (default: newest capture)")
     cap = cost_sub.add_parser("capture-session", help="Capture a native Claude session's usage from its transcript")
     cap.add_argument("--session", dest="session_id")
     cap.add_argument("--transcript")
@@ -3652,6 +3654,22 @@ def _dispatch_command(argv=None) -> None:
             print(f"{verb} {len(plan.changes)} rows (${total:,.2f} API-equivalent); {len(plan.skipped)} skipped (no rate)")
             for s in plan.skipped[:10]:
                 print(f"  skipped row {s.row_id}: {s.model}")
+            return 0
+        elif args.cost_action == "session":
+            from synlynk import _get_db
+            import synlynk.native_capture as nc
+            conn = _get_db()
+            session_id = args.session_id
+            if session_id is None:
+                row = conn.execute(
+                    "SELECT session_id FROM native_capture_cursor ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+                session_id = row[0] if row else None
+            line = nc.session_cost_line(conn, session_id) if session_id is not None else None
+            if line is None:
+                print("no captured session")
+                return 1
+            print(line)
             return 0
         elif args.cost_action == "capture-session":
             from synlynk import _get_db
