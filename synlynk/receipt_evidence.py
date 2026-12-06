@@ -15,6 +15,17 @@ harness artifact.  It is deliberately not a trust decision:
   ``unverifiable`` — never ``absent`` and never a match.
 * Nothing from the artifact's text is placed in the returned reason or payload.
 
+Markers inside code fences, indented code blocks and list/blockquote framing
+are *excluded from evidence entirely* by spec — they are quotations of a
+receipt, not a receipt.  Excluded is not the same as conflicting: a fenced
+wrong digest must not downgrade a genuine marker observed outside the fence to
+``unverifiable`` (reviewer finding A, QA job-e1abdf9c, dispositioned as
+no-change).  Admitting excluded content as a conflict signal would let any
+artifact that merely quotes a digest — a pasted transcript, a docs excerpt —
+destroy real evidence.  Conflict detection therefore applies only to complete
+marker lines that are themselves observable.  Ambiguous container/fence
+boundaries stay hidden, which can yield ``absent`` but never a match.
+
 The legacy ``_check_task_receipt`` / ``_check_instruction_receipt`` statuses in
 ``synlynk.jobs`` remain authoritative for existing gates and are untouched by
 this module.
@@ -72,12 +83,24 @@ _TASK_LINE_RE = re.compile(r"\A" + _TASK_MARKER + r"[ \t]+([0-9A-Za-z]+)\Z")
 _INSTRUCTION_LINE_RE = re.compile(
     r"\A" + _INSTRUCTION_MARKER + r"[ \t]+([0-9A-Za-z<][0-9A-Za-z._+\-<>]*)\Z"
 )
-#: Container markers: list items (-, *, +, digits) and blockquotes (>).
+#: Container markers: list items (-, *, +, ordered) and blockquotes (>).
 #: Must have 0-3 leading spaces. Blockquotes can be nested (> >, > > >, etc).
+#: Ordered-list markers accept both CommonMark delimiters, ``N.`` and ``N)``:
+#: treating only ``N.`` as a container let a fence opened on a ``1) ``` `` line
+#: fail to open at all, exposing the marker quoted inside it as evidence.
 #: If a fence delimiter appears on a line after stripping but the original line
 #: has a container marker, the fence is inside the container and should be treated
 #: as content, not a top-level fence.
-_CONTAINER_MARKER_RE = re.compile(r"\A(?: {0,3}(?:[-*+]|(?:>[ \t]*)+|(?:\d+\.)))(?:[ \t]|$)")
+_CONTAINER_MARKER_RE = re.compile(
+    r"\A(?: {0,3}(?:[-*+]|(?:>[ \t]*)+|(?:\d+[.)])))(?:[ \t]|$)"
+)
+#: One container prefix, stripped repeatedly so mixed/nested framing such as
+#: ``> - ``` `` or ``> > ``` `` reduces to its content.  Blockquote markers need
+#: no following space; list markers do (so a thematic break like ``---`` is
+#: never mistaken for list framing).
+_CONTAINER_PREFIX_RE = re.compile(
+    r"\A(?: {0,3}(?:>[ \t]*)+| {0,3}(?:[-*+]|\d+[.)])(?:[ \t]+|\Z))"
+)
 #: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes,
 #: optionally followed by info string or trailing whitespace only.
 #: Captures the delimiter type (char), count, and any trailing content.
@@ -143,6 +166,16 @@ def _physical_lines(text: str):
         yield line[:-1] if line.endswith("\r") else line
 
 
+def _strip_container_prefixes(raw_line: str) -> str:
+    """Removes every leading list-item/blockquote prefix from *raw_line*."""
+    line = raw_line
+    while True:
+        stripped = _CONTAINER_PREFIX_RE.sub("", line, count=1)
+        if stripped == line:
+            return line
+        line = stripped
+
+
 def _receipt_lines(text: str):
     """Yields candidate receipt lines from result text, outside code fences.
 
@@ -165,63 +198,54 @@ def _receipt_lines(text: str):
     blockquotes) must not appear in marker lines. When a fence opens on a container
     line, any markers inside are treated conservatively: they are hidden to prevent
     false positives from ambiguous container parsing.
+
+    A fence opened on a container line is closed by a matching closer in either
+    form — container-prefixed (``> ``` ``) or bare — so the container's own
+    closer ends it and a genuine marker printed after the container is still
+    observable.  A fence opened at top level is *not* closed by a
+    container-prefixed closer: that pairing is ambiguous, and ambiguity stays
+    hidden rather than being promoted to a match.
     """
-    active_fence = None  # None or (delimiter_char, delimiter_count) tuple
+    # None, or (delimiter_char, delimiter_count, opened_inside_container).
+    active_fence = None
     for raw_line in _physical_lines(text):
-        # Check for indented code blocks BEFORE checking for fences
-        # Indented code blocks are 4+ spaces or a tab followed by anything
+        # Check for indented code blocks BEFORE checking for fences.
+        # Indented code blocks are 4+ spaces or a tab followed by anything:
+        # their content is a quotation, and inside a fence it is plain content.
         if _INDENTED_CODE_RE.match(raw_line):
-            # Markdown indented code block: skip it and any markers inside
-            if active_fence:
-                # We're already inside a fence, so this is just content
-                continue
-            else:
-                # No fence open, so this is an indented code block
-                continue
+            continue
 
         line = raw_line.strip()
-        fence_match = _FENCE_DELIM_RE.match(line)
+        # Container framing (list item / blockquote, possibly nested or mixed)
+        # is stripped so a fence delimiter behind it is still seen as a fence.
+        in_container = bool(_CONTAINER_MARKER_RE.match(raw_line))
+        content = _strip_container_prefixes(raw_line).strip() if in_container else line
+
+        fence_match = _FENCE_DELIM_RE.match(content)
         if fence_match:
             delimiter = fence_match.group(1)
             delim_char = delimiter[0]
             delim_count = len(delimiter)
             info_string = fence_match.group("info")
 
-            # Check if this closes an open fence
             if active_fence:
-                # We're inside a fence. Check if this delimiter closes it.
-                if active_fence[0] == delim_char and delim_count >= active_fence[1]:
-                    # This could be a closing fence, but only if it has no info string
-                    # (closers cannot have info text, only openers can)
-                    if info_string is None:
-                        # Valid closing fence: close it
-                        active_fence = None
-                    # else: closer with info string is treated as content, fence stays open
-                # else: mismatched delimiter type or count - treated as content, fence stays open
+                # We're inside a fence.  It closes only on a matching delimiter
+                # type, a long-enough run, no info string (closers carry none),
+                # and a compatible container level.
+                closes = (
+                    active_fence[0] == delim_char
+                    and delim_count >= active_fence[1]
+                    and info_string is None
+                    and (active_fence[2] or not in_container)
+                )
+                if closes:
+                    active_fence = None
+                # else: treated as literal content; the fence stays open and
+                # never opens a nested fence.
             else:
-                # No fence is currently open. This line opens a new fence.
-                # Even if the fence delimiter is on a line with a container marker,
-                # we still open the fence to hide content inside the container.
-                active_fence = (delim_char, delim_count)
-            continue
-
-        # Also check for fence delimiters that appear after container markers.
-        # E.g., "- ```" or "> ```" or "> > ```" - in these cases, the stripped line
-        # is "- ```" or "> ```" or "> > ```" which doesn't match the fence regex
-        # because of the prefix. We need to detect this and open a fence.
-        if _CONTAINER_MARKER_RE.match(raw_line):
-            # Look for a fence delimiter after the container marker(s)
-            # Strip 0-3 leading spaces, then all list/blockquote markers and spaces
-            after_marker = re.sub(r"\A {0,3}(?:[-*+]|(?:>[ \t]*)+|(?:\d+\.))[ \t]*", "", raw_line)
-            fence_match = _FENCE_DELIM_RE.match(after_marker)
-            if fence_match and not active_fence:
-                # This is a fence delimiter after a container marker
-                delimiter = fence_match.group(1)
-                delim_char = delimiter[0]
-                delim_count = len(delimiter)
-                # Open the fence to hide content inside the container
-                active_fence = (delim_char, delim_count)
-            # Don't yield lines with container markers
+                # Opens a new fence.  Remember whether it was opened inside
+                # container framing, because that decides which closers apply.
+                active_fence = (delim_char, delim_count, in_container)
             continue
 
         # If we're inside a fence, skip this line
@@ -234,7 +258,7 @@ def _receipt_lines(text: str):
 
         # Skip lines with container markers (list items, blockquotes).
         # These are quotations, not bare marker lines.
-        if _CONTAINER_MARKER_RE.match(raw_line):
+        if in_container:
             continue
 
         # Skip lines that share a physical line with something else

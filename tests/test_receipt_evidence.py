@@ -1073,3 +1073,290 @@ def test_instruction_markers_in_fenced_containers_not_observed(
     """Instruction markers inside fenced code in containers are not observable."""
     obs = observe(envelope(result_text), expected_instruction=VERSION)
     assert obs["instruction_observation"] == expected_observation
+
+
+# --------------------------------------------------------------------------
+# Independent QA job-e1abdf9c (commit 8489d655)
+#
+# Two confirmed container-fence defects, plus the disposition of reviewer
+# finding A.
+#
+# Repro 1 — a container-prefixed fence closer (``> ``` ``) never closed the
+# fence it opened, so the fence stayed open for the rest of the artifact and
+# swallowed a *genuine* later marker printed outside any container.  That is a
+# false negative (``absent`` for a real receipt), and it also made the
+# "same container opener/closer" pairing untestable.
+#
+# Repro 2 — ``_CONTAINER_MARKER_RE`` only recognised ``N.`` ordered-list
+# markers, not CommonMark's equally valid ``N)`` form.  A fence opened on a
+# ``1) ``` `` line therefore never opened at all, exposing the quoted marker
+# inside it as receipt evidence.  That is a false *positive* (the dangerous
+# direction) and must never happen.
+#
+# Reviewer finding A disposition: NOT a defect, no behaviour change.  The spec
+# excludes markers inside code fences from evidence entirely, so a fenced
+# wrong-digest marker is not "conflicting evidence" that should downgrade a
+# genuine outside marker to ``unverifiable``.  Excluded means excluded: fenced
+# content is neither corroborating nor conflicting.  Upgrading it to a conflict
+# signal would let any artifact that merely *quotes* a receipt (a transcript
+# paste, a docs excerpt) destroy real evidence.  The tests below pin that
+# disposition so a future change cannot silently adopt the reviewer's reading.
+# Ambiguity still never yields a match — it yields ``absent``/``unverifiable``.
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # REPRO 1 (task marker): blockquote fence, closed by its own
+        # container-prefixed closer, then a genuine marker outside.
+        (f"> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Same, with the quoted interior marker being the *expected* digest:
+        # still excluded inside, still matched outside.
+        (f"> ```\n> {MARKER} {GOOD}\n> ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Nested blockquote opener closed by an identically nested closer.
+        (f"> > ```\n> > {MARKER} {OTHER}\n> > ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Blockquote with padded marker, closed by a padded container closer.
+        (f">   ```\n>   {MARKER} {OTHER}\n>   ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Mixed container prefixes (blockquote wrapping a list item).
+        (f"> - ```\n> - {MARKER} {OTHER}\n> - ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Unordered list fence closed by its own container-prefixed closer.
+        (f"- ```\n- {MARKER} {OTHER}\n- ```\n{MARKER} {GOOD}\n", "final_only"),
+        # Tilde container fence closed by a tilde container closer.
+        (f"> ~~~\n> {MARKER} {OTHER}\n> ~~~\n{MARKER} {GOOD}\n", "final_only"),
+        # A longer container closer still closes a shorter container opener.
+        (f"> ```\n> {MARKER} {OTHER}\n> ````\n{MARKER} {GOOD}\n", "final_only"),
+    ],
+)
+def test_container_fence_closes_and_releases_later_outside_marker(
+    result_text, expected_classification
+):
+    """A container-prefixed closer closes the container fence it opened.
+
+    Regression for QA repro 1: the fence used to stay open forever, hiding a
+    genuine marker that appeared after the container ended.
+    """
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for closed container fence, "
+        f"got {obs['task_classification']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_observation",
+    [
+        # REPRO 1 (instruction marker): same shape, instruction dimension.
+        (f"> ```\n> {IMARKER} 0.1.0\n> ```\n{IMARKER} {VERSION}\n", "matching"),
+        # A wrong version quoted inside the closed container fence must not
+        # conflict with the genuine one outside.
+        (f"> ```\n> {IMARKER} none\n> ```\n{IMARKER} {VERSION}\n", "matching"),
+        # Nested blockquote closer.
+        (f"> > ```\n> > {IMARKER} 0.1.0\n> > ```\n{IMARKER} {VERSION}\n", "matching"),
+        # List container closer, wrong value outside stays a plain mismatch.
+        (f"- ```\n- {IMARKER} {VERSION}\n- ```\n{IMARKER} 0.1.0\n", "mismatch"),
+    ],
+)
+def test_container_fence_closes_for_instruction_markers(
+    result_text, expected_observation
+):
+    """Instruction markers see the same corrected container-fence boundaries."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == expected_observation, (
+        f"Expected {expected_observation} for closed container fence, "
+        f"got {obs['instruction_observation']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        # REPRO 2: ``N)`` ordered-list fence, marker quoted at continuation
+        # indent.  Must never be exposed as a receipt.
+        f"1) ```\n   {MARKER} {GOOD}\n   ```\n",
+        f"9) ```\n   {MARKER} {GOOD}\n   ```\n",
+        f"10) ```\n    {MARKER} {GOOD}\n",
+        # Closed by its own container-prefixed closer, nothing outside.
+        f"1) ```\n1) {MARKER} {GOOD}\n1) ```\n",
+        # Tilde variant.
+        f"1) ~~~\n   {MARKER} {GOOD}\n   ~~~\n",
+        # ``N)`` marker directly on the marker line is list framing, not a
+        # receipt line.
+        f"1) {MARKER} {GOOD}",
+        f"12) {MARKER} {GOOD}",
+        # Mixed prefix: blockquote wrapping a ``N)`` list item.
+        f"> 1) ```\n> 1) {MARKER} {GOOD}\n",
+    ],
+)
+def test_paren_ordered_list_fence_never_exposes_interior_marker(result_text):
+    """``N)`` is a CommonMark ordered-list marker, exactly like ``N.``.
+
+    Regression for QA repro 2: ``N)`` was unrecognised, so a fence opened on
+    such a line never opened and leaked the quoted marker as real evidence.
+    """
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent", (
+        f"Interior marker leaked out of a 'N)' list fence: "
+        f"{obs['task_classification']}/{obs['reason']}"
+    )
+    assert obs["reason"] == "no_marker_in_result"
+    assert obs["task_marker_count"] == 0
+
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        f"1) ```\n   {IMARKER} {VERSION}\n   ```\n",
+        f"1) {IMARKER} {VERSION}",
+        f"> 1) ```\n> 1) {IMARKER} {VERSION}\n",
+    ],
+)
+def test_paren_ordered_list_fence_hides_instruction_marker(result_text):
+    """``N)`` list framing hides instruction markers too."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == "absent"
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # A ``N)`` fence that closes still releases a genuine outside marker:
+        # the repro-2 fix must not over-hide the rest of the artifact.
+        (f"1) ```\n   quoted\n   ```\n{MARKER} {GOOD}\n", "final_only"),
+        (f"1) ```\n1) quoted\n1) ```\n{MARKER} {GOOD}\n", "final_only"),
+    ],
+)
+def test_paren_ordered_list_fence_still_closes(result_text, expected_classification):
+    """The ``N)`` fix hides fence interiors without swallowing the document."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification
+
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        # Unclosed container fence: the document boundary is ambiguous, so the
+        # later bare marker is NOT promoted to a match.
+        f"> ```\n> quoted\n{MARKER} {GOOD}\n",
+        f"1) ```\n   quoted\n{MARKER} {GOOD}\n",
+        # Container closer of the wrong delimiter type does not close.
+        f"> ```\n> quoted\n> ~~~\n{MARKER} {GOOD}\n",
+        # Container closer that is too short does not close.
+        f"> ````\n> quoted\n> ```\n{MARKER} {GOOD}\n",
+        # Container closer carrying an info string is content, not a closer.
+        f"> ```\n> quoted\n> ``` python\n{MARKER} {GOOD}\n",
+        # A container-prefixed closer must not close a *top-level* fence: the
+        # pairing is ambiguous, so stay closed over the rest of the artifact.
+        f"```\nquoted\n> ```\n{MARKER} {GOOD}\n",
+        f"```\nquoted\n1) ```\n{MARKER} {GOOD}\n",
+    ],
+)
+def test_ambiguous_container_fence_boundaries_never_match(result_text):
+    """Ambiguity resolves to ``absent``, never to a receipt match."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent", (
+        f"Ambiguous container fence yielded a match: "
+        f"{obs['task_classification']}/{obs['reason']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification, expected_reason",
+    [
+        # Exact outside control: nothing but the marker.
+        (f"{MARKER} {GOOD}\n", "final_only", "final_result_marker"),
+        # Exact outside control: wrong digest, no containers involved.
+        (f"{MARKER} {OTHER}\n", "mismatch", "wrong_digest"),
+    ],
+)
+def test_exact_outside_controls_unaffected_by_container_fixes(
+    result_text, expected_classification, expected_reason
+):
+    """The container-fence fixes do not change plain outside-marker behaviour."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification
+    assert obs["reason"] == expected_reason
+
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        # Genuine marker first, wrong digest quoted inside a top-level fence.
+        f"{MARKER} {GOOD}\n```\n{MARKER} {OTHER}\n```\n",
+        # Wrong digest quoted first, genuine marker after the fence closes.
+        f"```\n{MARKER} {OTHER}\n```\n{MARKER} {GOOD}\n",
+        # Wrong digest quoted inside a blockquote fence that closes properly.
+        f"{MARKER} {GOOD}\n> ```\n> {MARKER} {OTHER}\n> ```\n",
+        # Wrong digest quoted inside a ``N)`` list fence.
+        f"{MARKER} {GOOD}\n1) ```\n   {MARKER} {OTHER}\n   ```\n",
+        # Wrong digest quoted in an indented code block.
+        f"{MARKER} {GOOD}\n\n    {MARKER} {OTHER}\n",
+        # Uppercase-hex wrong digest quoted inside a fence.
+        f"{MARKER} {GOOD}\n```\n{MARKER} {UPPER_OTHER}\n```\n",
+    ],
+)
+def test_finding_a_fenced_wrong_digest_is_not_conflicting_evidence(result_text):
+    """Reviewer finding A: fenced markers are excluded, not conflicting.
+
+    The spec excludes code-fence (and indented-code) content from evidence.
+    Excluded content must not be re-admitted as a *conflict* signal, which
+    would downgrade a genuine receipt to ``unverifiable`` whenever the artifact
+    merely quotes another digest.  Disposition: no behaviour change; pinned
+    here so the reviewer's reading cannot be adopted silently.
+    """
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "final_only", (
+        f"Fenced wrong digest was treated as evidence: "
+        f"{obs['task_classification']}/{obs['reason']}"
+    )
+    assert obs["reason"] == "final_result_marker"
+    assert obs["task_marker_count"] == 1
+    assert obs["duplicate_task_markers"] is False
+
+
+def test_finding_a_fenced_wrong_digest_alone_is_absent_not_mismatch():
+    """A wrong digest that exists *only* inside a fence is no evidence at all."""
+    obs = observe(envelope(f"```\n{MARKER} {OTHER}\n```\n"))
+    assert obs["task_classification"] == "absent"
+    assert obs["reason"] == "no_marker_in_result"
+
+
+def test_finding_a_two_genuine_markers_around_container_fence():
+    """Container fence between two genuine markers: both stay observable."""
+    obs = observe(
+        envelope(
+            f"{MARKER} {GOOD}\n> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n"
+        )
+    )
+    assert obs["task_classification"] == "final_only"
+    assert obs["task_marker_count"] == 2
+    assert obs["duplicate_task_markers"] is True
+
+
+def test_finding_a_real_conflict_outside_fences_still_unverifiable():
+    """A genuine conflict outside any fence is still ``unverifiable``.
+
+    Finding A's disposition narrows what counts as evidence, not what counts
+    as a conflict once two complete marker lines are genuinely observable.
+    """
+    obs = observe(envelope(f"{MARKER} {GOOD}\n{MARKER} {OTHER}\n"))
+    assert obs["task_classification"] == "unverifiable"
+    assert obs["reason"] == "conflicting_markers"
+
+
+def test_finding_a_disposition_preserves_observe_only_contract():
+    """Observe-only invariants hold across every container-fence outcome."""
+    for result_text in (
+        f"> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n",
+        f"1) ```\n   {MARKER} {GOOD}\n   ```\n",
+        f"```\n{MARKER} {OTHER}\n```\n",
+    ):
+        obs = observe(envelope(result_text), expected_instruction=VERSION)
+        assert obs["task_classification"] in TASK_CLASSIFICATIONS
+        assert obs["task_classification"] not in {"first_observed", "late_observed"}
+        assert obs["capture_covers_start"] is False
+        assert obs["parser_version"] == PARSER_VERSION
+        assert obs["source_shape"] == "claude_terminal_json"
+        # No artifact content ever leaks into the observation.
+        assert GOOD not in json.dumps(obs)
+        assert OTHER not in json.dumps(obs)
