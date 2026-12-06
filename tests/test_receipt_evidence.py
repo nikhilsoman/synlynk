@@ -904,3 +904,105 @@ def test_instruction_markers_with_fence_boundaries(
         f"Expected {expected_observation} for instruction fence case, "
         f"got {obs['instruction_observation']}"
     )
+
+
+# --------------------------------------------------------------------------
+# QA Finding #1: Distinguish actual instruction marker VALUES
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "result_text, expected_instruction, expected_observation",
+    [
+        # Same mismatch value repeated: duplicates don't change outcome to unverifiable
+        (f"{IMARKER} 0.1.0\n{IMARKER} 0.1.0", VERSION, "mismatch"),
+        # Different mismatch values: distinct values yield unverifiable
+        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0", VERSION, "unverifiable"),
+        # Matching value repeated: duplicates don't change outcome
+        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
+        # "none" case-insensitive duplicates don't change outcome
+        (f"{IMARKER} none\n{IMARKER} NONE", VERSION, "none"),
+        # Different case variants of "none" duplicates are still "none" (normalized)
+        (f"{IMARKER} none\n{IMARKER} None\n{IMARKER} NONE", VERSION, "none"),
+        # Matching + same mismatch value still conflicts
+        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
+    ],
+)
+def test_instruction_values_distinguish_distinct_versions(
+    result_text, expected_instruction, expected_observation
+):
+    """Instruction marker VALUE distinction: distinct incorrect versions yield
+    unverifiable. Identical duplicates remain mismatch/none/matching as appropriate."""
+    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
+    assert obs["instruction_observation"] == expected_observation
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_observation",
+    [
+        # Mismatch value 0.1.0 and mismatch value 0.2.0: distinct values unverifiable
+        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0", "unverifiable"),
+        # Three different mismatch values
+        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0\n{IMARKER} 0.3.0", "unverifiable"),
+        # Matching, then different mismatch (not the matching)
+        (f"{IMARKER} {VERSION}\n{IMARKER} 0.1.0\n{IMARKER} 0.2.0", "unverifiable"),
+    ],
+)
+def test_distinct_instruction_values_yield_unverifiable(
+    result_text, expected_observation
+):
+    """When instruction markers have distinct VALUE strings (regardless of order),
+    the observation is unverifiable."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == expected_observation
+
+
+# --------------------------------------------------------------------------
+# QA Finding #2: Markers inside list-items and blockquotes not accepted
+# --------------------------------------------------------------------------
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        # List item with dash
+        f"- {MARKER} {GOOD}",
+        # List item with asterisk
+        f"* {MARKER} {GOOD}",
+        # List item with plus
+        f"+ {MARKER} {GOOD}",
+        # Ordered list item
+        f"1. {MARKER} {GOOD}",
+        f"2. {MARKER} {GOOD}",
+        # Blockquote
+        f"> {MARKER} {GOOD}",
+        # Blockquote with multiple levels
+        f"> > {MARKER} {GOOD}",
+        # Blockquote with trailing whitespace
+        f">   {MARKER} {GOOD}",
+        # Indented list item continuation
+        f"  - {MARKER} {GOOD}",
+    ],
+)
+def test_markers_in_list_items_and_blockquotes_not_accepted(result_text):
+    """Markers inside list-item and blockquote framing are not receipts."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent"
+    assert obs["reason"] == "no_marker_in_result"
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_observation",
+    [
+        # Instruction marker in list item
+        (f"- {IMARKER} {VERSION}", "absent"),
+        # Instruction marker in blockquote
+        (f"> {IMARKER} {VERSION}", "absent"),
+        # Instruction marker in ordered list
+        (f"1. {IMARKER} {VERSION}", "absent"),
+    ],
+)
+def test_instruction_markers_in_list_items_and_blockquotes_not_accepted(
+    result_text, expected_observation
+):
+    """Instruction markers in list-item and blockquote framing are not observable."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == expected_observation

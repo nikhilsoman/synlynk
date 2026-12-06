@@ -270,6 +270,15 @@ def _observe_instruction(result_text: str, expected_instruction: Optional[str]) 
         return "matching"
     if classifications[0] == "none":
         return "none"
+
+    # All values are "mismatch". Check for distinct value versions.
+    # Identical duplicates remain "mismatch"; distinct versions yield "unverifiable".
+    if classifications[0] == "mismatch":
+        # Collect all distinct mismatch values (case-sensitive)
+        mismatch_values = set(values)
+        if len(mismatch_values) > 1:
+            return "unverifiable"
+
     return "mismatch"
 
 
