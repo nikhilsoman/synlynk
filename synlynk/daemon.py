@@ -1422,12 +1422,17 @@ class SynlynkDaemon(WatchDaemon):
             conn = _pkg("_get_db")()
             maybe_trigger_staleness_checks(conn, config)
         except Exception as exc:
-            _write_sentinel_alert(
-                "ERROR",
-                "CAPABILITY_WATCH_FAILED",
-                f"Daemon capability watch tick failed: {exc}. Check daemon.log and state.db.",
-                self.sentinel_path,
-            )
+            try:
+                _write_sentinel_alert(
+                    "ERROR",
+                    "CAPABILITY_WATCH_FAILED",
+                    f"Daemon capability watch tick failed: {exc}. Check daemon.log and state.db.",
+                    self.sentinel_path,
+                )
+            except Exception:
+                # A failed sentinel write must not turn an already-contained
+                # watch failure into an uncaught daemon-loop exception.
+                pass
         finally:
             if conn is not None:
                 conn.close()
