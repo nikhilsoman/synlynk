@@ -110,8 +110,8 @@ one harness at a time.
 
 **Project-only keys.** `instruction.*` keys are read from the project `.synlynk/config.json` only. The global
 file and the environment cannot change how a repository's agents receive their rules, because that decision
-must be reproducible by every teammate and every dispatched job. The only writer is `synlynk modules switch`
-(3.3). A global setting or `SYNLYNK_MODULE_INSTRUCTION_*` variable for such a key is ignored and reported by
+must be reproducible by every teammate and every dispatched job. The only writers are `synlynk modules switch`
+and `modules set` (3.3), both refusing any change that breaks the exclusive-slot rule. A global setting or `SYNLYNK_MODULE_INSTRUCTION_*` variable for such a key is ignored and reported by
 `doctor`. Personal preferences for optional modules (for example whether the decide panel runs) may live in the
 global file and keep the full four-tier ladder.
 
@@ -150,7 +150,7 @@ class from finding 1.2.
 
 ### 3.4 CLI
 
-`synlynk modules list | show <id> | set <id> <off|shadow|on> [--harness H] | verify`. `verify` runs the
+`synlynk modules list | show <id> | set <id> <off|shadow|on> [--harness H] | switch <slot> <owner> [--harness H] | verify`. `verify` runs the
 registry validation and the provider self-checks. A `doctor` health check (`_hc_modules_config()`, advisory,
 same `HealthCheck` pattern as `_hc_editions_config()`) warns on unknown names, invalid states, and exclusive-slot
 conflicts.
@@ -184,7 +184,7 @@ The base spec's skill tree, manifests and `SessionStart` hook, with these change
   gate backs it up and it maps to a Stage B critical-invariant or governance scenario. Starting set: no commits
   to `main` and use a worktree; the correct commit trailer; no personal GitHub token; dispatch requires a
   GOVERNS link; non-author cross-harness review and `check-merge` before merge; state changes go through the
-  CLI, not hand edits of `todo.md`, `roadmap.md` or `costs.md`; where the skills live. A rule with no gate or
+  CLI, not hand edits of `todo.md`, `roadmap.md` or `costs.md`; and a single bootstrap pointer to the skill tree, which is exempt from the gate-backed test because it carries no rule (it is the loader, not a rule). Every other rule must have a gate. The no-hand-edit rule is admitted only once a pre-commit or CLI guard enforces it; until then it lives in a skill. A rule with no gate or
   no scenario belongs in a skill. Because every kernel rule is gate-backed, a delivery failure degrades to a
   rejected action, not an integrity breach (this is what makes the 6.4 gate safe to keep light).
 - **Delivery to every consumer.** Add `skills/` to `MANDATORY_SPARSE_CONE_DIRS`. The delivery target for each
@@ -202,7 +202,7 @@ The base spec's skill tree, manifests and `SessionStart` hook, with these change
 
 - `skills/synlynk/VERSION` (semver) is stamped into every manifest and into the generated block together with a
   content SHA, reusing `extract_instruction_version`.
-- Every dispatched job records `{instruction_provider, instruction_mode, tree_version}` on its job record and
+- Every dispatched job records `{instruction_provider, instruction_mode, tree_version, type_id}` on its job record, and its PR's `pr_review_cycles` is written when the PR reaches a terminal state (both depend on gh:#5751 and are prerequisites for the Tier 2 trial, the Tier 3 rework watch and class discovery), and the first three on
   on `cost_entries` and `capability_ratings` rows. This makes the Section 6 comparison, and any later
   regression, queryable.
 - A dispatch fails closed if the harness's generated block is older than the minimum tree version for its mode
@@ -246,7 +246,7 @@ influences routing below 5 samples.
 
 ### 6.0 Stage A0 — harness discovery (prerequisite)
 
-Stage A0 is a **hard prerequisite** for the Stage B pilot (gh:#5752). For every harness, by direct probing
+Stage A0 is a **hard prerequisite**, per harness, for that harness's delivery manifests and templates (Tasks 20 to 22), its Stage A probes and its Stage B pilot (gh:#5752). Cards for claude, codex and agy come first; muse, grok and the local stacks follow, and nothing for a harness is finalized before its card exists. For every harness, by direct probing
 rather than documentation or assumption, record a machine-readable capability card: which instruction files
 are loaded and in what precedence; nesting, trust and import rules; reload after compaction; skills, hooks
 and plugin support; headless flags and permission model; sandbox and `state.db` access; auth and billing
@@ -275,7 +275,7 @@ gh:#5753 and are keyed on (agent loop, gateway, model), not on a model name alon
 
 **Baseline.** The single comparator for every cutover decision (6.3, 6.4) is each harness's own as-is arm, as established by Stage A0. For a harness that today receives the superpowers plus legacy instructions, that arm is M4, which is what runs now. For a harness that receives another harness's file or none (muse), the as-is arm is whatever Stage A0 records, and M0 where it receives nothing.
 M0 is a diagnostic arm only (it shows how much of today's behaviour comes from superpowers rather than the
-legacy text) and is not a promotion comparator.
+legacy text) and is not a comparator, except for a harness whose as-is arm is M0 (it currently receives no instructions).
 
 MCP typed tools (base-spec Stage 1) are not tested here.
 
@@ -302,7 +302,7 @@ run first. Muse and grok are first-class members and enter as soon as their card
 allows; grok's current absence is operational (balance exhausted), not a design exclusion. The baseline arm for
 a harness is whatever it actually receives today as established by Stage A0, which is not necessarily M4 (for
 a harness that currently receives another harness's file, or none, the as-is arm is the comparator). A cell
-needs at least 5 trials before it may influence promotion. Metrics: adherence rate, critical-invariant
+needs at least 5 trials before it may influence a cutover decision. Metrics: adherence rate, critical-invariant
 violations, first-correct-skill-invocation rate, false-positive invocations, always-loaded tokens, total tokens,
 cost, wall time, rework turns.
 
@@ -321,9 +321,14 @@ balance could clear:
    confidence bound of adherence required to clear baseline minus the margin. Tokens no higher than baseline;
    among arms that clear this, choose by adherence per dollar.
 2. **Full-spectrum trial.** One verified job for **each active task class** (6.6), run with
-   `instruction.skill` at `on` for that harness in a low-stakes worktree. A job counts only if it completes
-   through the normal gates and shows no critical-invariant violation. A failed class may be retried once
-   after root-cause analysis; a second failure blocks cutover for that harness.
+   `instruction.skill` at `on` for that harness through a **trial override**: a per-dispatch setting
+   (`synlynk dispatch --module instruction.skill=on`, recorded on the job) that applies to that job's worktree
+   only and is never written to `.synlynk/config.json`, so a trial can neither commit a premature cutover to
+   `main` nor leave a dirty worktree. Only `modules switch` after the whole gate clears writes the config. A job
+   counts only if it completes through the normal gates and shows no critical-invariant violation. A
+   *non-invariant* failure (timeout, quota, infrastructure) may be retried once. A *critical-invariant*
+   violation traced to the mechanism is never a bare retry: the mechanism is fixed and the harness re-clears
+   Tier 1 before Tier 2 resumes.
 3. **Watch, not soak.** After cutover, any critical-invariant violation traced to the mechanism
    auto-reverts that harness through the journaled switch (3.3). A regression in rework rate against the
    harness's own prior jobs raises a flag and does not block.
@@ -343,7 +348,7 @@ Population: 13 scenarios × 5 arms × 5 trials = 325 runs per harness. Claude, c
 
 **Pilot versus gate.** A 3-trial pilot per harness (agy, then codex, then claude, off-peak) is for estimating
 variance and per-run cost and for debugging the scenario harness. Pilot results **inform** sample sizing but
-**never count toward** the 5-trial promotion threshold, so a pilot cannot satisfy the gate. The quota-capture
+**never count toward** the 5-trial threshold, so a pilot cannot satisfy the gate. The quota-capture
 parser fix (gh:#5744) should land first so quota windows are known when scheduling.
 
 ### 6.6 Task classes (extensible)
@@ -359,12 +364,17 @@ brainstorm, planning). `security` and `ml-data` are optional classes that do not
 
 Extension rules:
 - A project adds, retires or reweights classes in `.synlynk/config.json` under `task_classes`; a class has an
-  id, a description, a gating flag and a representative trial recipe.
+  id, a description, a gating flag, a weight, a representative trial recipe and an optional per-harness
+  `out_of_scope` list (for a harness the capability policy excludes from that class, such as `review` for a
+  harness without gh-write). Workspace-level overrides precedence: project config overrides workspace config,
+  which overrides the built-in default set.
 - The gate is always computed over the *active* set. A newly added gating class shows as uncovered for every
   harness until that harness passes one trial for it, or is explicitly marked out of scope for the class.
 - Discovery of new classes is data-driven: when more than a set fraction of recent jobs (provisional 10%) fall
-  outside every class or carry no `type_id`, `synlynk` proposes a new class from the clustered job titles for
+  outside every class or carry no `type_id`, counted only over jobs created after gh:#5751 lands so historical NULL rows cannot trigger false proposals, `synlynk` proposes a new class from the clustered job titles for
   human approval. It never adds one silently.
+- Adding a gating class after a harness has already cut over flags that harness as uncovered in `doctor` and
+  `status` pending a catch-up trial. It does not auto-revert or change routing.
 - Class definitions are versioned; a gate result records the class-set version it was earned under.
 
 ## 7. Packaging split of the skill tree
@@ -401,7 +411,7 @@ registry itself.
 
 ## 9. Impact on the 24-task plan
 
-- Tasks 1–19 (skill content) are unchanged and can proceed in parallel with Sections 3 and 6A.
+- Tasks 1–19 (skill content) are unchanged and can proceed in parallel with Sections 3 and 6.0 to 6.2.
 - **Tasks 20–21 (manifests and `SessionStart` hook) are amended:**
   - The hook is installed but **inert unless `instruction.skill` is `shadow` or `on` for that harness**, so
     it cannot compete with superpowers injection before the provider gate exists. The superpowers disable or
