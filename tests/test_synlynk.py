@@ -2342,6 +2342,38 @@ def test_init_writes_synlynk_config_solo_by_default(tmp_path, monkeypatch):
     assert data["version"] == synlynk.VERSION
 
 
+def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "both"
+
+
+def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "github"
+
+
+def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: (None, None))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "state_db_only"
+
+
 def test_init_writes_synlynk_config_team_mode(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", lambda _: "")
