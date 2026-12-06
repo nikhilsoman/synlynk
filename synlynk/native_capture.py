@@ -52,6 +52,7 @@ class ParseResult:
 
 
 _USAGE_KEYS = ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+_SOURCE_RANK = {"manual": 0, "pr-link": 1, "tool-use": 2}
 
 
 def parse_chunk(data: bytes, known_ids: set) -> ParseResult:
@@ -193,6 +194,71 @@ def _log_error(msg: str) -> None:
         pass
 
 
+def _upsert_link(conn, session_id, pr_number, role, ts, source):
+    """Insert a session->PR link, keeping the higher-priority source on conflict."""
+    row = conn.execute(
+        "SELECT source FROM session_pr_links WHERE session_id=? AND pr_number=? AND role=?",
+        (session_id, pr_number, role),
+    ).fetchone()
+    if row is None:
+        conn.execute(
+            "INSERT INTO session_pr_links (session_id, pr_number, role, first_seen_ts, source) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (session_id, pr_number, role, ts, source),
+        )
+    elif _SOURCE_RANK.get(source, 9) < _SOURCE_RANK.get(row[0], 9):
+        conn.execute(
+            "UPDATE session_pr_links SET source=? WHERE session_id=? AND pr_number=? AND role=?",
+            (source, session_id, pr_number, role),
+        )
+
+
+def attribute_pending(conn):
+    """Attribute sessions with unattributed transcript rows; return the count attributed."""
+    session_ids = [row[0] for row in conn.execute(
+        "SELECT DISTINCT session_id FROM cost_entries WHERE cost_source='transcript_derived' "
+        "AND pr_number IS NULL AND session_id IS NOT NULL"
+    )]
+    return sum(1 for session_id in session_ids if attribute_session(conn, session_id) is not None)
+
+
+def attribute_session(conn, session_id):
+    """Copy a session's best PR link to its transcript rows; return that PR or None."""
+    links = conn.execute(
+        "SELECT pr_number, source, COUNT(*) FROM session_pr_links WHERE session_id=? "
+        "GROUP BY pr_number, source",
+        (session_id,),
+    ).fetchall()
+    if not links:
+        return None
+    best_rank = min(_SOURCE_RANK.get(source, 9) for _, source, _ in links)
+    candidates = {}
+    for pr_number, source, count in links:
+        if _SOURCE_RANK.get(source, 9) == best_rank:
+            candidates[pr_number] = candidates.get(pr_number, 0) + count
+    pr_number = sorted(candidates.items(), key=lambda item: (-item[1], item[0]))[0][0]
+    confidence = "explicit" if best_rank < _SOURCE_RANK["tool-use"] else "heuristic"
+    story = conn.execute(
+        "SELECT story_id FROM cost_entries WHERE pr_number=? AND story_id IS NOT NULL "
+        "AND cost_source!='transcript_derived' LIMIT 1",
+        (pr_number,),
+    ).fetchone()
+    with conn:
+        rows = conn.execute(
+            "SELECT id, turn_usage_json FROM cost_entries WHERE cost_source='transcript_derived' "
+            "AND session_id=? AND pr_number IS NULL",
+            (session_id,),
+        ).fetchall()
+        for row_id, blob in rows:
+            data = json.loads(blob or "{}")
+            data["link_confidence"] = confidence
+            conn.execute(
+                "UPDATE cost_entries SET pr_number=?, story_id=COALESCE(story_id, ?), turn_usage_json=? WHERE id=?",
+                (pr_number, story[0] if story else None, json.dumps(data), row_id),
+            )
+    return pr_number
+
+
 def capture(conn, session_id: str, transcript, *, final: bool = False, budget_s=None) -> dict:
     path = Path(transcript)
     if not path.exists():
@@ -212,6 +278,10 @@ def capture(conn, session_id: str, transcript, *, final: bool = False, budget_s=
         if final:
             with conn:
                 conn.execute("UPDATE native_capture_cursor SET final=1 WHERE session_id=?", (session_id,))
+        try:
+            attribute_session(conn, session_id)
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            _log_error(f"attribute session={session_id}: {type(exc).__name__}")
         return {"records": 0, "complete": True, "rescan": False}   # nothing new: no id load, no parse
     offset = 0 if (rescan or cur is None) else cur[0]
     with conn:
@@ -241,13 +311,9 @@ def capture(conn, session_id: str, transcript, *, final: bool = False, budget_s=
             for (model, day), b in buckets.items():
                 _apply_bucket(conn, session_id, model, day, b)
             for pr, ts in res.pr_links:
-                conn.execute(
-                    "INSERT OR IGNORE INTO session_pr_links (session_id, pr_number, role, first_seen_ts, source) "
-                    "VALUES (?, ?, 'implementer', ?, 'pr-link')", (session_id, pr, ts))
+                _upsert_link(conn, session_id, pr, "implementer", ts, "pr-link")
             for pr, ts, role in res.tool_pr_links:
-                conn.execute(
-                    "INSERT OR IGNORE INTO session_pr_links (session_id, pr_number, role, first_seen_ts, source) "
-                    "VALUES (?, ?, ?, ?, 'tool-use')", (session_id, pr, role, ts))
+                _upsert_link(conn, session_id, pr, role, ts, "tool-use")
             conn.execute(
                 "INSERT INTO native_capture_cursor (session_id, transcript_path, byte_offset, anchor, final, updated_at) "
                 "VALUES (?, ?, ?, ?, 0, datetime('now')) ON CONFLICT(session_id) DO UPDATE SET "
@@ -262,6 +328,11 @@ def capture(conn, session_id: str, transcript, *, final: bool = False, budget_s=
     if complete and final:
         with conn:
             conn.execute("UPDATE native_capture_cursor SET final=1 WHERE session_id=?", (session_id,))
+    if complete:
+        try:
+            attribute_session(conn, session_id)
+        except (sqlite3.Error, TypeError, ValueError) as exc:
+            _log_error(f"attribute session={session_id}: {type(exc).__name__}")
     return {"records": total, "complete": complete, "rescan": rescan}
 
 
@@ -294,6 +365,10 @@ def sweep(conn, projects_dir=None) -> dict:
             except (TranscriptFormatError, TranscriptMissingError, sqlite3.Error) as exc:
                 out["errors"] += 1
                 _log_error(f"sweep session={sid}: {type(exc).__name__}")
+    try:
+        attribute_pending(conn)
+    except (sqlite3.Error, TypeError, ValueError) as exc:
+        _log_error(f"sweep attribution: {type(exc).__name__}")
     return out
 
 
@@ -305,8 +380,8 @@ def reconcile(conn) -> list:
 
 def link_session(conn, session_id, pr_number, *, role="implementer", source="manual"):
     with conn:
-        conn.execute("INSERT OR IGNORE INTO session_pr_links (session_id, pr_number, role, first_seen_ts, source) "
-                     "VALUES (?, ?, ?, datetime('now'), ?)", (session_id, pr_number, role, source))
+        timestamp = conn.execute("SELECT datetime('now')").fetchone()[0]
+        _upsert_link(conn, session_id, pr_number, role, timestamp, source)
 
 
 def linked_session_identity(conn, pr_number, role):
