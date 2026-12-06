@@ -211,6 +211,36 @@ def evaluate_harness_capabilities(
     return CapabilityEvaluationResult(allowed=True, missing_capabilities=[], reason=None)
 
 
+def _runtime_capability_evaluation(
+    harness: str,
+    required_capabilities: Set[str],
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
+) -> CapabilityEvaluationResult:
+    """Apply the live capability gate after static profile evaluation."""
+    static_result = evaluate_harness_capabilities(
+        harness, required_capabilities, grants=grants, revokes=revokes
+    )
+    if not static_result.allowed:
+        return static_result
+
+    missing = [
+        normalize_capability_name(capability)
+        for capability in required_capabilities
+        if not probe_harness_runtime_capability(harness, capability)
+    ]
+    if missing:
+        return CapabilityEvaluationResult(
+            allowed=False,
+            missing_capabilities=sorted(set(missing)),
+            reason=(
+                f"Harness '{harness}' failed runtime capability probe: "
+                f"{', '.join(sorted(set(missing)))}"
+            ),
+        )
+    return static_result
+
+
 # In-memory fast probe cache: (harness, capability) -> (timestamp, is_capable)
 _PROBE_CACHE: Dict[tuple[str, str], tuple[float, bool]] = {}
 
@@ -290,7 +320,7 @@ def resolve_capable_dispatch_harness(
         )
 
     if candidate_eligible:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -299,7 +329,7 @@ def resolve_capable_dispatch_harness(
         if eval_result.allowed:
             return candidate_harness
     else:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -322,7 +352,7 @@ def resolve_capable_dispatch_harness(
     for alt_harness in fallback_chain:
         if alt_harness == candidate_harness or alt_harness.lower() in excluded_set:
             continue
-        alt_eval = evaluate_harness_capabilities(
+        alt_eval = _runtime_capability_evaluation(
             alt_harness,
             required_capabilities,
             grants=grants,

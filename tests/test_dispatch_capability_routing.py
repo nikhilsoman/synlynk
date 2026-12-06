@@ -3,6 +3,26 @@ from synlynk.capability_probe import IncompatibleHarnessCapabilityError, NoCapab
 from synlynk.dispatch import resolve_dispatch_harness, dispatch_agent
 
 
+def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    def probe(harness, capability, ttl_seconds=300.0):
+        return harness != "grok"
+
+    monkeypatch.setattr(
+        "synlynk.capability_probe.probe_harness_runtime_capability", probe
+    )
+
+    resolved = resolve_capable_dispatch_harness(
+        "grok",
+        "implement the change",
+        task_type="implement",
+        fallback_chain=["grok", "codex"],
+    )
+
+    assert resolved == "codex"
+
+
 def test_resolve_dispatch_harness_with_task_capability_reroute():
     # Grok is now capable of shell dispatch after the #1277 permission fix.
     resolved = resolve_dispatch_harness(
