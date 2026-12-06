@@ -131,6 +131,40 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
 
+        release_scope = re.fullmatch(r"/(?:w/)?([^/]+)/api/release_studio", path)
+        if path == "/api/release_studio" or release_scope:
+            from synlynk.release_candidate import CandidateError
+            from synlynk.viz.release_studio import snapshot_candidate
+
+            params = parse_qs(parsed.query, keep_blank_values=True)
+            if release_scope:
+                # A scoped URL always resolves its own registered workspace;
+                # never fall back to a server-wide or different workspace.
+                try:
+                    from synlynk.vizor_daemon import _registered_workspaces
+
+                    root = (_registered_workspaces().get(release_scope.group(1)) or {}).get("repo_path")
+                except Exception:
+                    root = None
+            else:
+                root = getattr(self, "_workspace_repo_path", None) or getattr(self.server, "workspace_repo_path", None)
+            if set(params) != {"ref", "version"} or any(len(v) != 1 for v in params.values()):
+                status, payload = 400, {"error": "ref and version are required; workspace overrides are not accepted"}
+            elif not root:
+                status, payload = (404 if release_scope else 422), {"error": "Workspace is unavailable"}
+            else:
+                try:
+                    payload = {"candidate": snapshot_candidate(str(root), params["ref"][0], params["version"][0])}
+                    status = 200
+                except (ValueError, CandidateError):
+                    status, payload = 422, {"error": "Candidate unavailable; check the repository, ref and version"}
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
         if path == "/api/daemon/stream":
             serve_daemon_stream(self, repo_path=None)
             return
@@ -1079,6 +1113,15 @@ def _start_server(port: int) -> http.server.HTTPServer:
     os.makedirs(meta_dir, exist_ok=True)
     os.makedirs(_pkg().VIZ_CACHE_DIR, exist_ok=True)
     server = http.server.HTTPServer(("127.0.0.1", port), VizorHandler)
+    # Pin the registered workspace at startup, never from request arguments or
+    # a cwd that may refer to a different repository. Unknown fails closed.
+    try:
+        from synlynk.vizor_daemon import _registered_workspaces
+
+        slug = _pkg()._current_workspace_slug()
+        server.workspace_repo_path = (_registered_workspaces().get(slug) or {}).get("repo_path")
+    except Exception:
+        server.workspace_repo_path = None
     meta = {"port": port, "serving": True}
     with open(_pkg().VIZ_META_PATH, "w") as f:
         json.dump(meta, f)
