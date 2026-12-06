@@ -273,7 +273,7 @@ gh:#5753 and are keyed on (agent loop, gateway, model), not on a model name alon
 | M3 | M2 plus `SessionStart` injection (inlined into the prompt where no hook exists) |
 | M4 | superpowers + legacy: **the production baseline** actually in use today |
 
-**Baseline.** M4 is the baseline every promotion decision compares against, because it is what runs now.
+**Baseline.** The single comparator for every cutover decision (6.3, 6.4) is each harness's own as-is arm, as established by Stage A0. For a harness that today receives the superpowers plus legacy instructions, that arm is M4, which is what runs now. For a harness that receives another harness's file or none (muse), the as-is arm is whatever Stage A0 records, and M0 where it receives nothing.
 M0 is a diagnostic arm only (it shows how much of today's behaviour comes from superpowers rather than the
 legacy text) and is not a promotion comparator.
 
@@ -338,9 +338,7 @@ fine anecdotally.
 
 ### 6.5 Cost and quota (rough estimate, to be replaced by a measured pilot)
 
-Promotion population: 13 scenarios × 3 harnesses (claude, codex, agy) × 5 arms × 5 trials = 975 runs; muse
-calibration adds 13 × 5 arms × 5 = 325 (and the same again for grok once admitted, per 6.3). At an assumed $0.15–0.50 per run the total is roughly $190–650 and
-should be replaced by a measured pilot figure. Reduce cost by running M0 only for the 6 critical scenarios
+Population: 13 scenarios × 5 arms × 5 trials = 325 runs per harness. Claude, codex and agy (the initial wave) cost 975 runs; muse and grok are first-class population members and add 325 each, scheduled when their Stage A0 cards exist and quota or balance allows (6.3), so the full five-harness population is 1,625 runs. At an assumed $0.15–0.50 per run the initial wave is roughly $146–488, the full population roughly $244–813 (muse and grok about $49–163 each), and these figures should be replaced by a measured pilot figure. Reduce cost by running M0 only for the 6 critical scenarios
 (diagnostic arm) if budget is tight.
 
 **Pilot versus gate.** A 3-trial pilot per harness (agy, then codex, then claude, off-peak) is for estimating
