@@ -446,7 +446,7 @@ def _hc_pricing_coverage(conn=None) -> HealthCheck:
         from synlynk import _get_db
         conn = _get_db()
     rows = conn.execute(
-        "SELECT model, COUNT(*) FROM cost_entries WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
+        "SELECT model, COUNT(*) FROM cost_entries_effective WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
     ).fetchall()
     known = pricing.load_rate_table()["models"]
     missing = [(model, count) for model, count in rows if model not in known]

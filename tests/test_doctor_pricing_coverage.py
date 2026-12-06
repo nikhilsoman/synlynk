@@ -5,6 +5,7 @@ from synlynk import doctor
 def _conn(models):
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE cost_entries (model TEXT, estimate_basis TEXT)")
+    conn.execute("CREATE VIEW cost_entries_effective AS SELECT * FROM cost_entries")
     conn.executemany("INSERT INTO cost_entries VALUES (?, ?)", [(m, "unpriced") for m in models])
     return conn
 
