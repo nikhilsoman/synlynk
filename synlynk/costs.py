@@ -679,13 +679,8 @@ def extract_verifier_meta(output_text: str) -> Optional[dict]:
 
 
 def _repo_root_path():
-    from pathlib import Path
-    import subprocess
-    try:
-        out = subprocess.run(["git", "rev-parse", "--git-common-dir"], capture_output=True, text=True, timeout=5, check=True).stdout.strip()
-        return Path(out).resolve().parent
-    except (OSError, subprocess.SubprocessError):
-        return Path.cwd()
+    from synlynk.pricing import _repo_root_path as repo_root_path
+    return repo_root_path()
 
 
 _DEFAULT_MODEL_RATE = {"input": 0.003, "output": 0.015, "cache_read": 0.0003}
@@ -709,8 +704,8 @@ def _load_model_rates() -> dict:
         models[name] = {key: rate.get(key, 0.0) / 1000.0 for key in ("input", "output", "cache_read")}
         if "cache_write" in rate:
             models[name]["cache_write"] = rate["cache_write"] / 1000.0
-    dates = [rate["effective_date"] for rate in table["models"].values() if rate.get("effective_date")]
-    return {"rates_updated_at": max(dates) if dates else None, "unit": _EXPECTED_RATE_UNIT,
+    override = pricing._read(pricing._override_path()) or {}
+    return {"rates_updated_at": override.get("rates_updated_at"), "unit": _EXPECTED_RATE_UNIT,
             "models": models, "default": _DEFAULT_MODEL_RATE,
             "billing_mode": {"default": "subscription", "local": "actual"}}
 

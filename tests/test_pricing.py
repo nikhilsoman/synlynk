@@ -1,5 +1,6 @@
 from synlynk import pricing
 import json
+import subprocess
 from pathlib import Path
 
 
@@ -33,6 +34,26 @@ def test_override_is_loaded_from_current_project_without_git(tmp_path, monkeypat
     )
 
     assert "project-model" in pricing.load_rate_table()["models"]
+
+
+def test_override_from_linked_worktree_uses_main_checkout(tmp_path, monkeypatch):
+    main = tmp_path / "main"
+    main.mkdir()
+    subprocess.run(["git", "init", "-q", str(main)], check=True)
+    subprocess.run(["git", "-C", str(main), "-c", "user.name=Test", "-c",
+                    "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial"], check=True)
+    worktree = tmp_path / "worktree"
+    subprocess.run(["git", "-C", str(main), "worktree", "add", "-q", str(worktree)], check=True)
+    nested = worktree / "nested"
+    nested.mkdir()
+    monkeypatch.chdir(nested)
+
+    assert pricing._override_path() == main / ".synlynk" / "model_rates.json"
+
+
+def test_override_outside_repository_uses_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert pricing._override_path() == tmp_path / ".synlynk" / "model_rates.json"
 
 
 def test_known_model_prices_all_four_token_kinds(monkeypatch):

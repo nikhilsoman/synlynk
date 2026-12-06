@@ -9,8 +9,27 @@ EXPECTED_UNIT = "usd_per_mtok"
 _TRACKED = Path(__file__).with_name("model_rates.json")
 
 
+def _repo_root_path() -> Path:
+    cwd = Path.cwd()
+    for root in (cwd, *cwd.parents):
+        git = root / ".git"
+        if git.is_dir():
+            return root
+        if git.is_file():
+            try:
+                marker = git.read_text().strip()
+                if marker.startswith("gitdir:"):
+                    gitdir = (root / marker.partition(":")[2].strip()).resolve()
+                    common = (gitdir / (gitdir / "commondir").read_text().strip()).resolve()
+                    return common.parent
+            except OSError:
+                pass
+            return root
+    return cwd
+
+
 def _override_path() -> Path:
-    return Path.cwd() / ".synlynk" / "model_rates.json"
+    return _repo_root_path() / ".synlynk" / "model_rates.json"
 
 
 def _read(path: Path) -> Optional[dict]:
