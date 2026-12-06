@@ -724,3 +724,27 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
   by the `synlynk gh` shim, dispatched the push+PR-create step itself rather than running it under
   host auth.
 [@claude]
+
+## 2026-12-06 — Autonomous Product OS roadmap: review result + week-plan proposal (PR #5742)
+- **Review:** qa/codex (job-0c93c294, $0.30, ~22 min) posted CHANGES_REQUESTED on PR #5742. Two blockers, both in the
+  draft: (1) §14.3 pull policy contradicts itself — line ~471 says no tick/startup pulls without connected-mode opt-in,
+  lines ~476-487 describe daemon-tick/CLI-startup polling; (2) §9 line ~264 calls every `dec-049b4dbf` item a "condition"
+  while §8 correctly says only salted-hash + write-time-redaction are formal conditions. CI all green.
+- **GOVERNS:** goal-791b2c8a (Autonomous Product OS roadmap baseline), review story story-ae868ad1. Native PM cost logged (~$2.10 est.).
+- **Quota snapshot (synlynk quota federated, 2026-12-06 01:51Z):** codex weekly 82% used, grok weekly 100% (402), claude/agy
+  windows unknown (7d burn $68.50 / $27.79). Implementation capacity this week is mostly agy + claude; codex reserved for
+  review + GH writes; grok out.
+- **Proposed week plan (needs Nikhil sign-off):**
+  1. Today: fix the two draft contradictions, re-review (non-author), write 4 missing specs/plans: Release Tracks Phase 0 plan,
+     upgrade-promise spec, autonomy-safety-envelope + org-demo spec, offline-by-default pull policy (§14.3).
+  2. Waves: W1 foundations (Phase 0, state consolidation, LIVE-35 verify) || Track S T19-T24 || [A2] intake Parts 1-2 ||
+     FTUE matrix plan. W2: safety envelope + org demo, upgrade promise impl, offline pulls. W3: 5x2 matrix run + preview gate check.
+  3. Open decisions: claude as calibrated implementer given grok out/codex low; does LIVE-35 gate publication; patch-rule for v0.40.1.
+[@claude]
+
+## 2026-12-06 (later) — PR #5742 fixes committed; quota-unknown root cause; Muse onboarding state
+- **Draft fixes** committed as 0d0ebfc4 (local; needs SSH push, then non-author re-review): §14.3 hosted pulls only after opt-in/explicit sync, local probes still run; §9 intake gate separates the 2 formal dec-049b4dbf conditions from recommendations.
+- **Quota "unknown" root cause:** `quota_capture.parse_claude_usage_text`/`parse_agy_usage_text` return [] on current CLI output (format drift). claude now prints `Current session: 47% used · resets Dec 6 at 9:20am (Asia/Calcutta)` on ONE line; agy now prints tab-separated `Gemini Models<TAB>Weekly Limit Remaining<TAB>100%<TAB>ISO` (percent REMAINING). quota_snapshots has zero claude/agy rows ever; tests/test_federated_quota_capture.py fixtures encode the old format, so CI is green. Live values read by hand: claude week 54% used (resets Dec 7 15:30 IST), agy 100% remaining both windows.
+- **Muse:** muse 1.4.25 installed, MUSE_API_KEY set, live exec round-trip OK, 4 models. Listed only as last fallback for implement/test in policy.json; CAP_REVIEW/CAP_GH_WRITE false (gh:#2554). state.db shows 43 capability_ratings (avg quality 7.76) + 11 cost_entries — baseline doc's "n=1" is stale (ratings != merged jobs, verify). Parity spec #5621 still Draft (no MUSE.md/.agents/muse.json). Not in quota registry.
+- Open: file parser-drift issue + dispatch fix (agy has headroom); decide-panel #5621; approve Muse calibration lane.
+[@claude]
