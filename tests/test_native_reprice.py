@@ -14,11 +14,11 @@ def _conn():
     return c
 
 
-def _row(c, model, basis="unpriced", cc=0):
+def _row(c, model, basis="unpriced", cc=0, cost_source="transcript_derived"):
     c.execute(
         "INSERT INTO cost_entries (cost_source, model, input_tokens, output_tokens, cache_read_tokens, estimate_basis, turn_usage_json) "
-        "VALUES ('transcript_derived', ?, 1000000, 1000000, 1000000, ?, ?)",
-        (model, basis, json.dumps({"cache_creation_total": cc})),
+        "VALUES (?, ?, 1000000, 1000000, 1000000, ?, ?)",
+        (cost_source, model, basis, json.dumps({"cache_creation_total": cc})),
     )
 
 
@@ -40,6 +40,25 @@ def test_apply_prices_and_is_idempotent():
     cost, api, basis = c.execute("SELECT total_cost_usd, api_equivalent_usd, estimate_basis FROM cost_entries").fetchone()
     assert cost > 0 and cost == api and basis == "transcript_priced"
     assert nb.apply_reprice(c).changes == []
+
+
+def test_dispatched_rows_are_never_touched():
+    c = _conn()
+    _row(c, "claude-haiku-4-5-20251001", basis="unpriced_dispatch", cost_source="estimated_token_rate")
+    plan = nb.apply_reprice(c)
+    assert plan.changes == []
+    assert plan.skipped == []
+    assert c.execute("SELECT total_cost_usd, estimate_basis FROM cost_entries").fetchone() == (None, "unpriced_dispatch")
+
+
+def test_reprice_treats_non_object_turn_usage_as_empty():
+    c = _conn()
+    _row(c, "claude-haiku-4-5-20251001")
+    c.execute("UPDATE cost_entries SET turn_usage_json='null'")
+    plan = nb.apply_reprice(c)
+    assert len(plan.changes) == 1
+    assert plan.skipped == []
+    assert c.execute("SELECT total_cost_usd, estimate_basis FROM cost_entries").fetchone()[0] > 0
 
 
 def test_dry_run_writes_nothing():

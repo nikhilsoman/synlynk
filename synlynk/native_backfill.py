@@ -31,7 +31,8 @@ def plan_reprice(conn) -> RepricePlan:
         "FROM cost_entries WHERE cost_source='transcript_derived' AND estimate_basis LIKE 'unpriced%' ORDER BY id"
     ).fetchall()
     for rid, model, inp, out, cr, blob in rows:
-        cc = json.loads(blob or "{}").get("cache_creation_total", 0)
+        usage = json.loads(blob or "{}")
+        cc = usage.get("cache_creation_total", 0) if isinstance(usage, dict) else 0
         cost = pricing.price_usd(model, inp, out, cr, cc)
         if cost is None:
             plan.skipped.append(Skipped(rid, model))
