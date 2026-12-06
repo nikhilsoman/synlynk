@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -66,6 +66,92 @@ _MONTH_MAP = {
     "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
     "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
 }
+# Canonical replacements for legacy IANA links omitted when tzdata-legacy is absent.
+_IANA_TZ_ALIASES = {
+    "asia/calcutta": "Asia/Kolkata",
+    "asia/katmandu": "Asia/Kathmandu",
+    "asia/rangoon": "Asia/Yangon",
+    "asia/saigon": "Asia/Ho_Chi_Minh",
+    "europe/kiev": "Europe/Kyiv",
+    "us/eastern": "America/New_York",
+    "us/central": "America/Chicago",
+    "us/mountain": "America/Denver",
+    "us/pacific": "America/Los_Angeles",
+    "etc/utc": "UTC",
+    "etc/gmt": "UTC",
+    "gmt": "UTC",
+    "z": "UTC",
+}
+# Deterministic stdlib-only fallback offsets when system tzdata is missing or incomplete.
+_FALLBACK_TZ_OFFSETS: dict[str, timedelta] = {
+    "UTC": timedelta(0),
+    "Etc/UTC": timedelta(0),
+    "GMT": timedelta(0),
+    "Etc/GMT": timedelta(0),
+    "Z": timedelta(0),
+    "Asia/Calcutta": timedelta(hours=5, minutes=30),
+    "Asia/Kolkata": timedelta(hours=5, minutes=30),
+    "Asia/Kathmandu": timedelta(hours=5, minutes=45),
+    "Asia/Katmandu": timedelta(hours=5, minutes=45),
+    "Asia/Colombo": timedelta(hours=5, minutes=30),
+    "Asia/Dhaka": timedelta(hours=6),
+    "Asia/Karachi": timedelta(hours=5),
+    "Asia/Dubai": timedelta(hours=4),
+    "Asia/Riyadh": timedelta(hours=3),
+    "Asia/Jerusalem": timedelta(hours=2),
+    "Asia/Bangkok": timedelta(hours=7),
+    "Asia/Jakarta": timedelta(hours=7),
+    "Asia/Ho_Chi_Minh": timedelta(hours=7),
+    "Asia/Saigon": timedelta(hours=7),
+    "Asia/Singapore": timedelta(hours=8),
+    "Asia/Shanghai": timedelta(hours=8),
+    "Asia/Hong_Kong": timedelta(hours=8),
+    "Asia/Taipei": timedelta(hours=8),
+    "Asia/Tokyo": timedelta(hours=9),
+    "Asia/Seoul": timedelta(hours=9),
+    "America/New_York": timedelta(hours=-5),
+    "America/Toronto": timedelta(hours=-5),
+    "America/Detroit": timedelta(hours=-5),
+    "US/Eastern": timedelta(hours=-5),
+    "America/Chicago": timedelta(hours=-6),
+    "America/Mexico_City": timedelta(hours=-6),
+    "US/Central": timedelta(hours=-6),
+    "America/Denver": timedelta(hours=-7),
+    "America/Phoenix": timedelta(hours=-7),
+    "US/Mountain": timedelta(hours=-7),
+    "America/Los_Angeles": timedelta(hours=-8),
+    "America/Vancouver": timedelta(hours=-8),
+    "US/Pacific": timedelta(hours=-8),
+    "America/Anchorage": timedelta(hours=-9),
+    "Pacific/Honolulu": timedelta(hours=-10),
+    "America/Sao_Paulo": timedelta(hours=-3),
+    "America/Argentina/Buenos_Aires": timedelta(hours=-3),
+    "Europe/London": timedelta(0),
+    "Europe/Dublin": timedelta(0),
+    "Europe/Lisbon": timedelta(0),
+    "Europe/Berlin": timedelta(hours=1),
+    "Europe/Paris": timedelta(hours=1),
+    "Europe/Amsterdam": timedelta(hours=1),
+    "Europe/Zurich": timedelta(hours=1),
+    "Europe/Madrid": timedelta(hours=1),
+    "Europe/Rome": timedelta(hours=1),
+    "Europe/Stockholm": timedelta(hours=1),
+    "Europe/Warsaw": timedelta(hours=1),
+    "Europe/Athens": timedelta(hours=2),
+    "Europe/Helsinki": timedelta(hours=2),
+    "Europe/Bucharest": timedelta(hours=2),
+    "Europe/Kyiv": timedelta(hours=2),
+    "Europe/Kiev": timedelta(hours=2),
+    "Europe/Istanbul": timedelta(hours=3),
+    "Europe/Moscow": timedelta(hours=3),
+    "Australia/Perth": timedelta(hours=8),
+    "Australia/Sydney": timedelta(hours=10),
+    "Australia/Melbourne": timedelta(hours=10),
+    "Pacific/Auckland": timedelta(hours=12),
+}
+_FALLBACK_TZ_OFFSETS_LOWER: dict[str, tuple[str, timedelta]] = {
+    name.lower(): (name, offset) for name, offset in _FALLBACK_TZ_OFFSETS.items()
+}
 
 
 def load_registry(repo_path: str | None = None) -> dict[str, dict]:
@@ -97,7 +183,28 @@ class WindowReading:
     observed_at: str
 
 
-def _parse_named_reset(line: str, *, now: datetime | None = None) -> str | None:
+def _resolve_timezone(tz_name: str, *, harness: str = "unknown") -> tzinfo:
+    """Resolve an IANA timezone name with canonical-alias and fixed-offset fallbacks."""
+    candidates = [tz_name]
+    alias = _IANA_TZ_ALIASES.get(tz_name.lower())
+    if alias and alias not in candidates:
+        candidates.append(alias)
+    for candidate in candidates:
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            continue
+    fallback = _FALLBACK_TZ_OFFSETS_LOWER.get(tz_name.lower())
+    if fallback is not None:
+        canonical_name, offset = fallback
+        return timezone(offset, canonical_name)
+    logger.warning("unknown timezone %r in %s reset stamp; falling back to UTC", tz_name, harness or "unknown")
+    return timezone.utc
+
+
+def _parse_named_reset(
+    line: str, *, now: datetime | None = None, harness: str = "unknown",
+) -> str | None:
     match = _NAMED_RESET.search(line)
     if not match:
         return None
@@ -112,11 +219,7 @@ def _parse_named_reset(line: str, *, now: datetime | None = None) -> str | None:
     if not (1 <= hour <= 12 and 0 <= minute <= 59):
         return None
     hour = (0 if hour == 12 else hour) if ampm == "am" else (12 if hour == 12 else hour + 12)
-    try:
-        tz = ZoneInfo(tz_name)
-    except (ZoneInfoNotFoundError, ValueError, KeyError):
-        logger.warning("unknown timezone in reset stamp %r", tz_name)
-        return None
+    tz = _resolve_timezone(tz_name, harness=harness)
     if now is None:
         now_utc = datetime.now(timezone.utc)
     elif now.tzinfo is None:
@@ -135,11 +238,13 @@ def _parse_named_reset(line: str, *, now: datetime | None = None) -> str | None:
     return None
 
 
-def _resets_from_line(line: str, *, now: datetime | None = None) -> str | None:
+def _resets_from_line(
+    line: str, *, now: datetime | None = None, harness: str = "unknown",
+) -> str | None:
     match = _ISO_STAMP.search(line)
     if match:
         return match.group(0)
-    return _parse_named_reset(line, now=now)
+    return _parse_named_reset(line, now=now, harness=harness)
 
 
 def _record_reading(
@@ -183,6 +288,7 @@ def _parse_headed_usage(
     collapse_max: bool,
     weekly_requires_all_models: bool,
     now: datetime | None = None,
+    harness: str = "unknown",
 ) -> list[WindowReading]:
     current: str | None = None
     found: dict[str, WindowReading] = {}
@@ -212,7 +318,7 @@ def _parse_headed_usage(
                 )
                 continue
             if lowered.startswith("resets"):
-                stamp = _resets_from_line(line, now=now)
+                stamp = _resets_from_line(line, now=now, harness=harness)
                 if current in found and stamp:
                     prev = found[current]
                     found[current] = WindowReading(prev.window, prev.used_percent, stamp, prev.observed_at)
@@ -221,7 +327,7 @@ def _parse_headed_usage(
         inline = _INLINE_PERCENT_USED.search(line)
         if inline:
             used = float(inline.group(1))
-            stamp = _resets_from_line(line, now=now)
+            stamp = _resets_from_line(line, now=now, harness=harness)
             _record_reading(found, current, used, stamp, collapse_max=collapse_max)
     return list(found.values())
 
@@ -235,7 +341,9 @@ def _agy_tsv_window(label: str) -> str | None:
     return None
 
 
-def _parse_agy_tsv(text: str) -> list[WindowReading]:
+def _parse_agy_tsv(
+    text: str, *, now: datetime | None = None, harness: str = "agy",
+) -> list[WindowReading]:
     found: dict[str, WindowReading] = {}
     for raw in text.splitlines():
         if "\t" not in raw:
@@ -251,24 +359,26 @@ def _parse_agy_tsv(text: str) -> list[WindowReading]:
             continue
         pct = float(pct_match.group(1))
         used = round(100.0 - pct, 6) if "remaining" in parts[1].lower() else pct
-        stamp = _resets_from_line(parts[3]) if len(parts) >= 4 else None
+        stamp = _resets_from_line(parts[3], now=now, harness=harness) if len(parts) >= 4 else None
         _record_reading(found, window, used, stamp, collapse_max=True)
     return list(found.values())
 
 
 def parse_claude_usage_text(text: str, *, now: datetime | None = None) -> list[WindowReading]:
     readings = _parse_headed_usage(
-        text, collapse_max=False, weekly_requires_all_models=True, now=now,
+        text, collapse_max=False, weekly_requires_all_models=True, now=now, harness="claude",
     )
     if not readings:
         _warn_unrecognised("claude", text)
     return readings
 
 
-def parse_agy_usage_text(text: str) -> list[WindowReading]:
-    readings = _parse_agy_tsv(text)
+def parse_agy_usage_text(text: str, *, now: datetime | None = None) -> list[WindowReading]:
+    readings = _parse_agy_tsv(text, now=now, harness="agy")
     if not readings:
-        readings = _parse_headed_usage(text, collapse_max=True, weekly_requires_all_models=False)
+        readings = _parse_headed_usage(
+            text, collapse_max=True, weekly_requires_all_models=False, now=now, harness="agy",
+        )
     if not readings:
         _warn_unrecognised("agy", text)
     return readings
@@ -611,7 +721,7 @@ def capture_harness(
         if entry.get("cli_usage_cmd"):
             text = capture_cli_text(entry["cli_usage_cmd"], runner=runner)
             if name == "agy":
-                readings = parse_agy_usage_text(text)
+                readings = parse_agy_usage_text(text, now=current)
             else:
                 readings = parse_claude_usage_text(text, now=current)
             staleness = {item.window: 0 for item in readings}
