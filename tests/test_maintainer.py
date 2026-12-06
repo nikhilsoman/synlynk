@@ -654,7 +654,7 @@ def test_format_triage_issue_includes_chronology_investigation_and_verbs():
     assert "\n" not in title
     assert not title.startswith("#")
     assert "GOVERNS_PHASE_MISSING" in title
-    assert "12" in title
+    assert title == "[Maintainer Triage] GOVERNS_PHASE_MISSING: recurring critical sentinel"
 
     body = format_triage_issue(group)
     assert "## Chronology" in body
