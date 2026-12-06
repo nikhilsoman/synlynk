@@ -1886,6 +1886,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
 
+    reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
+    reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
     cap = cost_sub.add_parser("capture-session", help="Capture a native Claude session's usage from its transcript")
     cap.add_argument("--session", dest="session_id")
     cap.add_argument("--transcript")
@@ -3640,6 +3642,17 @@ def _dispatch_command(argv=None) -> None:
                     args.source_kind, args.account, args.record_id,
                     args.replacement, args.reason, apply=args.apply,
                 )
+        elif args.cost_action == "reprice":
+            from synlynk import _get_db
+            import synlynk.native_backfill as nb
+            conn = _get_db()
+            plan = nb.plan_reprice(conn) if args.dry_run else nb.apply_reprice(conn)
+            total = sum(c.new_cost for c in plan.changes)
+            verb = "Would reprice" if args.dry_run else "Repriced"
+            print(f"{verb} {len(plan.changes)} rows (${total:,.2f} API-equivalent); {len(plan.skipped)} skipped (no rate)")
+            for s in plan.skipped[:10]:
+                print(f"  skipped row {s.row_id}: {s.model}")
+            return 0
         elif args.cost_action == "capture-session":
             from synlynk import _get_db
             import synlynk.native_capture as nc

@@ -1,5 +1,54 @@
 """Backfill: replace estimated_manual native rows with transcript-derived truth (gh:#5503)."""
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
+
+from synlynk import pricing
+
+
+@dataclass
+class RepriceChange:
+    row_id: int
+    model: str
+    new_cost: float
+
+
+@dataclass
+class Skipped:
+    row_id: int
+    model: str
+
+
+@dataclass
+class RepricePlan:
+    changes: list = field(default_factory=list)
+    skipped: list = field(default_factory=list)
+
+
+def plan_reprice(conn) -> RepricePlan:
+    plan = RepricePlan()
+    rows = conn.execute(
+        "SELECT id, model, COALESCE(input_tokens,0), COALESCE(output_tokens,0), COALESCE(cache_read_tokens,0), turn_usage_json "
+        "FROM cost_entries WHERE cost_source='transcript_derived' AND estimate_basis LIKE 'unpriced%' ORDER BY id"
+    ).fetchall()
+    for rid, model, inp, out, cr, blob in rows:
+        cc = json.loads(blob or "{}").get("cache_creation_total", 0)
+        cost = pricing.price_usd(model, inp, out, cr, cc)
+        if cost is None:
+            plan.skipped.append(Skipped(rid, model))
+        else:
+            plan.changes.append(RepriceChange(rid, model, cost))
+    return plan
+
+
+def apply_reprice(conn) -> RepricePlan:
+    plan = plan_reprice(conn)
+    with conn:
+        for c in plan.changes:
+            conn.execute(
+                "UPDATE cost_entries SET total_cost_usd=?, api_equivalent_usd=?, estimate_basis='transcript_priced' WHERE id=?",
+                (c.new_cost, c.new_cost, c.row_id),
+            )
+    return plan
 
 
 @dataclass
