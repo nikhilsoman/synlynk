@@ -246,6 +246,38 @@ def test_inject_renders_content_pack_as_markdown():
     assert "implement widget" in rendered
 
 
+def test_measure_context_window_growth_bounds_and_preempts_before_limit():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth(
+        [100, 200, 300, 400],
+        window_tokens=500,
+        warning_ratio=0.75,
+        preempt_ratio=0.8,
+    )
+
+    assert assessment == {
+        "current_tokens": 400,
+        "peak_tokens": 400,
+        "growth_tokens": 300,
+        "window_tokens": 500,
+        "usage_ratio": 0.8,
+        "status": "preempt",
+        "remaining_tokens": 100,
+        "recommended_budget": 80,
+    }
+
+
+def test_measure_context_window_growth_handles_empty_samples():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth([], window_tokens=1000)
+
+    assert assessment["status"] == "unknown"
+    assert assessment["current_tokens"] == 0
+    assert assessment["recommended_budget"] == 750
+
+
 
 
 
