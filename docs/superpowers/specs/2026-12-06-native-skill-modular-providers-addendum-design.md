@@ -202,9 +202,11 @@ The base spec's skill tree, manifests and `SessionStart` hook, with these change
 
 - `skills/synlynk/VERSION` (semver) is stamped into every manifest and into the generated block together with a
   content SHA, reusing `extract_instruction_version`.
-- Every dispatched job records `{instruction_provider, instruction_mode, tree_version, type_id}` on its job record, and its PR's `pr_review_cycles` is written when the PR reaches a terminal state (both depend on gh:#5751 and are prerequisites for the Tier 2 trial, the Tier 3 rework watch and class discovery), and the first three on
-  on `cost_entries` and `capability_ratings` rows. This makes the Section 6 comparison, and any later
-  regression, queryable.
+- Every dispatched job records `{instruction_provider, instruction_mode, tree_version, type_id}` on its job
+  record, and the first three also on `cost_entries` and `capability_ratings` rows. The PR's
+  `pr_review_cycles` is written when it reaches a terminal state. `type_id` and `pr_review_cycles` depend on
+  gh:#5751 and are prerequisites for the Tier 2 trial, the Tier 3 rework watch and class discovery (6.4, 6.6).
+  This makes the Section 6 comparison, and any later regression, queryable.
 - A dispatch fails closed if the harness's generated block is older than the minimum tree version for its mode
   (same pattern as the #347 receipt check).
 
