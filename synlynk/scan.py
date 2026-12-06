@@ -2229,6 +2229,56 @@ def _load_scan_meta() -> Optional[dict]:
     except (ValueError, OSError):
         return None
 
+
+def load_scan_delta(path: str = ".synlynk/scan-result.json") -> dict:
+    """Load the persisted scan signals used by lightweight UX surfaces."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            result = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def format_scan_delta(scan: Optional[dict] = None) -> str:
+    """Render scan progress as one compact operator-facing line.
+
+    Deep scans have used both ``delta`` and ``scan_delta`` containers over
+    time, so the reader accepts either while retaining the stable output.
+    """
+    scan = scan if isinstance(scan, dict) else load_scan_delta()
+    delta = scan.get("delta") or scan.get("scan_delta") or {}
+    if not isinstance(delta, dict):
+        delta = {}
+
+    coverage = delta.get("coverage_pct", delta.get("coverage_delta_pct"))
+    typed = scan.get("typed_pct", delta.get("typed_pct"))
+    if typed is None:
+        source = scan.get("source") or []
+        typed_values = [row.get("typed_pct") for row in source
+                        if isinstance(row, dict) and row.get("typed_pct") is not None]
+        typed = round(sum(typed_values) / len(typed_values)) if typed_values else None
+    git = scan.get("git") or {}
+    trend = delta.get("git_churn_trend", delta.get("churn_trend"))
+    if trend is None and isinstance(git, dict):
+        trend = git.get("churn_trend", git.get("trend"))
+
+    parts = []
+    if coverage is not None:
+        try:
+            number = float(coverage)
+            rendered = f"{number:g}"
+            if number > 0:
+                rendered = "+" + rendered
+            parts.append(f"coverage {rendered}% since last scan")
+        except (TypeError, ValueError):
+            pass
+    if typed is not None:
+        parts.append(f"typed {typed:g}%" if isinstance(typed, (int, float)) else f"typed {typed}%")
+    if trend:
+        parts.append(f"git churn trend: {trend}")
+    return "Scan delta: " + " · ".join(parts) if parts else ""
+
 def _save_scan_meta(head_sha: str, skeleton: list, deep: Optional[dict] = None) -> None:
     """Writes skeleton + metadata to .synlynk/scan-meta.json."""
     os.makedirs(".synlynk", exist_ok=True)
