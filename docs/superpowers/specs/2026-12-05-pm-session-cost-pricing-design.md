@@ -52,13 +52,13 @@ New tracked file `synlynk/model_rates.json (added to package-data)`:
 
 ### 3.3 Reprice backfill
 
-`synlynk cost reprice [--source transcript_derived] [--dry-run]`:
+`synlynk cost reprice [--dry-run]` (always scoped to `cost_source='transcript_derived'`; no `--source` flag):
 
 - Selects rows with `estimate_basis LIKE 'unpriced%'` and a now-known model.
 - Recomputes from stored `input_tokens`, `output_tokens`, `cache_read_tokens` and `turn_usage_json.cache_creation_total`.
 - Sets `total_cost_usd`, `api_equivalent_usd` and `estimate_basis='transcript_priced'`. Touches no other column. `actual_usd` stays NULL for subscription rows until gh:#5738 defines it.
 - Idempotent: a second run selects zero rows. `--dry-run` prints the row count and total, writes nothing.
-- Uses `native_backfill.py`'s plan/apply split (`plan_backfill` then `apply_backfill`) so the change set is reviewable.
+- Follows the same plan/apply split as the existing backfill code in `native_backfill.py`, as `plan_reprice` and `apply_reprice`, so the change set is reviewable.
 - Must not call `cost log` rewrite paths. Per the known hazard (cost log regenerates `costs.md` from local state), reprice writes only to `state.db`.
 
 ### 3.4 Attribution of PM sessions to work
@@ -67,11 +67,16 @@ New tracked file `synlynk/model_rates.json (added to package-data)`:
 
 `native_capture.attribute_session(conn, session_id)` runs at the end of a complete `capture` and from `sweep`:
 
-1. Choose one PR for the session: highest-priority source wins (`manual`, then `pr-link`, then `tool-use`); ties go to the PR with the most links, then the lowest PR number. Record `link_confidence` in each row's `turn_usage_json`: `explicit` for `manual`/`pr-link`, `heuristic` for `tool-use`.
+1. Choose one PR for the session: highest-priority source wins (`manual`, then `pr-link`, then `tool-use`); ties go to the PR with the most `session_pr_links` rows (one per PR and role, since the key is `(session_id, pr_number, role)`), then the lowest PR number. Record `link_confidence` in each row's `turn_usage_json`: `explicit` for `manual`/`pr-link`, `heuristic` for `tool-use`.
 2. Set `cost_entries.pr_number` on the session's rows. Never overwrite a non-NULL `pr_number`.
 3. Inherit `story_id` from any `cost_entries` row for the same `pr_number` that has one (dispatched work on that PR). If none exists, leave it NULL. Stories carry no PR column, so branch-name derivation is not attempted.
 
 A session with no link stays unattributed and is counted as such. Nothing is guessed.
+
+Two existing behaviours must change for the priority rule to hold:
+
+- **Source upgrade.** Every `session_pr_links` writer currently uses `INSERT OR IGNORE`, and `source` is not in the key, so whichever source wrote a (session, PR, role) row first keeps it and a later `manual` link is silently discarded. All writers go through one helper that upserts and replaces `source` only when the new source ranks higher (`manual` > `pr-link` > `tool-use`).
+- **Historical backfill.** `sweep` skips sessions whose cursor is final and unchanged, so already-finalised sessions would never be attributed. `attribute_pending` runs over every distinct `session_id` that has unattributed `transcript_derived` rows and is called from `sweep` independently of the capture skip. It is idempotent because `attribute_session` only fills NULL `pr_number`.
 
 ### 3.5 Session cost visibility
 

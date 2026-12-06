@@ -503,7 +503,7 @@ git commit -m "feat(cost): synlynk cost reprice backfill for unpriced transcript
 ### Task 4: Attribute sessions to PRs and stories
 
 **Files:**
-- Modify: `synlynk/native_capture.py` (new `attribute_session`; call it at the end of `capture` when `complete`; call from `sweep` for rows still lacking `pr_number`)
+- Modify: `synlynk/native_capture.py` (new `_upsert_link`, `attribute_session`, `attribute_pending`; replace the three `INSERT OR IGNORE INTO session_pr_links` writers (two in `capture`, one in `link_session`) with `_upsert_link`; call `attribute_session` at the end of `capture` when `complete`; call `attribute_pending` from `sweep`, outside the finalised-session skip)
 - Test: `tests/test_native_attribution.py` (new)
 
 - [ ] **Step 1: Write failing tests:**
@@ -567,6 +567,24 @@ def test_story_inherited_from_dispatched_row_on_same_pr():
     assert c.execute("SELECT story_id FROM cost_entries WHERE cost_source='transcript_derived'").fetchone()[0] == "story-abc"
 
 
+def test_manual_link_upgrades_existing_tool_use_link_for_same_pr_and_role():
+    c = _conn(); _derived(c)
+    nc._upsert_link(c, "s1", 10, "implementer", "t", "tool-use")
+    nc._upsert_link(c, "s1", 10, "implementer", "t", "manual")
+    assert c.execute("SELECT source FROM session_pr_links").fetchone()[0] == "manual"
+    nc._upsert_link(c, "s1", 10, "implementer", "t", "tool-use")  # never downgrades
+    assert c.execute("SELECT source FROM session_pr_links").fetchone()[0] == "manual"
+
+
+def test_attribute_pending_covers_already_final_sessions():
+    c = _conn(); _derived(c, "s1"); _derived(c, "s2")
+    _link(c, 10, "manual", sid="s1")           # s2 has no link
+    assert nc.attribute_pending(c) == 1
+    prs = dict(c.execute("SELECT session_id, pr_number FROM cost_entries").fetchall())
+    assert prs == {"s1": 10, "s2": None}
+    assert nc.attribute_pending(c) == 0         # idempotent
+
+
 def test_most_links_wins_within_a_source_then_lowest_pr():
     c = _conn(); _derived(c)
     _link(c, 30, "tool-use", role="implementer"); _link(c, 30, "tool-use", role="reviewer"); _link(c, 20, "tool-use")
@@ -583,6 +601,25 @@ Expected: FAIL (`attribute_session` missing).
 
 ```python
 _SOURCE_RANK = {"manual": 0, "pr-link": 1, "tool-use": 2}
+
+
+def _upsert_link(conn, session_id, pr_number, role, ts, source):
+    """Insert a session->PR link; on conflict keep the higher-priority source. Never downgrades."""
+    row = conn.execute("SELECT source FROM session_pr_links WHERE session_id=? AND pr_number=? AND role=?",
+                       (session_id, pr_number, role)).fetchone()
+    if row is None:
+        conn.execute("INSERT INTO session_pr_links (session_id, pr_number, role, first_seen_ts, source) VALUES (?, ?, ?, ?, ?)",
+                     (session_id, pr_number, role, ts, source))
+    elif _SOURCE_RANK.get(source, 9) < _SOURCE_RANK.get(row[0], 9):
+        conn.execute("UPDATE session_pr_links SET source=? WHERE session_id=? AND pr_number=? AND role=?",
+                     (source, session_id, pr_number, role))
+
+
+def attribute_pending(conn):
+    """Attribute every session that still has unattributed transcript_derived rows. Returns sessions attributed."""
+    sids = [r[0] for r in conn.execute(
+        "SELECT DISTINCT session_id FROM cost_entries WHERE cost_source='transcript_derived' AND pr_number IS NULL AND session_id IS NOT NULL")]
+    return sum(1 for sid in sids if attribute_session(conn, sid) is not None)
 
 
 def attribute_session(conn, session_id):
@@ -614,7 +651,7 @@ def attribute_session(conn, session_id):
     return pr
 ```
 
-Call `attribute_session(conn, session_id)` in `capture` right after `if complete and final:` block's commit (inside `if complete:`), and in `sweep` for each captured session. Wrap the call so an attribution failure is logged with `_log_error` and never fails capture.
+Replace the three `INSERT OR IGNORE INTO session_pr_links` statements (`capture` pr-link and tool-use loops, and `link_session`) with `_upsert_link(conn, session_id, pr, role, ts, source)` (role `'implementer'` for pr-link). Call `attribute_session(conn, session_id)` in `capture` right after `if complete and final:` block's commit (inside `if complete:`). Call `attribute_pending(conn)` once at the end of `sweep`, after the per-transcript loop and outside the finalised-and-unchanged `continue`, so already-final sessions are attributed. Wrap the call so an attribution failure is logged with `_log_error` and never fails capture.
 
 - [ ] **Step 4: Run tests, then a mutant check** (remove the `pr_number IS NULL` guard; `test_existing_pr_number_is_never_overwritten` must fail).
 
@@ -628,7 +665,7 @@ git add synlynk/native_capture.py tests/test_native_attribution.py
 git commit -m "feat(native-capture): attribute PM sessions to PRs and stories (gh:#5737)"
 ```
 
-- [ ] **Step 6 (PM): run `synlynk cost capture-session --pending` once and check that `select count(*) from cost_entries where cost_source='transcript_derived' and pr_number is not null` is no longer 0.** Already-final sessions are skipped by `sweep`; if the count stays 0, add a one-time `attribute_session` loop over distinct `session_id`s to the reprice command and note it in the PR.
+- [ ] **Step 6 (PM): run `synlynk cost capture-session --pending` once and check that `select count(*) from cost_entries where cost_source='transcript_derived' and pr_number is not null` is no longer 0.** `sweep` now calls `attribute_pending`, which covers already-final sessions; a count that stays 0 means no session has any link and is reported, not patched.
 
 ---
 
