@@ -1006,3 +1006,70 @@ def test_instruction_markers_in_list_items_and_blockquotes_not_accepted(
     """Instruction markers in list-item and blockquote framing are not observable."""
     obs = observe(envelope(result_text), expected_instruction=VERSION)
     assert obs["instruction_observation"] == expected_observation
+
+
+# --------------------------------------------------------------------------
+# QA Finding #3: Fenced code blocks in containers (lists, blockquotes)
+# must not incorrectly match markers inside them
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_classification",
+    [
+        # Fenced code block inside a list item (marker at list continuation indent)
+        (f"- ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
+        # Fenced code block inside a blockquote (marker at blockquote continuation)
+        (f"> ```\n {MARKER} {GOOD}\n> ```\n", "absent"),
+        # Nested list with fenced code block
+        (f"- - ```\n    {MARKER} {GOOD}\n    ```\n", "absent"),
+        # Ordered list with fenced code block
+        (f"1. ```\n   {MARKER} {GOOD}\n   ```\n", "absent"),
+        # 2. prefix ordered list with fenced code
+        (f"2. ```\n   {MARKER} {GOOD}\n   ```\n", "absent"),
+        # Multiple levels of blockquote with fenced code
+        (f"> > ```\n   {MARKER} {GOOD}\n   > > ```\n", "absent"),
+        # Blockquote with trailing spaces then fence
+        (f">   ```\n    {MARKER} {GOOD}\n    ```\n", "absent"),
+        # List item with asterisk marker and fence
+        (f"* ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
+        # List item with plus marker and fence
+        (f"+ ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
+        # Fence opener on list line, real marker after fence closes
+        (f"- ```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+        # Fence opener on blockquote line, real marker after fence closes
+        (f"> ```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
+    ],
+)
+def test_fenced_code_in_containers_does_not_produce_false_positives(
+    result_text, expected_classification
+):
+    """Fenced code blocks that appear inside list items or blockquotes should not
+    allow markers inside them to be matched. Only markers outside the container
+    structure should be recognized."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == expected_classification, (
+        f"Expected {expected_classification} for container+fence case, "
+        f"got {obs['task_classification']}"
+    )
+
+
+@pytest.mark.parametrize(
+    "result_text, expected_observation",
+    [
+        # Instruction marker inside fenced code in list item
+        (f"- ```\n  {IMARKER} {VERSION}\n  ```\n", "absent"),
+        # Instruction marker inside fenced code in blockquote
+        (f"> ```\n {IMARKER} {VERSION}\n> ```\n", "absent"),
+        # Instruction marker after fence closes on list line, then marker outside
+        (f"- ```\ncode\n```\n{IMARKER} {VERSION}\n", "matching"),
+        # Instruction marker after fence closes on blockquote line
+        (f"> ```\ncode\n```\n{IMARKER} {VERSION}\n", "matching"),
+    ],
+)
+def test_instruction_markers_in_fenced_containers_not_observed(
+    result_text, expected_observation
+):
+    """Instruction markers inside fenced code in containers are not observable."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == expected_observation
