@@ -119,3 +119,7 @@ def test_sync_harness_models_sliding_window(mock_db):
     assert "gpt-5.6-terra" in active
     assert "claude-3-opus" in deprecated
     assert "grok-4.6" in active
+
+    by_model = {row["model_id"]: row for row in synced}
+    assert by_model["gpt-5.6-terra"]["sliding_window_eligible"] is True
+    assert by_model["claude-3-opus"]["sliding_window_eligible"] is False
