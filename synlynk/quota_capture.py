@@ -82,7 +82,7 @@ _IANA_TZ_ALIASES = {
     "gmt": "UTC",
     "z": "UTC",
 }
-# Deterministic stdlib-only fallback offsets when system tzdata is missing or incomplete.
+# Deterministic stdlib-only fallback offsets for non-DST zones when system tzdata is missing or incomplete.
 _FALLBACK_TZ_OFFSETS: dict[str, timedelta] = {
     "UTC": timedelta(0),
     "Etc/UTC": timedelta(0),
@@ -95,10 +95,11 @@ _FALLBACK_TZ_OFFSETS: dict[str, timedelta] = {
     "Asia/Katmandu": timedelta(hours=5, minutes=45),
     "Asia/Colombo": timedelta(hours=5, minutes=30),
     "Asia/Dhaka": timedelta(hours=6),
+    "Asia/Yangon": timedelta(hours=6, minutes=30),
+    "Asia/Rangoon": timedelta(hours=6, minutes=30),
     "Asia/Karachi": timedelta(hours=5),
     "Asia/Dubai": timedelta(hours=4),
     "Asia/Riyadh": timedelta(hours=3),
-    "Asia/Jerusalem": timedelta(hours=2),
     "Asia/Bangkok": timedelta(hours=7),
     "Asia/Jakarta": timedelta(hours=7),
     "Asia/Ho_Chi_Minh": timedelta(hours=7),
@@ -109,45 +110,12 @@ _FALLBACK_TZ_OFFSETS: dict[str, timedelta] = {
     "Asia/Taipei": timedelta(hours=8),
     "Asia/Tokyo": timedelta(hours=9),
     "Asia/Seoul": timedelta(hours=9),
-    "America/New_York": timedelta(hours=-5),
-    "America/Toronto": timedelta(hours=-5),
-    "America/Detroit": timedelta(hours=-5),
-    "US/Eastern": timedelta(hours=-5),
-    "America/Chicago": timedelta(hours=-6),
-    "America/Mexico_City": timedelta(hours=-6),
-    "US/Central": timedelta(hours=-6),
-    "America/Denver": timedelta(hours=-7),
     "America/Phoenix": timedelta(hours=-7),
-    "US/Mountain": timedelta(hours=-7),
-    "America/Los_Angeles": timedelta(hours=-8),
-    "America/Vancouver": timedelta(hours=-8),
-    "US/Pacific": timedelta(hours=-8),
-    "America/Anchorage": timedelta(hours=-9),
     "Pacific/Honolulu": timedelta(hours=-10),
-    "America/Sao_Paulo": timedelta(hours=-3),
     "America/Argentina/Buenos_Aires": timedelta(hours=-3),
-    "Europe/London": timedelta(0),
-    "Europe/Dublin": timedelta(0),
-    "Europe/Lisbon": timedelta(0),
-    "Europe/Berlin": timedelta(hours=1),
-    "Europe/Paris": timedelta(hours=1),
-    "Europe/Amsterdam": timedelta(hours=1),
-    "Europe/Zurich": timedelta(hours=1),
-    "Europe/Madrid": timedelta(hours=1),
-    "Europe/Rome": timedelta(hours=1),
-    "Europe/Stockholm": timedelta(hours=1),
-    "Europe/Warsaw": timedelta(hours=1),
-    "Europe/Athens": timedelta(hours=2),
-    "Europe/Helsinki": timedelta(hours=2),
-    "Europe/Bucharest": timedelta(hours=2),
-    "Europe/Kyiv": timedelta(hours=2),
-    "Europe/Kiev": timedelta(hours=2),
     "Europe/Istanbul": timedelta(hours=3),
     "Europe/Moscow": timedelta(hours=3),
     "Australia/Perth": timedelta(hours=8),
-    "Australia/Sydney": timedelta(hours=10),
-    "Australia/Melbourne": timedelta(hours=10),
-    "Pacific/Auckland": timedelta(hours=12),
 }
 _FALLBACK_TZ_OFFSETS_LOWER: dict[str, tuple[str, timedelta]] = {
     name.lower(): (name, offset) for name, offset in _FALLBACK_TZ_OFFSETS.items()
@@ -183,8 +151,8 @@ class WindowReading:
     observed_at: str
 
 
-def _resolve_timezone(tz_name: str, *, harness: str = "unknown") -> tzinfo:
-    """Resolve an IANA timezone name with canonical-alias and fixed-offset fallbacks."""
+def _resolve_timezone(tz_name: str, *, harness: str = "unknown") -> tzinfo | None:
+    """Resolve an IANA timezone name with canonical-alias and non-DST fixed-offset fallbacks."""
     candidates = [tz_name]
     alias = _IANA_TZ_ALIASES.get(tz_name.lower())
     if alias and alias not in candidates:
@@ -198,8 +166,8 @@ def _resolve_timezone(tz_name: str, *, harness: str = "unknown") -> tzinfo:
     if fallback is not None:
         canonical_name, offset = fallback
         return timezone(offset, canonical_name)
-    logger.warning("unknown timezone %r in %s reset stamp; falling back to UTC", tz_name, harness or "unknown")
-    return timezone.utc
+    logger.warning("unknown timezone %r in %s reset stamp", tz_name, harness or "unknown")
+    return None
 
 
 def _parse_named_reset(
@@ -220,6 +188,8 @@ def _parse_named_reset(
         return None
     hour = (0 if hour == 12 else hour) if ampm == "am" else (12 if hour == 12 else hour + 12)
     tz = _resolve_timezone(tz_name, harness=harness)
+    if tz is None:
+        return None
     if now is None:
         now_utc = datetime.now(timezone.utc)
     elif now.tzinfo is None:

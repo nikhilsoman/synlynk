@@ -916,14 +916,48 @@ def test_parse_claude_usage_text_resolves_pinned_timezones_when_zoneinfo_missing
 
     text = (
         "Current session: 20% used · resets Dec 6 at 10:00am (UTC)\n"
-        "Current week (all models): 30% used · resets Dec 7 at 9:00am (America/New_York)\n"
+        "Current week (all models): 30% used · resets Dec 7 at 9:00am (Asia/Tokyo)\n"
     )
     readings_more = {item.window: item for item in quota_capture.parse_claude_usage_text(text, now=now)}
     assert readings_more["5h"].resets_at == "2026-12-06T10:00:00Z"
-    assert readings_more["weekly"].resets_at == "2026-12-07T14:00:00Z"
+    assert readings_more["weekly"].resets_at == "2026-12-07T00:00:00Z"
 
 
-def test_parse_usage_text_unresolvable_tz_logs_harness_and_preserves_resets_at(monkeypatch, caplog):
+def test_parse_usage_text_dst_zone_on_july_date_yields_none_when_zoneinfo_missing(monkeypatch, caplog):
+    from zoneinfo import ZoneInfoNotFoundError
+    import synlynk.quota_capture as quota_capture
+
+    def _missing_zoneinfo(key):
+        raise ZoneInfoNotFoundError(f"missing tzdb: {key}")
+
+    monkeypatch.setattr(quota_capture, "ZoneInfo", _missing_zoneinfo)
+
+    now = datetime(2026, 7, 5, 12, 0, tzinfo=timezone.utc)
+    claude_text = "Current session: 47% used · resets Jul 6 at 9:20am (America/New_York)\n"
+    agy_text = "Current session\n47% used\nResets Jul 6 at 9:20am (Europe/London)\n"
+
+    with caplog.at_level(logging.WARNING, logger="synlynk.quota_capture"):
+        claude_readings = {
+            item.window: item for item in quota_capture.parse_claude_usage_text(claude_text, now=now)
+        }
+        agy_readings = {
+            item.window: item for item in quota_capture.parse_agy_usage_text(agy_text, now=now)
+        }
+
+    assert claude_readings["5h"].used_percent == 47.0
+    assert claude_readings["5h"].resets_at is None
+    assert agy_readings["5h"].used_percent == 47.0
+    assert agy_readings["5h"].resets_at is None
+
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "claude" in warnings[0].lower()
+    assert "America/New_York" in warnings[0]
+    assert "agy" in warnings[1].lower()
+    assert "Europe/London" in warnings[1]
+
+
+def test_parse_usage_text_unresolvable_tz_logs_harness_and_yields_none_resets_at(monkeypatch, caplog):
     from zoneinfo import ZoneInfoNotFoundError
     import synlynk.quota_capture as quota_capture
 
@@ -944,10 +978,10 @@ def test_parse_usage_text_unresolvable_tz_logs_harness_and_preserves_resets_at(m
             item.window: item for item in quota_capture.parse_agy_usage_text(agy_text, now=now)
         }
 
-    assert claude_readings["5h"].resets_at is not None
-    assert claude_readings["5h"].resets_at == "2026-12-06T09:20:00Z"
-    assert agy_readings["5h"].resets_at is not None
-    assert agy_readings["5h"].resets_at == "2026-12-06T09:20:00Z"
+    assert claude_readings["5h"].used_percent == 47.0
+    assert claude_readings["5h"].resets_at is None
+    assert agy_readings["5h"].used_percent == 47.0
+    assert agy_readings["5h"].resets_at is None
 
     warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
     assert len(warnings) == 2
