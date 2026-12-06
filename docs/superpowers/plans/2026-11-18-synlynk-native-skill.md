@@ -8,6 +8,10 @@
 
 **Tech Stack:** Markdown (skills), JSON (plugin manifests, hooks), a small Python generator script (collapses duplication into the 4 instruction files), no application code changes.
 
+**Harness validation:** Include #5728 in skill and instruction validation: verify effective dispatch
+permissions and denial behavior across supported harnesses against the investigation's evidence, and
+incorporate its reviewed guidance and regression checks before treating permission claims as validated.
+
 ---
 
 ## File Structure
