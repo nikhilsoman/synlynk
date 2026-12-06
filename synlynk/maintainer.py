@@ -845,7 +845,10 @@ def _notify_slack_on_promotion(proposal: dict, repo_root: str = ".") -> None:
 
 
 def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str = "") -> dict:
-    groups = triage_sentinel_alerts(max_age_days=7)
+    groups = triage_sentinel_alerts(
+        path=os.path.join(repo_root, ".synlynk", "sentinel.md"),
+        max_age_days=7,
+    )
     proposals = []
     for group in groups:
         severity_label = "critical" if group["severity"] == "CRITICAL" else (
