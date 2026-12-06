@@ -8,6 +8,7 @@ from synlynk.taxonomy import (
     COMMAND_TAXONOMY,
     CORE_COMMANDS,
     EXPERIMENTAL_COMMANDS,
+    PACK_COMMANDS,
     entries_for_tier,
     entries_up_to_tier,
     entries_for_help,
@@ -104,6 +105,16 @@ def test_taxonomy_three_tiers_classification():
         root = cmd.split()[0]
         assert root not in CORE_COMMANDS
         assert root not in EXPERIMENTAL_COMMANDS
+
+
+def test_taxonomy_has_explicit_core_and_packs_split():
+    assert set(CORE_COMMANDS).isdisjoint(PACK_COMMANDS)
+    assert {"domain", "models", "pack"} <= set(PACK_COMMANDS)
+
+    pack_entries = entries_for_help("packs")
+    pack_roots = {entry["command"].split()[0] for entry in pack_entries}
+    assert {"domain", "models", "pack"} <= pack_roots
+    assert not pack_roots & set(CORE_COMMANDS)
 
 
 def test_tiered_help_all_includes_every_taxonomy_entry():
