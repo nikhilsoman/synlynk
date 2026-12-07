@@ -15,9 +15,12 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
-def _repo_urgency(repo: dict) -> float:
+def _repo_urgency(repo: dict, fallback: dict = None) -> float:
     tests = repo.get("tests") or {}
     git = repo.get("git") or {}
+    if fallback and not tests and not git:
+        tests = fallback.get("tests") or {}
+        git = fallback.get("git") or {}
     churn = git.get("churn") or []
     return float(tests.get("gap_count", 0) or 0) + sum(
         float(item.get("commits", 0) or 0) for item in churn if isinstance(item, dict)
@@ -26,7 +29,8 @@ def _repo_urgency(repo: dict) -> float:
 
 def prioritize_launch_repos(scan: dict) -> list:
     """Order multi-repo launch candidates by scan urgency, not discovery order."""
-    return sorted(list(scan.get("repos") or []), key=lambda repo: (-_repo_urgency(repo), repo.get("name", "")))
+    repos = list(scan.get("repos") or [])
+    return sorted(repos, key=lambda repo: (-_repo_urgency(repo, scan if repo is repos[0] else None), repo.get("name", "")))
 
 
 def find_top_scan_finding(scan: dict = None, repo_dir: str = ".") -> dict:

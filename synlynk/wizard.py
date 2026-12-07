@@ -1104,6 +1104,8 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         _wiz_clear()
         ws_name = scan.get("workspace_name", "workspace")
         repos = scan.get("repos", [])
+        from synlynk.launch import prioritize_launch_repos
+        repos = prioritize_launch_repos(scan) if scan.get("topology") == "multi" else repos
         primary = repos[0] if repos else {}
         stack = ", ".join(primary.get("stack_labels", [])) or "unknown"
         topology = scan.get("topology", "single")
@@ -1113,6 +1115,10 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         print(f"\n  {_BOLD}{_CYAN}◆ synlynk launch{_RESET}")
         print(f"  {_DIM}{ws_name} · {stack} · {topology} repo · {agent_names}{_RESET}\n")
         print(f"  Where do you want to start?\n")
+        if topology == "multi":
+            print("  Screen 0 — prioritized repositories:")
+            print("  " + "  ".join(repo.get("name", "") for repo in repos))
+            print()
 
         cycle_ansi = {
             "dream":   "\033[38;5;141m",

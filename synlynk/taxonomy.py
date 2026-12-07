@@ -120,6 +120,7 @@ def iter_leaf_commands(parser: argparse.ArgumentParser, prefix: tuple = ()):
 
 
 COMMAND_TAXONOMY = [
+    {"command": "workspace add", "governs_stage": "open", "maturity_tier": 3, "prominence": "primary", "orientation_gateway": False, "audience": "human", "trigger_phrases": ["add a repository to a workspace"], "hook_event": None},
     {"command": "workspace add-repo", "governs_stage": "open", "maturity_tier": 3, "prominence": "primary", "orientation_gateway": False, "audience": "human", "trigger_phrases": ["add a repo to the workspace", "register a product repository"], "hook_event": None},
     {"command": "swarm dispatch", "governs_stage": "execute", "maturity_tier": 2, "prominence": "primary", "orientation_gateway": False, "audience": "human", "trigger_phrases": ["fan out swarm work", "run ephemeral workers"], "hook_event": None},
     {"command": "swarm lease", "governs_stage": "execute", "maturity_tier": 2, "prominence": "primary", "orientation_gateway": False, "audience": "human", "trigger_phrases": ["lease swarm host", "provision cloud swarm runner"], "hook_event": None},
