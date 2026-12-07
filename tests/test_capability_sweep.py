@@ -1,6 +1,7 @@
 import os
 import sys
 import json
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ""))
 
@@ -30,7 +31,7 @@ def test_estimate_sweep_cost_scales_with_more_models():
     assert large > small
 
 
-def test_fallback_models_for_muse_uses_muse_hardcoded_rates():
+def test_fallback_models_for_muse_uses_tracked_rate_table():
     from synlynk.capability_sweep import _fallback_models_for_harness
 
     models = _fallback_models_for_harness("muse")
@@ -222,7 +223,7 @@ def test_verify_calibration_result_marks_verified_on_valid_meta(monkeypatch):
         "codex", "agy", "gemini-2.5-pro", "PROG", {"output": "some code"}
     )
 
-    assert verdict == {"quality": 7.0, "correct": True, "quality_verified": True}
+    assert verdict == {"quality": 7.0, "correct": True, "quality_verified": True, "cost_usd": 0.0}
 
 
 def test_verify_calibration_result_falls_back_and_warns_on_unparseable_output(monkeypatch, capsys):
@@ -237,7 +238,7 @@ def test_verify_calibration_result_falls_back_and_warns_on_unparseable_output(mo
         "codex", "agy", "gemini-2.5-pro", "PROG", {"output": "some code"}
     )
 
-    assert verdict == {"quality": 5.0, "correct": True, "quality_verified": False}
+    assert verdict == {"quality": 5.0, "correct": True, "quality_verified": False, "cost_usd": 0.0}
     captured = capsys.readouterr()
     assert "WARNING" in captured.err
     assert "codex" in captured.err
@@ -600,6 +601,102 @@ def test_run_sweep_passes_model_to_dispatch_calibration_task(tmp_path, monkeypat
     assert dispatched_calls[1][2].get("model") == "gpt-5.4-mini"
 
 
+def test_run_sweep_enforces_running_cost_cap_across_combinations(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk.capability_sweep import _run_sweep
+
+    dispatched_calls = []
+
+    def fake_dispatch(harness, task, **kwargs):
+        dispatched_calls.append((harness, kwargs["model"]))
+        return {"output": "ok", "cost_usd": 0.60, "status": "completed"}
+
+    monkeypatch.setattr("synlynk.capability_sweep._dispatch_calibration_task", fake_dispatch)
+    monkeypatch.setattr(
+        "synlynk.capability_sweep._verify_calibration_result",
+        lambda *args, **kwargs: {"quality": 9.0, "correct": True, "quality_verified": True},
+    )
+
+    _run_sweep(
+        {"grok": ["grok-build"], "muse": ["muse-spark-1.3"]},
+        ["PROG", "TEST"],
+        cost_cap=1.0,
+    )
+
+    assert len(dispatched_calls) == 2
+
+
+def test_run_sweep_checks_cap_before_dispatch_and_includes_verifier_cost(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk import capability_sweep
+
+    calls = []
+
+    def fake_dispatch(harness, task, **kwargs):
+        calls.append(harness)
+        return {"output": "ok", "cost_usd": 0.40}
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", fake_dispatch)
+    monkeypatch.setattr(
+        capability_sweep,
+        "_verify_calibration_result",
+        lambda *args: {"quality": 8.0, "correct": True, "quality_verified": True, "cost_usd": 0.40},
+    )
+
+    capability_sweep._run_sweep({"grok": ["grok-build"]}, ["PROG", "TEST"], cost_cap=0.80)
+
+    assert calls == ["grok"]
+
+
+def test_run_sweep_zero_cap_dispatches_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: pytest.fail("dispatched"))
+    capability_sweep._run_sweep({"grok": ["grok-build"]}, ["PROG"], cost_cap=0.0)
+
+
+def test_extract_task_cost_reads_reconciled_cost_entry(tmp_path, monkeypatch):
+    from synlynk import capability_sweep
+
+    class Conn:
+        def execute(self, query, params):
+            assert "cost_entries_effective" in query
+            assert params == ("job-1",)
+            return self
+
+        def fetchone(self):
+            return (1.25,)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: Conn())
+    monkeypatch.setattr("synlynk.jobs._reconcile_jobs", lambda: None)
+    monkeypatch.setattr("synlynk.jobs._read_job_log", lambda path: "result")
+
+    result = capability_sweep._await_calibration_job({"job_id": "job-1"})
+
+    assert result["cost_usd"] == 1.25
+
+
+def test_harness_model_sweep_treats_none_cap_as_unlimited(tmp_path, monkeypatch):
+    from synlynk import db, capability_sweep
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
+    conn = db._get_db()
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: conn)
+    monkeypatch.setattr("synlynk.load_config", lambda: {"capability_sweep": {"cost_cap_usd": None}})
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {"output": "ok", "cost_usd": 0.1})
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a: {"quality": 8.0, "quality_verified": True, "cost_usd": 0.1})
+    monkeypatch.setattr(capability_sweep, "_pick_verifier_agent", lambda *a: "codex")
+
+    capability_sweep.cmd_capability_sweep_for_harness_model("agy", "gemini-specific", conn=conn)
+
+
 def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     from synlynk import capability_sweep
 
@@ -610,7 +707,7 @@ def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         capability_sweep, "_run_sweep",
-        lambda discovered, skills: swept.append(discovered),
+        lambda discovered, skills, **kwargs: swept.append((discovered, kwargs["cost_cap"])),
     )
     monkeypatch.setattr(
         "synlynk.capability_watch.mark_capability_sweep_run",
@@ -620,7 +717,8 @@ def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     capability_sweep.cmd_capability_sweep(harness="codex")
 
     assert len(swept) == 1
-    assert list(swept[0].keys()) == ["codex"]
+    assert list(swept[0][0].keys()) == ["codex"]
+    assert swept[0][1] == 10.0
 
 
 def test_discover_models_prefers_active_db_models_over_fallback(tmp_path, monkeypatch):
