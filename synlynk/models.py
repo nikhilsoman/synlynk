@@ -354,6 +354,26 @@ def _pick_discovered_tier_model(harness: str, tier: str, configured: str, discov
     return configured
 
 
+def _pick_unclassified_tier_model(
+    harness: str, tier: str, configured: str, candidates: list[str],
+) -> str:
+    """Use unclassified rows only when they carry an unambiguous tier signal."""
+    preferences = (
+        _AGY_TIER_DISCOVERY_PREFERENCE if harness == "agy"
+        else _GROK_TIER_DISCOVERY_PREFERENCE
+    )
+    for candidate in preferences.get(tier, ()):
+        if candidate in candidates:
+            return candidate
+    if len(candidates) < 2:
+        return configured
+    heuristic = (
+        _heuristic_agy_tier_model(tier, candidates) if harness == "agy"
+        else _heuristic_grok_tier_model(tier, candidates)
+    )
+    return heuristic or configured
+
+
 # A scraped log fragment is not a model id (gh:#2441). Execution-log rows
 # have been observed with values such as "'unknown'\nsynlynk/db.py:3772:",
 # 'job.get("model_version")', and '_pkg("extract_model_version")(log_text,'.
@@ -432,17 +452,18 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
                 if live_models and harness in ("agy", "grok", "codex"):
                     return _pick_discovered_tier_model(harness, tier, model_id, live_models)
                 return model_id
-        if harness in ("agy", "grok", "codex"):
+        if harness in ("agy", "grok", "codex") and not live_models:
             unclassified_models = [
                 row["model_id"]
                 for row in get_active_harness_models(conn, harness=harness)
-                if row.get("complexity_tier") is None
+                if row.get("complexity_tier") in (None, "low", "medium", "high")
                 and is_plausible_model_id(row.get("model_id"))
                 and row["model_id"] in allowlisted
             ]
             if unclassified_models:
-                fallback = _pick_discovered_tier_model(
-                    harness, tier, "", unclassified_models
+                configured = _static_tier_model(tier, harness, repo_path)
+                fallback = _pick_unclassified_tier_model(
+                    harness, tier, configured, unclassified_models
                 )
                 if fallback:
                     return fallback
