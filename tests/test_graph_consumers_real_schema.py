@@ -74,3 +74,39 @@ def test_traversal_cache_builds_from_real_schema(tmp_path):
     cache = write_traversal_cache(_repo(tmp_path))
     assert cache["built_at_commit"] == "abc"
     assert cache["lifecycle"] == "brownfield"
+
+
+def test_pack_inbound_callers_exclude_imports_and_contains_on_real_schema(tmp_path):
+    """gh:#5658: pack.py must filter Inbound Callers to CALL_RELATIONS, not imports/contains."""
+    graph = {
+        "nodes": [
+            {"id": "mod_m", "label": "m.py", "source_file": "pkg/m.py", "source_location": "L1"},
+            {"id": "mod_n", "label": "n.py", "source_file": "pkg/n.py", "source_location": "L1"},
+            {"id": "target_fn", "label": "target_fn()", "source_file": "pkg/m.py", "source_location": "L4"},
+            {"id": "caller_fn", "label": "caller_fn()", "source_file": "pkg/n.py", "source_location": "L5"},
+        ],
+        "links": [
+            {"source": "mod_m", "target": "target_fn", "relation": "contains"},
+            {"source": "mod_n", "target": "target_fn", "relation": "imports_from"},
+            {"source": "mod_n", "target": "target_fn", "relation": "imports"},
+            {"source": "caller_fn", "target": "target_fn", "relation": "calls"},
+        ],
+        "built_at_commit": "abc",
+    }
+    out = tmp_path / ".synlynk" / "graphify-out"
+    out.mkdir(parents=True)
+    (out / "graph.json").write_text(json.dumps(graph))
+    (out / "manifest.json").write_text(json.dumps({"built_at_commit": "abc", "lifecycle": "brownfield"}))
+
+    pack = synthesize_context_pack(str(tmp_path), "update target_fn")
+    assert "Inbound Callers:" in pack
+    assert "caller_fn()" in pack
+    inbound_section = pack.split("Inbound Callers:")[1].split("### ")[0]
+    assert "`m.py`" not in inbound_section
+    assert "`n.py`" not in inbound_section
+
+    # Without any `calls` edge, Inbound Callers must not be rendered from contains/imports alone.
+    graph_no_calls = dict(graph, links=[e for e in graph["links"] if e["relation"] != "calls"])
+    (out / "graph.json").write_text(json.dumps(graph_no_calls))
+    pack_no_calls = synthesize_context_pack(str(tmp_path), "update target_fn")
+    assert "Inbound Callers:" not in pack_no_calls

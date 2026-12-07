@@ -53,6 +53,7 @@ version = { file = ["VERSION"] }
 [tool.setuptools.package-data]
 synlynk = [
     "py.typed",
+    "model_rates.json",
     "capability_baseline.json",
     "sfia_taxonomy.json",
     "domain_packs/*.json",
