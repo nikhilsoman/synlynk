@@ -218,6 +218,7 @@ HARNESS_CAPABILITY_BASELINES = {
                 "--model",
                 "--rules",
                 "--single",
+                "--sandbox",
             ],
             "invalid_flags": ["--yes", "--dangerously-skip-permissions", "--print", "--non-interactive"],
             # Not unconditionally required (gh:#1925 part 1) — added explicitly
