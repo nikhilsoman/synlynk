@@ -13,6 +13,23 @@ def test_grok_sandbox_profile_excludes_generated_file_in_external_repo(tmp_path)
     assert (tmp_path / ".git" / "info" / "exclude").read_text().splitlines().count("/.grok/sandbox.toml") == 1
 
 
+def test_grok_sandbox_profile_tolerates_popen_context_manager_attribute_error(
+    monkeypatch, tmp_path
+):
+    import synlynk.dispatch as dispatch_mod
+
+    def raise_python_310_subprocess_error(*args, **kwargs):
+        raise AttributeError("__enter__")
+
+    monkeypatch.setattr(
+        dispatch_mod.subprocess, "run", raise_python_310_subprocess_error
+    )
+
+    dispatch_mod.ensure_grok_dispatch_sandbox(str(tmp_path))
+
+    assert (tmp_path / ".grok" / "sandbox.toml").is_file()
+
+
 @pytest.mark.parametrize("grants,task_type,roots", [
     (["write:*"], None, True),
     (["write:*"], "review", False),

@@ -141,7 +141,7 @@ def ensure_grok_dispatch_sandbox(worktree_path: str) -> str:
                 existing_excludes = handle.read().splitlines()
                 if "/.grok/sandbox.toml" not in existing_excludes:
                     handle.write(("\n" if existing_excludes else "") + "/.grok/sandbox.toml\n")
-    except (OSError, subprocess.SubprocessError, TypeError):
+    except (OSError, subprocess.SubprocessError, TypeError, AttributeError):
         pass
     return DISPATCH_GROK_SANDBOX_PROFILE
 
