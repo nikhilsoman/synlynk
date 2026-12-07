@@ -9,6 +9,7 @@ generation manifest (see ``synlynk._constants.SUPPORTED_GRAPHIFY_VERSIONS``).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from dataclasses import dataclass, field
@@ -40,8 +41,13 @@ def _line_number(location: Any) -> int | None:
     return int(text) if text.isdigit() else None
 
 
-def normalize_graph(data: Any) -> Graph:
-    """Validate and normalize a raw Graphify or legacy graph payload."""
+def normalize_graph(data: Any, *, strict: bool = False) -> Graph:
+    """Validate and normalize a raw Graphify or legacy graph payload.
+
+    When ``strict=True``, malformed node or edge entries (such as a node missing
+    ``id`` or an edge missing ``source``/``target``) raise ``GraphSchemaError``
+    instead of being skipped.
+    """
     if not isinstance(data, dict):
         raise GraphSchemaError("graph document is not an object")
     raw_nodes = data.get("nodes")
@@ -50,7 +56,13 @@ def normalize_graph(data: Any) -> Graph:
         raise GraphSchemaError("graph needs list-valued 'nodes' and 'links'/'edges'")
     nodes: list[dict[str, Any]] = []
     for raw in raw_nodes:
-        if not isinstance(raw, dict) or not raw.get("id"):
+        if not isinstance(raw, dict):
+            if strict:
+                raise GraphSchemaError("graph node is not an object")
+            continue
+        if not raw.get("id"):
+            if strict:
+                raise GraphSchemaError("graph node missing required 'id'")
             continue
         node = dict(raw)
         if not node.get("file") and node.get("source_file"):
@@ -61,7 +73,11 @@ def normalize_graph(data: Any) -> Graph:
     edges: list[dict[str, Any]] = []
     for raw in raw_edges:
         if not isinstance(raw, dict):
+            if strict:
+                raise GraphSchemaError("graph edge is not an object")
             continue
+        if strict and (raw.get("source") is None or raw.get("target") is None):
+            raise GraphSchemaError("graph edge missing required 'source' or 'target'")
         edge = dict(raw)
         if not edge.get("relation") and edge.get("kind"):
             edge["relation"] = edge["kind"]  # legacy fixtures/graphs
@@ -74,18 +90,72 @@ def normalize_graph(data: Any) -> Graph:
     return Graph(nodes, edges, str(data.get("built_at_commit") or ""), problems)
 
 
-def load_graph(path: str | Path) -> Graph:
+def load_graph(path: str | Path, *, strict: bool = False) -> Graph:
     """Load and normalize a graph JSON file, raising GraphSchemaError on failure."""
     try:
         data = json.loads(Path(path).read_text(encoding="utf-8", errors="ignore"))
     except (OSError, json.JSONDecodeError) as exc:
         raise GraphSchemaError(f"cannot read graph: {exc}") from exc
-    return normalize_graph(data)
+    return normalize_graph(data, strict=strict)
+
+
+def resolve_artifact_path(repo_root: str, name: str) -> str:
+    """Resolve an artifact after verifying the whole current generation."""
+    if not name or Path(name).name != name or name in {".", ".."}:
+        raise GraphSchemaError("artifact name must be a plain filename")
+    pointer = Path(repo_root, ".synlynk", "graph", "current.json")
+    if not pointer.exists():
+        raise GraphSchemaError("published generation pointer is missing")
+    try:
+        pointer_doc = json.loads(pointer.read_text(encoding="utf-8"))
+        if not isinstance(pointer_doc, dict):
+            raise GraphSchemaError("pointer document is not an object")
+        gen = pointer_doc.get("generation")
+        if not isinstance(gen, str) or not gen or "/" in gen or ".." in gen:
+            raise GraphSchemaError("pointer missing valid generation id")
+        gdir = Path(repo_root, ".synlynk", "graph", "generations", gen)
+        manifest = json.loads((gdir / "generation.json").read_text(encoding="utf-8"))
+        if not isinstance(manifest, dict):
+            raise GraphSchemaError("generation manifest is not an object")
+        artifacts = manifest.get("artifacts")
+        if not isinstance(artifacts, dict):
+            raise GraphSchemaError("generation manifest missing artifacts")
+        for artifact_name, expected in artifacts.items():
+            if (
+                not isinstance(artifact_name, str)
+                or not artifact_name
+                or Path(artifact_name).name != artifact_name
+                or artifact_name in {".", ".."}
+            ):
+                raise GraphSchemaError("generation manifest contains an invalid artifact name")
+            artifact = gdir / artifact_name
+            try:
+                digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise GraphSchemaError(f"published {artifact_name} unreadable: {exc}") from exc
+            if not isinstance(expected, str) or expected != digest:
+                raise GraphSchemaError(
+                    f"published {artifact_name} hash does not match its manifest"
+                )
+    except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
+        if isinstance(exc, GraphSchemaError):
+            raise
+        raise GraphSchemaError(f"published generation unreadable: {exc}") from exc
+    if name not in artifacts:
+        raise GraphSchemaError(f"published {name} hash does not match its manifest")
+    return str(gdir / name)
 
 
 def resolve_graph_path(repo_root: str) -> str:
-    """Where consumers read the graph. T9 extends this to the verified published generation."""
-    return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+    """The published, hash-verified graph. Fails closed once a pointer exists.
+
+    No pointer  -> legacy .synlynk/graphify-out/graph.json (pre-migration repos only).
+    Pointer     -> that generation, or GraphSchemaError (never a silent legacy fallback).
+    """
+    pointer = Path(repo_root, ".synlynk", "graph", "current.json")
+    if not pointer.exists():
+        return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+    return resolve_artifact_path(repo_root, "graph.json")
 
 
 repo_graph_path = resolve_graph_path  # T3 name kept until all callers move
