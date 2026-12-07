@@ -3,6 +3,63 @@ from synlynk.capability_probe import IncompatibleHarnessCapabilityError, NoCapab
 from synlynk.dispatch import resolve_dispatch_harness, dispatch_agent
 
 
+def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    def probe(harness, capability, ttl_seconds=300.0, **kwargs):
+        return harness != "grok"
+
+    monkeypatch.setattr(
+        "synlynk.capability_probe.probe_harness_runtime_capability", probe
+    )
+
+    resolved = resolve_capable_dispatch_harness(
+        "grok",
+        "implement the change",
+        task_type="implement",
+        fallback_chain=["grok", "codex"],
+    )
+
+    assert resolved == "codex"
+
+
+def test_dev_implement_reroutes_grok_when_kill_switch_is_set(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    monkeypatch.setenv("SYNLYNK_GROK_SHELL_DISABLED", "1")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "synlynk.capability_probe.shutil.which",
+        lambda name: "/usr/bin/codex" if name == "codex" else None,
+    )
+
+    resolved = resolve_capable_dispatch_harness(
+        "grok",
+        "implement the change",
+        required_capabilities={"run:shell"},
+        fallback_chain=["grok", "codex"],
+    )
+
+    assert resolved == "codex"
+
+
+def test_force_agent_reports_runtime_probe_failure(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    monkeypatch.setattr(
+        "synlynk.capability_probe.probe_harness_runtime_capability",
+        lambda harness, capability, **kwargs: False,
+    )
+
+    with pytest.raises(IncompatibleHarnessCapabilityError, match="failed runtime capability probe"):
+        resolve_capable_dispatch_harness(
+            "codex",
+            "implement the change",
+            required_capabilities={"write:workspace"},
+            force_agent=True,
+        )
+
+
 def test_resolve_dispatch_harness_with_task_capability_reroute():
     # Grok is now capable of shell dispatch after the #1277 permission fix.
     resolved = resolve_dispatch_harness(
