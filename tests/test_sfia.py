@@ -56,6 +56,19 @@ def test_sfia_classifies_open_taxonomy_operations():
         assert confidence >= 0.5
 
 
+def test_sfia_classifies_vulnerability_without_other_security_keywords():
+    for task in ("Remediate a vulnerability", "Patch vulnerabilities"):
+        code, _, confidence = classify_task_sfia(task)
+        assert code == "SCTY"
+        assert confidence >= 0.5
+
+
+def test_sfia_classifies_analyzing_telemetry_as_data_analysis():
+    code, _, confidence = classify_task_sfia("Keep analyzing telemetry")
+    assert code == "DTAN"
+    assert confidence >= 0.5
+
+
 def test_get_sfia_helpers():
     assert get_sfia_name("PROG") == "Software Development"
     assert get_sfia_domain("PROG") == "Development & Implementation"

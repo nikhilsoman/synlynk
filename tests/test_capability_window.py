@@ -123,3 +123,17 @@ def test_sync_harness_models_sliding_window(mock_db):
     by_model = {row["model_id"]: row for row in synced}
     assert by_model["gpt-5.6-terra"]["sliding_window_eligible"] is True
     assert by_model["claude-3-opus"]["sliding_window_eligible"] is False
+
+
+def test_sync_harness_models_invalid_last_seen_is_not_sliding_window_eligible(mock_db):
+    mock_db.execute("""
+        INSERT INTO harness_models (harness_name, model_id, first_seen_at, last_seen_at, status)
+        VALUES ('codex', 'gpt-5.6-terra', datetime('now'), '', 'active')
+    """)
+    mock_db.commit()
+
+    synced = sync_harness_models_window(mock_db, lookback_days=30)
+
+    row = next(item for item in synced if item["model_id"] == "gpt-5.6-terra")
+    assert row["status"] == "deprecated"
+    assert row["sliding_window_eligible"] is False
