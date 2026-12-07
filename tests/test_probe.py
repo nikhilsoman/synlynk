@@ -491,6 +491,26 @@ def test_probe_records_new_model_without_importing_or_dispatching_calibration(tm
     conn.close()
 
 
+def test_probe_database_setup_does_not_import_capability_sweep(tmp_path, monkeypatch):
+    import builtins
+    import sys
+
+    from synlynk import db
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
+    sys.modules.pop("synlynk.capability_sweep", None)
+    real_import = builtins.__import__
+
+    def guarded_import(name, *args, **kwargs):
+        if name == "synlynk.capability_sweep" or name.startswith("synlynk.capability_sweep."):
+            raise AssertionError("probe database setup must not import capability_sweep")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", guarded_import)
+    conn = db._get_db()
+    conn.close()
+
+
 def test_probe_model_discovery_releases_write_transaction_promptly(tmp_path, monkeypatch):
     import time
 
