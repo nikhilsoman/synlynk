@@ -1,4 +1,4 @@
-"""Migration 43: durable terminal-decision outbox and evidence replay."""
+"""Migration 44: durable terminal-decision outbox and evidence replay."""
 
 import sqlite3
 
@@ -38,4 +38,4 @@ def _up(conn: sqlite3.Connection) -> None:
         ensure_terminal_outbox(conn)
 
 
-MIGRATION = Migration(version=43, name="terminal_outbox", up=_up)
+MIGRATION = Migration(version=44, name="terminal_outbox", up=_up)

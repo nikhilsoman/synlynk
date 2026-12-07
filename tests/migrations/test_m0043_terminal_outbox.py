@@ -1,6 +1,6 @@
 import sqlite3
 
-from synlynk.migrations.m0043_terminal_outbox import MIGRATION
+from synlynk.migrations.m0044_terminal_outbox import MIGRATION
 
 
 def test_terminal_outbox_migration_replays_existing_merged_pr_decision():

@@ -10,6 +10,8 @@ Nikhil's ask is to re-sequence **existing** work — most of the 7 pillars alrea
 
 Every phase below must close with a shippable, demoable increment. The release gate at the end (#1515 Phase 7 — Release Candidate/Announcement) is the forcing function; nothing is allowed to drift past it without being explicitly re-parked.
 
+**The seven release pillars:** (1) parity across the Claude, Codex, Grok, Agy, and Muse CLIs; (2) autonomous GOVERNS SDLC operation; (3) capability-matrix task allocation with tokenomics and dollar-value accounting; (4) a local-model pathway targeting a measured 20% contributor share; (5) brainstorm/plan rigor paired with execution velocity; (6) domain-pack competency onboarded into workspace agent fleets; and (7) large swarms of workspace-agent roles for complex projects.
+
 ## 1. Pillar → existing GOVERNS goal map
 
 | # | Pillar (Nikhil's words) | Existing goal(s) | Status |
