@@ -1954,6 +1954,11 @@ def run_workspace_scan(roots: list = None, workspace_name: str = None,
         "git": None,
         "arch": None,
     }
+    for repo in repos:
+        repo_scan = {}
+        _pkg("_scan_stage_tests")(repo["path"], repo_scan)
+        _pkg("_scan_stage_git")(repo["path"], repo_scan)
+        repo.update({key: repo_scan[key] for key in ("tests", "git") if key in repo_scan})
     if not deep:
         return base
 
@@ -2009,6 +2014,8 @@ def write_workspace_config(scan_result: dict, workspace_name: str) -> str:
                 existing = _json.load(fh)
         except (_json.JSONDecodeError, OSError):
             existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
     incoming_repos = [{
         "path": r["path"], "name": r["name"], "stack_labels": r["stack_labels"]
     } for r in scan_result.get("repos", [])]

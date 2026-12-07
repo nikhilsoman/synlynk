@@ -1117,6 +1117,22 @@ def _launch_screen_tasks(tasks: list, scan: dict):
                   f"typed {summary['typed']}% ({summary['typed_delta']:+d}%) vs last scan{_RESET}")
             if template:
                 print(f"  {_GREEN}Next recommended template:{_RESET} {template.get('title', template.get('id', ''))}\n")
+        if scan.get("topology") == "multi":
+            from synlynk.launch import prioritize_launch_repos
+            prioritized = prioritize_launch_repos(scan)
+            print("  Screen 0 — prioritized repositories:")
+            for index, repo in enumerate(prioritized, 1):
+                print(f"  [{index}] {repo.get('name', '')}")
+            print("  [s] skip\n")
+            repo_key = _pkg("_wiz_read_key")()
+            if repo_key in ("s", "q", "\x03"):
+                return None
+            if repo_key.isdigit() and 1 <= int(repo_key) <= len(prioritized):
+                selected = prioritized[int(repo_key) - 1]
+                scan = dict(scan)
+                scan["repos"] = [selected] + [repo for repo in prioritized if repo is not selected]
+            else:
+                continue
         ws_name = scan.get("workspace_name", "workspace")
         repos = scan.get("repos", [])
         from synlynk.launch import prioritize_launch_repos
@@ -1130,11 +1146,6 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         print(f"\n  {_BOLD}{_CYAN}◆ synlynk launch{_RESET}")
         print(f"  {_DIM}{ws_name} · {stack} · {topology} repo · {agent_names}{_RESET}\n")
         print(f"  Where do you want to start?\n")
-        if topology == "multi":
-            print("  Screen 0 — prioritized repositories:")
-            print("  " + "  ".join(repo.get("name", "") for repo in repos))
-            print()
-
         cycle_ansi = {
             "dream":   "\033[38;5;141m",
             "design":  "\033[38;5;117m",
