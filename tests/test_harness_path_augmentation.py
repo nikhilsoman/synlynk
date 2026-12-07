@@ -46,6 +46,40 @@ def test_augment_path_discovers_nvm_node_versions(tmp_path, monkeypatch):
     assert parts.index(str(node_v24_bin)) < parts.index(str(node_v22_bin))
 
 
+def test_augment_path_respects_local_tool_manager_install_roots(tmp_path, monkeypatch):
+    home = tmp_path / "fakehome"
+    uv_bin = tmp_path / "uv-tools"
+    pipx_bin = tmp_path / "pipx-tools"
+    cargo_bin = tmp_path / "cargo" / "bin"
+    bun_bin = tmp_path / "bun" / "bin"
+    for directory in (uv_bin, pipx_bin, cargo_bin, bun_bin):
+        directory.mkdir(parents=True)
+
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(uv_bin))
+    monkeypatch.setenv("PIPX_BIN_DIR", str(pipx_bin))
+    monkeypatch.setenv("CARGO_HOME", str(cargo_bin.parent))
+    monkeypatch.setenv("BUN_INSTALL", str(bun_bin.parent))
+
+    parts = augment_path_for_harnesses("/usr/bin:/bin").split(os.pathsep)
+
+    assert str(uv_bin) in parts
+    assert str(pipx_bin) in parts
+    assert str(cargo_bin) in parts
+    assert str(bun_bin) in parts
+
+
+def test_augment_path_ignores_empty_tool_manager_roots(tmp_path, monkeypatch):
+    (tmp_path / "bin").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("CARGO_HOME", "")
+    monkeypatch.setenv("BUN_INSTALL", "")
+
+    parts = augment_path_for_harnesses("/usr/bin:/bin").split(os.pathsep)
+
+    assert "bin" not in parts
+
+
 def test_build_subprocess_env_augments_path(tmp_path, monkeypatch):
     home = tmp_path / "fakehome"
     local_bin = home / ".local" / "bin"
