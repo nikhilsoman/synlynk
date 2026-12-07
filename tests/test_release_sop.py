@@ -92,6 +92,19 @@ def test_execute_post_release_sop_dry_run(tmp_path):
     assert res["steps"]["db_closeout"]["ok"] is True
 
 
+@pytest.mark.parametrize("version_contents", [None, "\n"])
+def test_execute_post_release_sop_rejects_missing_or_empty_repo_version(tmp_path, version_contents):
+    if version_contents is not None:
+        (tmp_path / "VERSION").write_text(version_contents, encoding="utf-8")
+
+    with pytest.raises(ValueError, match="version"):
+        execute_post_release_sop(
+            repo_root=str(tmp_path),
+            dry_run=True,
+            skip_marketing=True,
+        )
+
+
 def test_check_and_trigger_post_release_all_done(tmp_path, monkeypatch):
     (tmp_path / "VERSION").write_text("0.32.9\n", encoding="utf-8")
     conn = sqlite3.connect(tmp_path / "test.db")
@@ -190,6 +203,17 @@ def test_release_commit_exists_matches_repository_release_subjects(tmp_path, ver
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
     subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", subject], check=True)
     assert _release_commit_exists(version, str(tmp_path)) is True
+
+
+@pytest.mark.parametrize("subject", [
+    "chore(release): v0.33.0-rc1",
+    "chore(release): v0.33.0.1",
+    "chore(release): prepare v0.33.1 (from v0.33.0)",
+])
+def test_release_commit_exists_rejects_non_exact_version_references(tmp_path, subject):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", subject], check=True)
+    assert _release_commit_exists("0.33.0", str(tmp_path)) is False
 
 
 def test_check_and_trigger_post_release_skips_existing_release_commit(tmp_path, monkeypatch):

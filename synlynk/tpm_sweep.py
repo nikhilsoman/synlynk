@@ -655,10 +655,14 @@ def _release_commit_exists(version: str, repo_root: str) -> bool:
         return False
 
     release_subject = re.compile(
-        rf"^chore\(release\):.*\bv?{re.escape(clean_ver)}\b",
+        rf"(?<![\w.-])v?{re.escape(clean_ver)}(?![\w.-])",
         re.IGNORECASE,
     )
-    return any(release_subject.match(subject) for subject in result.stdout.splitlines())
+    return any(
+        subject.lower().startswith("chore(release):")
+        and release_subject.search(subject.split(" (", 1)[0]) is not None
+        for subject in result.stdout.splitlines()
+    )
 
 
 def _is_release_version(version: str) -> bool:

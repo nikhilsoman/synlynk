@@ -319,6 +319,9 @@ def execute_post_release_sop(
     if not version:
         version = get_current_repo_version(repo_root)
 
+    if not version or not version.strip():
+        raise ValueError("release version is required")
+
     clean_ver = version.lstrip("v")
     results: Dict[str, Any] = {
         "version": clean_ver,
