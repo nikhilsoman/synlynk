@@ -133,13 +133,17 @@ def _render_arc_description(conn, arc_uid: str) -> str:
 
 
 def _arc_sync_fields(conn, arc_uid: str) -> dict:
+    arc_cols = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()}
+    # The milestone title must carry the semver release target, not the sequential
+    # arc-N display label introduced by m0043 (spec 2026-12-02, line 63).
+    anchor_sel = "release_anchor" if "release_anchor" in arc_cols else "NULL"
     row = conn.execute(
-        "SELECT version, title, status, target_date FROM roadmap_arcs WHERE arc_uid=?",
+        f"SELECT version, title, status, target_date, {anchor_sel} FROM roadmap_arcs WHERE arc_uid=?",
         (arc_uid,),
     ).fetchone()
-    version, title, status, target_date = row
+    version, title, status, target_date, release_anchor = row
     return {
-        "title": version,
+        "title": release_anchor or version,
         "state": "closed" if status in _CLOSED_STATUSES else "open",
         "due_on": target_date,
         "description": _render_arc_description(conn, arc_uid),
@@ -215,18 +219,20 @@ def sync_arc(conn, arc_uid: str, owner: str, repo: str, role: str = "pm") -> Non
         live_title = live_milestone.get("title") if live_milestone else None
         if live_title != fields["title"]:
             print(
-                f"warning: refusing to sync arc {resolved_uid}: expected mapped milestone "
+                f"warning: stale mapping for arc {resolved_uid}: expected mapped milestone "
                 f"title {fields['title']!r}, found {live_title!r}",
                 file=sys.stderr,
             )
-            return
-        result = _gh_api_json(
-            [f"repos/{owner}/{repo}/milestones/{github_number}", "--method", "PATCH"]
-            + [f"-f{k}={v}" for k, v in payload.items()],
-            role=role,
-        )
-        node_id = result.get("node_id") if result else None
-    else:
+            mapped = None
+        else:
+            result = _gh_api_json(
+                [f"repos/{owner}/{repo}/milestones/{github_number}", "--method", "PATCH"]
+                + [f"-f{k}={v}" for k, v in payload.items()],
+                role=role,
+            )
+            node_id = result.get("node_id") if result else None
+
+    if not mapped:
         existing = _find_milestone_by_title(owner, repo, fields["title"], role=role)
         if existing is not None:
             github_number = existing["number"]

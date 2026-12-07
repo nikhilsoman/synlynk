@@ -73,29 +73,47 @@ flowchart TD
 ## 3. Area B: Multi-Layer Pack Taxonomy (Semantic & Capability Shaped)
 
 **Tracking Goal:** `goal-pack-taxonomy`  
-*Intent: Establish an open, composable standard for domain intelligence and external capability integrations.*
+*Intent: Establish an open, composable standard for domain intelligence and external capability integrations.*  
+**Amendment 2026-12-04:** Split `domain` (semantic axis) into **Lite** vs **Deep** tiers per [Autonomous Product OS Roadmap Draft §5](./2026-12-04-autonomous-product-os-roadmap-draft.md) and owner direction 2026-12-04. Lite = Add-in (Personal-bundled), Deep = Opt-in (hosted, signed registry, billed). Both use the shared `DomainPackV2` manifest; capability packs remain the permissioned axis.
 
-### The 4 Pack Types
-1. **`industry_core` (Semantic Axis):**
+### Pack Types
+
+#### Semantic Axis — Knowledge Packs (inert, composable, Core-budget)
+
+1. **`industry_core` (Semantic, always Lite):**
    * Foundational domain constants shared across an entire industry without workflow bias.
    * *Example:* `media_core.json` defines SMPTE drop-frame math, standard broadcast frame rates (23.976 to 60fps), color matrix spaces (BT.709, BT.2020, ACES), and EIDR asset IDs.
-2. **`domain` (Semantic Axis):**
-   * Specific functional workflows, pipelines, rules, and task verification oracles.
-   * *Examples:* 
-     * `broadcast_ott_video.json`: Closed-GOP alignment, CMAF chunked packaging, SCTE-35 dynamic ad insertion, and multimodal video reasoning.
-     * `video_editing_nle.json`: Timeline sequences, rough cuts, ripple edits, OTIO markers, proxy-to-mezzanine conform.
-3. **`infra_provider` (Capability Axis):**
+   * Lite only; no `StackDefinition.tools` or `TaskDefinition.verification_command`.
+
+2. **`domain` Lite — Add-in per Industry/Domain (Semantic, Lite):**
+   * Bounded domain heuristics, terminology, and checklists — prompt slice ≤1.5K, no host, no credentials.
+   * *Examples (Lite):* `broadcast_ott_video` (Lite = GOP alignment + CMAF rules), `video_editing_nle` (Lite = OTIO marker vocabulary), `fintech_core` (Lite = ledger double-entry invariants).
+   * Shipped via `domain_pack_loader.py` precedence (workspace→cache→builtin), curated, `entitlement: domain_packs_lite`.
+   * Validated as `DomainPackV2` with Lite subset: no `required_stacks` fulfilment, no `verification_command`.
+
+3. **`domain` Deep — Opt-in per Industry/Domain (Semantic + Verified Capability):**
+   * Lite **plus** executable expertise: `StackDefinition` (+ `competencies`, `tools`, `manifest_patterns`) and `TaskDefinition` (`required_stacks`, `verification_command`, `tools`) plus heavier Tri-Graph indexing (`domaingraph.py` `code_to_domain`/`doc_to_domain`) and `capability` binding.
+   * *Examples (Deep):* `broadcast_ott_video` Deep adds CMAF packaging oracle (`verify: ffmpeg -check_cmaf`), `video_editing_nle` Deep adds conform verification (`verify: otio --check`).
+   * Requires at least one `infra_provider` fulfilment; permissioned (`run:shell`-style grant), audited execution path, `entitlement: domain_packs_deep`, **signed registry only for MAPs**, metered per tenant, version-pinned.
+
+#### Capability Axis — Permissioned Adapters (provider-neutral contracts)
+
+4. **`infra_provider` (Capability Axis):**
    * Adapters that satisfy abstract compute, storage, and networking needs without hardcoding vendors into domain code.
    * *Examples:* `infra-aws` (S3, EC2 G5/L4, MediaConvert), `infra-gcp` (GCS, Vertex AI), `infra-onprem` (MinIO, PCIe GPUs, Slurm).
-4. **`business_tool` (Capability Axis):**
+   * Thin provider-neutral interface: `provision` / `deploy` / `secrets` / `observe`.
+5. **`business_tool` (Capability Axis):**
    * Lightweight pointers to SaaS, CRM, analytics, and project tracking APIs via MCPs or skills.
    * *Examples:* `tool-mixpanel`, `tool-hubspot`, `tool-jira`.
    * *Security Invariant:* Credential references only (`env_var` or vault paths); zero embedded secrets.
 
-### Multi-Domain Pack Interoperability
-* **Composition Boundary:** Adjacent domain packs (e.g., `video_editing_nle` and `broadcast_ott_video`) compose strictly via typed standard interfaces (e.g., **OpenTimelineIO / OTIO**, SMPTE timecodes).
-* **Interface-Only Slices:** When an editor agent runs, it receives only editorial rules; delivery and encoding rules are not injected into prompt context.
-* **Token Budget Guarantee:** Total composed prompt context remains strictly bounded by the $\le 1,500$ token ceiling.
+#### Composition & Budgets
+
+* **Precedence (deterministic):** `Core < industry_core < domain(Lite) < domain(Deep) < infra_provider < business_tool < project override` — conflicts are explicit errors, not silent merges.
+* **Two-tier composition boundary:** Adjacent packs (e.g., `video_editing_nle` ↔ `broadcast_ott_video`) compose only via typed standard interfaces (e.g., **OpenTimelineIO / OTIO**, SMPTE timecodes). Deep’s heavier slices are opt-in to the prompt; Lite’s slices are bounded.
+* **Interface-Only Slices:** When an editor agent runs, it receives only editorial rules; delivery/encoding rules are not injected. Deep verification commands run out-of-prompt via the adapter.
+* **Token Budget Guarantee:** Lite composed context ≤1.5K. Deep adds no unbounded tokens — verification runs as a tool, not a slice, so the ceiling holds. Lite = Add-in (bundled), Deep = Opt-in (billed per Industry/Domain).
+* **Entitlements (editions.py):** `domain_packs_lite` (Personal-bundled) vs `domain_packs_deep` (Personal add-on / MAP-curated). MAPs consume only `domain_packs_deep` from the signed registry with cost attribution.
 
 ---
 
@@ -123,7 +141,7 @@ flowchart LR
     M3 --> M4["Milestone 4: MAPs Governance Pilot<br/>- Curated Signed Registry<br/>- Ephemeral Burst Runners"]
 ```
 
-1. **Phase 1 (Schema & Engine):** Update `synlynk/domain_pack_schema.py` to validate `industry_core`, `domain`, `infra_provider`, and `business_tool` manifests.
-2. **Phase 2 (M&E Reference Suite):** Ship `media_core.json`, `broadcast_ott_video.json`, and `video_editing_nle.json` with OTIO cross-indexing.
-3. **Phase 3 (Capabilities & Discovery):** Implement `synlynk domain install <pack>` and automatic provider detection during `synlynk scan`.
-4. **Phase 4 (MAPs Readiness):** Formalize the cryptographically signed registry and multi-tenant isolation profile.
+1. **Phase 1 (Schema & Engine):** Update `synlynk/domain_pack_schema.py` to validate `industry_core`, `domain` (Lite subset + Deep extension), `infra_provider`, and `business_tool` manifests — Lite vs Deep tiered validation; add `domain_packs_lite` / `domain_packs_deep` entitlements.
+2. **Phase 2 (M&E Reference Suite — Lite as Add-in):** Ship `media_core.json` (always Lite) + `broadcast_ott_video` / `video_editing_nle` as **Lite Add-ins** (≤1.5K, no verification) with OTIO cross-indexing; prove composition via `domain_packs_lite` bundled with Personal.
+3. **Phase 3 (Capabilities & Discovery — Deep as Opt-in):** Implement `synlynk domain install <pack --tier lite|deep>` and automatic provider detection during `synlynk scan`; ship one **Deep** variant (e.g., `broadcast_ott_video` Deep with CMAF oracle) + one `infra-aws` + one `tool-github` to validate the permissioned capability contract + audited path; Deep requires `domain_packs_deep` (billed, signed for MAPs).
+4. **Phase 4 (MAPs Readiness):** Formalize the curated cryptographically signed registry (Lite bundled vs Deep opt-in per Industry/Domain) and multi-tenant isolation + FinOps wallet governance; MAP DIY consumes Deep from registry, MAP Outcome-based adds outcome-verification on top.

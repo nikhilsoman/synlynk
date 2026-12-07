@@ -104,7 +104,7 @@ def _estimate_target_diff_size(prompt: str) -> int:
     import re
 
     lower = (prompt or "").lower()
-    match = re.search(r"\b(\d+)\s*[- ]?\s*(?:file|files|fichier)", lower)
+    match = re.search(r"\b(\d+)(?:\s+|-\s*)(?:file|files|fichier)\b", lower)
     if match:
         return max(1, int(match.group(1)))
     if any(word in lower for word in ("large", "complex", "many files", "broad")):
