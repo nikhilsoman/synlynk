@@ -9,6 +9,12 @@ def generate_overview_html(data: dict, port: int) -> str:
     workspace_name = str(workspace.get("name") or "workspace")
     updated_at = str(workspace.get("updated_at") or "")
 
+    maintainer_ops = data.get("maintainer_ops")
+    maintainer_widget_html = ""
+    if maintainer_ops:
+        from synlynk.viz.role_ops_panel import generate_condensed_widget_html
+        maintainer_widget_html = generate_condensed_widget_html("maintainer", maintainer_ops)
+
     # 1. Active sentinel alerts, grouped by pattern code.
     from synlynk.viz.data import group_workspace_sentinel_alerts
 
@@ -823,7 +829,13 @@ def generate_overview_html(data: dict, port: int) -> str:
 <head>
   <meta charset="utf-8">
   <title>{html.escape(workspace_name)} — Workspace Overview</title>
-  <style>{style}</style>
+  <style>{style}
+  .ops-widget-badges{{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}}
+  .ops-badge{{font-size:11px;padding:3px 8px;border-radius:99px;background:var(--surface2,#f1f5f9);color:var(--text,#0f172a);border:1px solid var(--border,#cbd5e1)}}
+  .ops-badge-promote{{background:#dcfce7;color:#166534;border-color:#86efac}}
+  .ops-badge-dry_run{{background:#fef9c3;color:#854d0e;border-color:#fde047}}
+  .ops-widget-meta{{display:flex;gap:16px;font-size:12px;color:var(--muted,#64748b)}}
+  </style>
 </head>
 <body>
   <div class="overview-container">
@@ -885,6 +897,7 @@ def generate_overview_html(data: dict, port: int) -> str:
           {jobs_html}
         </div>
       </div>
+      {maintainer_widget_html}
     </div>
 
     <div class="shortcuts-section">

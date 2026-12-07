@@ -32,7 +32,30 @@
       "muse"
     ],
     "generator_status": "manual \u2014 synlynk capability report / policy regen not yet shipped (gh:#1993)",
-    "note": "task_allocation below is the current interim default, not an authoritative ranking. Any harness that clears min_sample_size with better metrics on a task_type may be promoted; this requires a reviewed PR updating this file plus docs/harness-capability-baseline.md, not a silent edit. A future suspension must update task_allocation, docs/harness-capability-baseline.md, and README.md:15 together. gh_write fallback order measured 2026-10-14 from this workspace state.db capability_ratings (no task_type column; 14-day AVG(quality), n>=5, query 2026-10-14 06:27:32): codex 9.04 n=410, grok 8.55 n=176, claude 8.19 n=170, agy 7.58 n=89. local n=2 and muse n=1 excluded. grok stays in not_yet_calibrated for task types that still lack their own sample."
+    "note": "task_allocation below is the current interim default, not an authoritative ranking. Any harness that clears min_sample_size with better metrics on a task_type may be promoted; this requires a reviewed PR updating this file plus docs/harness-capability-baseline.md, not a silent edit. A future suspension must update task_allocation, docs/harness-capability-baseline.md, and README.md:15 together. gh_write fallback order measured 2026-10-14 from this workspace state.db capability_ratings (no task_type column; 14-day AVG(quality), n>=5, query 2026-10-14 06:27:32): codex 9.04 n=410, grok 8.55 n=176, claude 8.19 n=170, agy 7.58 n=89. local n=2 and muse n=1 excluded. grok stays in not_yet_calibrated for task types that still lack their own sample.",
+    "eligibility": {
+      "claude": {
+        "can_gh_write": true
+      },
+      "codex": {
+        "can_gh_write": true
+      },
+      "agy": {
+        "can_gh_write": true
+      },
+      "grok": {
+        "can_gh_write": true
+      },
+      "muse": {
+        "can_gh_write": false
+      },
+      "openrouter": {
+        "can_gh_write": false
+      },
+      "local": {
+        "can_gh_write": false
+      }
+    }
   },
   "overrides": {
     "role_task_type_compat": {
@@ -68,6 +91,7 @@
         "implement": {
           "harness": "codex",
           "fallback": [
+            "claude",
             "grok",
             "agy",
             "muse"
@@ -77,6 +101,7 @@
         "test": {
           "harness": "codex",
           "fallback": [
+            "claude",
             "grok",
             "agy",
             "muse"
@@ -84,45 +109,82 @@
         },
         "css": {
           "harness": "agy",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "templates": {
           "harness": "agy",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "content": {
           "harness": "agy",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "subpages": {
           "harness": "agy",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "canvas": {
           "harness": "grok",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "js": {
           "harness": "grok",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "infra": {
           "harness": "grok",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "refactor": {
           "harness": "codex",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "agy",
+            "grok"
+          ]
         },
         "cli-plumbing": {
           "harness": "codex",
-          "fallback": []
+          "fallback": [
+            "claude",
+            "agy",
+            "grok"
+          ]
         },
         "review": {
           "harness": "codex",
           "fallback": [
             "claude",
-            "agy"
+            "agy",
+            "grok"
           ]
         },
         "gh_write": {
@@ -136,29 +198,33 @@
         "pm": {
           "harness": "claude",
           "fallback": [
-            "agy",
-            "codex"
+            "codex",
+            "grok",
+            "agy"
           ]
         },
         "brainstorm": {
           "harness": "claude",
           "fallback": [
-            "agy",
-            "codex"
+            "codex",
+            "grok",
+            "agy"
           ]
         },
         "architecture-review": {
           "harness": "claude",
           "fallback": [
-            "agy",
-            "codex"
+            "codex",
+            "grok",
+            "agy"
           ]
         },
         "deploy": {
           "harness": "claude",
           "fallback": [
-            "agy",
-            "codex"
+            "codex",
+            "grok",
+            "agy"
           ],
           "calibration_eligible": [
             "claude",
@@ -179,6 +245,7 @@
       "cross_harness_review_required_mode": "observe",
       "cross_harness_review_note": "Reviewer must differ from implementer in harness AND model, not just role identity. Enforced by synlynk pr check from cost_entries/job metadata (gh:#1991)."
     },
+    "sub_floor_exploration_mode": "observe",
     "conductor_authority": [
       "claude",
       "agy",
@@ -189,12 +256,26 @@
       "can_cut_release": [
         "pm"
       ],
+      "can_split_releases": [
+        "pm"
+      ],
       "requires_human_approval": true
+    },
+    "release_packaging": {
+      "goal_story_ceiling": 30,
+      "goal_token_ceiling": 1500000,
+      "mixed_pool_cap": 5
     },
     "governs_authority": {
       "require_linked_goal": true,
-      "require_linked_goal_mode": "observe",
-      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening \u2014 every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via PR #2029 (gh:#1990, closed 2026-10-05). require_linked_goal_mode set to observe 2026-10-07 pending a 100-pass clean streak \u2014 see docs/superpowers/specs/2026-10-07-policy-enforcement-maturity-design.md."
+      "require_linked_goal_mode": "enforce",
+      "require_roadmap_placement_mode": "observe",
+      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening — every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via gh:#1990 and gh:#5119. require_roadmap_placement_mode (gh:#5647/§6) is independent and defaults to observe: a linked goal with no placed roadmap phase is recorded, not blocked, unless explicitly set to enforce."
+    },
+    "constitution_authority": {
+      "require_citation": true,
+      "require_citation_mode": "observe",
+      "note": "Constitutional citation drift gate per docs/superpowers/specs/2026-11-13-synlynk-constitution-charter-governance-design.md. Starts in observe mode."
     },
     "host_auth_fallback": {
       "audit_log_required": true,
@@ -322,6 +403,24 @@
         "prohibited": [
           "network",
           "modify_git_config"
+        ]
+      },
+      "muse": {
+        "allowed_tools": [
+          "read_file",
+          "write_file",
+          "replace_file_content",
+          "run_command:pytest",
+          "run_command:python",
+          "run_command:git status",
+          "run_command:git diff",
+          "run_command:git add",
+          "run_command:git commit"
+        ],
+        "prohibited": [
+          "network",
+          "modify_git_config",
+          "host_files"
         ]
       }
     },

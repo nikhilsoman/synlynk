@@ -1,5 +1,205 @@
 # Agy Devlog
 
+## 2026-11-30 — v0.40.0 Release Cut & TPM Sweep Unblocked
+
+### Shipped & Verified
+- **TPM Sweep Bugfix #1** (`run_sweep_pass` role task_type mismatch, [#5572](https://github.com/nikhilsoman/synlynk/issues/5572)):
+  - Added `_resolve_task_type_for_role()` to map `qa→test`, `architect→review`, `pm→pm`, `dev→implement` (was hardcoded `implement` for all).
+  - New test: `test_run_sweep_pass_maps_qa_and_architect_task_types`.
+- **TPM Sweep Bugfix #2** (`_ready_stories()` leak, [#5593](https://github.com/nikhilsoman/synlynk/issues/5593)):
+  - Added `AND status NOT IN ('done', 'merged', 'shipped', 'archived')` to SQL — 1,053 stale completed stories no longer cause permanent `has_approved_ready=True`.
+  - New test: `test_ready_stories_excludes_done_and_shipped_statuses`.
+  - 61 tests passing in `tests/test_tpm_sweep.py` + `tests/test_tpm_l1_advisory.py`.
+  - **[PR #5594](https://github.com/nikhilsoman/synlynk/pull/5594) merged** ✅
+- **v0.40.0 DB Closeout:**
+  - `story-17e556b7` and `story-d23c7542` updated: `status='done'`, `readiness='done'` in `state.db`.
+  - `approval_tickets` ticket id=40: `status='shipped'`, `consumed_at` set.
+  - `roadmap_arcs` v0.40.0: `status='shipped'` confirmed.
+- **[Release v0.40.0](https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0): Domain Pack Framework v2.0 & Tri-Graph Architecture:**
+  - `VERSION` bumped to `0.40.0`; `CHANGELOG.md` and `README.md` updated.
+  - **[PR #5595](https://github.com/nikhilsoman/synlynk/pull/5595) merged** ✅ (all 7 CI checks green)
+  - Git tag `v0.40.0` created and pushed.
+  - GitHub Release published: https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0
+- **TPM Sweep Unblocked:**
+  - `dispatch_tpm_advisory_proposal()` successfully generated [#5596](https://github.com/nikhilsoman/synlynk/issues/5596): *[Proposal] v0.40.2: Local harness + zero-risk distribution* — 8 stories, awaiting `/approve`.
+
+[@agy, @nikhilsoman]
+
+
+## 2026-11-24 — Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration (Sequence C / v0.39.1)
+
+### Shipped & Verified Across Fleet
+- **Hetzner Cloud Swarm Runner Driver (`synlynk/runners/hetzner.py`):**
+  - Standard-library HTTP implementation over Hetzner Cloud REST API (`https://api.hetzner.cloud/v1`).
+  - Dynamic server sizing matrix: `cpx21` (1-3 tasks), `cpx31` (4-8 tasks), `cpx51` (9-16 tasks), and `cax41` (Arm).
+  - Triple-layer scale-to-zero watchdog: Layer 1 OS cloud-init timer (`shutdown -h +{ttl}`), Layer 2 process exit trap (`poweroff`), Layer 3 client/relay `threading.Timer` supervisor.
+  - Driver registered in `synlynk/runners/manager.py`.
+- **Swarm Leasing & Dual-Mode CLI (`synlynk/swarm.py` & `synlynk/cli.py`):**
+  - Implemented `synlynk swarm lease --epic <id> [--driver hetzner] [--size auto|small|medium|large] [--relay] [--watch]`.
+  - Supports both Mode 1 (Direct BYOT via `HCLOUD_TOKEN`) and Mode 2 (Hosted Centralized Relay Dispatch).
+- **GitHub Actions Orchestration Template:**
+  - Added `.github/workflows/swarm-lease.yml` enabling workspace agents and collaborators to trigger remote Hetzner swarms via `gh workflow run`.
+- **Testing & Verification:**
+  - 16 unit tests passing across `tests/test_runners_hetzner.py` and `tests/test_swarm_engine.py`.
+  - Updated `v0.39.1` phase to `[x]` in `state.db` and rendered `project-docs/roadmap.md`.
+[@agy, @nikhilsoman]
+
+
+## 2026-11-23 — Standalone Developer Tooling Suite (Sequence B) & Law 3 Injected Promotion
+
+### Shipped & Verified Across Fleet
+- **Built & Verified 5 Standalone Packages in `packages/`:**
+  1. `packages/tokenprice`: Zero-dependency model pricing and valuation engine with `__slots__` memory efficiency, 4-tier configuration resolver, and `tokenprice` CLI.
+  2. `packages/tokentrail`: Universal session transcript and gateway extractor with streaming chunk deduplication resolving the 2x overcounting bug, adapters for Claude Code, Agy, Codex, OpenRouter, LiteLLM, and `tokentrail` CLI.
+  3. `packages/worktree-lease`: Atomic git worktree concurrency manager using `fcntl.flock`, detached HEAD support, dead-PID pruning, and `wtlease` CLI.
+  4. `packages/harness-spec`: Universal agent CLI passive probe engine (`--version`), normalized `HarnessContract`, sandbox profile definitions, and `harness-spec` CLI.
+  5. `packages/token-breaker`: In-flight token and spend circuit breaker with streaming generator middleware, consecutive error stall demotion, and `tbreak` CLI.
+  - Zero-import modularity invariant: AST linter tests in each package verify 0 imports of `synlynk`.
+  - 18 standalone unit tests passing 100%.
+- **Synlynk Core Integration Facade (`synlynk/ecosystem/`):**
+  - Built unified bridge facade cleanly exposing the 5 standalone packages to Synlynk core.
+  - Added test suite `tests/test_ecosystem_bridge.py` (8 passed).
+- **Constitutional Law 3 Tier 3 INJECTED Promotion:**
+  - Updated `synlynk/constitution.py` promoting `law-3` ("Metered Self-Preservation & Cost Traceability") to `DeliveryTier.INJECTED`.
+  - Updated `synlynk/bearings.py` to inject Law 3 into session bearings blocks.
+  - Added `check_cost_provenance_gate()` in `synlynk/pr_check.py`.
+[@agy, @nikhilsoman]
+
+
+## 2026-11-23 — Roadmap Recast: Dual-Track Acceleration & Target Products (dec-a741f92e)
+
+### Shipped & Recorded Across Fleet
+- **Convened Synlynk Decide Panel (dec-a741f92e):**
+  - Convened executive panel (`claude`, `agy`, `codex`, `grok`) evaluating Roadmap Pacing vs. Acceleration in light of the 2026-11-21 External Review.
+  - Ratified unanimous consensus rejecting artificial pacing in favor of **Dual-Track Acceleration**:
+    - **Track 1:** Immediate 48-hour surgical TDD sprint patching the 4 critical data integrity liabilities (DB migration table drops, milestone ID joins, child job timeout deadlock, and scheduler replay duplication).
+    - **Track 2:** Active unblocking of Hetzner Cloud Swarm Runners (`v0.39.1`) and Fly Dev Boost (`v0.40.1`) to drive high-velocity autonomous engineering across target products (`rxcc`, `vdowrx`, `hitchcock`).
+  - Recorded canonical decision in `project-docs/decisions/2026-11-23-pacing-vs-accelerating-roadmap-infra-vel.json` and `.md`.
+- **Recast Canonical Roadmap in `state.db` & `roadmap.md`:**
+  - Recast `v0.39.0` with the 4 critical data integrity blocker phases alongside Hardened FTUE & Vizor HUD.
+  - Re-anchored `v0.39.1` as active P0 for Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration.
+  - Added `v0.40.0` as Core + Personal GA & Task Receipt Handover Ledger.
+  - Added `v0.40.1` as Fly Dev Boost Ephemeral Execution.
+  - Added `v0.41.0` as High-Velocity Multi-Repo Autonomous Engine for Target Products (`rxcc`, `vdowrx`, `hitchcock`).
+  - Synchronized and rendered `project-docs/roadmap.md` via `synlynk roadmap add`.
+[@agy, @nikhilsoman]
+
+
+## 2026-11-19 — Goal-Aware Packaging, Plan Mining Hardening & Harness Parity Phase 3 Landing
+
+### Shipped & Verified Across Fleet
+- **Step 3 Implementation & Release Hardening (PR #5392):**
+  - Removed arbitrary `[:10]` truncation cap in `mine_specs_and_decisions()` in `synlynk/backlog.py`, prioritizing top-level `### Task X:` headers as atomic backlog items.
+  - Implemented `_resolve_packaging_target(rel_ver, conn)` in `synlynk/tpm_sweep.py` per ratified decisions `dec-fcec4295` and `dec-db39a676`. Milestones targeting an active goal/arc package up to 12 constituent stories derived directly from that goal, while orphan pools use a 5-story maintenance theme.
+  - Added full test coverage across 53 unit tests in `test_phase6_backlog_burndown.py` and `test_tpm_l1_advisory.py`.
+  - Squash-merged PR #5392 to `main` at `093e2eda` via QA role authority.
+- **Harness Parity Phase 3 Spec & Architecture PR #5369 (gh:#5369):**
+  - Addressed QA findings regarding sub-floor routing notes, spec cross-references, and placeholder scrub.
+  - Linked `dec-8ed62afa` to `arc-goal-2416DC92` in `state.db`.
+  - Fixed false-positive roadmap drift checks in `synlynk/pr_check.py` and empty-goals behavior in `synlynk/roadmap_drift.py`.
+  - Passed all CI matrices (Python 3.10 and 3.12) and constitutional gates (`synlynk pr check`).
+  - Approved and squash-merged to `main` at `9695f066` via QA role authority.
+- **Milestone Proposal v0.38.3 Alignment (Issue #5389):**
+  - Updated Ticket #31 in `approval_tickets` and synchronized GitHub Issue #5389.
+  - Corrected milestone title to `[Proposal] v0.38.3: Harness Parity Phase 3: Live Routing + Manifest Mechanics`.
+  - Re-anchored constituent stories to the 12 active Phase 3 tasks (`story-346c028f` .. `story-c723345a`).
+- **Harness Parity Phase 3 Implementation & Release Landing (PR #5395):**
+  - Fully implemented all 14 tasks of Phase 3 (`docs/superpowers/plans/2026-11-18-harness-routing-manifest-mechanics.md`).
+  - Added `synlynk/routing.py` (`LiveQueryRouter`) and wired into fallback dispatch.
+  - Added `synlynk/harness_manifest.py` schema validation and auto-probe CLI subcommands (`synlynk harness onboard`, `synlynk harness probe`).
+  - Implemented migrations `m0035` (`routing_rotation_state`) and `m0036` (`requested_harness_attribution`).
+  - Handled SQLite concurrency column addition race recovery and isolated preflight tests in `tmp_path`.
+  - Ran full test suite: 100% green CI on GitHub Actions across 7 workflow checks (5,834 tests passed, 16 skipped, 3 xfailed).
+  - Executed constitutional PR check and QA sign-off; squash-merged PR #5395 to `main` at `d373042f`.
+  - Marked all 14 constituent stories and epic `story-e1b2c9d7` done in `state.db`.
+[@agy, @nikhilsoman]
+
+## 2026-11-17 — Milestone Release v0.38.1: Roadmap Studio Drag/Drop & Dynamic Bookends (#5338)
+
+### Shipped & Verified Across Fleet
+- **Track A (PM Brainstorm on gh:#5339 — PR #5345):**
+  - Generated comprehensive SWE Stack domain graph and autonomous taxonomy analysis in `docs/brainstorm/2026-11-17-domain-graph-swe-stacks.md` (279 lines).
+  - Shipped in PR #5345 (`5a122dcb`) and commented findings directly on gh:#5339.
+- **Track B (Active Release v0.38.1 Execution — Issue #5338):**
+  1. `story-058d77e0` — Roadmap Studio Vizor drag/drop front-end over TPM-sweep release proposals (done).
+  2. `story-8f3a9102` (PR #5344) — Roadmap Studio End-to-End Route Validation & Write-Path Hardening: added 12 parameterized HTTP routes testing all 6 write routes (`/approve`, `/hold`, `/revise`, `/drop`, `/reorder`, `/pin`), with rollback guarantees.
+  3. `story-7d4e5129` (PR #5346) — TPM Proposal Engine Dynamic Bookends & Thematic Clustering: dynamic `bookend_mtd`, `bookend_today`, `bookend_horizon`, eliminating hardcoded 0.32.2 fallbacks, and adding thematic candidate story clustering.
+  4. `story-c822fd03` (PR #5347) — Fixed `synlynk viz --serve` EOFError on non-interactive invocation and hardened SQLite migrations (`m0032`, `m0033`, `m0034`) against concurrent worker initialization race conditions.
+  5. `story-d4b40958` (PR #5348) — UX 1.0 Phase 3b: Vizor first-visit banner injection into `generate_index_html()`, with 5 unit tests verifying conditional rendering and dismissal.
+- **Release Ceremony & State Synchronization:**
+  - All 5 constituent stories verified `done` / `readiness='done'` in canonical `state.db`.
+  - Approval ticket #17 marked `consumed`.
+  - Synchronized `project-docs/roadmap.md` and `project-docs/todo.md`.
+  - Full CI test suites green on all PRs.
+[@agy, @nikhilsoman]
+
+## 2026-11-16 — Milestone Packaging Realignment: v0.38.0 FinOps & Editions Governance (#5328)
+
+### Shipped & Verified Across Fleet
+- **Backlog Purge & Proposal Cancellation:**
+  - Cancelled and closed GitHub Issue #5326 (`approval_tickets` Ticket #14) per operator direction.
+  - Formally archived the 5 non-essential residual October tasks in `state.db` (`story-f5819acc`, `story-7322619b`, `story-395153be`, `story-5551aa7e`, `story-ec6e4acf`), preventing historical tech-debt dredging.
+- **Forward Strategic Packaging (Milestone v0.38.0):**
+  - Packaged the real forward-looking milestone: **v0.38.0: FinOps Dual-Ledger Telemetry & Editions Governance (Theme 3 & Track 1)**.
+  - Constituent tasks:
+    1. `story-3271d873`: Wire dynamic burn-rate multiplier into dispatch preflight gate [dev/codex].
+    2. `story-1a8afcc1`: Populate `cost_entries` estimate columns + drift alert in `synlynk/cost.py` [dev/codex].
+    3. `story-ded28a2b`: Dual-ledger token calibration & `cost_entries` migration in `synlynk/db.py` [dev/codex].
+    4. `story-ae1b3cda` (#3916): Cost-entries turn-usage-JSON migration and token true-up ledger [dev/codex].
+    5. `story-8684a183`: Track 1: Editions Registry (#9) - Core/Opt-in/Hosted boundary and gating in `synlynk/editions.py` [pm/claude].
+  - Filed live GitHub tracking issue **[#5328](https://github.com/nikhilsoman/synlynk/issues/5328)** and recorded in `approval_tickets` Ticket #15.
+[@agy, @nikhilsoman]
+
+## 2026-11-16 — TPM Proposal Pipeline Dynamic Reconciliation & Perf Refresh (PR #5325)
+
+### Shipped & Verified Across Fleet
+- **Dynamic Theme Resolution (`synlynk/tpm_sweep.py`):**
+  - Replaced the frozen `roadmap_metadata` lookup table with dynamic queries against Approach C `roadmap_arcs` view and `goals` table.
+  - Proposals now inherit real themes and priorities from active roadmap arcs.
+- **Priority-Based Story Selection & Zombie Exclusion:**
+  - Candidate selection query now joins `stories` with `goals` and excludes stories whose parent goals are marked `done` or `archived`.
+  - Replaced ancient `rowid ASC` ordering with `COALESCE(g.roadmap_priority, 'P9') ASC, COALESCE(s.priority, 0) DESC, s.rowid DESC`, preventing legacy backlog dredging.
+- **Stale Proposal Auto-Reconciliation:**
+  - Added `_is_version_stale()` logic to `dispatch_tpm_advisory_proposal()` that auto-supersedes older open proposals across version bumps.
+- **Housekeeping & Zombie Story Closeouts:**
+  - Closed zombie issues #4361 (`story-issue-1654`) and #4362 (`story-issue-1655`) under completed `goal-d3333441`.
+  - Re-anchored #2901 (`story-3aeb1c7a`) to Theme 6 (Cloud Swarms / `goal-d5323df6`).
+  - Closed stale proposal Issue #5285 (v0.36.1) as superseded in `approval_tickets` Ticket #13.
+  - Dispatched fresh, dynamic proposal Issue [#5326](https://github.com/nikhilsoman/synlynk/issues/5326) for milestone **v0.37.1** (`approval_tickets` Ticket #14).
+- **Perf Spec Currency & Benchmarks:**
+  - Updated `docs/testing/pytest-xdist-evaluation-1496.md` with 5,764-test re-evaluation findings.
+  - Added CLI startup benchmark `tests/test_cli_startup_perf.py` verified under 0.20s.
+- **Verification:**
+  - 27 unit tests passed in `tests/test_tpm_l1_advisory.py`.
+  - Full CI matrix passed on PR #5325; non-author QA verification executed via `synlynk-synlynk-qa` and merged to `main` (`0c00c2b3`).
+[@agy, @nikhilsoman]
+
+## 2026-11-16 — Milestone Release v0.37.0: Autonomous Operations & Universal Governance
+
+### Shipped & Verified Across Fleet
+- **Universal GOVERNS Enforcement & Preflight Gate (#5119, #1990, PR #5316):**
+  - Fail-closed preflight enforcement gate in `synlynk/dispatch.py` rejecting unlinked dispatches with sentinel `GOVERNS_LINKAGE_MISSING` unless anchored via `--story`, `--issue`, or `--pr`.
+  - Promoted `governs_authority.require_linked_goal_mode` from `"observe"` to `"enforce"` in `.synlynk/policy.json`.
+  - Added continuous loop goal health check (`_hc_loop_goals_operating_stories`) in `synlynk/doctor.py` and `find_unstaffed_loop_goals` in `synlynk/tpm_sweep.py`, ensuring all active `kind="loop"` goals possess an active operating story.
+  - Unit suites passing: `tests/test_universal_governs_enforcement.py`, `tests/test_governs_linkage_warning.py`, `tests/test_dispatch.py` (210/210 passed).
+  - Closed Issue #5119 & #1990; marked `story-ae619721` done.
+- **FTUE & Provider Discovery Hardening (#5297, #5298, #5299, PR #5303):**
+  - Zero-mutation `synlynk init --dry-run` database isolation preventing pre-dispatch DB lock side effects on clean repos.
+  - Claude harness proxy/gateway environment variable passthrough allowlist in `_constants.py` (`ANTHROPIC_BASE_URL`, `CLAUDE_CONFIG_DIR`).
+  - Resolved `[unknown]` job ID rendering in launch wizard output.
+- **Workspace Registry & Navigation Defense (#5305, PR #5306):**
+  - Added `synlynk registry prune` with confirmed counts and `--dry-run` to clean dead workspace references.
+  - Filtered Vizor workspace navigation to active products with verified on-disk repositories.
+- **Vizor UI Resilience & Organogram (#5308, #5309, PRs #5309, #5310):**
+  - Dynamic organogram rendering across all active workspace agents in `synlynk/viz/organogram.py`.
+  - Graceful handling of null efficiency capacity budgets in `synlynk/viz/efficiency.py`.
+- **Release Ceremony & Autonomous Post-Release SOP (PR #5318):**
+  - Synchronized `VERSION` (0.37.0), `CHANGELOG.md`, `README.md` (5,764 collected tests badge + hero update), canonical docs HTML, mirrored PDFs/EPUBs, and `website/src/_data/release.json`.
+  - Verified `doctor --version` synchronized with zero drift.
+  - Merged via PR #5318 with non-author QA verification (`synlynk-synlynk-qa`).
+  - Executed autonomous post-release SOP (`synlynk release --post-release --version 0.37.0 --role pm`): Git tag `v0.37.0` pushed, GitHub release published, database closeout completed.
+[@agy, @nikhilsoman]
+
 ## 2026-11-10 — Track 2 Horizon 3 (v0.31.0): Autonomous Fleet Governance, Universal Archetypes & Visual Organogram
 
 ### Shipped & Verified Across Fleet
@@ -1523,3 +1723,109 @@
   - Verified Muse execution adapter and capability baseline profile (11/11 tests in `tests/test_muse_harness.py`).
   - Passed all 6 CI checks 100% green; formally approved by `synlynk-synlynk-qa` (Codex) and squash-merged to `main` as commit `486bd1dc`.
 [@agy, @nikhilsoman]
+
+### 2026-11-14: Master Roadmap Pivot Execution — Tracks 1 through 4 (v0.33.0 to v0.36.0) (#5247)
+- **Track 1 (v0.33.0 Editions Registry & Gating Mechanics — PR #5266):**
+  - Implemented marginal cost-bearer capability classification engine in `synlynk/editions.py` (`core`, `opt_in`, `hosted`).
+  - Added CLI verbs (`synlynk edition show`, `synlynk edition set`), doctor diagnostics, and test suite `tests/test_editions.py`.
+  - Non-author QA review approved by `synlynk-synlynk-qa` and merged to `main` as `89282089`.
+- **Track 2 (v0.34.0 Constitution & Charter Governance — PR #5267):**
+  - Established canonical normative law registry (`synlynk/constitution.py`) formalizing Asimov Laws 0–3 and the Intent-Based Engineering invariant across Delivery Tiers (Prose, Cited, Injected).
+  - Integrated bearings card session injection, citation drift gate, and Sentinel/RCA law telemetry (`tests/test_constitution.py`).
+  - Approved by `synlynk-synlynk-qa` and merged to `main` as `485855ba`.
+- **Track 3 (v0.35.0 Fully-Derived Roadmap / Approach C — PR #5268):**
+  - Eliminated structural roadmap drift by converting `roadmap_arcs` and `roadmap_phases` into dynamic SQLite VIEWs in `synlynk/db_schema.py`.
+  - Added INSTEAD OF triggers for transparent backward compatibility, decoupled foreign keys on `goals` and `cost_entries`, and routed cost tracking to `goals.id`.
+  - Approved by `synlynk-synlynk-qa` and merged to `main` as `e04779ea`.
+- **Track 4 (v0.36.0 Intent-Based Product Development Engine — PR #5269):**
+  - Implemented Master Roadmap Phase 3 Self-Serve Tiered Delivery Ladder (Tier 1 Self-Serve, Tier 2 Assisted Self-Serve, Tier 3 Fully Managed) in `synlynk/ibpd.py`.
+  - Bound IBPD capabilities to Editions registry under `category: "hosted"`.
+  - Added CLI verbs (`synlynk ibpd status`, `synlynk ibpd tiers`, `synlynk ibpd quote`) with full `--json` support and test suite `tests/test_ibpd.py`.
+  - Approved by `synlynk-synlynk-qa` and merged to `main` as `1f00ceff`.
+[@agy, @nikhilsoman]
+
+### 2026-11-15: Autonomous Operations & Release Lifecycle Sweep — Phases 0, 1, 4, 5 (#5272)
+- **Phase 0 (Housekeeping & Bookkeeping — PR #5278):**
+  - Pruned 16 stale merged worktrees and deleted local tracking branches via `synlynk worktree clean`.
+  - Migrated `cost_entries` legacy foreign keys in `state.db` without trigger collisions.
+  - Reconciled and logged unrecorded token costs for Tracks 2–4, Devlog sync, Release ceremony, and SFIA spec in `costs.md`.
+  - Backfilled and calibrated 4,020 ratings across SFIA disciplines (`synlynk capability backfill`).
+  - Squash-merged to `main` as commit `c9276dbb`.
+- **Phase 1 (SFIA Charters, Archetypes & Wingman Role — PR #5279):**
+  - Authored design spec `docs/superpowers/specs/2026-11-15-sfia-charter-archetypes-and-wingman-design.md` (PR #5275).
+  - Extended `synlynk/charter_schema.py` to support `chief-of-staff` archetype, `sfia_mapping`, and strict `boundaries`.
+  - Bundled standardized SFIA skill taxonomy in `synlynk/sfia_taxonomy.json` (`PGMG`, `PROD`, `ARCH`, `PROG`, `TEST`, `ITOP`, `BAPM`).
+  - Formalized `.synlynk/charters/tpm.json` under `orchestrator` archetype (SFIA PGMG Level 5, 7-stage state machine) and `.synlynk/charters/wingman.json` under `chief-of-staff` archetype (Personal Edition default composite L2/3).
+  - Approved by `synlynk-synlynk-qa` and squash-merged to `main` as commit `4658ee39`.
+- **Phase 4 & Phase 5 (Bearings Card CLI & Autonomous Post-Release SOP — PR #5280):**
+  - Exposed `synlynk session bearings` and `synlynk bearings` CLI verbs (with `--inject <file>` support).
+  - Wired single-sourced constitutional session bearings card (`synlynk/bearings.py`) into worker prompt context during role-attributed dispatches.
+  - Implemented `synlynk.release_sop` with end-to-end closed-loop post-release operations: automated git tagging, GitHub release creation via App token, collateral sync, and database milestone closeout.
+  - Wired `check_and_trigger_post_release()` into `synlynk/tpm_sweep.py` wake cycle.
+  - Approved by `synlynk-synlynk-architect` and squash-merged to `main` as commit `8190f3d8`.
+- **Phase 2 & 3 Verification:** Confirmed TPM intake loop and duplicate proposal filing resolution (#5246, PR #5248) and closed out duplicate tickets.
+[@agy, @nikhilsoman]
+
+### 2026-11-15: Autonomous Operations Sweep — Phase 6 Complete (gh:#5272, PR #5283)
+- **Delivered Deliverables:**
+  - **Spec & Decision Mining (`synlynk/backlog.py`):** Added `mine_specs_and_decisions()` to scan committed specs in `docs/superpowers/specs/`, implementation plans in `docs/superpowers/plans/`, and approved decisions from `decisions` table, staging ungrounded work items directly into `state.db` `backlog_items` with full deduplication.
+  - **Ambiguity Gate & Decide Panel (`synlynk/tpm_sweep.py`):** Implemented `resolve_ambiguity_via_decide()` in the TPM wake cycle, automatically driving Tier-3 complexity and unplaced goals through decide panels (`synlynk decide --panel`) to record consensus resolutions in `decisions` rather than stalling.
+  - **Backlog Burndown Arc (`synlynk/maintainer.py`):** Enhanced `is_issue_remediated()` to match explicit issue numbers (`#123`, `fixes #123`, `gh:#123`), commit topics, and `LIVE-XX` tags across git log; implemented `cluster_open_issues()` and `run_backlog_burndown_sweep()`, staging focused burndown sprints for dominant issue domains (`backend`, `frontend`, `cli`, `docs`, etc.).
+  - **CLI & Taxonomy:** Exposed `synlynk maintainer burndown` CLI verb and registered it in `synlynk/taxonomy.py`.
+  - **Testing & Verification:** Comprehensive test suite in `tests/test_phase6_backlog_burndown.py` (5/5 passing; all 49 related tests green). Approved via `architect` App token, squash-merged to `main` as `f1b2dd1d`. Closed master proposal #5272 as fully delivered.
+[@agy, @nikhilsoman]
+
+### 2026-11-15: FTUE & Onboarding Deep Dive — Tasks 1–6 Complete (gh:#5302, PR #5303)
+- **Task 1: Fix FTUE Wizard `[unknown]` Job ID Resolution (#5297):**
+  - Resolved `job_id = (job.get("id") or job.get("job_id") or "unknown")` in `synlynk/wizard.py:226`.
+  - Added unit test `tests/test_wizard_job_id.py` verifying real job ID output and absence of `[unknown]` marker.
+- **Task 2: Claude Subprocess Environment Passthrough for Gateways (#5298):**
+  - Whitelisted `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_API_KEY`, and `CLAUDE_CONFIG_DIR` in `synlynk/_constants.py` under `claude` baseline.
+  - Updated `synlynk/probe_binding.py` to honor `CLAUDE_CONFIG_DIR`.
+  - Verified with `tests/test_claude_env_passthrough.py` (2/2 passing).
+- **Task 3: Hermetic Coldstart, Lazy Reconcile Lock & Canonical Init Marker (#5299):**
+  - Updated `synlynk/cli.py` to bypass startup `_reconcile_jobs()` and staleness check thread strictly on `init` invocations.
+  - Replaced raw `.synlynk` folder check in `synlynk/__init__.py:3458` with canonical config markers `.synlynk/config.json` / `workspace.json`.
+  - Updated instruction template model baseline to `claude-sonnet-5`.
+  - Verified with `tests/test_init_clean_coldstart.py` (2/2 passing: zero traces on `--dry-run`, clean init on fresh repos).
+- **Task 4: Universal Provider Mock Matrix & Discovery Engine:**
+  - Implemented `tests/testbed_mocks/gateway_mock.py` simulating LiteLLM (:4000) and Ollama (:11434).
+  - Added `tests/test_provider_discovery_matrix.py` asserting `synlynk.models.probe_local_runtimes()` auto-detects endpoints.
+- **Task 5: Full Vizor Visual & Route Audit Crawler:**
+  - Implemented `tests/test_vizor_e2e_audit.py` exercising all 16 primary Vizor HTML generators (`generate_index_html`, `generate_overview_html`, `generate_gantt_html`, canvases, onboarding, board, etc.).
+- **Task 6: End-to-End VM Acceptance Test:**
+  - Implemented `tests/test_ftue_vm_acceptance.py` validating `synlynk.testbed.driver.OrbDriver` provisioning, file push, install ladder, and clean teardown.
+[@agy, @nikhilsoman]
+
+### 2026-11-21: v0.39.0 Hardened FTUE & Vizor HUD — Execution, CI Matrix & Squash-Merge (gh:#5417, gh:#5413, gh:#5302)
+- **Hardened FTUE Implementation & CI Stabilization:**
+  - Resolved `gate_mode()` enforce default regression in `synlynk/policy_gates.py` for `story-ftue-05` (PR #5436).
+  - Regenerated CLI reference documentation (`docs/reference/commands.md`) for `onboard repair` in `story-ftue-06` (PR #5437).
+  - Rebased and merged upstream rollback stash fix (gh:#5424 / #5431) into PR #5437 to eliminate transient stash conflict during `test_init_force_reruns_without_error`.
+  - Achieved 100% 7/7 passing checks in GitHub Actions CI matrix across all 6 constituent PRs.
+- **Formal Review & Governance Contracts:**
+  - Ran `synlynk policy check-merge --role qa` (cleared to merge: role 'qa' authorized).
+  - Executed `synlynk pr check` across all 6 PRs (attested model versions, green QA gate, clean GOVERNS linkage).
+  - Recorded formal independent reviews with explicit approval checklists per PR Review Discipline.
+- **Sequential Squash-Merge to `main`:**
+  - PR #5426 (`story-ftue-01`): OpenRouter BYOK fallback in wizard Screen 1.
+  - PR #5428 (`story-ftue-02`): Repo picker multi-digit index line input & current-repo scoped scan.
+  - PR #5430 (`story-ftue-03`): CWD self-protection guards and Git root validation.
+  - PR #5432 (`story-ftue-04`): Commit-on-complete atomic workspace init & launch parameter preservation.
+  - PR #5436 (`story-ftue-05`): Editions gate: Personal edition GOVERNS enforce bypass & synthetic first-win story.
+  - PR #5437 (`story-ftue-06`): Universal proxy passthrough, probe reporting & self-repair command (`synlynk onboard repair`).
+- **Rollup & State Tracking:**
+  - Updated master tracking proposal [#5417](https://github.com/nikhilsoman/synlynk/issues/5417) with comprehensive conversational status rollup.
+  - Synced canonical `state.db` stories to `done` and re-rendered `project-docs/todo.md`.
+  - Logged orchestration and verification telemetry in SQLite ledger and regenerated `project-docs/costs.md`.
+[@agy, @nikhilsoman]
+## 2026-10-25: v0.25.5 Home Conductor — Task 1 Merged & Task 2 Kickoff
+
+### Context & Progress
+- Acting as Home Conductor for release \`v0.25.5 — CI and release-integrity stabilization\` under empirical capability assessment.
+- Task 1 (#2527 / #2526 selftest workspace isolation) implemented by Codex (\`gpt-5.6-sol\`, \`job-3985b444\`), reviewed and squash-merged by Claude QA (\`claude-opus-5\`, \`job-74d3da99\`) in PR #2605 (\`6af67949\`).
+- Verified cross-harness and cross-model PR review requirements on both axes.
+- Worktree hygiene executed immediately post-merge; manual cost telemetry logged for review job (\`job-74d3da99\`); parent tracking issue #2458 and release epic #2467 updated with status rollups.
+- Local \`main\` fast-forwarded to \`6af67949\`.
+- Context compaction discipline applied at task boundary before initiating Task 2 (#2522 release-docs \`--pr-mode\`).
+[@agy]

@@ -7,7 +7,6 @@ import inspect
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -266,9 +265,12 @@ def _reconciliation_lock():
     """Serialize flat-file reconciliation across concurrent CLI processes."""
     jobs_file = _pkg("JOBS_FILE")
     lock_path = f"{jobs_file}.reconcile.lock"
+    lock_dir = os.path.dirname(lock_path)
+    if not os.path.isdir(lock_dir):
+        yield
+        return
     handle = None
     try:
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
         handle = open(lock_path, "a+")
     except OSError as exc:
         print(
@@ -1110,6 +1112,8 @@ def _worktree_has_no_diff_against_base_branch(job: dict, worktree_path: str) -> 
 
 def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
     """Remove a clean dispatch worktree whose branch has no diff from origin/main."""
+    import shutil
+
     if not job:
         return False
     worktree_path = job.get("worktree_path")
@@ -1125,7 +1129,11 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         )
     except Exception:
         return False
-    if status.returncode != 0 or status.stdout.strip():
+    capability_sweep = (job.get("task_type") or "").strip().lower() in {
+        "calibration",
+        "calibration_verify",
+    }
+    if status.returncode != 0 or (status.stdout.strip() and not capability_sweep):
         return False
 
     try:
@@ -1185,8 +1193,12 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
             print(f"  ⚠ no-op worktree kept because its job log could not be preserved: {exc}")
             return False
 
+    remove_command = ["git", "-C", repo_root, "worktree", "remove"]
+    if capability_sweep:
+        remove_command.append("--force")
+    remove_command.append(worktree_path)
     removed = subprocess.run(
-        ["git", "-C", repo_root, "worktree", "remove", worktree_path],
+        remove_command,
         capture_output=True,
         text=True,
         check=False,
@@ -2054,6 +2066,7 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
         return
 
     agent = job.get("agent", "unknown")
+    requested_harness = job.get("requested_harness") or agent
     if agent not in HARNESS_CAPABILITY_BASELINES:
         conn.close()
         known_agents = ", ".join(sorted(HARNESS_CAPABILITY_BASELINES))
@@ -2166,24 +2179,31 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
     }
     ed25519_sig = _pkg("_sign_capability_rating")(sig_payload)
 
-    conn.execute(
-        """INSERT INTO capability_ratings
+    insert_rating_sql = """INSERT INTO capability_ratings
            (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
             engg_domain, discipline, org_domain, role, stage, stack_tags, industry, phase,
             signal_source, quality, quality_auto,
             verifier_agent, verifier_model,
             test_pass_rate, build_success,
             dispatch_rework, micro_rework, pr_review_cycles,
-            duration_vs_estimate, verified_by_ci, correct, ed25519_sig)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
+            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+    insert_rating_params = (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
          engg_domain, story_discipline, org_domain, role, stage, stack_tags, industry, phase,
          signal_source, quality, quality_auto,
          verifier_agent_val, verifier_model,
          signals["test_pass_rate"], signals["build_success"],
          dispatch_rework, micro_rework, signals.get("pr_review_cycles"),
-         None, signals.get("verified_by_ci"), correct, ed25519_sig)
-    )
+         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness)
+    try:
+        conn.execute(insert_rating_sql, insert_rating_params)
+    except sqlite3.OperationalError as exc:
+        if "has no column named requested_harness" in str(exc).lower():
+            from synlynk.db import _add_column_if_missing
+            _add_column_if_missing(conn, table="capability_ratings", column="requested_harness", definition="TEXT")
+            conn.execute(insert_rating_sql, insert_rating_params)
+        else:
+            raise
     conn.commit()
     conn.close()
 
@@ -4890,7 +4910,7 @@ def _ensure_daemon_job_cost_entry(
             )
         try:
             existing = conn.execute(
-                "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
             ).fetchone()
         except Exception:
             return False
@@ -4939,7 +4959,7 @@ def _ensure_daemon_job_cost_entry(
             )
             try:
                 recorded = conn.execute(
-                    "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                    "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
                 ).fetchone()
             except Exception:
                 recorded = None
@@ -6323,7 +6343,9 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     deps
                 ).fetchall()
                 dep_statuses = {r[0]: r[1] for r in dep_rows}
-                if any(dep_statuses.get(d) == "failed" for d in deps):
+                # Terminal failure cascade: if any dependency failed, timed out, cancelled, or aborted, abort the dependent job
+                terminal_fail_states = {"failed", "timeout", "timed_out", "cancelled", "error", "aborted"}
+                if any(dep_statuses.get(d) in terminal_fail_states for d in deps):
                     _settle_daemon_job_terminal(
                         conn, job_id, "failed", 1, now, only_running=False,
                         process_state=_terminal_process_state(conn, job_id),

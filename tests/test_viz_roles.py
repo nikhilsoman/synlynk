@@ -26,7 +26,7 @@ def test_generate_roles_html_renders_active_agents():
 def test_generate_roles_html_renders_working_charter_editor():
     rendered = generate_roles_html(_roles_data(), 8721)
     assert 'data-agent-id="pm-primary"' in rendered
-    assert "/roles/charter/update" in rendered
+    assert "roles/charter/update" in rendered
     assert "<textarea" in rendered
 
 
@@ -128,6 +128,73 @@ def test_generate_roles_html_lists_attachable_capabilities():
     rendered = generate_roles_html(data, 8721)
     assert "worktree-cleanup" in rendered
     assert "Attach" in rendered
+
+
+def test_maintainer_role_card_includes_operations_panel():
+    from synlynk.viz.roles import generate_roles_html
+
+    data = {
+        "agents": [
+            {"slug": "maintainer", "title": "Platform Maintainer", "harness": "claude",
+             "ops_data": {"actions": [{"name": "sentinel_triage", "enabled": True, "mode": "dry_run", "last_run": None, "pending_proposals": [], "filter_schema": [], "config": {}}],
+                          "taxonomy_status": {"schema_valid": True, "validation_error": None}}},
+        ]
+    }
+    html = generate_roles_html(data, port=8321)
+    assert "ops-panel" in html
+    assert "sentinel_triage" in html
+
+
+def test_roles_page_includes_tpm_pm_architect_and_relative_auth_fetches():
+    rendered = generate_roles_html(_roles_data(), 8721)
+    assert 'value="tpm"' in rendered
+    assert 'value="pm"' in rendered
+    assert 'value="architect"' in rendered
+    assert 'fetch("/roles/create"' not in rendered
+    assert 'fetch("/roles/charter/update"' not in rendered
+    assert "vizorAuthHeaders" in rendered
+    assert "capability_id" in rendered
+
+
+def test_tpm_registers_role_ops_actions():
+    import synlynk.tpm_sweep  # noqa: F401
+    from synlynk.maintainer_registry import registered_actions
+
+    actions = registered_actions(role_slug="tpm")
+    assert "tpm:wake_cycle" in actions
+    assert "tpm:advisory_proposal" in actions
+    assert "tpm:sweep_pass" in actions
+
+
+def test_handle_charter_update_attaches_capability_id_and_handles_seeded_empty_charter(monkeypatch):
+    from synlynk.viz.server import VizorHandler
+
+    saved = {}
+    monkeypatch.setattr("synlynk.agent_store.read_charter", lambda aid: ("", 0))
+    monkeypatch.setattr(
+        "synlynk.agent_store.list_agents",
+        lambda: [{"agent_id": "secops-123", "aliases": [{"kind": "role_slug", "value": "secops"}]}],
+    )
+
+    def fake_propose(agent_id, content, actor, parent_revision, actor_type="human"):
+        saved["agent_id"] = agent_id
+        saved["content"] = content
+        saved["parent_revision"] = parent_revision
+        return 1
+
+    monkeypatch.setattr("synlynk.agent_store.propose_charter_revision", fake_propose)
+
+    handler = VizorHandler.__new__(VizorHandler)
+    res = handler._handle_charter_update({
+        "agent_id": "secops-123",
+        "parent_revision": 0,
+        "mandate": "Updated secops mandate",
+        "capability_id": "worktree-cleanup",
+    })
+    assert res == {"ok": True, "revision": 1}
+    assert "Updated secops mandate" in saved["content"]
+    assert "worktree-cleanup" in saved["content"]
+
 
 
 

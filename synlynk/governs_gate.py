@@ -27,10 +27,14 @@ def story_governs_linkage(conn, story_id: str | None) -> dict[str, Any]:
     if goal_id and goal_id != "none":
         goal_cols = _table_columns(conn, "goals")
         if {"phase_id", "placement_status"}.issubset(goal_cols):
+            cols_to_select = ["phase_id", "placement_status"]
+            if "arc_version" in goal_cols:
+                cols_to_select.append("arc_version")
             placement = conn.execute(
-                "SELECT phase_id, placement_status FROM goals WHERE goal_id=?", (goal_id,)
+                f"SELECT {', '.join(cols_to_select)} FROM goals WHERE goal_id=?", (goal_id,)
             ).fetchone()
-            phase_placed = bool(placement and placement[0] and placement[1] == "placed")
+            has_phase = bool(placement and (placement[0] or (len(placement) > 2 and placement[2])))
+            phase_placed = bool(has_phase and placement[1] == "placed")
             return {
                 "linked": True,
                 "phase_placed": phase_placed,
@@ -177,7 +181,7 @@ def pr_governs_linkage_violations(conn, pr_number: int | None) -> list[dict[str,
 
     if "job_id" in cost_cols:
         for job_id, cost_story_id in conn.execute(
-            "SELECT job_id, story_id FROM cost_entries WHERE job_id IS NOT NULL"
+            "SELECT job_id, story_id FROM cost_entries_effective WHERE job_id IS NOT NULL"
         ).fetchall():
             job_story_id, task, target = job_metadata.get(job_id, (None, None, None))
             story_id = job_story_id or cost_story_id

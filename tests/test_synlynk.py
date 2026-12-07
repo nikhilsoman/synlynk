@@ -520,7 +520,7 @@ def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -1260,7 +1260,7 @@ def test_doctor_wizard_offers_fix_menu_on_tc2_failure(tmp_path, isolated_db, mon
     monkeypatch.setattr("synlynk.doctor.HARNESS_CAPABILITY_BASELINES", patched_baselines)
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True, "requires_pty": False})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": False, "failed_flags": ["--bad-flag"]})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": False, "failed_flags": ["--bad-flag"]})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(synlynk, "_run_tc5", lambda files: {"passed": True, "missing": {}})
@@ -1308,7 +1308,7 @@ def test_doctor_tc5_fix_uses_targeted_repair(monkeypatch, tmp_path, isolated_db)
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -2167,8 +2167,13 @@ def test_identity_init_command_prints_key_path(project_dir, monkeypatch, capsys)
 
 def test_upgrade_reports_up_to_date(monkeypatch, capsys):
     fake_gh = type('R', (), {
-        'stdout': f"v{synlynk.VERSION}\n",
+        'stdout': json.dumps([{
+            "tagName": f"v{synlynk.VERSION}",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
         'returncode': 0,
+        'stderr': '',
     })()
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: fake_gh)
     synlynk.upgrade()
@@ -2182,7 +2187,15 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
 
-    fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
+    fake_gh_result = types.SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps([{
+            "tagName": "v99.0.0",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
+        stderr="",
+    )
 
     def fake_run(cmd, **kwargs):
         call_log.append(cmd)
@@ -2204,7 +2217,10 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     assert "upgrading" in captured.out
     assert "script install is retired" in captured.out
     assert call_log[0][0] == "gh"
-    assert call_log == [["gh", "api", "repos/nikhilsoman/synlynk/releases/latest", "--jq", ".tag_name"]]
+    assert call_log == [[
+        "gh", "release", "list", "--limit", "100",
+        "--json", "tagName,isDraft,isPrerelease",
+    ]]
 
 def test_upgrade_handles_network_error(monkeypatch, capsys):
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: (_ for _ in ()).throw(Exception("no gh")))
@@ -5846,6 +5862,7 @@ def test_preflight_blocks_invalid_flag():
 
 
 def test_preflight_blocks_unreachable_endpoint(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     import socket
     import sqlite3
     import synlynk as sl
@@ -6844,6 +6861,29 @@ def test_decide_record_uses_unique_stem_for_slug_collision(project_dir, monkeypa
         f"{prefix} 1", f"{prefix} 2"
     }
 
+
+def test_decide_record_regeneration_reuses_existing_stem(project_dir, monkeypatch):
+    """Regenerating one decision updates its files instead of allocating another stem."""
+    import synlynk
+
+    monkeypatch.setattr(
+        synlynk,
+        "_run_agent_sync",
+        lambda agent, prompt, timeout=120: "Analysis. Decision: proceed.",
+    )
+    synlynk.cmd_decide("Architecture choice", panel=["claude"], record=True)
+    conn = synlynk._get_db()
+    decision_id = conn.execute(
+        "SELECT decision_id FROM decisions WHERE topic=?", ("Architecture choice",)
+    ).fetchone()[0]
+    conn.close()
+
+    synlynk._write_decision_record_md(decision_id)
+
+    decisions_dir = project_dir / "project-docs" / "decisions"
+    assert len(list(decisions_dir.glob("*.md"))) == 1
+    assert len(list(decisions_dir.glob("*.json"))) == 1
+
 def test_decide_json_has_decision_id(project_dir, monkeypatch):
     import synlynk, json as _json
     monkeypatch.setattr(synlynk, "_run_agent_sync",
@@ -7274,7 +7314,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):
@@ -8101,6 +8141,7 @@ def test_install_service_macos(project_dir, monkeypatch):
     assert plistlib.loads(plist.encode())["KeepAlive"] is True
     assert plistlib.loads(plist.encode())["ThrottleInterval"] == 30
     assert plistlib.loads(plist.encode())["EnvironmentVariables"]["SYNLYNK_AUTONOMOUS"] == "1"
+    assert "PATH" in plistlib.loads(plist.encode())["EnvironmentVariables"]
     assert calls == [
         (["launchctl", "unload", str(plist_path)], {"check": False, "capture_output": True}),
         (["launchctl", "load", "-w", str(plist_path)], {"check": False}),
@@ -8146,6 +8187,7 @@ def test_install_service_linux(project_dir, monkeypatch):
     assert "ExecStart=/usr/bin/python3 -m synlynk daemon run" in unit
     assert "SYNLYNK_DAEMON_WORKSPACE_ROOT=" in unit
     assert "Environment=SYNLYNK_AUTONOMOUS=1" in unit
+    assert "Environment=PATH=" in unit
     assert "Restart=on-failure" in unit
     assert "RestartSec=30" in unit
     assert calls[0][0] == ["systemctl", "--user", "enable", "--now", "synlynk-daemon"]
@@ -8515,32 +8557,20 @@ def test_hc_instruction_files_warn(tmp_path, monkeypatch):
 
 
 def test_hc_version_current_up_to_date(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": f"v{synlynk.VERSION}"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: synlynk.VERSION)
     result = synlynk._hc_version_current()
     assert result.status == "ok"
     assert "up to date" in result.message
 
 
 def test_hc_version_current_update_available(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": "v99.0.0"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "99.0.0")
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "99.0.0" in result.message
@@ -8548,8 +8578,10 @@ def test_hc_version_current_update_available(monkeypatch):
 
 
 def test_hc_version_current_offline(monkeypatch):
-    import synlynk, urllib.error, urllib.request as _req
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: None)
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "offline" in result.message.lower() or "timeout" in result.message.lower()
