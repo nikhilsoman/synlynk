@@ -5,6 +5,7 @@ import json
 from synlynk.models import (
     ModelSpec,
     _parse_agy_models_listing,
+    _pick_unclassified_tier_model,
     discover_models,
     probe_cli_harness,
     resolve_tier_model,
@@ -275,6 +276,27 @@ def test_resolve_tier_model_does_not_collapse_partial_unclassified_rows(
     assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "reasoning-static"
 
 
+def test_unclassified_fallback_uses_codex_preferences_and_heuristics():
+    assert _pick_unclassified_tier_model(
+        "codex", "fast", "fast-static", ["gpt-5.6-luna", "gpt-5.6-terra"]
+    ) == "gpt-5.6-luna"
+    assert _pick_unclassified_tier_model(
+        "codex", "reasoning", "reasoning-static", ["gpt-5.6-sol", "gpt-5.6-terra"]
+    ) == "gpt-5.6-sol"
+
+
+def test_unclassified_fallback_does_not_use_overlapping_single_row():
+    assert _pick_unclassified_tier_model(
+        "grok", "pro", "pro-static", ["grok-4.6"]
+    ) == "pro-static"
+
+
+def test_unclassified_fallback_keeps_configured_candidate():
+    assert _pick_unclassified_tier_model(
+        "agy", "fast", "gemini-3.8-flash-low", ["gemini-3.8-flash-low", "gemini-3.8-flash-high"]
+    ) == "gemini-3.8-flash-low"
+
+
 def test_resolve_tier_model_live_roster_rejects_stale_unclassified_rows(
     tmp_path, monkeypatch,
 ):
@@ -287,7 +309,7 @@ def test_resolve_tier_model_live_roster_rejects_stale_unclassified_rows(
         "tiers": {"fast": {"agy": "gemini-3.8-flash-medium"}},
         "models": [
             {"model_id": model_id, "harness": "agy"}
-            for model_id in ("stale-agy-model", "gemini-3.8-flash-medium")
+            for model_id in ("stale-agy-model", "gemini-3.8-flash-low")
         ],
     }))
     monkeypatch.setattr(
@@ -297,6 +319,7 @@ def test_resolve_tier_model_live_roster_rejects_stale_unclassified_rows(
 
     conn = _get_db()
     upsert_harness_model(conn, "agy", "stale-agy-model", complexity_tier=None)
+    upsert_harness_model(conn, "agy", "gemini-3.8-flash-low", complexity_tier=None)
     conn.commit()
     conn.close()
 

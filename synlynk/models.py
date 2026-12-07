@@ -358,18 +358,28 @@ def _pick_unclassified_tier_model(
     harness: str, tier: str, configured: str, candidates: list[str],
 ) -> str:
     """Use unclassified rows only when they carry an unambiguous tier signal."""
-    preferences = (
-        _AGY_TIER_DISCOVERY_PREFERENCE if harness == "agy"
-        else _GROK_TIER_DISCOVERY_PREFERENCE
-    )
+    if configured in candidates:
+        return configured
+    preferences = {
+        "agy": _AGY_TIER_DISCOVERY_PREFERENCE,
+        "grok": _GROK_TIER_DISCOVERY_PREFERENCE,
+        "codex": _CODEX_TIER_DISCOVERY_PREFERENCE,
+    }.get(harness, {})
+    preference_tiers = {
+        candidate: sum(candidate in values for values in preferences.values())
+        for values in preferences.values()
+        for candidate in values
+    }
     for candidate in preferences.get(tier, ()):
-        if candidate in candidates:
+        if candidate in candidates and preference_tiers.get(candidate, 0) == 1:
             return candidate
     if len(candidates) < 2:
         return configured
     heuristic = (
         _heuristic_agy_tier_model(tier, candidates) if harness == "agy"
-        else _heuristic_grok_tier_model(tier, candidates)
+        else _heuristic_grok_tier_model(tier, candidates) if harness == "grok"
+        else _heuristic_codex_tier_model(tier, candidates) if harness == "codex"
+        else None
     )
     return heuristic or configured
 
@@ -462,8 +472,18 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
             ]
             if unclassified_models:
                 configured = _static_tier_model(tier, harness, repo_path)
+                fallback_candidates = unclassified_models
+                static_tiers = {
+                    _static_tier_model(name, harness, repo_path)
+                    for name in ("fast", "pro", "reasoning")
+                }
+                if tier != "fast" and len(static_tiers) == 1 and configured in unclassified_models:
+                    fallback_candidates = [
+                        model_id for model_id in unclassified_models
+                        if model_id != configured
+                    ]
                 fallback = _pick_unclassified_tier_model(
-                    harness, tier, configured, unclassified_models
+                    harness, tier, configured, fallback_candidates
                 )
                 if fallback:
                     return fallback
