@@ -1757,6 +1757,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--stack-tags", nargs="*", default=None, dest="stack_tags",
         help="Workspace stack tags; auto-detected when omitted"
     )
+    story_create_parser.add_argument(
+        "--override", action="store_true", default=False,
+        help="Allow attaching to a terminal (done/shipped/archived/cancelled) goal"
+    )
     story_sub.add_parser("list", help="List all stories")
     story_ready_parser = story_sub.add_parser("ready", help="Mark a story ready for scheduling")
     story_ready_parser.add_argument("story_id", nargs="?", default=None)
@@ -1882,6 +1886,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
 
+    reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
+    reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+    cost_session = cost_sub.add_parser("session", help="Show captured API-equivalent session cost")
+    cost_session.add_argument("--session", dest="session_id", help="Captured session ID (default: newest capture)")
     cap = cost_sub.add_parser("capture-session", help="Capture a native Claude session's usage from its transcript")
     cap.add_argument("--session", dest="session_id")
     cap.add_argument("--transcript")
@@ -1900,8 +1908,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_add_parser = roadmap_sub.add_parser("add", help="Add or update a roadmap arc or phase")
     roadmap_add_parser.add_argument("--version", required=True)
     roadmap_add_parser.add_argument("--title", default=None)
-    roadmap_add_parser.add_argument("--status", default="planned")
+    roadmap_add_parser.add_argument("--status", default=None)
     roadmap_add_parser.add_argument("--target-date", default=None, dest="target_date")
+    roadmap_add_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_add_parser.add_argument("--notes", default=None)
     roadmap_add_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_add_parser.add_argument("--priority", default=None)
@@ -1914,6 +1923,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_update_parser.add_argument("--arc", default=None)
     roadmap_update_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_update_parser.add_argument("--target-arc", default=None, dest="target_arc")
+    roadmap_update_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_update_parser.add_argument("--title", default=None)
     roadmap_update_parser.add_argument("--status", default=None)
     roadmap_update_parser.add_argument("--priority", default=None)
@@ -3523,8 +3533,9 @@ def _dispatch_command(argv=None) -> None:
                     discipline=getattr(args, "discipline", None),
                     role=getattr(args, "role", None),
                     stage=getattr(args, "stage", None),
+                    allow_terminal=getattr(args, "override", False),
                 )
-            except ValueError as e:
+            except (ValueError, RuntimeError) as e:
                 print(f"Error: {e}")
                 sys.exit(1)
         elif args.story_action == "list":
@@ -3633,6 +3644,33 @@ def _dispatch_command(argv=None) -> None:
                     args.source_kind, args.account, args.record_id,
                     args.replacement, args.reason, apply=args.apply,
                 )
+        elif args.cost_action == "reprice":
+            from synlynk import _get_db
+            import synlynk.native_backfill as nb
+            conn = _get_db()
+            plan = nb.plan_reprice(conn) if args.dry_run else nb.apply_reprice(conn)
+            total = sum(c.new_cost for c in plan.changes)
+            verb = "Would reprice" if args.dry_run else "Repriced"
+            print(f"{verb} {len(plan.changes)} rows (${total:,.2f} API-equivalent); {len(plan.skipped)} skipped (no rate)")
+            for s in plan.skipped[:10]:
+                print(f"  skipped row {s.row_id}: {s.model}")
+            return 0
+        elif args.cost_action == "session":
+            from synlynk import _get_db
+            import synlynk.native_capture as nc
+            conn = _get_db()
+            session_id = args.session_id
+            if session_id is None:
+                row = conn.execute(
+                    "SELECT session_id FROM native_capture_cursor ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+                session_id = row[0] if row else None
+            line = nc.session_cost_line(conn, session_id) if session_id is not None else None
+            if line is None:
+                print("no captured session")
+                return 1
+            print(line)
+            return 0
         elif args.cost_action == "capture-session":
             from synlynk import _get_db
             import synlynk.native_capture as nc
@@ -3709,6 +3747,7 @@ def _dispatch_command(argv=None) -> None:
                     title=args.title,
                     status=args.status,
                     target_date=args.target_date,
+                    release_anchor=args.release_anchor,
                     notes=args.notes,
                     phase_title=args.phase_title,
                     priority=args.priority,
@@ -3726,6 +3765,7 @@ def _dispatch_command(argv=None) -> None:
                     arc=args.arc,
                     phase_title=args.phase_title,
                     target_arc=args.target_arc,
+                    release_anchor=args.release_anchor,
                     title=args.title,
                     status=args.status,
                     priority=args.priority,

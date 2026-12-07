@@ -67,3 +67,42 @@ def test_cli_cost_capture_missing_transcript_fails(test_db, tmp_path, capsys):
     assert res == 1
     captured = capsys.readouterr()
     assert str(missing) in captured.err or str(missing) in captured.out
+
+
+def test_cli_cost_session_uses_explicit_session(test_db, capsys):
+    conn = sqlite3.connect(str(test_db))
+    conn.execute(
+        "INSERT INTO cost_entries (session_date, cost_source, session_id, model, input_tokens, "
+        "output_tokens, cache_read_tokens, total_cost_usd, estimate_basis) "
+        "VALUES ('2026-12-06', 'transcript_derived', 's1', 'm1', 10, 20, 70, 1.25, 'transcript_priced')"
+    )
+    conn.commit()
+
+    assert cli.main(["cost", "session", "--session", "s1"]) == 0
+    assert capsys.readouterr().out.strip() == "session cost so far: $1.25 API-equivalent (100 tokens)"
+
+
+def test_cli_cost_session_defaults_to_newest_cursor(test_db, capsys):
+    conn = sqlite3.connect(str(test_db))
+    for session_id, cost in (("older", 1.0), ("newer", 2.0)):
+        conn.execute(
+            "INSERT INTO cost_entries (session_date, cost_source, session_id, model, input_tokens, "
+            "output_tokens, cache_read_tokens, total_cost_usd, estimate_basis) "
+            "VALUES ('2026-12-06', 'transcript_derived', ?, 'm1', 10, 20, 70, ?, 'transcript_priced')",
+            (session_id, cost),
+        )
+        conn.execute(
+            "INSERT INTO native_capture_cursor "
+            "(session_id, transcript_path, byte_offset, anchor, final, updated_at) "
+            "VALUES (?, ?, 0, '', 0, ?)",
+            (session_id, f"/{session_id}.jsonl", "2026-12-06 10:00:00" if session_id == "older" else "2026-12-06 11:00:00"),
+        )
+    conn.commit()
+
+    assert cli.main(["cost", "session"]) == 0
+    assert capsys.readouterr().out.strip() == "session cost so far: $2.00 API-equivalent (100 tokens)"
+
+
+def test_cli_cost_session_without_capture_fails(test_db, capsys):
+    assert cli.main(["cost", "session"]) == 1
+    assert capsys.readouterr().out.strip() == "no captured session"
