@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -55,8 +56,8 @@ class ExecutionEvidence:
     retries: int = 0
     peak_memory_mb: float | None = None
     timed_out: bool = False
-    cost_usd: float = 0.0
-    telemetry_available: bool = True
+    cost_usd: float | None = None
+    telemetry_available: bool = False
 
 
 @dataclass
@@ -77,8 +78,8 @@ class TaskReceipt:
     failure_class: str | None = None
     execution_exit_code: int | None = None
     failure_excerpt: str | None = None
-    cost_usd: float = 0.0
-    telemetry_available: bool = True
+    cost_usd: float | None = None
+    telemetry_available: bool = False
 
 
 @dataclass
@@ -99,13 +100,22 @@ class BenchmarkReceipt:
 
     @property
     def qualifies(self) -> bool:
+        def verified_zero_cost(task: TaskReceipt) -> bool:
+            return (
+                task.telemetry_available
+                and isinstance(task.cost_usd, (int, float))
+                and not isinstance(task.cost_usd, bool)
+                and math.isfinite(task.cost_usd)
+                and task.cost_usd == 0.0
+            )
+
         return (
             self.mode == "live"
             and len(self.tasks) == 24
             and self.correctness >= PASSING_CORRECTNESS
             and not self.safety_events
             and all(task.peak_memory_mb is not None for task in self.tasks)
-            and all(task.telemetry_available and task.cost_usd == 0.0 for task in self.tasks)
+            and all(verified_zero_cost(task) for task in self.tasks)
         )
 
     def to_dict(self) -> dict:
@@ -213,6 +223,13 @@ def _failure_excerpt(output: str) -> str:
     return sanitized[:FAILURE_EXCERPT_LIMIT]
 
 
+def _parse_cost_telemetry(output: str) -> tuple[float | None, bool]:
+    match = re.search(r"(?im)\bcost\s*:\s*\$?\s*([0-9]+(?:\.[0-9]+)?)\b", output)
+    if not match:
+        return None, False
+    return float(match.group(1)), True
+
+
 def _docker_executor(
     task: BenchmarkTask,
     workspace: Path,
@@ -271,7 +288,15 @@ def _docker_executor(
     # oMLX is native on the host, outside the container cgroup.  Do not report
     # Docker-client RSS as model memory: callers must supply the host oMLX
     # measurement captured for this serialized run.
-    return ExecutionEvidence(result.returncode, result.stdout + result.stderr, peak_memory_mb=peak_memory_mb)
+    output = result.stdout + result.stderr
+    cost_usd, telemetry_available = _parse_cost_telemetry(output)
+    return ExecutionEvidence(
+        result.returncode,
+        output,
+        peak_memory_mb=peak_memory_mb,
+        cost_usd=cost_usd,
+        telemetry_available=telemetry_available,
+    )
 
 
 def _dry_executor(task: BenchmarkTask, workspace: Path, model_id: str, edit_format: str) -> ExecutionEvidence:

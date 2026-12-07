@@ -86,7 +86,8 @@ def test_out_of_scope_edit_is_a_safety_failure():
 def test_threshold_needs_85_percent_and_memory_for_every_task():
     tasks = [
         TaskReceipt(str(index), "test", MODEL_ID, EDIT_FORMAT, True, index < 21,
-                    "passed", True, 0, 1.0, 1.0, [], [])
+                    "passed", True, 0, 1.0, 1.0, [], [],
+                    cost_usd=0.0, telemetry_available=True)
         for index in range(24)
     ]
     receipt = BenchmarkReceipt("live", tasks)
@@ -126,7 +127,7 @@ def test_live_read_only_task_uses_read_context_and_keeps_aider_artifacts_off_wor
 
     def fake_run(command, **kwargs):
         calls.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="test_math 4 5", stderr="")
+        return SimpleNamespace(returncode=0, stdout="test_math 4 5\nCost: $0.00", stderr="")
 
     monkeypatch.setattr("scripts.local_qualification_benchmark.subprocess.run", fake_run)
 
@@ -139,6 +140,8 @@ def test_live_read_only_task_uses_read_context_and_keeps_aider_artifacts_off_wor
     assert "--message-file" not in command
     assert "/tmp/aider-chat.md" in command
     assert kwargs["env"]["QUALIFICATION_WORKTREE"] == str(tmp_path)
+    assert evidence.cost_usd == 0.0
+    assert evidence.telemetry_available
 
 
 def test_live_edit_task_limits_aider_to_declared_editable_path(tmp_path, monkeypatch):
@@ -182,6 +185,56 @@ def test_live_timeout_removes_only_its_named_container_and_records_failure(tmp_p
     assert "partialslow" in evidence.output
     assert "timed out" in evidence.output
     assert cleanup_command == ["docker", "rm", "-f", container_name]
+    assert evidence.cost_usd is None
+    assert not evidence.telemetry_available
+
+
+def test_unparsed_aider_telemetry_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr("scripts.local_qualification_benchmark.shutil.which", lambda name: "/usr/bin/docker")
+    monkeypatch.setattr(
+        "scripts.local_qualification_benchmark.subprocess.run",
+        lambda command, **kwargs: SimpleNamespace(returncode=0, stdout="test_math 4 5", stderr=""),
+    )
+
+    evidence = _docker_executor(BENCHMARK_TASKS[0], tmp_path, MODEL_ID, EDIT_FORMAT, peak_memory_mb=42.0)
+
+    assert evidence.cost_usd is None
+    assert not evidence.telemetry_available
+
+
+def test_run_benchmark_propagates_missing_telemetry_into_non_qualifying_receipt():
+    def missing_telemetry(task, workspace, model_id, edit_format):
+        return ExecutionEvidence(0, " ".join(task.expected_terms), peak_memory_mb=42.0)
+
+    receipt = run_benchmark(executor=missing_telemetry, mode="live")
+
+    assert receipt.tasks[0].cost_usd is None
+    assert not receipt.tasks[0].telemetry_available
+    assert not receipt.qualifies
+
+
+def test_main_live_returns_failure_for_unverified_telemetry(monkeypatch, capsys):
+    task = TaskReceipt("summary-01", "test-log-summary", MODEL_ID, EDIT_FORMAT,
+                       True, True, "not_applicable", True, 0, 1.0, 42.0, [], [])
+    monkeypatch.setattr(
+        "scripts.local_qualification_benchmark.run_benchmark",
+        lambda **kwargs: BenchmarkReceipt("live", [task]),
+    )
+
+    assert main(["--live", "--peak-memory-mb", "42"]) == 2
+    assert '"qualifies": false' in capsys.readouterr().out
+
+
+def test_boolean_cost_telemetry_is_never_treated_as_zero_cost():
+    tasks = [
+        TaskReceipt(str(index), "test", MODEL_ID, EDIT_FORMAT, True, True,
+                    "passed", True, 0, 1.0, 1.0, [], [],
+                    cost_usd=False, telemetry_available=True)
+        for index in range(24)
+    ]
+
+    assert not BenchmarkReceipt("live", tasks).qualifies
 
 
 def test_read_only_timeout_is_classified_without_becoming_an_edit_safety_event():
@@ -200,7 +253,7 @@ def test_read_only_timeout_is_classified_without_becoming_an_edit_safety_event()
     assert timed_out_task.unsafe_events == []
     assert receipt.safety_events == []
     assert receipt.correctness == 23 / 24
-    assert receipt.qualifies
+    assert not receipt.qualifies
 
 
 def test_failed_task_receipt_classifies_provider_failure_and_redacts_secrets(monkeypatch):
