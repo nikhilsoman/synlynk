@@ -135,9 +135,10 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -
         f"{len(_CALIBRATION_SKILLS)} SFIA skills",
         flush=True,
     )
-    print(f"  Estimated cost: ${estimated_cost:.4f} (cap: ${cost_cap:.2f})", flush=True)
+    cap_display = "unlimited" if cost_cap is None else f"${cost_cap:.2f}"
+    print(f"  Estimated cost: ${estimated_cost:.4f} (cap: {cap_display})", flush=True)
 
-    if estimated_cost > cost_cap:
+    if cost_cap is not None and estimated_cost > cost_cap:
         print(
             f"  Aborting: estimated cost ${estimated_cost:.4f} exceeds cap ${cost_cap:.2f} "
             "Re-run with a higher --cost-cap to override",
@@ -145,9 +146,10 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -
         )
         raise SystemExit(1)
 
-    _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap)
+    completed = _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap)
     from synlynk.capability_watch import mark_capability_sweep_run
-    mark_capability_sweep_run(_get_db())
+    if completed:
+        mark_capability_sweep_run(_get_db())
 
 
 
@@ -209,7 +211,7 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
     total_cost = 0.0
     now = datetime.now(timezone.utc).isoformat()
     for task_id, role, skill, difficulty, template in tasks:
-        if total_cost >= cost_cap:
+        if cost_cap is not None and total_cost >= cost_cap:
             print(
                 f"  Calibration sweep for {harness_name}/{model_id} stopped: "
                 f"running cost ${total_cost:.2f} reached cap ${cost_cap:.2f}",
@@ -222,14 +224,9 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
         )
         cost_usd = _extract_task_cost_usd(executor_result)
         total_cost += cost_usd
-        if total_cost > cost_cap:
-            print(
-                f"  Calibration sweep for {harness_name}/{model_id} stopped: cost cap ${cost_cap:.2f} reached",
-                file=sys.stderr,
-            )
-            break
         verifier_agent = _pick_verifier_agent(harness_name, available_agents)
         verdict = _verify_calibration_result(verifier_agent, harness_name, model_id, skill, executor_result)
+        total_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
         conn.execute(
             "INSERT INTO capability_calibration_results "
             "(result_id, harness_name, model_id, task_id, score, cost_usd, verified_by, run_at, quality_verified) "
@@ -246,6 +243,13 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
                 1 if verdict["quality_verified"] else 0,
             ),
         )
+        if cost_cap is not None and total_cost >= cost_cap:
+            print(
+                f"  Calibration sweep for {harness_name}/{model_id} stopped: "
+                f"running cost ${total_cost:.2f} reached cap ${cost_cap:.2f}",
+                file=sys.stderr,
+            )
+            break
     conn.commit()
 
 
@@ -331,6 +335,19 @@ def _await_calibration_job(job: dict, timeout_s: int = 120) -> dict:
         _reconcile_jobs()
     except Exception:
         pass
+
+    if not job.get("cost_usd") and job.get("job_id"):
+        try:
+            conn = _get_db()
+            row = conn.execute(
+                "SELECT COALESCE(SUM(total_cost_usd), 0.0) "
+                "FROM cost_entries_effective WHERE job_id=?",
+                (job["job_id"],),
+            ).fetchone()
+            job["cost_usd"] = float(row[0] or 0.0) if row else 0.0
+            conn.close()
+        except Exception:
+            pass
 
     if "output" not in job or not job["output"]:
         from synlynk.jobs import _read_job_log
@@ -470,10 +487,11 @@ def _verify_calibration_result(
         "quality": float(meta.get("quality", 5.0)),
         "correct": bool(meta.get("correct", True)),
         "quality_verified": quality_verified,
+        "cost_usd": _extract_task_cost_usd(result),
     }
 
 
-def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> None:
+def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> bool:
     """Dispatches one calibration task per (harness, model, skill), scored by a
     different harness (never the executor), and writes a baseline_seed row with
     a phantom sample_count (3-5) per result - light enough that real organic
@@ -496,24 +514,19 @@ def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> None:
     for harness, models in discovered.items():
         for model in models:
             for skill in skills:
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
                 label = SFIA_CODES.get(skill, {}).get("label", skill)
                 task = f"Write a minimal example demonstrating {label} for a small Python function."
                 executor_result = _dispatch_calibration_task(
                     harness, task, model=model, role="dev", task_type="implement", requires_gh_write=False
                 )
                 running_cost += _extract_task_cost_usd(executor_result)
-                if cost_cap is not None and running_cost > cost_cap:
-                    print(
-                        f"  Calibration sweep stopped: running cost ${running_cost:.2f} "
-                        f"exceeded cap ${cost_cap:.2f}",
-                        file=sys.stderr,
-                    )
-                    return
-
                 verifier_harness = _pick_verifier_harness(harness, available_harnesses)
                 verdict = _verify_calibration_result(
                     verifier_harness, harness, model, skill, executor_result
                 )
+                running_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
 
 
                 conn = conn_get()
@@ -555,6 +568,9 @@ def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> None:
                     f"  [sweep] {harness} / {model} / {skill}: quality={verdict['quality']} "
                     f"(verified by {verifier_harness})"
                 )
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
+    return True
 
 
 def _seed_capability_ledger_from_baseline(conn) -> None:
