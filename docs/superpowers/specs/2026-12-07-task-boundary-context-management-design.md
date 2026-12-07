@@ -1,7 +1,9 @@
 # Task-Boundary Context Management — Design Spec
 
 **GOVERNS:** `goal-e79062e8` · **Tracking issue:** [gh:#5118](https://github.com/nikhilsoman/synlynk/issues/5118)
-**Status:** Draft — brainstormed 2026-12-07 (mechanism and priority decided by Nikhil, below); pending review and implementation plan.
+**Status:** Panel-revised 2026-12-07 (`synlynk decide`, claude+agy+codex; grok excluded, 402). Merged for retrieval; **no implementation plan yet**. Where this spec and the decision record differ, the "Panel revisions" section below governs. Plan and implementation await a TPM sweep.
+**Decision record:** `project-docs/decisions/2026-12-07-task-boundary-context-management-gh-5118.md`
+**Roadmap slot:** [W1] "Working with synlynk" in `docs/strategy/2026-12-04-autonomous-product-os-roadmap-draft.md` §8 (after Track A core; not a launch gate).
 **Supersedes / consolidates:** gh:#2603 (interactive task-boundary pack), gh:#2574 and gh:#2822 (threshold-triggered compaction engine, orphaned spec), and the unlanded October work under gh:#2243. See "Consolidation".
 
 ## Problem
@@ -19,6 +21,19 @@ Interactive home/PM sessions and headless dispatch jobs accumulate context until
 | Oct-13 PRs #2247 (phantom `GROK.md`), #2248 (SOPs to `docs/sop/`), #2249 (dispatch task-boundary trigger), #2250 (job-scoped packs) | Merged into integration branch `docs/claude/context-window-optimization`, which is gone from the remote and has no PR into `main`. On `main` there is no `docs/sop/`, no compaction code in `dispatch.py`, and root `CLAUDE.md` is still 362 lines. Treat as **not landed** until S0 proves otherwise (the gh:#1831 failure mode: merged to a side branch). |
 | Context-size signal | No harness exposes a model-side "% used" (R1 finding). Wrapper-side estimates are possible. New since October: `transcript_derived` cost rows (gh:#5737) give per-session token usage in `state.db`. |
 | Nudge channel | `synlynk/fencing.py` hint contributors (`register_hint_contributor`); session hooks (`synlynk/session_hooks.py`, currently `Stop` and `SessionEnd` for cost capture, Stop budget 150 ms). |
+
+## Panel revisions (govern over the design text below)
+
+1. **Pack is a re-grounding aid, never a replacement for harness compaction.** The harness summarises the dialogue; the pack supplies authoritative external state (diff, open PRs, decisions, open threads, rescue bullets), with timestamps and provenance, as navigation, never as authority over current user instructions. This avoids double summarisation.
+2. **Triggers:** boundary events, the window-occupancy threshold, and `PreCompact`. Boundary-only nudges miss long tasks that never hit a boundary (Q1).
+3. **Drop semantic drift detection** (brittle, no ground truth). Use occupancy plus diff-footprint change as proxies, recorded through the same `record_boundary` writer; a shape change is a revision of the active task, not a completed-task boundary.
+4. **Packs are built from live state** (git diff, `state.db`, open PRs, latest rescue bullets), not the original task description, so a task that has changed shape is described accurately.
+5. **S4 hooks:** `PreCompact` writes a fresh pack (not only `checkpoint()`); `SessionStart` injects on source `compact` as well as `clear`.
+6. **Skill vs CLI (Q2):** the `using-synlynk` skill is advisory (when to checkpoint, check budget, write rescue bullets at shape changes, treat the pack as navigational). CLI and hooks own measurement, `context_boundaries`, pack generation and delivery. No invariant may depend on skill compliance (gh:#5353); nudges stay as the fallback.
+7. **Reload tiers:** Claude gets hook injection; Agy and Grok reload per turn, so a pointer to the pack file suffices and unchanged text is not re-injected; Codex gets the hint only until a reload path is capability-verified.
+8. **TUI carry-over (Q3):** `context_boundaries`, the boundary vocabulary, the pack format and S3 readers, and the cost-per-task metrics carry over to a synlynk-owned session loop; the fencing hint and S4 hook plumbing are the harness-hosted bridge and may be discarded. P1 placement stands.
+9. **Slice order is now S0 → S1 → S3 → S2 → S4:** S0 is a scoped audit, not a gate on re-landing every October slice; S1 includes a minimal in-task checkpoint; S3 (pack content) precedes S2 (nudges) because nudging users to `/clear` while `pack()` is a stub erodes trust; S4 is thin, capped at about 20% of total effort.
+10. **Validation:** in addition to the cost metrics, test recovery from at least one real mid-task compaction. The first five tasks are a signal, not proof of savings.
 
 ## Decisions made in brainstorm
 
