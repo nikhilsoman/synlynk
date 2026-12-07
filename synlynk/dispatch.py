@@ -3187,9 +3187,9 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             from synlynk.pack import synthesize_context_pack
             pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
         else:
-            from synlynk.pack import synthesize_sub3k_context_pack
+            from synlynk.pack import pack_body, synthesize_sub3k_context_pack
             pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
-            if not pack_text:
+            if not pack_body(pack_text):
                 from synlynk.pack import synthesize_context_pack
                 pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
@@ -4523,15 +4523,19 @@ def _preflight_dispatch(
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
+        from synlynk.policy_gates import gate_mode_default_observe
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
-            # gh:#5020 — an unplaced phase follows require_linked_goal_mode.
-            # A missing story or goal still fails closed.
-            if (
-                governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
-                and governs_mode == "observe"
-            ):
+            # gh:#5647/§6 — placement blocking is its own opt-in gate,
+            # independent of require_linked_goal_mode. A missing story or
+            # goal (GOVERNS_LINKAGE_MISSING) still fails closed unconditionally.
+            if governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING":
+                placement_mode = gate_mode_default_observe(
+                    "governs_authority", "require_roadmap_placement_mode"
+                )
+                if placement_mode == "enforce":
+                    return governs_gate
                 print(
                     "  ⚠ [OBSERVE MODE — not blocking] "
                     f"{governs_gate.get('reason')}"
@@ -5872,6 +5876,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
     )
+    if task_type == "review":
+        # Review children run in a read-only sandbox.  Their own synlynk CLI
+        # must not attempt the flat-file reconciliation lock, which is an
+        # unconditional ``a+`` write even for read-only commands.
+        proc_env["SYNLYNK_SKIP_RECONCILE"] = "1"
     parent_job_id = (
         os.environ.get("SYNLYNK_JOB_ID")
         or os.environ.get("SYNLYNK_PARENT_JOB_ID")

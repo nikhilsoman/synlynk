@@ -579,22 +579,42 @@ def test_format_prompt_for_agent_includes_instruction_receipt_instruction():
 
 def test_format_prompt_for_agent_extracts_graph_when_missing(tmp_path, no_stub_graphify_extract):
     """Verify that _format_prompt_for_agent triggers graphify extract when graph.json is absent, using a mocked subprocess."""
+    import json
+    import subprocess
     from unittest.mock import patch, MagicMock
     import synlynk.dispatch as dispatch_mod
+    from tests.graphify_fixture import make_fixture_repo
+
+    repo = make_fixture_repo(tmp_path)
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            out = cmd[cmd.index("--out") + 1]
+            gout = os.path.join(out, "graphify-out")
+            os.makedirs(gout, exist_ok=True)
+            with open(os.path.join(gout, "graph.json"), "w") as fh:
+                json.dump({"nodes": [], "links": []}, fh)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=fake_run) as mock_run:
         prompt = dispatch_mod._format_prompt_for_agent(
             "codex", "context", "story-1", "do the thing", "", "",
-            cwd_hint=str(tmp_path),
+            cwd_hint=str(repo),
         )
         assert prompt
-        mock_run.assert_called_once()
-        args = mock_run.call_args[0][0]
+        extract_calls = [
+            c for c in mock_run.call_args_list
+            if isinstance(c.args[0], list) and c.args[0][:2] == ["graphify", "extract"]
+        ]
+        assert len(extract_calls) == 1
+        args = extract_calls[0].args[0]
         assert args[0] == "graphify"
         assert args[1] == "extract"
-        assert str(tmp_path) in args
+        assert str(repo) in args
 
 
 def _init_repo_with_graph(repo, built_at_commit: str) -> None:
@@ -1635,6 +1655,34 @@ def test_review_codex_gh_write_keeps_repository_read_only(project_dir, monkeypat
     assert "sandbox_workspace_write.writable_roots=[]" in command
     assert "-s read-only" not in command
     assert "sandbox_workspace_read_only" not in command
+
+
+def test_review_dispatch_child_skips_cli_reconciliation(project_dir, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    captured = {}
+
+    class FakeProc:
+        pid = 12345
+
+    def fake_popen(command, *args, **kwargs):
+        captured["env"] = kwargs["env"]
+        return FakeProc()
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+
+    dispatch_mod.dispatch_agent(
+        "codex",
+        "review the patch",
+        task_type="review",
+        role="qa",
+        force_agent=True,
+        skip_preflight=True,
+        context_mode="none",
+    )
+
+    assert captured["env"]["SYNLYNK_SKIP_RECONCILE"] == "1"
 
 
 def test_codex_review_permission_flags_match_live_network_no_write_probe():

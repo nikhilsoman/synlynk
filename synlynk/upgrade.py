@@ -59,6 +59,40 @@ def _ver_tuple(v: str) -> tuple:
         return (0,)
 
 
+def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
+    """Return the highest-semver non-draft, non-prerelease release tag.
+
+    GitHub's /releases/latest endpoint returns the most-recently-published
+    release, not the highest-semver one — a stale or out-of-order publish
+    can hijack "latest" (gh:#5618). This lists all releases and resolves
+    the max by parsed semver instead of trusting the API's own ordering.
+    """
+    try:
+        result = subprocess.run(
+            [
+                "gh", "release", "list", "--limit", "100",
+                "--json", "tagName,isDraft,isPrerelease",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+        if result.returncode != 0:
+            return None
+        releases = json.loads(result.stdout)
+    except Exception:
+        return None
+
+    eligible = [
+        r.get("tagName", "").lstrip("v")
+        for r in releases
+        if not r.get("isDraft") and not r.get("isPrerelease") and r.get("tagName")
+    ]
+    if not eligible:
+        return None
+    return max(eligible, key=_ver_tuple)
+
+
 def _run_upgrade(latest: str) -> None:
     from synlynk.rollback import rollback_checkpoint_upgrade
 
@@ -222,20 +256,10 @@ def _ensure_vizor_daemon_installed() -> None:
 
 def fetch_latest_remote_version(timeout: int = 5) -> Optional[str]:
     """Query GitHub releases or PyPI for the latest published synlynk version."""
-    # 1. Try gh CLI
-    try:
-        result = subprocess.run(
-            ["gh", "api", "repos/nikhilsoman/synlynk/releases/latest", "--jq", ".tag_name"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
-        if result.returncode == 0:
-            tag = result.stdout.strip().lstrip("v")
-            if tag:
-                return tag
-    except Exception:
-        pass
+    # 1. Try gh CLI, resolving by max semver rather than trusting /releases/latest (gh:#5618)
+    tag = resolve_max_semver_release_tag(timeout=timeout)
+    if tag:
+        return tag
 
     # 2. Try unauthenticated GitHub releases API
     url = "https://api.github.com/repos/nikhilsoman/synlynk/releases/latest"
