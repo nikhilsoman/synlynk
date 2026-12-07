@@ -12,13 +12,19 @@ import json
 from pathlib import Path
 from typing import Any
 
+from synlynk.policy import _workspace_policy_path
+
 
 SLIDER_NAMES = ("governs", "review", "charter")
 DEFAULT_DISCRETION = {name: 3 for name in SLIDER_NAMES}
 
 
 def _path(workspace_name: str) -> Path:
-    return Path.home() / ".synlynk" / "workspaces" / workspace_name / "policy.json"
+    if not isinstance(workspace_name, str) or not workspace_name or workspace_name in {".", ".."}:
+        raise ValueError("invalid workspace name")
+    if Path(workspace_name).name != workspace_name:
+        raise ValueError("invalid workspace name")
+    return _workspace_policy_path(workspace_name)
 
 
 def _validate(name: str, value: Any) -> int:
@@ -31,13 +37,24 @@ def get_workspace_discretion(workspace_name: str) -> dict[str, int]:
     """Read a workspace's sliders, filling missing or invalid data with defaults."""
     try:
         data = json.loads(_path(workspace_name).read_text(encoding="utf-8"))
-        values = data.get("defaults", {}).get("workspace_discretion", {})
+        defaults = data.get("defaults", {}) if isinstance(data, dict) else {}
+        values = defaults.get("workspace_discretion", {}) if isinstance(defaults, dict) else {}
     except (OSError, json.JSONDecodeError, AttributeError):
         values = {}
+    if not isinstance(values, dict):
+        values = {}
     return {
-        name: _validate(name, values[name]) if name in values else DEFAULT_DISCRETION[name]
+        name: _validate(name, values[name]) if name in values and _is_valid(name, values[name]) else DEFAULT_DISCRETION[name]
         for name in SLIDER_NAMES
     }
+
+
+def _is_valid(name: str, value: Any) -> bool:
+    try:
+        _validate(name, value)
+    except ValueError:
+        return False
+    return True
 
 
 def set_workspace_discretion(workspace_name: str, **values: Any) -> dict[str, int]:
@@ -52,7 +69,7 @@ def set_workspace_discretion(workspace_name: str, **values: Any) -> dict[str, in
     path = _path(workspace_name)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except FileNotFoundError:
         data = {"schema_version": 1}
     data.setdefault("defaults", {})["workspace_discretion"] = current
     path.parent.mkdir(parents=True, exist_ok=True)
