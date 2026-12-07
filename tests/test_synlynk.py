@@ -2365,6 +2365,16 @@ def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
     assert not (tmp_path / ".synlynk" / "config.json").exists()
 
 
+def test_persist_issue_tracking_auto_detects_when_workspace_omits_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+
+    assert synlynk.persist_issue_tracking() == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+
+
 def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("builtins.input", lambda _: "")
@@ -2389,6 +2399,26 @@ def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, mon
     synlynk.init()
     config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
     assert config["issue_tracking"] == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_force_init_keeps_issue_tracking_consistent_across_config_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+
+    synlynk.init(force=True, non_interactive=True, agents=[], quiet=True)
+
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert workspace["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
 
 
 def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):

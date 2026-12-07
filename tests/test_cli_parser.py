@@ -116,6 +116,19 @@ def test_init_parser_accepts_issue_tracking():
     assert args.issue_tracking == "both"
 
 
+def test_init_dispatch_forwards_issue_tracking(monkeypatch, tmp_path):
+    import synlynk
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    captured = {}
+    monkeypatch.setattr(synlynk, "init", lambda **kwargs: captured.update(kwargs))
+
+    cli_mod._dispatch_command(["init", "--issue-tracking", "both", "--non-interactive"])
+
+    assert captured["issue_tracking"] == "both"
+
+
 def test_registry_prune_parser_accepts_dry_run():
     parser = cli_mod.build_parser()
     args = parser.parse_args(["registry", "prune", "--dry-run"])
