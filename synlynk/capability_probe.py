@@ -227,7 +227,9 @@ def _runtime_capability_evaluation(
     missing = [
         normalize_capability_name(capability)
         for capability in required_capabilities
-        if not probe_harness_runtime_capability(harness, capability)
+        if not probe_harness_runtime_capability(
+            harness, capability, grants=grants, revokes=revokes
+        )
     ]
     if missing:
         return CapabilityEvaluationResult(
@@ -241,18 +243,23 @@ def _runtime_capability_evaluation(
     return static_result
 
 
-# In-memory fast probe cache: (harness, capability) -> (timestamp, is_capable)
-_PROBE_CACHE: Dict[tuple[str, str], tuple[float, bool]] = {}
+# In-memory fast probe cache includes overrides to avoid stale grant results.
+_PROBE_CACHE: Dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], tuple[float, bool]] = {}
 
 
 def probe_harness_runtime_capability(
     harness: str,
     capability: str,
     ttl_seconds: float = 300.0,
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
 ) -> bool:
     """Probe whether the harness runtime environment currently satisfies the capability."""
+    harness_key = harness.strip().lower()
     norm_cap = normalize_capability_name(capability)
-    cache_key = (harness, norm_cap)
+    grant_keys = tuple(sorted(normalize_capability_name(str(g)) for g in (grants or ()) if g))
+    revoke_keys = tuple(sorted(normalize_capability_name(str(r)) for r in (revokes or ()) if r))
+    cache_key = (harness_key, norm_cap, grant_keys, revoke_keys)
     now = time.time()
 
     if cache_key in _PROBE_CACHE:
@@ -261,23 +268,25 @@ def probe_harness_runtime_capability(
             return cached_val
 
     # Check baseline static profile first
-    static_eval = evaluate_harness_capabilities(harness, {norm_cap})
+    static_eval = evaluate_harness_capabilities(
+        harness_key, {norm_cap}, grants=grant_keys, revokes=revoke_keys
+    )
     if not static_eval.allowed:
         _PROBE_CACHE[cache_key] = (now, False)
         return False
 
     # Check runtime overrides (e.g. environment or binary existence)
     if norm_cap == CAP_SHELL:
-        if harness == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
+        if harness_key == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
             allowed = False
             _PROBE_CACHE[cache_key] = (now, allowed)
             return allowed
 
     # Check CLI binary existence in PATH
-    cli_name = harness
-    if harness == "local":
+    cli_name = harness_key
+    if harness_key == "local":
         cli_name = "aider"
-    elif harness == "agy":
+    elif harness_key == "agy":
         cli_name = "agy"
 
     has_binary = shutil.which(cli_name) is not None
@@ -339,10 +348,10 @@ def resolve_capable_dispatch_harness(
     # Candidate does NOT satisfy requirements (or is excluded and force_agent is False)
     if force_agent:
         missing_str = ", ".join(eval_result.missing_capabilities)
-        raise IncompatibleHarnessCapabilityError(
-            f"Dispatch refused: forced harness '{candidate_harness}' lacks required capabilities: {missing_str}. "
-            f"Set explicit grants or choose a capable harness."
+        reason = eval_result.reason or (
+            f"Harness '{candidate_harness}' lacks required capabilities: {missing_str}"
         )
+        raise IncompatibleHarnessCapabilityError(f"Dispatch refused: {reason}")
 
     # Autonomous rerouting through fallback chain
     if fallback_chain is None:

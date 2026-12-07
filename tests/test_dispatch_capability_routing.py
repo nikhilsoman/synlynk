@@ -6,7 +6,7 @@ from synlynk.dispatch import resolve_dispatch_harness, dispatch_agent
 def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
     from synlynk.capability_probe import resolve_capable_dispatch_harness
 
-    def probe(harness, capability, ttl_seconds=300.0):
+    def probe(harness, capability, ttl_seconds=300.0, **kwargs):
         return harness != "grok"
 
     monkeypatch.setattr(
@@ -21,6 +21,23 @@ def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
     )
 
     assert resolved == "codex"
+
+
+def test_force_agent_reports_runtime_probe_failure(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    monkeypatch.setattr(
+        "synlynk.capability_probe.probe_harness_runtime_capability",
+        lambda harness, capability, **kwargs: False,
+    )
+
+    with pytest.raises(IncompatibleHarnessCapabilityError, match="failed runtime capability probe"):
+        resolve_capable_dispatch_harness(
+            "codex",
+            "implement the change",
+            required_capabilities={"write:workspace"},
+            force_agent=True,
+        )
 
 
 def test_resolve_dispatch_harness_with_task_capability_reroute():
