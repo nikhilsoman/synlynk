@@ -2307,7 +2307,15 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     instr_ack_parser = instructions_sub.add_parser(
         "ack", help="Acknowledge an INSTRUCTION_DRIFT sentinel event"
     )
-    instr_ack_parser.add_argument("file", help="File to acknowledge drift for")
+    instr_ack_parser.add_argument(
+        "file", nargs="?", default=None, help="File to acknowledge drift for"
+    )
+    instr_ack_parser.add_argument(
+        "--pre-commit",
+        action="store_true",
+        dest="pre_commit",
+        help="Fail with exit 1 if unacknowledged drift is detected (for git hooks)",
+    )
 
     marketing_parser = subparsers.add_parser("marketing", help="Manage marketing automations and release collateral")
     marketing_sub = marketing_parser.add_subparsers(dest="marketing_action")
@@ -4019,7 +4027,11 @@ def _dispatch_command(argv=None) -> None:
         elif action == "register":
             cmd_instructions_register(getattr(args, "file", None))
         elif action == "ack":
-            cmd_instructions_ack(args.file)
+            pre_commit = getattr(args, "pre_commit", False)
+            file_arg = getattr(args, "file", None)
+            if not pre_commit and not file_arg:
+                parser.error("the following arguments are required: file (unless --pre-commit is set)")
+            cmd_instructions_ack(file_arg, pre_commit=pre_commit)
         else:
             help_parsers.get("instructions", parser).print_help()
     elif args.command == "harness":

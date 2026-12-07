@@ -393,3 +393,164 @@ def test_write_instruction_manifest_noop_when_shas_identical(tmp_path, monkeypat
     }
     _write_instruction_manifest(modified_entries)
     assert manifest_path.read_text(encoding="utf-8") != first_content
+
+
+def test_cmd_instructions_ack_pre_commit_exits_on_drift(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    instruction_text = (
+        "# Title\n"
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "modified instruction text\n"
+        "<!-- synlynk:end -->\n"
+    )
+    (tmp_path / "CLAUDE.md").write_text(instruction_text)
+
+    from synlynk.instructions import _write_instruction_manifest, cmd_instructions_ack
+
+    _write_instruction_manifest(
+        {"CLAUDE.md": {"tool": "claude", "sha": "0" * 16}}
+    )
+
+    with pytest.raises(SystemExit) as exc:
+        cmd_instructions_ack(pre_commit=True)
+
+    assert exc.value.code == 1
+    output = capsys.readouterr().out
+    assert "Commit blocked." in output
+    assert "synlynk instructions ack CLAUDE.md" in output
+    sentinel_text = (tmp_path / ".synlynk" / "sentinel.md").read_text()
+    assert "INSTRUCTION_DRIFT" in sentinel_text
+    assert "CLAUDE.md" in sentinel_text
+
+
+def test_cmd_instructions_ack_pre_commit_blocks_until_acknowledged(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    instruction_text = (
+        "# Title\n"
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "modified instruction text\n"
+        "<!-- synlynk:end -->\n"
+    )
+    (tmp_path / "CLAUDE.md").write_text(instruction_text)
+
+    from synlynk.instructions import _write_instruction_manifest, cmd_instructions_ack
+
+    _write_instruction_manifest(
+        {"CLAUDE.md": {"tool": "claude", "sha": "0" * 16}}
+    )
+
+    # First pre-commit check detects drift and records INSTRUCTION_DRIFT in sentinel.md.
+    with pytest.raises(SystemExit) as exc1:
+        cmd_instructions_ack(pre_commit=True)
+    assert exc1.value.code == 1
+
+    # Second check must still block while INSTRUCTION_DRIFT remains unacknowledged in sentinel.md.
+    with pytest.raises(SystemExit) as exc2:
+        cmd_instructions_ack(pre_commit=True)
+    assert exc2.value.code == 1
+
+    # Acknowledging clears the sentinel alert and unblocks pre-commit.
+    cmd_instructions_ack("CLAUDE.md")
+    cmd_instructions_ack(pre_commit=True)
+
+
+def test_cmd_instructions_ack_pre_commit_passes_when_clean(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    instruction_text = (
+        "# Title\n"
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "clean instruction text\n"
+        "<!-- synlynk:end -->\n"
+    )
+    (tmp_path / "CLAUDE.md").write_text(instruction_text)
+
+    from synlynk.instructions import (
+        _compute_section_sha,
+        _extract_synlynk_section,
+        _write_instruction_manifest,
+        cmd_instructions_ack,
+    )
+
+    section = _extract_synlynk_section(instruction_text, "html")
+    _write_instruction_manifest(
+        {"CLAUDE.md": {"tool": "claude", "sha": _compute_section_sha(section)}}
+    )
+
+    cmd_instructions_ack(pre_commit=True)
+
+
+def test_cli_instructions_ack_pre_commit_wired(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    instruction_text = (
+        "# Title\n"
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "clean instruction text\n"
+        "<!-- synlynk:end -->\n"
+    )
+    (tmp_path / "CLAUDE.md").write_text(instruction_text)
+
+    import importlib
+    from synlynk.cli import build_parser, main
+    from synlynk.instructions import (
+        _compute_section_sha,
+        _extract_synlynk_section,
+        _write_instruction_manifest,
+    )
+
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "check_for_updates_background", lambda *a, **kw: None)
+
+    parser = build_parser()
+    args = parser.parse_args(["instructions", "ack", "--pre-commit"])
+    assert args.pre_commit is True
+    assert args.file is None
+
+    # Missing file without --pre-commit must still fail as usage error (exit 2).
+    with pytest.raises(SystemExit) as exc:
+        main(["instructions", "ack"])
+    assert exc.value.code == 2
+
+    # Clean repo with --pre-commit passes via CLI main().
+    section = _extract_synlynk_section(instruction_text, "html")
+    _write_instruction_manifest(
+        {"CLAUDE.md": {"tool": "claude", "sha": _compute_section_sha(section)}}
+    )
+    main(["instructions", "ack", "--pre-commit"])
+
+    # Drifted repo with --pre-commit exits 1 via CLI main().
+    (tmp_path / "CLAUDE.md").write_text(
+        "# Title\n"
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "drifted instruction text\n"
+        "<!-- synlynk:end -->\n"
+    )
+    with pytest.raises(SystemExit) as drift_exc:
+        main(["instructions", "ack", "--pre-commit"])
+    assert drift_exc.value.code == 1
+
+
+def test_synlynk_init_installs_pre_commit_hook(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-m", "seed", "-q"], cwd=tmp_path, check=True)
+
+    import synlynk as sl
+
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(sl, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(sl, "_llm_enrich", lambda *a, **kw: False)
+
+    sl.init(agents=["claude"], mode="solo", non_interactive=True, quiet=True)
+
+    hook_path = tmp_path / ".git" / "hooks" / "pre-commit"
+    assert hook_path.exists()
+    assert hook_path.stat().st_mode & stat.S_IXUSR
+    assert "-m synlynk instructions status --pre-commit" in hook_path.read_text()
+    assert (tmp_path / ".synlynk" / "instructions.json").exists()
+
