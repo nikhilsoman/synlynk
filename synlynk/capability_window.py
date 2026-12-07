@@ -101,15 +101,17 @@ def sync_harness_models_window(
     Returns:
         list[dict]: List of updated model records.
     """
-    # 1. Discover models from cost_entries
+    # 1. Discover models from cost_entries_effective
     try:
+        from synlynk.db_schema import ensure_cost_entries_effective_view
+        ensure_cost_entries_effective_view(conn)
         cost_rows = conn.execute("""
             SELECT agent, model, MIN(recorded_at), MAX(recorded_at)
-            FROM cost_entries
+            FROM cost_entries_effective
             WHERE agent IS NOT NULL AND model IS NOT NULL AND model != ''
             GROUP BY agent, model
         """).fetchall()
-    except sqlite3.OperationalError:
+    except Exception:
         cost_rows = []
 
     # 2. Discover models from daemon_jobs
@@ -167,6 +169,20 @@ def sync_harness_models_window(
                 parsed = datetime.datetime.fromisoformat(text)
             except ValueError:
                 parsed = datetime.datetime.now(datetime.timezone.utc)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.astimezone(datetime.timezone.utc)
+
+    def parse_valid_timestamp(value: Any) -> datetime.datetime | None:
+        text = str(value or "")
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=datetime.timezone.utc)
         return parsed.astimezone(datetime.timezone.utc)
@@ -232,6 +248,9 @@ def sync_harness_models_window(
     )
     conn.commit()
 
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=lookback_days)
+
     rows = conn.execute("""
         SELECT harness_name, model_id, first_seen_at, last_seen_at, status
         FROM harness_models
@@ -245,6 +264,9 @@ def sync_harness_models_window(
             "first_seen_at": r[2],
             "last_seen_at": r[3],
             "status": r[4],
+            "sliding_window_eligible": (
+                (last_seen := parse_valid_timestamp(r[3])) is not None and last_seen >= cutoff
+            ),
         }
         for r in rows
     ]

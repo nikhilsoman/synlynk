@@ -284,6 +284,66 @@ def test_upgrade_installs_vizor_daemon_on_success(monkeypatch, capsys):
     assert calls == [1]
 
 
+def test_resolve_max_semver_release_tag_picks_highest_not_most_recent(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    list_output = (
+        '[{"tagName":"v0.40.0","isDraft":false,"isPrerelease":false},'
+        '{"tagName":"v0.39.7","isDraft":false,"isPrerelease":false}]'
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ["gh", "release", "list"]:
+            return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+        raise AssertionError(f"unexpected subprocess call: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() == "0.40.0"
+
+
+def test_resolve_max_semver_release_tag_excludes_prereleases_and_drafts(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    list_output = (
+        '[{"tagName":"v0.41.0-rc1","isDraft":false,"isPrerelease":true},'
+        '{"tagName":"v0.41.0","isDraft":true,"isPrerelease":false},'
+        '{"tagName":"v0.40.0","isDraft":false,"isPrerelease":false}]'
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ["gh", "release", "list"]:
+            return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+        raise AssertionError(f"unexpected subprocess call: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() == "0.40.0"
+
+
+def test_fetch_latest_remote_version_uses_max_semver_resolver(monkeypatch):
+    import importlib
+
+    # synlynk/__init__.py binds the name `upgrade` to the function, so
+    # `import synlynk.upgrade as upgrade_mod` yields that function. Load the
+    # module explicitly; fetch_latest_remote_version looks up the resolver there.
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "0.40.0")
+    assert upgrade_mod.fetch_latest_remote_version() == "0.40.0"
+
+
+def test_resolve_max_semver_release_tag_returns_none_when_gh_fails(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="not authenticated")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() is None
+
+
 def test_upgrade_dry_run_skips_daemon_install(monkeypatch):
     import importlib
 

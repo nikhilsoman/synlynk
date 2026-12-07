@@ -1,5 +1,90 @@
 # Agy Devlog
 
+## 2026-11-30 — v0.40.0 Release Cut & TPM Sweep Unblocked
+
+### Shipped & Verified
+- **TPM Sweep Bugfix #1** (`run_sweep_pass` role task_type mismatch, [#5572](https://github.com/nikhilsoman/synlynk/issues/5572)):
+  - Added `_resolve_task_type_for_role()` to map `qa→test`, `architect→review`, `pm→pm`, `dev→implement` (was hardcoded `implement` for all).
+  - New test: `test_run_sweep_pass_maps_qa_and_architect_task_types`.
+- **TPM Sweep Bugfix #2** (`_ready_stories()` leak, [#5593](https://github.com/nikhilsoman/synlynk/issues/5593)):
+  - Added `AND status NOT IN ('done', 'merged', 'shipped', 'archived')` to SQL — 1,053 stale completed stories no longer cause permanent `has_approved_ready=True`.
+  - New test: `test_ready_stories_excludes_done_and_shipped_statuses`.
+  - 61 tests passing in `tests/test_tpm_sweep.py` + `tests/test_tpm_l1_advisory.py`.
+  - **[PR #5594](https://github.com/nikhilsoman/synlynk/pull/5594) merged** ✅
+- **v0.40.0 DB Closeout:**
+  - `story-17e556b7` and `story-d23c7542` updated: `status='done'`, `readiness='done'` in `state.db`.
+  - `approval_tickets` ticket id=40: `status='shipped'`, `consumed_at` set.
+  - `roadmap_arcs` v0.40.0: `status='shipped'` confirmed.
+- **[Release v0.40.0](https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0): Domain Pack Framework v2.0 & Tri-Graph Architecture:**
+  - `VERSION` bumped to `0.40.0`; `CHANGELOG.md` and `README.md` updated.
+  - **[PR #5595](https://github.com/nikhilsoman/synlynk/pull/5595) merged** ✅ (all 7 CI checks green)
+  - Git tag `v0.40.0` created and pushed.
+  - GitHub Release published: https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0
+- **TPM Sweep Unblocked:**
+  - `dispatch_tpm_advisory_proposal()` successfully generated [#5596](https://github.com/nikhilsoman/synlynk/issues/5596): *[Proposal] v0.40.2: Local harness + zero-risk distribution* — 8 stories, awaiting `/approve`.
+
+[@agy, @nikhilsoman]
+
+
+## 2026-11-24 — Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration (Sequence C / v0.39.1)
+
+### Shipped & Verified Across Fleet
+- **Hetzner Cloud Swarm Runner Driver (`synlynk/runners/hetzner.py`):**
+  - Standard-library HTTP implementation over Hetzner Cloud REST API (`https://api.hetzner.cloud/v1`).
+  - Dynamic server sizing matrix: `cpx21` (1-3 tasks), `cpx31` (4-8 tasks), `cpx51` (9-16 tasks), and `cax41` (Arm).
+  - Triple-layer scale-to-zero watchdog: Layer 1 OS cloud-init timer (`shutdown -h +{ttl}`), Layer 2 process exit trap (`poweroff`), Layer 3 client/relay `threading.Timer` supervisor.
+  - Driver registered in `synlynk/runners/manager.py`.
+- **Swarm Leasing & Dual-Mode CLI (`synlynk/swarm.py` & `synlynk/cli.py`):**
+  - Implemented `synlynk swarm lease --epic <id> [--driver hetzner] [--size auto|small|medium|large] [--relay] [--watch]`.
+  - Supports both Mode 1 (Direct BYOT via `HCLOUD_TOKEN`) and Mode 2 (Hosted Centralized Relay Dispatch).
+- **GitHub Actions Orchestration Template:**
+  - Added `.github/workflows/swarm-lease.yml` enabling workspace agents and collaborators to trigger remote Hetzner swarms via `gh workflow run`.
+- **Testing & Verification:**
+  - 16 unit tests passing across `tests/test_runners_hetzner.py` and `tests/test_swarm_engine.py`.
+  - Updated `v0.39.1` phase to `[x]` in `state.db` and rendered `project-docs/roadmap.md`.
+[@agy, @nikhilsoman]
+
+
+## 2026-11-23 — Standalone Developer Tooling Suite (Sequence B) & Law 3 Injected Promotion
+
+### Shipped & Verified Across Fleet
+- **Built & Verified 5 Standalone Packages in `packages/`:**
+  1. `packages/tokenprice`: Zero-dependency model pricing and valuation engine with `__slots__` memory efficiency, 4-tier configuration resolver, and `tokenprice` CLI.
+  2. `packages/tokentrail`: Universal session transcript and gateway extractor with streaming chunk deduplication resolving the 2x overcounting bug, adapters for Claude Code, Agy, Codex, OpenRouter, LiteLLM, and `tokentrail` CLI.
+  3. `packages/worktree-lease`: Atomic git worktree concurrency manager using `fcntl.flock`, detached HEAD support, dead-PID pruning, and `wtlease` CLI.
+  4. `packages/harness-spec`: Universal agent CLI passive probe engine (`--version`), normalized `HarnessContract`, sandbox profile definitions, and `harness-spec` CLI.
+  5. `packages/token-breaker`: In-flight token and spend circuit breaker with streaming generator middleware, consecutive error stall demotion, and `tbreak` CLI.
+  - Zero-import modularity invariant: AST linter tests in each package verify 0 imports of `synlynk`.
+  - 18 standalone unit tests passing 100%.
+- **Synlynk Core Integration Facade (`synlynk/ecosystem/`):**
+  - Built unified bridge facade cleanly exposing the 5 standalone packages to Synlynk core.
+  - Added test suite `tests/test_ecosystem_bridge.py` (8 passed).
+- **Constitutional Law 3 Tier 3 INJECTED Promotion:**
+  - Updated `synlynk/constitution.py` promoting `law-3` ("Metered Self-Preservation & Cost Traceability") to `DeliveryTier.INJECTED`.
+  - Updated `synlynk/bearings.py` to inject Law 3 into session bearings blocks.
+  - Added `check_cost_provenance_gate()` in `synlynk/pr_check.py`.
+[@agy, @nikhilsoman]
+
+
+## 2026-11-23 — Roadmap Recast: Dual-Track Acceleration & Target Products (dec-a741f92e)
+
+### Shipped & Recorded Across Fleet
+- **Convened Synlynk Decide Panel (dec-a741f92e):**
+  - Convened executive panel (`claude`, `agy`, `codex`, `grok`) evaluating Roadmap Pacing vs. Acceleration in light of the 2026-11-21 External Review.
+  - Ratified unanimous consensus rejecting artificial pacing in favor of **Dual-Track Acceleration**:
+    - **Track 1:** Immediate 48-hour surgical TDD sprint patching the 4 critical data integrity liabilities (DB migration table drops, milestone ID joins, child job timeout deadlock, and scheduler replay duplication).
+    - **Track 2:** Active unblocking of Hetzner Cloud Swarm Runners (`v0.39.1`) and Fly Dev Boost (`v0.40.1`) to drive high-velocity autonomous engineering across target products (`rxcc`, `vdowrx`, `hitchcock`).
+  - Recorded canonical decision in `project-docs/decisions/2026-11-23-pacing-vs-accelerating-roadmap-infra-vel.json` and `.md`.
+- **Recast Canonical Roadmap in `state.db` & `roadmap.md`:**
+  - Recast `v0.39.0` with the 4 critical data integrity blocker phases alongside Hardened FTUE & Vizor HUD.
+  - Re-anchored `v0.39.1` as active P0 for Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration.
+  - Added `v0.40.0` as Core + Personal GA & Task Receipt Handover Ledger.
+  - Added `v0.40.1` as Fly Dev Boost Ephemeral Execution.
+  - Added `v0.41.0` as High-Velocity Multi-Repo Autonomous Engine for Target Products (`rxcc`, `vdowrx`, `hitchcock`).
+  - Synchronized and rendered `project-docs/roadmap.md` via `synlynk roadmap add`.
+[@agy, @nikhilsoman]
+
+
 ## 2026-11-19 — Goal-Aware Packaging, Plan Mining Hardening & Harness Parity Phase 3 Landing
 
 ### Shipped & Verified Across Fleet
@@ -1711,3 +1796,36 @@
 - **Task 6: End-to-End VM Acceptance Test:**
   - Implemented `tests/test_ftue_vm_acceptance.py` validating `synlynk.testbed.driver.OrbDriver` provisioning, file push, install ladder, and clean teardown.
 [@agy, @nikhilsoman]
+
+### 2026-11-21: v0.39.0 Hardened FTUE & Vizor HUD — Execution, CI Matrix & Squash-Merge (gh:#5417, gh:#5413, gh:#5302)
+- **Hardened FTUE Implementation & CI Stabilization:**
+  - Resolved `gate_mode()` enforce default regression in `synlynk/policy_gates.py` for `story-ftue-05` (PR #5436).
+  - Regenerated CLI reference documentation (`docs/reference/commands.md`) for `onboard repair` in `story-ftue-06` (PR #5437).
+  - Rebased and merged upstream rollback stash fix (gh:#5424 / #5431) into PR #5437 to eliminate transient stash conflict during `test_init_force_reruns_without_error`.
+  - Achieved 100% 7/7 passing checks in GitHub Actions CI matrix across all 6 constituent PRs.
+- **Formal Review & Governance Contracts:**
+  - Ran `synlynk policy check-merge --role qa` (cleared to merge: role 'qa' authorized).
+  - Executed `synlynk pr check` across all 6 PRs (attested model versions, green QA gate, clean GOVERNS linkage).
+  - Recorded formal independent reviews with explicit approval checklists per PR Review Discipline.
+- **Sequential Squash-Merge to `main`:**
+  - PR #5426 (`story-ftue-01`): OpenRouter BYOK fallback in wizard Screen 1.
+  - PR #5428 (`story-ftue-02`): Repo picker multi-digit index line input & current-repo scoped scan.
+  - PR #5430 (`story-ftue-03`): CWD self-protection guards and Git root validation.
+  - PR #5432 (`story-ftue-04`): Commit-on-complete atomic workspace init & launch parameter preservation.
+  - PR #5436 (`story-ftue-05`): Editions gate: Personal edition GOVERNS enforce bypass & synthetic first-win story.
+  - PR #5437 (`story-ftue-06`): Universal proxy passthrough, probe reporting & self-repair command (`synlynk onboard repair`).
+- **Rollup & State Tracking:**
+  - Updated master tracking proposal [#5417](https://github.com/nikhilsoman/synlynk/issues/5417) with comprehensive conversational status rollup.
+  - Synced canonical `state.db` stories to `done` and re-rendered `project-docs/todo.md`.
+  - Logged orchestration and verification telemetry in SQLite ledger and regenerated `project-docs/costs.md`.
+[@agy, @nikhilsoman]
+## 2026-10-25: v0.25.5 Home Conductor — Task 1 Merged & Task 2 Kickoff
+
+### Context & Progress
+- Acting as Home Conductor for release \`v0.25.5 — CI and release-integrity stabilization\` under empirical capability assessment.
+- Task 1 (#2527 / #2526 selftest workspace isolation) implemented by Codex (\`gpt-5.6-sol\`, \`job-3985b444\`), reviewed and squash-merged by Claude QA (\`claude-opus-5\`, \`job-74d3da99\`) in PR #2605 (\`6af67949\`).
+- Verified cross-harness and cross-model PR review requirements on both axes.
+- Worktree hygiene executed immediately post-merge; manual cost telemetry logged for review job (\`job-74d3da99\`); parent tracking issue #2458 and release epic #2467 updated with status rollups.
+- Local \`main\` fast-forwarded to \`6af67949\`.
+- Context compaction discipline applied at task boundary before initiating Task 2 (#2522 release-docs \`--pr-mode\`).
+[@agy]
