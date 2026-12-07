@@ -30,7 +30,7 @@ def test_estimate_sweep_cost_scales_with_more_models():
     assert large > small
 
 
-def test_fallback_models_for_muse_uses_muse_hardcoded_rates():
+def test_fallback_models_for_muse_uses_tracked_rate_table():
     from synlynk.capability_sweep import _fallback_models_for_harness
 
     models = _fallback_models_for_harness("muse")

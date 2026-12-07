@@ -99,15 +99,13 @@ def load_graph(path: str | Path, *, strict: bool = False) -> Graph:
     return normalize_graph(data, strict=strict)
 
 
-def resolve_graph_path(repo_root: str) -> str:
-    """The published, hash-verified graph. Fails closed once a pointer exists.
-
-    No pointer  -> legacy .synlynk/graphify-out/graph.json (pre-migration repos only).
-    Pointer     -> that generation, or GraphSchemaError (never a silent legacy fallback).
-    """
+def resolve_artifact_path(repo_root: str, name: str) -> str:
+    """Resolve an artifact after verifying the whole current generation."""
+    if not name or Path(name).name != name or name in {".", ".."}:
+        raise GraphSchemaError("artifact name must be a plain filename")
     pointer = Path(repo_root, ".synlynk", "graph", "current.json")
     if not pointer.exists():
-        return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+        raise GraphSchemaError("published generation pointer is missing")
     try:
         pointer_doc = json.loads(pointer.read_text(encoding="utf-8"))
         if not isinstance(pointer_doc, dict):
@@ -122,15 +120,42 @@ def resolve_graph_path(repo_root: str) -> str:
         artifacts = manifest.get("artifacts")
         if not isinstance(artifacts, dict):
             raise GraphSchemaError("generation manifest missing artifacts")
-        graph = gdir / "graph.json"
-        digest = hashlib.sha256(graph.read_bytes()).hexdigest()
+        for artifact_name, expected in artifacts.items():
+            if (
+                not isinstance(artifact_name, str)
+                or not artifact_name
+                or Path(artifact_name).name != artifact_name
+                or artifact_name in {".", ".."}
+            ):
+                raise GraphSchemaError("generation manifest contains an invalid artifact name")
+            artifact = gdir / artifact_name
+            try:
+                digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
+            except OSError as exc:
+                raise GraphSchemaError(f"published {artifact_name} unreadable: {exc}") from exc
+            if not isinstance(expected, str) or expected != digest:
+                raise GraphSchemaError(
+                    f"published {artifact_name} hash does not match its manifest"
+                )
     except (OSError, json.JSONDecodeError, AttributeError, TypeError, ValueError) as exc:
         if isinstance(exc, GraphSchemaError):
             raise
         raise GraphSchemaError(f"published generation unreadable: {exc}") from exc
-    if artifacts.get("graph.json") != digest:
-        raise GraphSchemaError("published graph.json hash does not match its manifest")
-    return str(graph)
+    if name not in artifacts:
+        raise GraphSchemaError(f"published {name} hash does not match its manifest")
+    return str(gdir / name)
+
+
+def resolve_graph_path(repo_root: str) -> str:
+    """The published, hash-verified graph. Fails closed once a pointer exists.
+
+    No pointer  -> legacy .synlynk/graphify-out/graph.json (pre-migration repos only).
+    Pointer     -> that generation, or GraphSchemaError (never a silent legacy fallback).
+    """
+    pointer = Path(repo_root, ".synlynk", "graph", "current.json")
+    if not pointer.exists():
+        return os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+    return resolve_artifact_path(repo_root, "graph.json")
 
 
 repo_graph_path = resolve_graph_path  # T3 name kept until all callers move

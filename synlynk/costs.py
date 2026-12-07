@@ -678,49 +678,36 @@ def extract_verifier_meta(output_text: str) -> Optional[dict]:
     return meta if "quality" in meta else None
 
 
-_DEFAULT_MODEL_RATE = {"input": 0.003, "output": 0.015, "cache_read": 0.0000003}
+def _repo_root_path():
+    from synlynk.pricing import _repo_root_path as repo_root_path
+    return repo_root_path()
+
+
+_DEFAULT_MODEL_RATE = {"input": 0.003, "output": 0.015, "cache_read": 0.0003}
 _EXPECTED_RATE_UNIT = "usd_per_1k_tokens"
 _HARDCODED_FALLBACK_RATES = {
     "rates_updated_at": None,
     "unit": _EXPECTED_RATE_UNIT,
-    "models": {
-        "claude-opus-4-8": {"input": 0.015, "output": 0.075, "cache_read": 0.0000015},
-        "claude-sonnet-4-6": {"input": 0.003, "output": 0.015, "cache_read": 0.0000003},
-        "gpt-5.6-terra": {"input": 0.00125, "output": 0.01, "cache_read": 0.000000125},
-        "gpt-5-codex": {"input": 0.00125, "output": 0.01, "cache_read": 0.000000125},
-        "gpt-5.4-mini": {"input": 0.00075, "output": 0.0045, "cache_read": 0.000000075},
-        "gemini-2.5-pro": {"input": 0.00125, "output": 0.01, "cache_read": 0.000125},
-        "grok-build": {"input": 0.001, "output": 0.002, "cache_read": 0.0000001},
-        "grok-composer-2.5-fast": {"input": 0.002, "output": 0.01, "cache_read": 0.0000002},
-        "muse-spark-1.3": {"input": 0.00125, "output": 0.00425, "cache_read": 0.00015},
-    },
+    "models": {},
     "default": _DEFAULT_MODEL_RATE,
-    "billing_mode": {"default": "subscription", "local": "actual"},
+    "billing_mode": {},
 }
 _RATES_PATH = ".synlynk/model_rates.json"
 
 
 def _load_model_rates() -> dict:
-    """Loads .synlynk/model_rates.json and falls back to hardcoded rates when needed."""
-    if not os.path.exists(_RATES_PATH):
-        return _HARDCODED_FALLBACK_RATES
-    try:
-        with open(_RATES_PATH) as f:
-            data = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        print(f"WARNING: {_RATES_PATH} is unreadable; falling back to hardcoded default rates")
-        return _HARDCODED_FALLBACK_RATES
-    if data.get("unit") != _EXPECTED_RATE_UNIT:
-        print(
-            f"WARNING: {_RATES_PATH} has missing or unexpected 'unit' "
-            f"(expected {_EXPECTED_RATE_UNIT!r}, got {data.get('unit')!r}); "
-            "falling back to hardcoded default rates to avoid a pricing unit mismatch"
-        )
-        return _HARDCODED_FALLBACK_RATES
-    data.setdefault("default", _DEFAULT_MODEL_RATE)
-    data.setdefault("models", {})
-    data.setdefault("billing_mode", {"default": "subscription", "local": "actual"})
-    return data
+    """Return the legacy per-1K view of the per-MTok table."""
+    from synlynk import pricing
+    table = pricing.load_rate_table()
+    models = {}
+    for name, rate in table["models"].items():
+        models[name] = {key: rate.get(key, 0.0) / 1000.0 for key in ("input", "output", "cache_read")}
+        if "cache_write" in rate:
+            models[name]["cache_write"] = rate["cache_write"] / 1000.0
+    override = pricing._read(pricing._override_path()) or {}
+    return {"rates_updated_at": override.get("rates_updated_at"), "unit": _EXPECTED_RATE_UNIT,
+            "models": models, "default": _DEFAULT_MODEL_RATE,
+            "billing_mode": {"default": "subscription", "local": "actual"}}
 
 
 def _resolve_billing_mode(agent: str) -> str:
