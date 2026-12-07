@@ -23,6 +23,26 @@ def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
     assert resolved == "codex"
 
 
+def test_dev_implement_reroutes_grok_when_kill_switch_is_set(monkeypatch):
+    from synlynk.capability_probe import resolve_capable_dispatch_harness
+
+    monkeypatch.setenv("SYNLYNK_GROK_SHELL_DISABLED", "1")
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "synlynk.capability_probe.shutil.which",
+        lambda name: "/usr/bin/codex" if name == "codex" else None,
+    )
+
+    resolved = resolve_capable_dispatch_harness(
+        "grok",
+        "implement the change",
+        required_capabilities={"run:shell"},
+        fallback_chain=["grok", "codex"],
+    )
+
+    assert resolved == "codex"
+
+
 def test_force_agent_reports_runtime_probe_failure(monkeypatch):
     from synlynk.capability_probe import resolve_capable_dispatch_harness
 

@@ -156,7 +156,7 @@ def test_runtime_probe_normalizes_harness_name(monkeypatch):
     assert probe_harness_runtime_capability("Grok", CAP_SHELL, ttl_seconds=0) is True
 
 
-def test_missing_runtime_binary_reroutes_from_forced_harness(monkeypatch):
+def test_missing_runtime_binary_refuses_forced_harness(monkeypatch):
     monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
     monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: None)
 
@@ -167,3 +167,23 @@ def test_missing_runtime_binary_reroutes_from_forced_harness(monkeypatch):
             required_capabilities={CAP_SHELL},
             force_agent=True,
         )
+
+
+def test_runtime_probe_does_not_cache_pytest_mode(monkeypatch):
+    monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: None)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test-running")
+
+    assert probe_harness_runtime_capability("codex", CAP_SHELL) is True
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    assert probe_harness_runtime_capability("codex", CAP_SHELL) is False
+
+
+def test_runtime_probe_does_not_cache_grok_kill_switch(monkeypatch):
+    monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: "/usr/bin/grok")
+    monkeypatch.delenv("SYNLYNK_GROK_SHELL_DISABLED", raising=False)
+
+    assert probe_harness_runtime_capability("grok", CAP_SHELL) is True
+
+    monkeypatch.setenv("SYNLYNK_GROK_SHELL_DISABLED", "1")
+    assert probe_harness_runtime_capability("grok", CAP_SHELL) is False

@@ -244,7 +244,9 @@ def _runtime_capability_evaluation(
 
 
 # In-memory fast probe cache includes overrides to avoid stale grant results.
-_PROBE_CACHE: Dict[tuple[str, str, tuple[str, ...], tuple[str, ...]], tuple[float, bool]] = {}
+_PROBE_CACHE: Dict[
+    tuple[str, str, tuple[str, ...], tuple[str, ...], bool, bool, bool], tuple[float, bool]
+] = {}
 
 
 def probe_harness_runtime_capability(
@@ -259,7 +261,27 @@ def probe_harness_runtime_capability(
     norm_cap = normalize_capability_name(capability)
     grant_keys = tuple(sorted(normalize_capability_name(str(g)) for g in (grants or ()) if g))
     revoke_keys = tuple(sorted(normalize_capability_name(str(r)) for r in (revokes or ()) if r))
-    cache_key = (harness_key, norm_cap, grant_keys, revoke_keys)
+    grok_shell_disabled = (
+        harness_key == "grok"
+        and norm_cap == CAP_SHELL
+        and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1"
+    )
+    pytest_mode = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    cli_name = harness_key
+    if harness_key == "local":
+        cli_name = "aider"
+    elif harness_key == "agy":
+        cli_name = "agy"
+    has_binary = shutil.which(cli_name) is not None
+    cache_key = (
+        harness_key,
+        norm_cap,
+        grant_keys,
+        revoke_keys,
+        grok_shell_disabled,
+        pytest_mode,
+        has_binary,
+    )
     now = time.time()
 
     if cache_key in _PROBE_CACHE:
@@ -282,14 +304,6 @@ def probe_harness_runtime_capability(
             _PROBE_CACHE[cache_key] = (now, allowed)
             return allowed
 
-    # Check CLI binary existence in PATH
-    cli_name = harness_key
-    if harness_key == "local":
-        cli_name = "aider"
-    elif harness_key == "agy":
-        cli_name = "agy"
-
-    has_binary = shutil.which(cli_name) is not None
     # If binary is found or standard mock/test mode, accept True
     res = True if has_binary or os.environ.get("PYTEST_CURRENT_TEST") else False
     _PROBE_CACHE[cache_key] = (now, res)
