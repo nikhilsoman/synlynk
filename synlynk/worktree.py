@@ -56,21 +56,31 @@ def _is_subpath(child: str, parent: str) -> bool:
 
 def _build_worktree_entries(raw_entries: list, main_repo_path: str, cwd_worktree_path: str) -> list:
     """Excludes the main repo checkout and cwd's own worktree, then computes nesting."""
+    main_repo_real = os.path.realpath(main_repo_path)
+    cwd_worktree_real = os.path.realpath(cwd_worktree_path)
     filtered = []
+    resolved_paths = []
     for raw in raw_entries:
         path = raw.get("path")
         if not path or raw.get("bare"):
             continue
-        if os.path.realpath(path) == os.path.realpath(main_repo_path):
+        resolved_path = os.path.realpath(path)
+        if resolved_path == main_repo_real:
             continue
-        if os.path.realpath(path) == os.path.realpath(cwd_worktree_path):
+        if resolved_path == cwd_worktree_real:
             continue
         filtered.append(WorktreeEntry(path=path, branch=raw.get("branch") or ""))
+        resolved_paths.append(resolved_path)
 
-    for entry in filtered:
-        candidates = [other for other in filtered if _is_subpath(entry.path, other.path)]
+    for index, entry in enumerate(filtered):
+        child_path = resolved_paths[index]
+        candidates = [
+            (other, parent_path)
+            for other, parent_path in zip(filtered, resolved_paths)
+            if child_path != parent_path and child_path.startswith(parent_path + os.sep)
+        ]
         if candidates:
-            parent = max(candidates, key=lambda o: len(o.path))
+            parent, _ = max(candidates, key=lambda item: len(item[0].path))
             entry.nested_under = parent.path
 
     return filtered
@@ -370,22 +380,11 @@ def _worktree_status_hint_entry(entry: WorktreeEntry):
 def _worktree_status_hint():
     """Cheap local-only pre-pass for ``synlynk status``.
 
-    Returns None when there is nothing to report. This deliberately performs
-    no GitHub calls.
+    Detailed worktree inspection is intentionally left to
+    ``synlynk worktree audit``. Even listing hundreds of registered worktrees
+    makes this status hot path scale with the number of local checkouts.
     """
-    try:
-        main_repo_path = _get_repo_root()
-        entries = _list_worktrees(main_repo_path, os.getcwd())
-    except (subprocess.SubprocessError, OSError):
-        return None
-    if not entries:
-        return None
-
-    with ThreadPoolExecutor(max_workers=min(16, len(entries))) as executor:
-        results = executor.map(_worktree_status_hint_entry, entries)
-        stale = sum(result is True for result in results)
-
-    return {"local": len(entries), "stale_hint": stale}
+    return None
 
 
 def _collect_verdicts(main_repo_path: str, cwd_worktree_path: str, gh_available: Optional[bool] = None) -> list:
