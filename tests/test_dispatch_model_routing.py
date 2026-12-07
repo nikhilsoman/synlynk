@@ -39,7 +39,7 @@ def test_calculate_dispatch_impact_reads_graphify_reports(tmp_path):
                     {"id": "pkg.api:save", "label": "save", "file": "pkg/api.py"},
                     {"id": "pkg.view:post", "label": "post", "file": "pkg/view.py"},
                 ],
-                "edges": [{"source": "pkg.view:post", "target": "pkg.api:save"}],
+                "edges": [{"source": "pkg.view:post", "target": "pkg.api:save", "relation": "calls"}],
             }
         )
     )

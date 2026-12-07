@@ -906,7 +906,7 @@ def _scenario_migrate(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
         ).fetchall()
         cost_rows = conn.execute(
             "SELECT session_date, agent, model, input_tokens, output_tokens, cache_read_tokens, total_cost_usd, cost_source "
-            "FROM cost_entries ORDER BY id"
+            "FROM cost_entries_effective ORDER BY id"
         ).fetchall()
         devlog_rows = conn.execute(
             "SELECT author, entry_date, session_title, body FROM devlog_entries ORDER BY id"
@@ -1111,7 +1111,15 @@ def _scenario_upgrade(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
     def fake_run(args, *_, **__):
         recorded_calls.append(list(args))
         if args and args[0] == "gh":
-            return Result(returncode=0, stdout="v9.9.9\n")
+            # fetch_latest_remote_version resolves max semver from `gh release list --json`.
+            return Result(
+                returncode=0,
+                stdout=json.dumps([{
+                    "tagName": "v9.9.9",
+                    "isDraft": False,
+                    "isPrerelease": False,
+                }]),
+            )
         if args and args[0] == "pipx":
             return Result(returncode=0)
         if args and args[0] == "bash":

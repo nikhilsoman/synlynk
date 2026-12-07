@@ -1143,7 +1143,11 @@ def test_add_synlynk_release_command_to_synlynk__(tmp_path, monkeypatch):
         "## Commands\n\n"
         f"{render_readme_section()}\n"
     )
-    
+    import json
+    website_data_dir = tmp_path / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": "0.10.1"}))
+
     monkeypatch.chdir(tmp_path)
     
     # Mock git calls

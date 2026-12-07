@@ -1,5 +1,87 @@
 # Claude Devlog
 
+## 2026-11-17 — PR #5332 review-dispatch housekeeping: reroute caught, circuit-breaker false negative root-caused (gh:#5349)
+
+- Dispatched the Hardened PR Review Policy's non-authoring review/merge for PR #5332 (the
+  2026-11-15 onboarding-issues devlog entry, which I authored). First attempt's capability
+  routing silently rerouted the requested `codex` harness to `claude` — would have violated the
+  cross-harness+model review requirement since I'm the PR author. Caught it from the dispatch
+  tool's own routing message before the job could act, killed it (`job-01f943cb`, zero files
+  touched), and redispatched with `--force-harness codex` to pin the harness correctly.
+- Satisfied the "100% GOVERNS adherence" dispatch-preflight gate by creating a new, honestly-
+  scoped story (`story-ac2478d2`) and linking it to an already-placed goal (`goal-85656c82`,
+  Developer Experience v1.0) rather than reusing a mismatched auto-linked story.
+- The forced-Codex job (`job-6f7cc9cf`) reported `FAILED (exit -9)` /
+  `circuit_breaker_tripped` / `circuit_breaker_killed_live_process` — but independently verifying
+  via `gh pr view 5332 --json state,mergedAt,mergeCommit,reviews` (never trust `synlynk jobs`
+  status alone, per `[[feedback]]`) showed it had actually succeeded: ran `synlynk pr check`,
+  posted a qa APPROVE, and squash-merged #5332 (commit `434755c3`). Root-caused the false
+  negative via `synlynk jobs --summary job-6f7cc9cf --json`: the job's auto-generated
+  effect-verification contract had `target: "pr:5303"` — the wrong PR. #5303 (the original
+  onboarding-fix PR) was only mentioned in the task text as background context; #5332 was the
+  actual target. The contract-target heuristic apparently prefers a PR number scanned from
+  free-text over the explicit dispatch target when the task text mentions more than one PR, so
+  its match predicates never resolved and the circuit breaker killed an already-successful
+  process. Checked for an existing issue first (two searches, both empty) before filing fresh as
+  gh:#5349, with the specific contract JSON and a suggested remedy (prefer the explicit
+  `--issue`/`--story` target over free-text PR scanning). Saved a corresponding project-memory
+  entry (`circuit-breaker-wrong-pr-target-5349.md`) since this is a distinct, previously-
+  undocumented fingerprint of the same bug class as `[[job-status-false-negative-rca-1377]]`.
+- Cleaned up both dispatch jobs' worktrees/branches per Worktree Hygiene Protocol immediately:
+  `job-01f943cb` (zero-change, killed) and `job-6f7cc9cf` (confirmed merged despite its own
+  status label) — both local branches deleted, no dangling remote branches.
+- Verified the Cost Capture Protocol had no gap: both dispatch jobs auto-captured
+  `cost_entries` rows as expected; `pr_number = NULL` on qa/reviewer-role rows matched the
+  established normal pattern for this project (not a capture bug), so no backfill needed.
+- Posted a cross-link status rollup on parent epic #5302 per the Multi-Task & Multi-Goal Series
+  Tracking Protocol, noting the devlog PR and its cross-harness Codex review/merge.
+- Marked `story-ac2478d2` done after independently confirming the real merge.
+[@claude]
+
+## 2026-11-15 — Two early-adopter onboarding reports → 3 issues filed, same-day fix verified (PR #5303), orientation guide published
+
+- Investigated two early-adopter onboarding reports in depth: a screenshot of a DGX Spark/
+  litellm-gateway/multi-profile Claude Code setup, and a detailed pasted bug report about
+  `.synlynk/` being created on every CLI invocation (breaking `init`'s own "already initialized"
+  check). The screenshot turned out to show an unrelated, environment-independent bug, not the
+  DGX/litellm issue itself — separated the two root causes rather than conflating them.
+- Filed 3 issues with full RCA, suggested fixes, and step-by-step remedies for the affected
+  users: #5297 (`synlynk launch` wizard prints `[unknown]` job ID — `wizard.py`'s `job.get("job_id")`
+  typo vs. the real `"id"` key), #5298 (`claude` harness's `env_passthrough` allowlist in
+  `_constants.py` is empty, silently dropping `ANTHROPIC_BASE_URL`/`CLAUDE_CONFIG_DIR`/etc. from
+  dispatched subprocesses — breaks any litellm-gateway or multi-profile setup; also found
+  `probe_binding.py:_auth_config_path` ignores `CLAUDE_CONFIG_DIR` while `team.py` already
+  respects it), #5299 (`main()` calls `_reconcile_jobs()` unconditionally before subcommand
+  dispatch, which creates `.synlynk/` as a locking side effect — self-triggers within a single
+  first-ever `init --dry-run` call, confirmed worse than the original report implied; also fixed
+  a stale `claude-sonnet-4-6` string in generated CLAUDE.md). Also published a step-by-step
+  synlynk orientation guide as a Claude Artifact for the two adopters
+  (`https://claude.ai/artifact/3qSbPmSb2bnQ5FJRp5KWi7`).
+- When Nikhil later asked whether the tickets were fixed, found all 3 closed via one bundled PR
+  (#5303, merge commit `664cf06f`, same day) under a parent epic #5302. The PR's own language
+  ("awaiting Nikhil's review... before implementation plan creation") and an empty
+  `closedByPullRequestsReferences` on all 3 issues both looked like the project's well-documented
+  false-positive-closure pattern (`job-status-false-negative-rca-1377`, the "'Fixes #N' auto-close
+  trap" in `live17-wave-lessons`) — rather than trusting either signal, diffed the actual merge
+  commit against its parent, confirmed all 6 touched files matched my suggested fixes almost
+  verbatim, ran the PR's own new tests directly against `main` (5 passed), and live-reproduced
+  all 3 original symptoms in fresh scratch repos to confirm they're genuinely gone. **This time
+  the deeper check confirmed the fix rather than catching a false positive** — worth recording as
+  a balancing data point alongside this project's long run of caught false positives, so future
+  sessions don't calibrate toward assuming every "resolved" claim is wrong.
+- One nuance surfaced during live verification: `synlynk/coldstart.py:cmd_start()` still has an
+  unfixed, identical false-positive-existence-check bug, but it's dead code — the real
+  `synlynk start` CLI command routes to `cmd_quickstart()` instead (`cli.py` ~3736-3738);
+  `cmd_start` is referenced nowhere except its own definition and its own unit test. Not a gap in
+  the fix, just unreachable code worth knowing about if anyone looks at `coldstart.py` again.
+- No PR raised by me this session (issue filing + verification + artifact publish only), so the
+  Cost Capture Protocol's PR-gated backfill step doesn't strictly trigger — logged this native
+  session's estimated cost via `synlynk cost log` anyway (no `--pr`) per the broader Cost
+  Visibility goal, rather than leaving it uncaptured. Cleaned up the 3 disposable `/tmp/synlynk-
+  verify-fix*` scratch repos used for live reproduction (not git worktrees, just throwaway test
+  dirs — outside the formal Worktree Hygiene Protocol's scope but tidied anyway).
+[@claude]
+
 ## 2026-11-01 — Housekeeping verification finds corrupted AGENTS.md + 5 unpushed telemetry rows; PR #5024 opened, merge pending
 
 - Nikhil asked "all housekeeping and bookkeeping done?" after the v0.26.8 release ceremony — rather
@@ -507,4 +589,171 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
   clean, PR state confirmed MERGED before removal. Posted the status rollup on the tracking
   issue (gh:#4986#issuecomment-6545548566); the issue had already auto-closed via PR #4987's
   "Fixes #4986" text.
+[@claude]
+
+## 2026-11-14 — LIVE-31 incident worked end-to-end; handoff prepared for Agy to resume conductor
+
+- Root-caused and remediated LIVE-31 (dispatched job posted a GitHub review under the operator's
+  personal identity via raw `gh`, which then blocked PR #5248's otherwise-clean merge via GitHub's
+  per-reviewer `reviewDecision` semantics). Dismissed the stale review under role identity,
+  re-merged PR #5248 (`25806322`). Wrote the Sev1 RCA
+  (`docs/rca/2026-11-14-LIVE-31-dispatched-job-raw-gh-personal-identity.md`), filed 4 tracking
+  issues (#5249 structural fix, #5250 adjacent policy-config gap, #5251/#5252 the RCA's own action
+  items 3/4) — **all 4 remain OPEN**, not closed by anything this session did.
+- Shipped the RCA doc itself via PR #5253 (cross-harness reviewed agy-on-codex, merged
+  `6cd36ee4`), backfilling missing cost provenance per the Cost Capture Protocol along the way.
+  Worktree Hygiene swept all 3 nested dispatch worktrees for that chain.
+- Found the parent worktree dirty (stray staged cost-archive rollup, pre-existing, unrelated to
+  #5253) during the hygiene sweep — flagged rather than silently deleting a dirty worktree.
+  Committed it, then caught that the commit would be orphaned (branch already merged, no remote
+  copy) before deleting anything; pushed it instead and opened PR #5254, which is now
+  cross-harness **approved** (role identity `synlynk-synlynk-qa`) but **not yet merged** —
+  cost provenance for this native-session commit also still needs backfilling.
+- At Nikhil's request, wrote a full chronological handoff doc for the next conductor —
+  `project-docs/devlogs/session-handoff-2026-11-14-live31.md` — since he's resuming the session
+  with **Agy in Home Conductor mode** next (live test of the Default Agent Role reassessment,
+  same as the 2026-10-25 v0.25.5 handoff precedent). That doc has the full chronology, every
+  issue/PR number, and the explicit immediate-next-steps list (finish PR #5254's cost log +
+  merge, sweep the parent worktree/branch including its now-existing remote copy, then pick up
+  #5249/#5251/#5252 as real backlog — #5250 is the smaller one).
+[@claude]
+
+## 2026-11-19 — Bug-report intake brainstorm (from banner ticket gh:#5368 + "no user-filed tickets" finding)
+
+- Finding: all issues since 11-15 are bot-authored; no tracked user intake path. Existing: thin `.github/ISSUE_TEMPLATE/bug_report.md` (no diagnostics), `synlynk doctor` (many HealthChecks), `bearings.py` (session-start card), `support_engineer.py` (signal collection agent). No `synlynk report`.
+- Proposed (pending Nikhil's pick): A) YAML issue form; B) `synlynk report` redacted diagnostic bundle w/ preview; C) flight-recorder ring buffer + failure footers + bearings/task-boundary hint + Vizor "Report issue" button + triage ingestion. Recommended layered A+B+C in 3 slices.
+- Open question: intake destination (public GH issue vs private-first). Spec not yet written.
+[@claude]
+
+## 2026-11-23 — gh:#5443 (LIVE-34) item 3 shipped: PR #5459 merged, two harness failures worked around
+
+- Fixed the `github_sync_map` entity_id drift bug for roadmap arcs/phases (`synlynk/roadmap_identity.py` —
+  `resolve_arc_uid`/`resolve_phase_uid`/`merge_arcs`/`split_arc`/`move_phase`, bound-uid guards, alias-cycle
+  detection). 21 commits across this session, co-authored by Claude (spec/plan + 2 final fixes), Codex
+  (majority implementation + push/PR-create), and Grok (resolver/merge_arcs/split_arc + migration 38).
+  PR #5459 merged (`c7a730d8`).
+- **Cross-harness+model review required both Codex and Claude to be ruled out** (both had authored
+  commits), leaving Agy as the only clean reviewer. Grok's dispatch (job-8e24ea85) failed fast with
+  `402 Payment Required: Grok Build usage balance exhausted` — known recurring failure mode, see
+  `[[feedback_grok_auth_agy_fallback]]`. Agy's dispatch was initially blocked on a stale CLI-version
+  manifest (`synlynk harness probe --harness agy --discover` fixed it), then ran a full, correct review
+  (full diff, test suite 504 passed/28 pre-existing-unrelated failed, `synlynk pr check`/`policy
+  check-merge --role qa` both green, posted the real `gh pr review --approve`, caught the PR was
+  `BEHIND` and ran `gh pr update-branch`) before dying mid-CI-wait with `RESOURCE_EXHAUSTED (429) /
+  "AI credits balance too low"` (job-e1115e94). Rather than redispatching the whole review to a third
+  harness, independently verified via `gh pr view` that the approval + branch update had persisted and
+  CI had since gone green, then dispatched a minimal merge-only follow-up to Agy (job-9df19548,
+  succeeded in ~5m19s) — this re-used the harness that had already done the (still-valid) work instead
+  of discarding it.
+- Posted progress + resolution comments on parent tracking issue #5443 per the Multi-Task & Multi-Goal
+  Series Tracking Protocol.
+- **Could not run Worktree Hygiene Protocol cleanup from this session** — this worktree is sandboxed
+  to its own directory; `cd` to the main repo root (required for `git worktree remove`) is refused
+  outright. Flagged to Nikhil rather than working around it; this worktree and its ~45 nested
+  `worktrees/job-*` dirs need a session rooted at the main checkout to sweep.
+- Appended a fresh recurrence entry to `[[feedback_grok_auth_agy_fallback]]` (job-e1115e94, this
+  session) — Agy's quota exhaustion is not resolved, just rotates; always re-verify before trusting it
+  on anything time-sensitive.
+[@claude]
+
+## 2026-11-23 — gh:#5443 item 3 housekeeping round 2: PR #5460 (docs-only) shipped, nested worktrees swept
+
+- Cut `chore/claude/stable-roadmap-devlog-housekeeping` fresh off `origin/main` (not the now-superseded
+  `chore/claude/stable-roadmap-arc-phase-identity-spec` branch, since PR #5459 had already squash-merged
+  — continuing commits on the old branch would have targeted dead history) to carry the devlog entry
+  above plus a cost-archive backfill row. Per CLAUDE.md's "docs PRs must be separate from code PRs," this
+  had to be its own PR rather than bundled into #5459.
+- Host-identity `git push` was correctly refused by the `synlynk gh` shim ("host identity is not used") —
+  this is the intended policy (personal GitHub token is off-limits to every agent/harness), not a bug to
+  route around. Dispatched the push+PR-create step to Codex per the project's #426 GitHub-write routing
+  priority (`job-5cbf82a2`). It reported the ambiguous status `succeeded_gh_write_failed`
+  (`unknown_contract`) — rather than trusting the label, verified directly via `git ls-remote` and
+  `gh pr list --search head:...`, which confirmed the branch was pushed and PR #5460 was genuinely open.
+  Another instance of this project's long-running job-status false-negative pattern
+  (`[[job-status-false-negative-rca-1377]]`).
+- Dispatched the Hardened PR Review Policy's non-authoring review+merge to Codex (`job-178ead99`, role
+  `qa`) — valid despite Codex having pushed the branch, since it never authored the devlog/memory content
+  itself (I wrote that). Reported `done`/`contract_effect_verified`; independently confirmed via
+  `gh pr view --json state,mergedAt,mergeCommit,reviews` that PR #5460 is genuinely `MERGED` (`a0c4d2e7`)
+  with a real `APPROVED` review from the `synlynk-synlynk-qa` identity, not just a status label.
+- Swept both nested dispatch worktrees/branches (`job-5cbf82a2`, `job-178ead99`) same-turn — both clean,
+  work already folded into the merged PR. The parent worktree itself
+  (`.claude/worktrees/chore-claude-stable-roadmap-arc-phase-identity-spec`, now on branch
+  `chore/claude/stable-roadmap-devlog-housekeeping`) is harness-owned (this session's own isolation), not
+  something created via `git worktree add` from here — left in place per protocol; still needs a
+  main-checkout-rooted session to retire, same carried-over blocker as the prior entry.
+- Posted a closing status comment on parent tracking issue gh:#5443 covering both PRs (#5459, #5460) and
+  the verification-not-trust pattern on the ambiguous job status.
+- Logged native-session cost (`synlynk cost log --pr 5460 ...`) for the dispatch-orchestration +
+  independent-verification work in this round.
+[@claude]
+
+## 2026-11-26 — DECIDE panel round-2 closure for goal-8248294f; `tpm wake` goal-selection root-caused; issue #5524 side-effect disclosed
+
+- Closed the second DECIDE-panel re-review round (claude+codex, grok/agy excluded for quota/timeout
+  reasons both rounds) for the 14-task Maintainer full autonomy plan (goal-8248294f, tracking issue
+  #5510): all 6 conditions from round 1 (Task 6's write-before-write audit ordering, per-write cap,
+  signature+open-issue dedupe, crashed-attempt handling; Task 14's `validate_proposal()`
+  validate-before-coerce + full field-level fallback; `pytest -q` dispatch-text note) confirmed
+  closed. Commits `ab730a28`..`a15cb3ed` carry the spec/plan/decision-record edits; all 14 stories
+  now show `readiness='ready'`.
+- Nikhil then asked "I expected a release-proposal issue bundling these 14 stories — this wasn't
+  produced" after a `tpm wake` run. Root-caused: `_resolve_packaging_target()` in
+  `synlynk/tpm_sweep.py` picks exactly one goal per sweep cycle, priority-ordered across the whole
+  backlog — not "whichever goal was most recently planned." It currently resolves to `goal-62f693b8`
+  (LIVE-35 cost-capture fixes), not `goal-8248294f`. The packaging→filing mechanism itself is sound;
+  this is a priority-ordering/visibility gap, not a bug in the plan or its approval state.
+  `synlynk/cli.py`'s `tpm wake` handler also discards `run_tpm_wake_cycle()`'s return value, so there
+  was zero CLI-level signal either way — compounding the "did it even run" confusion.
+- **Disclosed a side effect from my own diagnosis:** directly invoking
+  `dispatch_tpm_advisory_proposal()` as a probe (expecting a replay of an earlier no-op) actually
+  filed a real GitHub issue, #5524 (LIVE-35 proposal, 12 stories) — should have asked before running
+  a function with a known GitHub write side effect, even for diagnosis. Nikhil decided: leave #5524
+  open as a legitimate proposal, and let goal-8248294f's own proposal surface on the normal sweep
+  ordering rather than forcing it via `target_goal_id`.
+- Found, while re-checking story state for this housekeeping pass, that Task 1
+  (`story-3dba5237`, `synlynk/maintainer_taxonomy.py`) is already `status='done'` and merged to
+  `origin/main` (commit `cbf4cef2`, PR #5553, Co-authored-by AGY) — i.e. dispatch on this plan has
+  already started from outside this session/worktree. Not investigated further this round; noting
+  for the next session so Task 1 isn't re-dispatched.
+- Housekeeping sweep triggered by Nikhil's "anything we need to housekeep here?": pushed this
+  branch and opened a PR for the spec+plan+decision-record commits (docs-only, kept separate from
+  any code PR per the Blog/Doc-PR-separation convention), linked to the goal-8248294f epic story
+  (`story-3072`, "[EPIC] Maintainer full autonomy") and tracking issue #5510. Per this project's
+  GitHub-write routing (#426) and the fact that host-identity `git push`/`gh pr create` are refused
+  by the `synlynk gh` shim, dispatched the push+PR-create step itself rather than running it under
+  host auth.
+[@claude]
+
+## 2026-12-06 — Autonomous Product OS roadmap: review result + week-plan proposal (PR #5742)
+- **Review:** qa/codex (job-0c93c294, $0.30, ~22 min) posted CHANGES_REQUESTED on PR #5742. Two blockers, both in the
+  draft: (1) §14.3 pull policy contradicts itself — line ~471 says no tick/startup pulls without connected-mode opt-in,
+  lines ~476-487 describe daemon-tick/CLI-startup polling; (2) §9 line ~264 calls every `dec-049b4dbf` item a "condition"
+  while §8 correctly says only salted-hash + write-time-redaction are formal conditions. CI all green.
+- **GOVERNS:** goal-791b2c8a (Autonomous Product OS roadmap baseline), review story story-ae868ad1. Native PM cost logged (~$2.10 est.).
+- **Quota snapshot (synlynk quota federated, 2026-12-06 01:51Z):** codex weekly 82% used, grok weekly 100% (402), claude/agy
+  windows unknown (7d burn $68.50 / $27.79). Implementation capacity this week is mostly agy + claude; codex reserved for
+  review + GH writes; grok out.
+- **Proposed week plan (needs Nikhil sign-off):**
+  1. Today: fix the two draft contradictions, re-review (non-author), write 4 missing specs/plans: Release Tracks Phase 0 plan,
+     upgrade-promise spec, autonomy-safety-envelope + org-demo spec, offline-by-default pull policy (§14.3).
+  2. Waves: W1 foundations (Phase 0, state consolidation, LIVE-35 verify) || Track S T19-T24 || [A2] intake Parts 1-2 ||
+     FTUE matrix plan. W2: safety envelope + org demo, upgrade promise impl, offline pulls. W3: 5x2 matrix run + preview gate check.
+  3. Open decisions: claude as calibrated implementer given grok out/codex low; does LIVE-35 gate publication; patch-rule for v0.40.1.
+[@claude]
+
+## 2026-12-06 (later) — PR #5742 fixes committed; quota-unknown root cause; Muse onboarding state
+- **Draft fixes** committed as 0d0ebfc4 (local; needs SSH push, then non-author re-review): §14.3 hosted pulls only after opt-in/explicit sync, local probes still run; §9 intake gate separates the 2 formal dec-049b4dbf conditions from recommendations.
+- **Quota "unknown" root cause:** `quota_capture.parse_claude_usage_text`/`parse_agy_usage_text` return [] on current CLI output (format drift). claude now prints `Current session: 47% used · resets Dec 6 at 9:20am (Asia/Calcutta)` on ONE line; agy now prints tab-separated `Gemini Models<TAB>Weekly Limit Remaining<TAB>100%<TAB>ISO` (percent REMAINING). quota_snapshots has zero claude/agy rows ever; tests/test_federated_quota_capture.py fixtures encode the old format, so CI is green. Live values read by hand: claude week 54% used (resets Dec 7 15:30 IST), agy 100% remaining both windows.
+- **Muse:** muse 1.4.25 installed, MUSE_API_KEY set, live exec round-trip OK, 4 models. Listed only as last fallback for implement/test in policy.json; CAP_REVIEW/CAP_GH_WRITE false (gh:#2554). state.db shows 43 capability_ratings (avg quality 7.76) + 11 cost_entries — baseline doc's "n=1" is stale (ratings != merged jobs, verify). Parity spec #5621 still Draft (no MUSE.md/.agents/muse.json). Not in quota registry.
+- Open: file parser-drift issue + dispatch fix (agy has headroom); decide-panel #5621; approve Muse calibration lane.
+[@claude]
+
+## 2026-12-06 (evening) — native-skill addendum merged (#5748), quota parser fixed (#5745), amendment 1 drafted
+- **Merged:** #5748 addendum spec (`6194072e`), #5745 quota parser (`719cd588`, closes #5744; DST-safe tz fallback). Both reviewed by Codex under role identities (architect APPROVE for #5748; qa cannot self-approve a qa-authored PR).
+- **Amendment 1 resolves the five open questions** (kernel 40 lines shared + CI-capped; instruction.* project-only; coverage gate replaces 14d/25-job soak; skills.craft publication deferred, boundary CI-checked; delivery targets discovered not assumed). Gate: Stage B, then one verified job per active task class, then auto-revert watch. Provisional: 2-point margin, 10-job removal window, 10% class-discovery threshold.
+- **Muse canary (Muse Code 1.4.25):** loads AGENTS.md, falls back to CLAUDE.md, AGENTS.md wins if both, .agents/AGENTS.md and .claude/CLAUDE.md load, untrusted workspaces skip rules until --trust-workspace, nested files stack, MUSE.md and GEMINI.md NOT loaded. Repo root AGENTS.md is the Codex block, so Muse likely gets Codex's contract (unconfirmed in a dispatched job). The #5621 parity spec's MUSE.md target is wrong. Canary script and results: scratchpad `muse-canary*.sh`.
+- **Data:** only the synlynk workspace has job data (~4,450 story-linked jobs); type_id NULL on 4,490/4,493 rows; pr_review_cycles never populated. Grok has 671 ratings (224 backend, 186 testing) yet is still labelled not_yet_calibrated.
+- **Filed:** #5751 (task type + pr_review_cycles not recorded), #5752 (instruction-surface discovery epic, Stage A0 prerequisite), #5753 (local/gateway/model-server discovery epic). Evidence comments on #5381 and #5353.
+- **Owed:** #1826 comment (`--force-harness` needed or dispatch ignores the requested harness); cost log for the canary and review jobs; a decide panel on the amendment is optional; then amend plan Tasks 20-23, create GOVERNS stories under goal-75aba14e, dispatch A0 first.
 [@claude]

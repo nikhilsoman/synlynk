@@ -182,6 +182,13 @@ def _enqueue_plan(plan: list) -> list:
     try:
         for item in plan:
             story_id = item["story_id"]
+            # Prevent double reservations / duplicate jobs on replay
+            existing = conn.execute(
+                "SELECT job_id FROM daemon_jobs WHERE story_id=? AND status IN ('queued', 'running')",
+                (story_id,)
+            ).fetchone()
+            if existing:
+                continue
             agent = item["agent"]
             task = f"Implement {story_id}: {item.get('title') or story_id}"
             job_id = "djob-" + hashlib.md5(
@@ -268,10 +275,16 @@ def _autonomy_pass_interval_seconds() -> int:
 
 def _run_maintainer_triage_pass() -> None:
     try:
-        from synlynk.maintainer import triage_sentinel_alerts
-        triage_sentinel_alerts(max_age_days=7)
+        from synlynk.maintainer import run_maintainer_wake_cycle
+        run_maintainer_wake_cycle()
     except Exception:
         pass
+
+
+def _poll_proposal_comments_pass(conn=None) -> None:
+    from synlynk.tpm_sweep import poll_and_process_proposal_comments
+
+    poll_and_process_proposal_comments(conn=conn)
 
 
 def _autonomy_pass(conn=None) -> None:
@@ -291,6 +304,7 @@ def _autonomy_pass(conn=None) -> None:
         ("triage_backlog", lambda: triage_backlog(db_conn=conn)),
         ("auto_promote_backlog", lambda: auto_promote_backlog(db_conn=conn)),
         ("maintainer_triage", lambda: _run_maintainer_triage_pass()),
+        ("proposal_comments", lambda: _poll_proposal_comments_pass(conn=conn)),
     ):
         try:
             stage_fn()

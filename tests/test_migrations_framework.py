@@ -10,6 +10,116 @@ def test_migration_dataclass_has_expected_fields():
     assert m.up is up
 
 
+def test_m0043_relabels_arc_version_sequentially_by_semver(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, placement_status TEXT)"
+    )
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES (?, ?, ?, 'placed')",
+        [
+            ("goal-1", "first", "0.26.9"),
+            ("goal-2", "second", "0.40.0"),
+            ("goal-3", "third", "0.33.0"),
+        ],
+    )
+    conn.commit()
+
+    _up(conn)
+
+    rows = conn.execute(
+        "SELECT goal_id, arc_version, arc_release_anchor FROM goals ORDER BY goal_id"
+    ).fetchall()
+    labels = {gid: (arc_v, anchor) for gid, arc_v, anchor in rows}
+    assert labels["goal-1"] == ("arc-1", "0.26.9")
+    assert labels["goal-3"] == ("arc-2", "0.33.0")
+    assert labels["goal-2"] == ("arc-3", "0.40.0")
+
+
+def test_m0043_next_index_skips_gaps_in_existing_arc_labels(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, placement_status TEXT)"
+    )
+    # Existing arc-N labels have a gap (arc-1, arc-3): a count-based next index
+    # would reuse arc-3 and collide with the existing arc.
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES (?, ?, ?, 'placed')",
+        [
+            ("goal-a", "already labelled", "arc-1"),
+            ("goal-b", "already labelled", "arc-3"),
+            ("goal-c", "needs label", "0.41.0"),
+        ],
+    )
+    conn.commit()
+
+    _up(conn)
+
+    rows = dict(
+        conn.execute("SELECT goal_id, arc_version FROM goals ORDER BY goal_id").fetchall()
+    )
+    assert rows["goal-a"] == "arc-1"
+    assert rows["goal-b"] == "arc-3"
+    assert rows["goal-c"] == "arc-4"
+
+
+def test_m0043_is_idempotent(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, placement_status TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES ('goal-1', 'x', '0.26.9', 'placed')"
+    )
+    conn.commit()
+
+    _up(conn)
+    _up(conn)
+
+    row = conn.execute(
+        "SELECT arc_version, arc_release_anchor FROM goals WHERE goal_id='goal-1'"
+    ).fetchone()
+    assert row == ("arc-1", "0.26.9")
+
+
+def test_m0043_skips_null_arc_version_rows(tmp_path):
+    import sqlite3
+
+    from synlynk.migrations.m0043_roadmap_arc_relabel import _up
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, placement_status TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, arc_version, placement_status) VALUES ('goal-1', 'x', NULL, 'unplaced')"
+    )
+    conn.commit()
+
+    _up(conn)
+
+    row = conn.execute(
+        "SELECT arc_version, arc_release_anchor FROM goals WHERE goal_id='goal-1'"
+    ).fetchone()
+    assert row == (None, None)
+
+
 def test_m0029_adds_is_milestone_eligible_and_normalizes_known_rows(tmp_path):
     import sqlite3
     from synlynk.migrations.m0029_roadmap_arcs_milestone_eligibility import MIGRATION
@@ -318,3 +428,464 @@ def test_m0019_is_idempotent(tmp_path):
     MIGRATION.up(conn)
     MIGRATION.up(conn)
     conn.commit()
+
+
+def test_migration_0032_adds_approval_tickets_constituent_story_ids(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk.migrations import runner
+    from synlynk.migrations.m0032_approval_tickets_constituent_stories import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE approval_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            story_id TEXT,
+            action TEXT,
+            issue_url TEXT,
+            status TEXT
+        )"""
+    )
+    conn.execute("PRAGMA user_version = 31")
+    conn.commit()
+
+    monkeypatch.setattr(runner, "MIGRATIONS", [MIGRATION])
+    runner.run_pending_migrations(conn)
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert "constituent_story_ids" in cols
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 32
+
+    # Re-running against an already-migrated db is a no-op, not a crash.
+    runner.run_pending_migrations(conn)
+    cols_after = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert cols_after == cols
+    conn.close()
+
+
+def test_m0032_is_idempotent(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0032_approval_tickets_constituent_stories import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE approval_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            story_id TEXT,
+            action TEXT,
+            issue_url TEXT,
+            status TEXT
+        )"""
+    )
+    MIGRATION.up(conn)
+    MIGRATION.up(conn)
+    conn.commit()
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert "constituent_story_ids" in cols
+    conn.close()
+
+
+def test_migration_0033_adds_stories_proposal_order(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk.migrations import runner
+    from synlynk.migrations.m0033_stories_proposal_order import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE stories (
+            story_id TEXT PRIMARY KEY,
+            title TEXT,
+            readiness TEXT
+        )"""
+    )
+    conn.execute("PRAGMA user_version = 32")
+    conn.commit()
+
+    monkeypatch.setattr(runner, "MIGRATIONS", [MIGRATION])
+    runner.run_pending_migrations(conn)
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+    assert "proposal_order" in cols
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 33
+
+    # Re-running against an already-migrated db is a no-op, not a crash.
+    runner.run_pending_migrations(conn)
+    cols_after = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+    assert cols_after == cols
+    conn.close()
+
+
+def test_m0033_is_idempotent(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0033_stories_proposal_order import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE stories (
+            story_id TEXT PRIMARY KEY,
+            title TEXT,
+            readiness TEXT
+        )"""
+    )
+    MIGRATION.up(conn)
+    MIGRATION.up(conn)
+    conn.commit()
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+    assert "proposal_order" in cols
+    conn.close()
+
+
+def test_migration_0034_adds_approval_tickets_theme(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk.migrations import runner
+    from synlynk.migrations.m0034_approval_tickets_theme import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE approval_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            story_id TEXT,
+            action TEXT,
+            issue_url TEXT,
+            status TEXT
+        )"""
+    )
+    conn.execute("PRAGMA user_version = 33")
+    conn.commit()
+
+    monkeypatch.setattr(runner, "MIGRATIONS", [MIGRATION])
+    runner.run_pending_migrations(conn)
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert "theme" in cols
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 34
+
+    runner.run_pending_migrations(conn)
+    cols_after = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert cols_after == cols
+    conn.close()
+
+
+def test_m0034_is_idempotent(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0034_approval_tickets_theme import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE approval_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            story_id TEXT,
+            action TEXT,
+            issue_url TEXT,
+            status TEXT
+        )"""
+    )
+    MIGRATION.up(conn)
+    MIGRATION.up(conn)
+    conn.commit()
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+    assert "theme" in cols
+    conn.close()
+
+
+def test_m0034_backfills_known_v0_36_1_theme(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0034_approval_tickets_theme import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE approval_tickets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            story_id TEXT,
+            action TEXT,
+            issue_url TEXT,
+            status TEXT
+        )"""
+    )
+    conn.execute(
+        "INSERT INTO approval_tickets (story_id, action, issue_url, status) "
+        "VALUES ('v0.36.1', 'release_proposal', 'https://github.com/test/5285', 'open')"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    theme = conn.execute(
+        "SELECT theme FROM approval_tickets WHERE story_id='v0.36.1'"
+    ).fetchone()[0]
+    assert theme == "Milestone v0.36.1"
+    conn.close()
+
+
+def test_m0037_adds_uid_columns_and_aliases_table(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0037_goals_arc_phase_uid import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id TEXT UNIQUE,
+            outcome TEXT, criterion TEXT, status TEXT,
+            arc_version TEXT, phase_title TEXT, placement_status TEXT
+        )"""
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(goals)")}
+    assert "arc_uid" in cols
+    assert "phase_uid" in cols
+
+    alias_cols = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_uid_aliases)")}
+    assert alias_cols == {"old_uid", "new_uid", "uid_kind", "reason", "created_at"}
+    conn.close()
+
+
+def test_m0037_backfills_one_uid_per_arc_and_phase_group(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0037_goals_arc_phase_uid import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id TEXT UNIQUE,
+            outcome TEXT, criterion TEXT, status TEXT,
+            arc_version TEXT, phase_title TEXT, placement_status TEXT
+        )"""
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+        "VALUES ('g1', 'o1', 'c1', 'done', 'v1.0.0', NULL, 'placed')"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+        "VALUES ('g2', 'o2', 'c2', 'active', 'v1.0.0', 'Phase A', 'placed')"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+        "VALUES ('g3', 'o3', 'c3', 'active', 'v1.0.0', 'Phase A', 'placed')"
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+        "VALUES ('g4', 'o4', 'c4', 'active', NULL, NULL, 'unplaced')"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    rows = {
+        row[0]: (row[1], row[2])
+        for row in conn.execute("SELECT goal_id, arc_uid, phase_uid FROM goals")
+    }
+    assert rows["g1"][0] == rows["g2"][0] == rows["g3"][0]
+    assert rows["g1"][0] is not None
+    assert rows["g2"][1] == rows["g3"][1]
+    assert rows["g2"][1] is not None
+    assert rows["g1"][1] is None  # g1 has no phase_title
+    assert rows["g4"] == (None, None)  # unplaced goals get no uid
+    conn.close()
+
+
+def test_m0037_is_idempotent(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0037_goals_arc_phase_uid import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        """CREATE TABLE goals (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            goal_id TEXT UNIQUE,
+            outcome TEXT, criterion TEXT, status TEXT,
+            arc_version TEXT, phase_title TEXT, placement_status TEXT
+        )"""
+    )
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+        "VALUES ('g1', 'o1', 'c1', 'done', 'v1.0.0', NULL, 'placed')"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+    first_uid = conn.execute("SELECT arc_uid FROM goals WHERE goal_id='g1'").fetchone()[0]
+
+    MIGRATION.up(conn)
+    conn.commit()
+    second_uid = conn.execute("SELECT arc_uid FROM goals WHERE goal_id='g1'").fetchone()[0]
+
+    assert first_uid == second_uid
+    conn.close()
+
+
+def test_m0037_handles_database_without_goals_table(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0037_goals_arc_phase_uid import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    alias_cols = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_uid_aliases)")}
+    assert alias_cols == {"old_uid", "new_uid", "uid_kind", "reason", "created_at"}
+    conn.close()
+
+
+def test_m0038_rewrites_entity_id_from_positional_id_to_arc_uid(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0038_github_sync_map_uid_cutover import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, phase_title TEXT, placement_status TEXT, arc_uid TEXT, phase_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "INSERT INTO goals VALUES (1, 'g1', 'First', 'v1.0.0', NULL, 'placed', 'arc-first', NULL)"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '1', 50)"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    row = conn.execute(
+        "SELECT entity_id FROM github_sync_map WHERE entity_type='roadmap_arc' AND github_number=50"
+    ).fetchone()
+    assert row == ("arc-first",)
+    conn.close()
+
+
+def test_m0038_deletes_the_two_live34_confirmed_bad_rows(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0038_github_sync_map_uid_cutover import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, phase_title TEXT, placement_status TEXT, arc_uid TEXT, phase_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '2', 21)"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '10', 29)"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    remaining = conn.execute(
+        "SELECT entity_id FROM github_sync_map WHERE entity_type='roadmap_arc'"
+    ).fetchall()
+    assert remaining == []
+    conn.close()
+
+
+def test_m0038_is_idempotent(tmp_path):
+    import sqlite3
+    from synlynk.migrations.m0038_github_sync_map_uid_cutover import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, phase_title TEXT, placement_status TEXT, arc_uid TEXT, phase_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    conn.execute(
+        "INSERT INTO goals VALUES (1, 'g1', 'First', 'v1.0.0', NULL, 'placed', 'arc-first', NULL)"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '1', 50)"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+    MIGRATION.up(conn)
+    conn.commit()
+
+    rows = conn.execute(
+        "SELECT entity_id FROM github_sync_map WHERE entity_type='roadmap_arc'"
+    ).fetchall()
+    assert rows == [("arc-first",)]
+    conn.close()
+
+
+def test_m0038_maps_positional_id_across_distinct_arc_versions(tmp_path):
+    """roadmap_arcs.id is ROW_NUMBER() over distinct arc_version, not goals.id."""
+    import sqlite3
+    from synlynk.migrations.m0038_github_sync_map_uid_cutover import MIGRATION
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "arc_version TEXT, phase_title TEXT, placement_status TEXT, arc_uid TEXT, phase_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER, "
+        "github_node_id TEXT, content_hash TEXT, last_synced_at TEXT, "
+        "PRIMARY KEY (entity_type, entity_id))"
+    )
+    # Goal insert order is the reverse of arc_version order, and v1.0.0 has
+    # two goals. roadmap_arcs.id 1 is v1.0.0 and id 3 is v3.0.0. Entity id
+    # '2' is the LIVE-34 deletion, so the surviving check is positional id 3.
+    conn.execute(
+        "INSERT INTO goals VALUES (1, 'g-v3', 'Third', 'v3.0.0', NULL, 'placed', 'arc-third', NULL)"
+    )
+    conn.execute(
+        "INSERT INTO goals VALUES (2, 'g-v1a', 'First A', 'v1.0.0', NULL, 'placed', 'arc-first', NULL)"
+    )
+    conn.execute(
+        "INSERT INTO goals VALUES (3, 'g-v1b', 'First B', 'v1.0.0', 'Phase', 'placed', 'arc-first', 'phase-1')"
+    )
+    conn.execute(
+        "INSERT INTO goals VALUES (4, 'g-v2', 'Second', 'v2.0.0', NULL, 'placed', 'arc-second', NULL)"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '1', 50)"
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) "
+        "VALUES ('roadmap_arc', '3', 77)"
+    )
+    conn.commit()
+
+    MIGRATION.up(conn)
+    conn.commit()
+
+    rows = dict(conn.execute(
+        "SELECT github_number, entity_id FROM github_sync_map WHERE entity_type='roadmap_arc'"
+    ).fetchall())
+    assert rows == {50: "arc-first", 77: "arc-third"}
+    conn.close()
+
