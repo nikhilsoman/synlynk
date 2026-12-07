@@ -78,7 +78,7 @@ def test_load_model_catalog_fallback_on_missing(tmp_path):
     ("tier", "codex_model"),
     (
         ("fast", "gpt-5.6-luna"),
-        ("pro", "gpt-5.6-terra"),
+        ("pro", "gpt-6.1-terra"),
         ("reasoning", "gpt-5.6-sol"),
     ),
 )
