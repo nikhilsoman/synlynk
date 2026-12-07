@@ -225,11 +225,13 @@ def _ensure_graph_status_for_head(repo_root: str) -> tuple["GraphEvaluation", bo
 
     if classify_workspace(repo_root) == "greenfield":
         write_greenfield_skeleton(repo_root)       # legacy-only skeleton; never published as a generation
-        ensure_docgraph(repo_root)
+        _build_legacy_docgraph_sidecar(repo_root)
         return evaluate_graph(repo_root, ""), True  # no in-scope files -> unavailable, never current
     head = _read_git_head_commit_direct(repo_root)
     result = evaluate_graph(repo_root, head)
     skip_extract = os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1"
+    if skip_extract:
+        _build_legacy_docgraph_sidecar(repo_root)
     dirty_ready = False
     if result.status in (GraphStatus.STALE, GraphStatus.UNAVAILABLE) and not skip_extract:
         should_extract = True
@@ -248,7 +250,6 @@ def _ensure_graph_status_for_head(repo_root: str) -> tuple["GraphEvaluation", bo
                 if pre_fp is not None and post_fp == pre_fp:
                     _write_dirty_fingerprint_marker(repo_root, post_fp)
                 dirty_ready = True
-    ensure_docgraph(repo_root)
     return result, dirty_ready
 
 
@@ -275,26 +276,43 @@ def ensure_graph_for_head(repo_root: str) -> bool:
     return dirty_ready and is_dirty_only_stale(result, head)
 
 
-def ensure_docgraph(repo_root: str, force: bool = False) -> bool:
-    """Ensure .synlynk/docgraph.json exists and is synchronized with workspace docs."""
-    docgraph_path = os.path.join(repo_root, ".synlynk", "docgraph.json")
-    if not force and os.path.isfile(docgraph_path):
-        try:
-            head_sha = _read_git_head_commit_direct(repo_root)
-            with open(docgraph_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-            if head_sha and data.get("built_at_commit") == head_sha:
-                return True
-        except Exception:
-            pass
+def ensure_docgraph(repo_root: str) -> bool:
+    """Return whether the published DocGraph is verified, HEAD-anchored, and clean."""
+    try:
+        from synlynk.graph_schema import resolve_artifact_path
 
+        artifact = Path(resolve_artifact_path(repo_root, "docgraph.json"))
+        data = json.loads(artifact.read_text(encoding="utf-8"))
+        manifest = json.loads((artifact.parent / "generation.json").read_text(encoding="utf-8"))
+        head = _read_git_head_commit_direct(repo_root)
+        return bool(
+            head
+            and isinstance(data, dict)
+            and data.get("built_at_commit") == head
+            and isinstance(manifest, dict)
+            and manifest.get("commit") == head
+            and manifest.get("worktree_clean") is True
+            and _worktree_is_clean(repo_root)
+        )
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return False
+
+
+def _build_legacy_docgraph_sidecar(repo_root: str) -> bool:
+    """Build the unverified legacy mirror needed by readers not yet generation-aware."""
+    # This sidecar is outside every verified generation. Keep it only for the
+    # unmigrated intent.py and maintainer.py readers; remove it once they use
+    # resolve_artifact_path.
     try:
         from synlynk.docgraph import build_docgraph
 
-        build_docgraph(repo_root, output_path=docgraph_path)
+        build_docgraph(repo_root)
         return True
     except Exception as exc:
-        print(f"  ⚠ docgraph generation failed: {exc}", file=sys.stderr)
+        print(
+            f"  ⚠ legacy DocGraph sidecar failed ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
         return False
 
 
@@ -369,6 +387,59 @@ def _read_git_head_commit_direct(repo_root: str) -> str:
     return ""
 
 
+def _worktree_is_clean(repo_root: str) -> bool:
+    """Return full Git worktree cleanliness; fail closed when it cannot be determined."""
+    # Generation manifests record in-scope-code cleanliness only; DocGraph
+    # reads deliberately require the whole tree clean so document edits invalidate it.
+    try:
+        result = subprocess.run(
+            [
+                "git",
+                "status",
+                "--porcelain",
+                "--untracked-files=all",
+                "--",
+                ".",
+                ":(exclude).synlynk",
+                ":(exclude)graphify-out",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0 and not result.stdout.strip()
+
+
+def _repository_snapshot(repo_root: str) -> str:
+    """Hash tracked and untracked repository files, excluding generated Synlynk state."""
+    result = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+        cwd=repo_root,
+        capture_output=True,
+    )
+    if result.returncode != 0:
+        raise ValueError("cannot inventory repository inputs for DocGraph generation")
+    root = Path(repo_root)
+    files: list[tuple[str, str | None]] = []
+    for raw in result.stdout.split(b"\0"):
+        if not raw:
+            continue
+        rel = os.fsdecode(raw)
+        if (
+            rel == ".synlynk"
+            or rel.startswith(".synlynk/")
+            or rel == "graphify-out"
+            or rel.startswith("graphify-out/")
+        ):
+            continue
+        path = root / rel
+        files.append((rel, hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None))
+    return hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+
+
 GRAPHIFY_OUT_DIRNAME = "graphify-out"
 
 
@@ -416,10 +487,29 @@ def _resolve_release_id(repo_root: str) -> str:
     return (_read_git_head_commit_direct(repo_root) or "")[:12]
 
 
+def _normalize_staged_docgraph(repo_root: str, path: Path) -> None:
+    """Remove wall-clock variance so identical snapshots have one content-addressed id."""
+    result = subprocess.run(
+        ["git", "show", "-s", "--format=%cI", "HEAD"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+    )
+    if result.returncode != 0 or not result.stdout.strip():
+        raise ValueError("cannot resolve commit timestamp for DocGraph generation")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError("DocGraph document must be a JSON object")
+    # Deterministic snapshot time is the HEAD committer date, not wall clock time.
+    data["built_at"] = result.stdout.strip()
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+
+
 def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
     """Run Graphify extraction and atomically publish an immutable generation under writer_lock."""
     from synlynk.graph_generation import (
         MANIFEST_NAME,
+        _sha256,
         build_manifest,
         fingerprint,
         generation_id,
@@ -427,6 +517,12 @@ def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
     )
 
     before = fingerprint(repo_root)
+    try:
+        repository_before = _repository_snapshot(repo_root)
+    except Exception as exc:
+        detail = str(exc) if isinstance(exc, (OSError, ValueError)) else f"{type(exc).__name__}: {exc}"
+        _emit_graphify_extract_failed(repo_root, detail)
+        return False
     store_dir = os.path.join(repo_root, ".synlynk")
     out_dir = os.path.join(store_dir, GRAPHIFY_OUT_DIRNAME)
     os.makedirs(out_dir, exist_ok=True)
@@ -458,16 +554,40 @@ def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
         extractor=f"graphify {version}",
         release_id=_resolve_release_id(repo_root),
     )
-    gen_id = generation_id(manifest)
-    staging = Path(store_dir) / "graph" / "generations" / f"{gen_id}.staging"
-    shutil.rmtree(staging, ignore_errors=True)
-    staging.mkdir(parents=True)
-    shutil.copyfile(graph_path, staging / "graph.json")
-    (staging / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    generations = Path(store_dir) / "graph" / "generations"
+    generations.mkdir(parents=True, exist_ok=True)
+    staging = generations / ".building.staging"
+    if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
+        staging.unlink(missing_ok=True)
+    else:
+        shutil.rmtree(staging, ignore_errors=True)
+    staging.mkdir()
     try:
+        from synlynk.docgraph import build_docgraph
+
+        shutil.copyfile(graph_path, staging / "graph.json")
+        build_docgraph(repo_root, output_path=str(staging / "docgraph.json"))
+        _normalize_staged_docgraph(repo_root, staging / "docgraph.json")
+        if fingerprint(repo_root) != before or _repository_snapshot(repo_root) != repository_before:
+            raise ValueError("worktree changed during DocGraph extraction; nothing published")
+        manifest["artifacts"]["docgraph.json"] = _sha256(staging / "docgraph.json")
+        gen_id = generation_id(manifest)
+        (staging / MANIFEST_NAME).write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+        named_staging = generations / f"{gen_id}.staging"
+        if named_staging.is_symlink() or (named_staging.exists() and not named_staging.is_dir()):
+            named_staging.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(named_staging, ignore_errors=True)
+        os.replace(staging, named_staging)
+        staging = named_staging
         publish_generation(repo_root, staging, gen_id)
-    except ValueError as exc:
-        _emit_graphify_extract_failed(repo_root, str(exc))
+    except Exception as exc:
+        if staging.is_symlink() or (staging.exists() and not staging.is_dir()):
+            staging.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(staging, ignore_errors=True)
+        detail = str(exc) if isinstance(exc, (OSError, ValueError)) else f"{type(exc).__name__}: {exc}"
+        _emit_graphify_extract_failed(repo_root, detail)
         return False
     try:
         from synlynk.graph_cache import write_traversal_cache
@@ -481,6 +601,7 @@ def _extract_and_publish_locked(repo_root: str, version: str) -> bool:
 def _run_graphify_extract(repo_root: str) -> bool:
     """Ensure Graphify is installed and execute deterministic AST extraction."""
     if os.environ.get("SYNLYNK_SKIP_GRAPHIFY_EXTRACT") == "1":
+        _build_legacy_docgraph_sidecar(repo_root)
         return True
 
     extra_paths = [
@@ -498,9 +619,11 @@ def _run_graphify_extract(repo_root: str) -> bool:
             installed = install_tool("graphify")
             if not installed:
                 _emit_graphify_extract_failed(repo_root, "graphify install failed")
+                _build_legacy_docgraph_sidecar(repo_root)
                 return False
         except Exception as exc:
             _emit_graphify_extract_failed(repo_root, str(exc))
+            _build_legacy_docgraph_sidecar(repo_root)
             return False
 
     from synlynk._constants import SUPPORTED_GRAPHIFY_VERSIONS
@@ -509,6 +632,7 @@ def _run_graphify_extract(repo_root: str) -> bool:
     version = graphify_version()
     if version not in SUPPORTED_GRAPHIFY_VERSIONS:
         _emit_graphify_extract_failed(repo_root, f"unsupported graphify version {version or 'unknown'}")
+        _build_legacy_docgraph_sidecar(repo_root)
         return False
     try:
         with graph_generation.writer_lock(repo_root):
@@ -517,7 +641,8 @@ def _run_graphify_extract(repo_root: str) -> bool:
         _emit_graphify_extract_failed(repo_root, "another graph build holds the lock")
         return False
     except Exception as exc:
-        _emit_graphify_extract_failed(repo_root, str(exc))
+        detail = str(exc) if isinstance(exc, (OSError, ValueError)) else f"{type(exc).__name__}: {exc}"
+        _emit_graphify_extract_failed(repo_root, detail)
         return False
 
 

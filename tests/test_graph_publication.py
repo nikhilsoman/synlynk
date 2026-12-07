@@ -1,4 +1,5 @@
 # tests/test_graph_publication.py
+import hashlib
 import json
 import multiprocessing
 import os
@@ -9,7 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from synlynk import graph_generation, scan
-from synlynk.graph_generation import current_generation, publish_generation, writer_lock
+from synlynk.graph_generation import current_generation, graph_provenance, publish_generation, writer_lock
 from synlynk.graph_schema import GraphSchemaError, load_repo_graph, resolve_graph_path
 from synlynk.graph_status import GraphStatus, evaluate_graph
 from tests.graphify_fixture import GOOD_GRAPH, git, make_fixture_repo, stage_generation
@@ -20,6 +21,21 @@ pytestmark = pytest.mark.usefixtures("no_stub_graphify_extract")
 def _publish(root, name, **kw):
     with writer_lock(str(root)):
         return publish_generation(str(root), stage_generation(root, name, **kw), name)
+
+
+def _publish_generation_with_docgraph(root, name="g1"):
+    repo = make_fixture_repo(root, files={"a.py": "def f():\n    return 1\n"})
+    head = git(repo, "rev-parse", "HEAD")
+    staging = stage_generation(repo, name, manifest={"commit": head})
+    docgraph = staging / "docgraph.json"
+    docgraph.write_text(json.dumps({"documents": []}))
+    manifest_path = staging / "generation.json"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["artifacts"]["docgraph.json"] = hashlib.sha256(docgraph.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest))
+    with writer_lock(str(repo)):
+        publish_generation(str(repo), staging, name)
+    return repo, head
 
 
 def test_publish_switches_pointer_and_consumers_follow(tmp_path):
@@ -99,6 +115,34 @@ def test_tampered_graph_fails_closed(tmp_path):
     with pytest.raises(GraphSchemaError, match="hash"):
         resolve_graph_path(str(tmp_path))
     assert load_repo_graph(str(tmp_path)) is None
+
+
+def test_tampered_listed_docgraph_makes_generation_unavailable(tmp_path):
+    repo, head = _publish_generation_with_docgraph(tmp_path)
+    (repo / ".synlynk/graph/generations/g1/docgraph.json").write_text("{}")
+
+    result = evaluate_graph(str(repo), head)
+
+    assert result.status is GraphStatus.UNAVAILABLE
+    assert result.reasons == ["published docgraph.json hash does not match its manifest"]
+    assert graph_provenance(str(repo))["status"] == "unavailable"
+
+
+def test_missing_listed_docgraph_makes_generation_unavailable(tmp_path):
+    repo, head = _publish_generation_with_docgraph(tmp_path)
+    (repo / ".synlynk/graph/generations/g1/docgraph.json").unlink()
+
+    result = evaluate_graph(str(repo), head)
+
+    assert result.status is GraphStatus.UNAVAILABLE
+    assert "docgraph.json" in result.reasons[0]
+
+
+def test_unlisted_extra_generation_file_is_ignored(tmp_path):
+    repo, head = _publish_generation_with_docgraph(tmp_path)
+    (repo / ".synlynk/graph/generations/g1/debug.log").write_text("not an artifact")
+
+    assert evaluate_graph(str(repo), head).status is GraphStatus.CURRENT
 
 
 def test_corrupt_pointer_or_manifest_fails_closed(tmp_path):
@@ -226,6 +270,7 @@ def test_unsupported_graphify_version_refuses(tmp_path, monkeypatch):
     assert current_generation(str(repo)) == ""
     sentinel = (repo / ".synlynk" / "sentinel.md").read_text()
     assert "unsupported graphify version 0.8.0" in sentinel
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
 
 
 def test_resolve_release_id_prefers_tag_then_commit(tmp_path, monkeypatch):
