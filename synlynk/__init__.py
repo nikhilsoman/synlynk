@@ -136,6 +136,10 @@ def __getattr__(name):
         value = getattr(_importlib.import_module(module_name), name)
         globals()[name] = value
         return value
+    if name == "_returning_launch_summary":
+        value = getattr(_importlib.import_module("synlynk.launch"), name)
+        globals()[name] = value
+        return value
     raise AttributeError(name)
 
 CYCLE_COLORS = {
