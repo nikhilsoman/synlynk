@@ -263,14 +263,13 @@ def cmd_launch_ftue(
 
     tasks = _pkg("_select_launch_tasks")(scan)
 
-    from synlynk.scan import format_scan_delta
-    scan_delta = format_scan_delta()
-    if scan_delta:
-        print(f"  {_CYAN}{scan_delta}{_RESET}\n")
-
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
               f"{_DIM}workspace: {scan.get('workspace_name', 'unknown')}{_RESET}\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(f"  {_CYAN}{scan_delta}{_RESET}\n")
         for i, t in enumerate(tasks, 1):
             est = t.get("est_hours", 1)
             est_str = f"~{int(est * 60)}m" if est < 1 else f"~{int(est)}h"
@@ -1107,6 +1106,8 @@ def _launch_screen_tasks(tasks: list, scan: dict):
     """Screen 1 — task selection TUI. Returns chosen template dict or None if user skips."""
     while True:
         _wiz_clear()
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
         ws_name = scan.get("workspace_name", "workspace")
         repos = scan.get("repos", [])
         primary = repos[0] if repos else {}
@@ -1117,6 +1118,8 @@ def _launch_screen_tasks(tasks: list, scan: dict):
 
         print(f"\n  {_BOLD}{_CYAN}◆ synlynk launch{_RESET}")
         print(f"  {_DIM}{ws_name} · {stack} · {topology} repo · {agent_names}{_RESET}\n")
+        if scan_delta:
+            print(f"  {_CYAN}{scan_delta}{_RESET}\n")
         print(f"  Where do you want to start?\n")
 
         cycle_ansi = {

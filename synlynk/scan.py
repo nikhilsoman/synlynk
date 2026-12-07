@@ -2006,17 +2006,27 @@ def format_scan_delta(scan: Optional[dict] = None) -> str:
     if not isinstance(delta, dict):
         delta = {}
 
-    coverage = delta.get("coverage_pct", delta.get("coverage_delta_pct"))
-    typed = scan.get("typed_pct", delta.get("typed_pct"))
+    def _first_present(*values):
+        return next((value for value in values if value is not None), None)
+
+    coverage = _first_present(
+        delta.get("coverage_pct"), delta.get("coverage_delta_pct"),
+        (scan.get("tests") or {}).get("ratio") * 100
+        if isinstance(scan.get("tests"), dict) and isinstance((scan.get("tests") or {}).get("ratio"), (int, float))
+        else None,
+    )
+    typed = _first_present(scan.get("typed_pct"), delta.get("typed_pct"))
     if typed is None:
         source = scan.get("source") or []
         typed_values = [row.get("typed_pct") for row in source
-                        if isinstance(row, dict) and row.get("typed_pct") is not None]
+                        if isinstance(row, dict)
+                        and isinstance(row.get("typed_pct"), (int, float))
+                        and not isinstance(row.get("typed_pct"), bool)]
         typed = round(sum(typed_values) / len(typed_values)) if typed_values else None
     git = scan.get("git") or {}
-    trend = delta.get("git_churn_trend", delta.get("churn_trend"))
+    trend = _first_present(delta.get("git_churn_trend"), delta.get("churn_trend"))
     if trend is None and isinstance(git, dict):
-        trend = git.get("churn_trend", git.get("trend"))
+        trend = _first_present(git.get("churn_trend"), git.get("trend"))
 
     parts = []
     if coverage is not None:

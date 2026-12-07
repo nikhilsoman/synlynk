@@ -331,6 +331,21 @@ def test_launch_screen_tasks_skip_returns_none(monkeypatch):
     assert result is None
 
 
+def test_launch_screen_tasks_renders_scan_delta_after_clear(monkeypatch, capsys, tmp_path):
+    task = synlynk._select_launch_tasks(_minimal_scan())[0]
+    monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 's')
+    import synlynk.wizard as wizard_module
+    monkeypatch.setattr(wizard_module, '_wiz_clear', lambda: print('SCREEN_CLEAR'))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / '.synlynk').mkdir()
+    (tmp_path / '.synlynk' / 'scan-result.json').write_text('{"tests": {"ratio": 0.5}}')
+
+    synlynk._launch_screen_tasks([task], _minimal_scan())
+
+    out = capsys.readouterr().out
+    assert out.index('SCREEN_CLEAR') < out.index('Scan delta: coverage +50% since last scan')
+
+
 def test_launch_screen_cycles_returns_on_any_key(monkeypatch, capsys):
     monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 'x')
     synlynk._launch_screen_cycles()
