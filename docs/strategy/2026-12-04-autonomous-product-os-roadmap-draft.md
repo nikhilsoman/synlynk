@@ -280,7 +280,7 @@ Post-Launch ladder (each needs its own spec + measurement):
 *The gates added to §9 above (metrics trust, upgrade promise, safety envelope, offline pulls) are **proposals** backed by panel consensus, not conclusions established by prior specs.*
 
 - **P0 — gates any public preview:** Release Tracks Phase 0 (fail-closed publication boundary) → state consolidation + LIVE-35 cost capture (gates *metric claims*; confirm whether it also gates publication) → Track S (v0.41.0) → `dec-049b4dbf` intake with telemetry default-off → written upgrade promise → autonomy safety envelope incl. the one reproducible org demo → offline-by-default pulls → **5×2 FTUE matrix green as the publication acceptance criterion**.
-- **P1 — the preview's implementation work:** Lite Add-ins and FTUE build-out; weekly **tagged pre-release** cadence on the preview channel with a named triage owner; self-build metrics with the sample floor of 5.
+- **P1 — the preview's implementation work:** Lite Add-ins and FTUE build-out; weekly **tagged pre-release** cadence on the preview channel with a named triage owner; self-build metrics with the sample floor of 5. **Task-boundary context management** ([spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md), gh:#5118, `goal-e79062e8`): S0 reconcile the unlanded October slices, then S1+S2 measure-and-nudge (rides the P0 cost-capture work), then S3+S4 pack content and delivery.
 - **P2:** website, identity/billing (Plan/License Tier), connected Vizor, Deep pack registry, hosted services, reconciling hosted architecture with platform-vision.
 - **FTUE placement (resolved by amendment review):** the 5×2 matrix is an explicit release gate in §8, so it is a **P0 acceptance criterion**; building the FTUE and Lite Add-ins is P1 work. The earlier "P1 content" reading did not reconcile with §8.
 
@@ -296,7 +296,8 @@ Post-Launch ladder (each needs its own spec + measurement):
 5. **Spec: Domain pack Lite vs Deep** — tiered validation in `domain_pack_schema.py` (`Lite` subset vs `Deep` extension), `domain_packs_lite` vs `domain_packs_deep` entitlements, and Deep’s Tri-Graph + verification-oracle binding that runs as a permissioned tool (not a slice). Blocks Expertise proof for both Core Add-ins and Hosted Opt-ins.
 6. **Spec: Domain pack loader → dispatch binding (Lite add-in slice)** — how `load_domain_pack` precedence + `domaingraph` selection becomes a ≤1.5K prompt prior in `dispatch_pipeline.py`. Owner: architect. Thin slice; deep verification follows after wallet isolation proven.
 6a. **Validate: harness permission parity (#5728 under #5054)** — complete the investigation before finalizing per-harness guidance in the native-skill spec/plan (PR #5729 records the dependency). Gates Track S v0.41.0 guidance, not its manifests. Owner: architect.
-7. **Defer explicitly:** Team/Enterprise SSO/RBAC/residency, community marketplace, multi-repo mesh — file as `Later` bucket, no spec work until MAP wallets have one measured cycle.
+7. **Plan: Task-boundary context management** — turn [the 2026-12-07 spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md) into a plan (S0 landing audit → S1 `context budget` → S2 boundary record + nudge → S3 pack readers → S4 Claude hooks). Owner: TPM + codex. P1; consolidates gh:#2603, #2574, #2822 under gh:#5118.
+8. **Defer explicitly:** Team/Enterprise SSO/RBAC/residency, community marketplace, multi-repo mesh — file as `Later` bucket, no spec work until MAP wallets have one measured cycle.
 
 ---
 
