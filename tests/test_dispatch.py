@@ -2588,6 +2588,47 @@ def test_codex_writable_root_flags_include_gh_shim_except_for_review():
     assert codex_sandbox_writable_root_flags(read_only=True) == []
 
 
+def test_codex_writable_root_flags_do_not_override_existing_roots():
+    from synlynk.dispatch import codex_sandbox_writable_root_flags
+
+    assert codex_sandbox_writable_root_flags(
+        read_only=False,
+        existing_flags=["-c", "sandbox_workspace_write.writable_roots=[\"/custom\"]"],
+    ) == []
+
+
+def test_grok_baseline_declares_sandbox_flag_for_preflight():
+    from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+
+    assert "--sandbox" in HARNESS_CAPABILITY_BASELINES["grok"]["dispatch_flags"]["valid_flags"]
+
+
+def test_grok_sandbox_profile_keeps_git_worktree_clean(git_worktree_repo):
+    import subprocess
+
+    from synlynk.dispatch import ensure_grok_dispatch_sandbox
+
+    ensure_grok_dispatch_sandbox(str(git_worktree_repo))
+    result = subprocess.run(
+        ["git", "-C", str(git_worktree_repo), "status", "--short"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_install_durable_gh_shim_returns_none_on_os_error(monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    def fail_install():
+        raise OSError("read-only home")
+
+    monkeypatch.setattr("synlynk.gh_shim.install_shim", fail_install)
+    assert dispatch_mod._install_durable_gh_shim() is None
+
+
 def test_grok_dispatch_launches_with_gh_shim_sandbox_profile(project_dir, monkeypatch):
     import os
 

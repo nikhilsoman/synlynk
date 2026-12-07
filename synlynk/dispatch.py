@@ -129,13 +129,17 @@ def ensure_grok_dispatch_sandbox(worktree_path: str) -> str:
     return DISPATCH_GROK_SANDBOX_PROFILE
 
 
-def codex_sandbox_writable_root_flags(read_only: bool = False) -> list[str]:
+def codex_sandbox_writable_root_flags(
+    read_only: bool = False, existing_flags: Optional[Sequence[str]] = None
+) -> list[str]:
     """Codex ``-c`` overrides that add the default writable-path allowlist.
 
     Review dispatches keep ``writable_roots=[]`` so this returns nothing when
     ``read_only`` is set.
     """
-    if read_only:
+    if read_only or any(
+        "sandbox_workspace_write.writable_roots=" in flag for flag in (existing_flags or [])
+    ):
         return []
     roots = default_sandbox_writable_paths()
     if not roots:
@@ -5317,6 +5321,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "agy" and permissions:
         perm_lines = "\n".join(f"- {p}" for p in permissions)
         task = f"## Permissions\n{perm_lines}\n\n{task}"
+    if agent == "grok" and not any(
+        flag == "--sandbox" or flag.startswith("--sandbox=") for flag in flags
+    ):
+        flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
@@ -5436,8 +5444,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     flags = flags + ["--add-dir", git_common_dir]
         except Exception:
             pass
-        if task_type != "review":
-            flags = flags + codex_sandbox_writable_root_flags(read_only=False)
+        write_capable = any(
+            permission.startswith(("write:", "run:")) for permission in permissions
+        )
+        if write_capable and task_type != "review":
+            flags = flags + codex_sandbox_writable_root_flags(
+                read_only=False, existing_flags=flags
+            )
     if agent == "muse":
         if "--json" not in flags:
             flags = flags + ["--json"]
@@ -5488,8 +5501,6 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         flags = flags + ["--cwd", worktree_path]
     if agent == "grok" and worktree_path:
         ensure_grok_dispatch_sandbox(worktree_path)
-        if "--sandbox" not in flags:
-            flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
     if agent == "muse" and worktree_path and "--workspace" not in flags:
