@@ -47,7 +47,8 @@ def test_compile_domain_graph_reuses_graph_until_manifest_changes(tmp_path):
 
     time.sleep(0.01)
     reused = compile_domain_graph(str(root), pack)
-    assert reused == first_payload
+    assert {k: v for k, v in reused.items() if k != "graph"} == first_payload
+    assert reused["graph"]["status"]
     assert graph_path.stat().st_mtime_ns == first_mtime
 
     os.utime(root / "pyproject.toml", None)

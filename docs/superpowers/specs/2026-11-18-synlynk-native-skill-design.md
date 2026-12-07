@@ -7,6 +7,12 @@ Design approved via brainstorm, 2026-11-18. Separate spec from, and sequenced **
 and is not blocked by that work. Closes the "fold in vs. defer" question on issue #5367 (folded in, as the
 structural centerpiece of this spec, not patched separately).
 
+**Amendment 2026-12-02.** The absorb-and-fork decision stands. The skill inventory in that decision does
+not cover the native surface a harness must share if every user is to get the same Synlynk. Section
+"Native surface audit" is the gap list and the expanded tree. It is part of this design, not a follow-up
+ticket. The 2026-11-18 plan (`docs/superpowers/plans/2026-11-18-synlynk-native-skill.md`) still describes
+the original 13+4 inventory and has to be revised before implementation of the added skills.
+
 ## Problem Statement
 
 Two related problems, both load-bearing enough to fix together:
@@ -97,16 +103,22 @@ skills/synlynk/
   systematic-debugging/SKILL.md
   using-git-worktrees/SKILL.md              # + synlynk worktree-naming convention baked in
   subagent-driven-development/SKILL.md
-  dispatching-parallel-agents/SKILL.md      # + capability-based harness routing baked in
+  dispatching-parallel-agents/SKILL.md      # fan-out only; one job goes to dispatching-work
   finishing-a-development-branch/SKILL.md   # + worktree hygiene sweep baked in
   requesting-code-review/SKILL.md           # + cross-harness+model review rule baked in
   receiving-code-review/SKILL.md
-  verification-before-completion/SKILL.md
+  verification-before-completion/SKILL.md   # + effect-verified completion, not exit 0
   executing-plans/SKILL.md
-  # --- synlynk-unique skills (new, this spec) ---
+  # --- synlynk-unique skills ---
+  setting-up-synlynk/SKILL.md               # init / new / scan / doctor, greenfield vs brownfield
+  dispatching-work/SKILL.md                 # one job: route, pack, dispatch, jobs, proof, capacity
+  using-proposal-studio/SKILL.md            # proposals, approve/hold/revise/drop/reorder/pin
+  using-capability-and-cost/SKILL.md        # ratings matrix, n≥5, spend, ceiling, cost log
+  using-context/SKILL.md                    # scan, pack, impact, domain slice, token ceilings
+  using-vizor/SKILL.md                      # which room to open; does not restate the other skills
   using-agent-studio/SKILL.md
   using-github/SKILL.md
-  managing-work-items/SKILL.md
+  managing-work-items/SKILL.md              # intent, goals, stories, backlog, generated roadmap views
   using-memory-and-devlogs/SKILL.md
 .claude-plugin/plugin.json
 .codex-plugin/plugin.json
@@ -115,38 +127,131 @@ gemini-extension.json
 hooks/hooks.json                            # SessionStart → inject using-synlynk
 ```
 
-### The four synlynk-unique skills
+### Synlynk-unique skills
 
-Clustered by recurring task shape, not by subsystem noun — mirrors how superpowers itself clusters by task
-rather than by concept. Each covers a load-bearing cross-cutting concern explicitly (see rationale below),
-rather than spawning further skills per concern:
+Clustered by recurring task shape, not by subsystem noun. The 2026-11-18 list of four left the execution
+contract, the proposal gate, the capability/cost matrix, and context packing unnamed. Those are the tasks
+a harness actually performs. They are skills of their own. GOVERNS, goals, and "agents" stay folded, and
+the skill that owns each one is named here so a later edit cannot drop them quietly.
 
-- **using-agent-studio** — roles/charters, Capability-Based Task Allocation table and its per-cell
-  floor-of-5 exception, empirical capability-based routing, **and 100% GOVERNS adherence as a
-  dispatch-preflight gate** (GOVERNS is not a separate skill — it is a gate this skill enforces at
-  dispatch time).
-- **using-github** — gh role-shim pattern, non-author review requirement, cross-harness+model review gate,
-  merge-authority check (`synlynk policy check-merge`), `--requires-gh-write` routing, the
-  personal-token-off-limits rule.
-- **managing-work-items** — roadmap.md/todo.md as state.db-rendered (not hand-edited) views, the Roadmap
-  Drift Gate (decisions/goals/roadmap_arcs consistency — **goals are a node type this skill covers, not a
-  separate skill**), the "plan committed → generate GOVERNS-linked stories autonomously" rule.
-- **using-memory-and-devlogs** — anti-amnesia mid-session checkpointing, devlog format, project-docs memory
-  conventions. About session hygiene, not a product subsystem — a distinct cluster from the three above.
+**Added 2026-12-02**
 
-**Explicitly not added as separate skills** (folded into the above instead, to avoid recreating #5367's
-fragmentation at skill-granularity): `using-GOVERNS` (folded into `using-agent-studio` + `managing-work-items`),
-`using-goals` (folded into `managing-work-items`), `using-agents` (synlynk's harness-routing additions are
-baked into the forked `dispatching-parallel-agents`, not a new skill).
+- **setting-up-synlynk** — the shared first hour. Brownfield: `synlynk init` only when the repo has no
+  Synlynk state, then `synlynk scan`, `synlynk doctor`, `synlynk onboard` when artifacts are broken.
+  Greenfield: `synlynk new`, and do not point a blank canvas at brownfield scan as if code already existed.
+  `synlynk quickstart` is the path that ends in one verified dispatch. This skill does not re-explain
+  dispatch, context, or cost. It ends by pointing at those skills.
+- **dispatching-work** — one unit of work. Required procedure, in order: linked goal or story (the GOVERNS
+  preflight; fail closed when the workspace is in enforce mode), context pack from `using-context`,
+  harness and model from `using-capability-and-cost`, `synlynk dispatch` as the role that owns the work,
+  then `synlynk jobs` / `synlynk logs`. Completion language follows the effect check. Exit 0, an empty
+  diff, `unknown`, and an unverified GitHub write are not success. `synlynk jobs handoff` is the stall
+  path. Capacity is the last section, not a separate skill: default is the machine already in use;
+  `synlynk swarm lease` is for a run that should not stay on the laptop, with idle timeout, dead-agent
+  watchdog, and max duration. Never describe a leased machine that `synlynk swarm status` does not show.
+  `dispatching-parallel-agents` remains the fan-out skill and must point here for a single job.
+- **using-proposal-studio** — the human gate on the next slice. Open Proposal Studio (`proposal_studio.html`
+  in Vizor; the nav label may still say Roadmap Studio). Proposals already exist from TPM and maintainer
+  sweeps. The gestures are the ones the studio already implements: approve, hold, revise, drop, reorder,
+  pin. Approve is the release gesture for a proposal. This skill does not hand-edit `roadmap.md` or
+  `todo.md`, and it does not invent a second release wizard. `synlynk tpm wake` and `synlynk maintainer wake`
+  are how proposals get produced. The skill tells the harness to read and act on them, not to reimplement
+  the sweep.
+- **using-capability-and-cost** — the matrix, read from the ledger, not from a static table in the skill
+  text. Before naming a harness for a task type, run `synlynk capability report` (or `synlynk score list`
+  when the question is one story). State harness, model, task type, sample count, and quality only when
+  that pair has at least 5 samples. Below that, say unmeasured and leave the choice inside the eligible
+  set. Cost is the same skill: `synlynk cost log` for work this session did outside a dispatched job,
+  `synlynk status` for the ceiling, and stop when the circuit breaker trips. Actual versus estimate is
+  reported from `cost_entries`. The skill must not invent a dollar figure or a quality score.
+- **using-context** — what the run is allowed to see. `synlynk scan` refreshes the code graph and the doc
+  sidecar. `synlynk pack` (and `synlynk context pack`) builds the pack. `synlynk impact` answers blast
+  radius. `synlynk domain status` names the active domain pack and the slice size. Ceilings that are
+  already law stay in the skill as numbers the harness must not exceed: about 3,000 tokens for the code
+  pack, 1,500 for a domain slice. The skill shows a receipt (sources and counts). It does not browse the
+  graph or author a new pack. Domain-pack *authoring* stays deferred, below.
+- **using-vizor** — promoted out of the deferred list. Vizor is the shared visual surface, not a
+  cross-repo footnote. This skill is a room index and nothing else: Proposal Studio → `using-proposal-studio`,
+  Agent Roles → `using-agent-studio`, Architect Map and the product/logical/world views → `using-context`,
+  Effort & Cost and Efficiency → `using-capability-and-cost`, Infra View → the capacity section of
+  `dispatching-work`. Open it with `synlynk viz`. The Workspace Map update protocol stays a conditional
+  step inside `finishing-a-development-branch`, which is the only place a cross-repo edge changes.
 
-**Deferred, not in this tree:** `using-vizor` — narrower, lower-frequency trigger (only fires per the existing
-conditional Workspace Map Update Protocol, when a PR changes a cross-repo relationship). Safe to add later
-without disturbing this mechanism; not essential to Stage 0.
+**Original four, with the gaps closed by the skills above**
+
+- **using-agent-studio** — roles, charters, `synlynk agent`, `synlynk fleet list|apply`, and who is
+  actually staffed. The allocation table and the floor of 5 are enforced in `using-capability-and-cost`.
+  The GOVERNS preflight is enforced in `dispatching-work`. This skill does not restate either procedure.
+  It does say which role is accountable for the dispatch.
+- **using-github** — gh role-shim, non-author review, cross-harness+model review, `synlynk policy
+  check-merge`, `--requires-gh-write`, personal token off limits. Unchanged in scope.
+- **managing-work-items** — intent through stories. `synlynk intent capture` and `synlynk intent list`
+  are the capture step. Decomposition and classification land as goals and stories (`synlynk goal`,
+  `synlynk story`, `synlynk backlog`), linked before dispatch. `roadmap.md` and `todo.md` are rendered
+  views from `state.db`. The drift gate stays here. The "plan committed → generate GOVERNS-linked
+  stories" rule stays here. The human accept/reject of a packaged proposal is `using-proposal-studio`,
+  not this skill.
+- **using-memory-and-devlogs** — anti-amnesia checkpoints, devlog format, memory conventions. Unchanged.
+
+**Required subsections inside forked ceremonies** (still not new skills):
+
+- **brainstorming** records a real dilemma with `synlynk decide`. The ledger status `approved` means the
+  panel spoke. It is not permission to implement. `--record` is used only when the operator asked to
+  record.
+- **systematic-debugging** carries the Live Issues SOP already in `AI_INSTRUCTIONS.md`: declare severity,
+  no fix before the cause is confirmed, Sev1 gets an RCA doc. That SOP is Synlynk policy and is currently
+  absent from the skill tree.
+- **verification-before-completion** requires the effect check. A green job status with
+  `effect_state=unknown` is not verification.
+- **using-synlynk** stays a map. It also states the session rules that have no task shape of their own:
+  home versus dispatched, constitutional bearings (`synlynk bearings` / `synlynk session bearings`) as
+  outcomes rather than law numbers, and which of the skills above to open. It does not copy their
+  procedures.
+
+**Explicitly not separate skills:** `using-GOVERNS`, `using-goals`, `using-intent`, `using-dispatch` as a
+second name beside `dispatching-work`, `using-cost` beside `using-capability-and-cost`, `using-agents`,
+`using-swarm`, `using-domain`. Each of those phrases is owned by a skill named above.
+
+**Still not in this tree** (present in the CLI, not part of the shared experience this pack unifies):
+marketing ceremony, testbed, relay and mesh operations, media generation, edition and IBPD quote
+commands, credit grants, backup and state quarantine, spike eval. A harness that needs one of these
+reads `synlynk help`. The skill pack does not teach them.
+
+## Native surface audit (2026-12-02)
+
+The original tree took the Superpowers ceremony list as the spine and added four policy clusters. That
+covers how a session writes a plan, tests, and a review. It does not cover the Synlynk surface those
+ceremonies call, and it does not cover the surface that exists only in Synlynk. The check was the
+command tree in `synlynk/cli.py`, the trigger registry in `AI_INSTRUCTIONS.md`, and the Vizor rooms in
+`synlynk/viz/home.py` plus `proposal_studio.html`.
+
+| Native surface | What the original tree said | What was actually missing |
+|---|---|---|
+| Dispatch | A shell-out example. Routing mentioned inside `dispatching-parallel-agents`. GOVERNS gate mentioned inside `using-agent-studio`. | The one-job procedure: link, pack, choose a measured harness, dispatch, watch `jobs`, and refuse to call an unverified effect done. Fan-out is a different task. |
+| Proposal / Roadmap Studio | `managing-work-items` mentioned `roadmap.md` as a generated file and the drift gate. | The studio itself: multi-source proposals and approve, hold, revise, drop, reorder, pin. `synlynk tpm` and `synlynk maintainer` never appear. |
+| Capability and cost | Floor of 5 named as a property of the allocation table inside `using-agent-studio`. `cost log` appears once in a shell-out list. | `synlynk capability report`, `synlynk score`, the rule that fewer than 5 samples is unmeasured, the breaker, actual versus estimate, and quota headroom (`synlynk quota`). |
+| Context | Not named. | `synlynk scan`, `synlynk pack`, `synlynk context pack`, `synlynk impact`, graph refresh, domain status, the two token ceilings. |
+| Intent, goals, stories | Goals folded into `managing-work-items` in one clause. The live `AI_INSTRUCTIONS.md` lifecycle block suggests `goal create` at the end of a spec. | `synlynk intent capture`, backlog triage, and story claim/ready/done as the path from a sentence to a dispatchable unit. |
+| Decide | Not named. | `synlynk decide`, including the rule that a recorded panel is not execution approval. |
+| Vizor | Deferred, and only for the cross-repo map update. | Agent Studio, Proposal Studio, Architect Map, Effort & Cost, Efficiency, Infra View. `synlynk viz` is how a harness opens them. |
+| Setup | Not named. | `init`, `new`, `start`, `quickstart`, `scan`, `doctor`, `onboard`. Greenfield and brownfield are different entries. |
+| Constitution in session | Not named. The spec predates treating bearings as the session card. | `synlynk bearings`. Laws stay out of skill titles. The card still has to load on every harness. |
+| Live issues | Not named. | The Sev1/Sev2/Sev3 SOP in `AI_INSTRUCTIONS.md` has no skill to land in. |
+| Swarm lease | Not named. | `synlynk swarm lease|status|destroy`. Real capacity control, easy to invent stories about when the ledger is empty. |
+| Domain packs | Deferred as a future registry of industry skills. | `synlynk domain list|inspect|status` is already a core read. Authoring a pack is still future work. Reading the active pack is not. |
+
+The expanded tree above is the response. Six skills were added. `using-agent-studio` and
+`managing-work-items` gained explicit boundaries so they no longer silently own routing, cost, and
+proposals. `using-synlynk` gained bearings and the room map. Four forked ceremonies gained one Synlynk
+subsection each. Nothing else in the CLI was promoted into a skill.
 
 ## Content scope — Stage 0 (this spec's deliverable)
 
-- Fork and adapt the 13 ceremony skills listed above, plus author the 4 synlynk-unique skills and the
-  `using-synlynk` meta-skill.
+- Fork and adapt the 13 ceremony skills listed above, including the four required Synlynk subsections
+  (decide, live issues, effect check, and the single-job pointer inside `dispatching-parallel-agents`).
+- Author `using-synlynk` and the ten synlynk-unique skills listed in the architecture tree. The original
+  four remain. The six from the 2026-12-02 audit are `setting-up-synlynk`, `dispatching-work`,
+  `using-proposal-studio`, `using-capability-and-cost`, `using-context`, and `using-vizor`.
 - `using-synlynk` + the per-harness manifest adapters + `hooks/hooks.json` replace the current
   `CLAUDE.md` "Harness Instructions" section and `AI_INSTRUCTIONS.md` as the single source of truth.
   `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursorrules` become thin generated pointers into this tree —
@@ -168,10 +273,10 @@ without disturbing this mechanism; not essential to Stage 0.
 - **Stage 2 — full control-plane bundling.** Plugin install also bootstraps the python daemon/state.db/
   worktree hooks, so "install one plugin" suffices on a fresh machine with no separate `pipx install
   synlynk` step. Most packaging-heavy stage; explicitly not critical right now per the project owner.
-- **Domain/industry skill packs** (legal, fintech, healthcare, etc., selected dynamically by Agent Studio
-  charter binding). Same file format as the universal tree so authoring stays consistent, but distributed as
-  separate optional registry entries via the Capability Registry (not bundled by default), once that
-  registry is further along. Not designed in this spec.
+- **Domain/industry skill packs** (legal, fintech, healthcare, and so on, selected by charter binding).
+  Same file format as the universal tree, distributed as optional registry entries, not bundled by
+  default. Reading the active pack is in `using-context` (`synlynk domain status`). Authoring and
+  distributing new packs is still not designed here.
 - **Issue #5353** (cross-harness instruction-adherence verification, "Spec B" of the harness-parity thread) —
   out of scope here. This new mechanism is the natural thing to verify once it exists, but that verification
   design is separate future work.
@@ -180,7 +285,9 @@ without disturbing this mechanism; not essential to Stage 0.
 
 - Any change to the harness-routing-manifest-mechanics work in PR #5369 — fully independent.
 - Building the dynamic domain-pack discovery/charter-binding loader (considered as "Approach 2" during
-  brainstorm, rejected for Stage 0 as the highest-risk, most build-before-value option).
+  the original brainstorm, rejected for Stage 0 as the highest-risk, most build-before-value option).
+  The 2026-12-02 amendment does not reverse that. `using-context` only reads pack status.
+- Teaching the CLI surfaces listed under "Still not in this tree."
 - Retiring or modifying the `superpowers` plugin itself — this spec forks content, it does not touch the
   installed superpowers plugin or ask users to uninstall it.
 

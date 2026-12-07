@@ -360,22 +360,26 @@ def get_worktree_modified_symbols(
     # Get active branch name
     branch_res = subprocess.run(
         ["git", "-C", str(worktree_dir), "branch", "--show-current"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
     )
     branch = branch_res.stdout.strip() or "(detached)"
 
     # Determine base ref for diff
     diff_args = ["git", "-C", str(worktree_dir), "diff", "-U0", f"{base_ref}...HEAD"]
-    diff_res = subprocess.run(diff_args, capture_output=True, text=True, check=False)
+    diff_res = subprocess.run(
+        diff_args, capture_output=True, text=True, errors="replace", check=False,
+    )
 
     if diff_res.returncode != 0:
         diff_args = ["git", "-C", str(worktree_dir), "diff", "-U0", "HEAD"]
-        diff_res = subprocess.run(diff_args, capture_output=True, text=True, check=False)
+        diff_res = subprocess.run(
+            diff_args, capture_output=True, text=True, errors="replace", check=False,
+        )
 
     # Also capture uncommitted (staged/unstaged) diff
     uncommitted_res = subprocess.run(
         ["git", "-C", str(worktree_dir), "diff", "-U0", "HEAD"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
     )
 
     combined_diff = diff_res.stdout + "\n" + uncommitted_res.stdout
@@ -417,7 +421,7 @@ def detect_worktree_ast_conflicts(
         # Discover worktrees via git
         res = subprocess.run(
             ["git", "-C", str(root_dir), "worktree", "list", "--porcelain"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, errors="replace", check=False,
         )
         if res.returncode == 0:
             for line in res.stdout.splitlines():
@@ -427,13 +431,20 @@ def detect_worktree_ast_conflicts(
 
     # Collect modifications per worktree
     wt_data: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
     for wt in discovered_worktrees:
-        data = get_worktree_modified_symbols(wt, base_ref=base_ref)
+        try:
+            data = get_worktree_modified_symbols(wt, base_ref=base_ref)
+        except (UnicodeDecodeError, OSError, subprocess.SubprocessError) as exc:
+            warnings.append({
+                "worktree": wt,
+                "error": f"Unable to inspect worktree: {exc}",
+            })
+            continue
         if data.get("files"):
             wt_data.append(data)
 
     conflicts: List[Dict[str, Any]] = []
-    warnings: List[Dict[str, Any]] = []
     compatible: List[Dict[str, Any]] = []
 
     # Pairwise comparison
@@ -530,6 +541,11 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Colliding Symbols: {', '.join(c['conflicting_symbols'])}")
                 print(f"      💡 Recommendation: {c['recommendation']}")
 
+        if report["warnings"]:
+            print(f"\n  Worktrees skipped ({len(report['warnings'])}):")
+            for warning in report["warnings"]:
+                print(f"    - {warning['worktree']}: {warning['error']}")
+
         if report["ast_compatible"]:
             print(f"\n  ✅ AST-Compatible Concurrent Edits ({len(report['ast_compatible'])}):")
             for comp in report["ast_compatible"]:
@@ -538,7 +554,7 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Branch B: {comp['branch_b']} -> {', '.join(comp['symbols_b'][:3])}")
                 print(f"      Status: Disjoint AST symbols (Parallel-safe)")
 
-        if not report["critical_conflicts"] and not report["ast_compatible"]:
+        if not report["critical_conflicts"] and not report["ast_compatible"] and not report["warnings"]:
             print("  No overlapping modified files or AST symbol collisions across active worktrees.")
 
         print()

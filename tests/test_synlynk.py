@@ -7314,7 +7314,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):

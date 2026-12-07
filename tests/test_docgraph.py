@@ -126,18 +126,15 @@ def test_docgraph_persistence_roundtrip(tmp_path):
     assert loaded_data["schema_version"] == "1.0"
 
 
-def test_ensure_docgraph_creates_sidecar(tmp_path):
+def test_ensure_docgraph_is_false_without_a_published_generation(tmp_path):
     from synlynk.scan import ensure_docgraph
 
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
     (docs_dir / "index.md").write_text("# Documentation Index\nContents.", encoding="utf-8")
 
-    assert ensure_docgraph(str(tmp_path)) is True
-    docgraph_path = tmp_path / ".synlynk" / "docgraph.json"
-    assert docgraph_path.exists()
-    data = json.loads(docgraph_path.read_text(encoding="utf-8"))
-    assert "docs/index.md" in data["nodes"]
+    assert ensure_docgraph(str(tmp_path)) is False
+    assert not (tmp_path / ".synlynk" / "docgraph.json").exists()
 
 
 def test_docgraph_skips_transient_dirs(tmp_path):
