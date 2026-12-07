@@ -12,13 +12,17 @@ from synlynk.release_sop import (
     mark_milestone_shipped_in_db,
     execute_post_release_sop,
 )
-from synlynk.tpm_sweep import check_and_trigger_post_release
+from synlynk.tpm_sweep import check_and_trigger_post_release, _release_commit_exists
 
 
 def test_get_current_repo_version(tmp_path):
     vfile = tmp_path / "VERSION"
     vfile.write_text("0.33.0\n", encoding="utf-8")
     assert get_current_repo_version(str(tmp_path)) == "0.33.0"
+
+
+def test_get_current_repo_version_returns_none_when_missing(tmp_path):
+    assert get_current_repo_version(str(tmp_path)) is None
 
 
 def test_extract_release_notes_from_changelog(tmp_path):
@@ -149,6 +153,45 @@ def test_check_and_trigger_post_release_supersedes_stale_ticket(tmp_path, monkey
     conn.close()
 
 
+def test_check_and_trigger_post_release_equal_version_remains_active(tmp_path, monkeypatch):
+    (tmp_path / "VERSION").write_text("0.33.0\n", encoding="utf-8")
+    conn = sqlite3.connect(tmp_path / "test.db")
+    conn.execute("CREATE TABLE approval_tickets (id INTEGER PRIMARY KEY, story_id TEXT, action TEXT, status TEXT, constituent_story_ids TEXT)")
+    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, status TEXT)")
+    conn.execute("INSERT INTO approval_tickets (story_id, action, status, constituent_story_ids) VALUES ('v0.33.0', 'release_proposal', 'approved', ?)", (json.dumps(["story-1"]),))
+    conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
+    conn.commit()
+    called = []
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", lambda **kwargs: called.append(kwargs) or {"success": True})
+    assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is not None
+    assert called[0]["version"] == "v0.33.0"
+
+
+@pytest.mark.parametrize("release_version", [None, "", "arc-N"])
+def test_check_and_trigger_post_release_ignores_invalid_release_versions(tmp_path, release_version, monkeypatch):
+    (tmp_path / "VERSION").write_text("0.33.0\n", encoding="utf-8")
+    conn = sqlite3.connect(tmp_path / "test.db")
+    conn.execute("CREATE TABLE approval_tickets (id INTEGER PRIMARY KEY, story_id TEXT, action TEXT, status TEXT, constituent_story_ids TEXT)")
+    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, status TEXT)")
+    conn.execute("INSERT INTO approval_tickets (story_id, action, status, constituent_story_ids) VALUES (?, 'release_proposal', 'approved', ?)", (release_version, json.dumps(["story-1"])))
+    conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
+    conn.commit()
+    monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", lambda **kwargs: pytest.fail("invalid release version was executed"))
+    assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is None
+
+
+@pytest.mark.parametrize("version,subject", [
+    ("0.40.0", "chore(release): bump VERSION to 0.40.0 [skip ci]"),
+    ("0.37.0", "chore(release): prepare v0.37.0"),
+    ("0.28.2", "chore(release): cut named release v0.28.2"),
+])
+def test_release_commit_exists_matches_repository_release_subjects(tmp_path, version, subject):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", subject], check=True)
+    assert _release_commit_exists(version, str(tmp_path)) is True
+
+
 def test_check_and_trigger_post_release_skips_existing_release_commit(tmp_path, monkeypatch):
     (tmp_path / "VERSION").write_text("0.33.0\n", encoding="utf-8")
     subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
@@ -184,6 +227,7 @@ def test_check_and_trigger_post_release_skips_existing_release_commit(tmp_path, 
     def fail_if_called(**kwargs):
         pytest.fail("shipped release triggered the post-release SOP again")
 
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", fail_if_called)
 
     assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is None
@@ -527,13 +571,7 @@ def test_check_and_trigger_post_release_blocked_never_calls_publisher(tmp_path, 
 
     try:
         res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
-        assert called == [("subprocess.run", ([
-            "git", "-C", str(tmp_path), "log", "--format=%s"
-        ],), {
-            "check": True,
-            "capture_output": True,
-            "text": True,
-        })]
+        assert called == []
         assert res is not None
         assert res["release_version"] == "v0.33.0"
         assert res["blocked"] is True
