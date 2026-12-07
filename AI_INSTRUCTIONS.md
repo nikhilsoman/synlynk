@@ -24,6 +24,12 @@ When you are invoked headlessly via `synlynk dispatch <harness> --task "..."`:
 ### Constitutional Precedence
 If any instruction in this static file conflicts with the Active Session Runtime State in `.synlynk/context.md`, the runtime context in `.synlynk/context.md` SHALL GOVERN.
 
+## Proposal Approval Execution Continuity
+Once an approved proposal authorizes continuous execution of its approved scope, carry that approval through the defined execution and verification steps.
+- Do not request the same approval again or pause for turn-taking approval after execution has started.
+- Preserve the approved scope, authority, budget, and gates across handoffs, compaction, retries, and harness changes.
+- Stop and escalate only for a changed scope, authority, budget, or gate; a reserved approval gate; or a blocking failure requiring human direction.
+
 ## Git Worktree-First Policy
 <!-- constitution: law-0 -->
 Never commit directly to `main`/`master`. Create a dedicated worktree for every feature or fix:

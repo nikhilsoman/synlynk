@@ -73,10 +73,37 @@ def test_governs_dispatch_preflight_observe_does_not_block_unplaced_phase(tmp_pa
     assert "goal has no placed roadmap phase" in output
 
 
-def test_governs_dispatch_preflight_enforce_blocks_unplaced_phase(tmp_path, monkeypatch):
+def test_governs_dispatch_preflight_enforce_linked_goal_does_not_block_unplaced_phase_by_default(tmp_path, monkeypatch, capsys):
+    """gh:#5647/§6 — require_linked_goal_mode=enforce no longer implies placement blocking."""
     from synlynk.dispatch import _preflight_dispatch
 
     _write_governs_mode(tmp_path, "enforce")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    output = capsys.readouterr().out
+    assert result["passed"] is True
+    assert "OBSERVE MODE — not blocking" in output
+    assert "goal has no placed roadmap phase" in output
+
+
+def _write_placement_mode(tmp_path, mode):
+    policy_path = tmp_path / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(policy_path.read_text()) if policy_path.exists() else {"overrides": {}}
+    data["overrides"].setdefault("governs_authority", {})["require_roadmap_placement_mode"] = mode
+    policy_path.write_text(json.dumps(data))
+
+
+def test_governs_dispatch_preflight_placement_enforce_blocks_unplaced_phase(tmp_path, monkeypatch):
+    """gh:#5647/§6 — require_roadmap_placement_mode=enforce blocks explicitly, independent of require_linked_goal_mode."""
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "enforce")
+    _write_placement_mode(tmp_path, "enforce")
     monkeypatch.chdir(tmp_path)
     db = _governs_gate_db()
     db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
@@ -2876,6 +2903,10 @@ def _docs_keep_readme_synchronized_readme(
     from scripts.generate_command_docs import render_reference_doc
 
     commands_md.write_text(render_reference_doc())
+    import json
+    website_data_dir = root / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True, exist_ok=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": version}))
     section = (
         "<!-- commands:start -->\n\n- `synlynk init`\n\n<!-- commands:end -->"
         if stale_commands
@@ -4553,6 +4584,14 @@ def test_allow_distinct_qa_app_identities_to_submit_approving_pr_reviews(tmp_pat
     assert "qa APPROVE (`gh pr review --approve`) is the default" in repaired_claude_md
     assert "Do not tell sessions to skip `--approve` by default" in repaired_claude_md
     assert "All dispatched agents share one GitHub identity" not in repaired_claude_md
+
+
+def test_review_dispatch_child_bypasses_reconciliation(monkeypatch):
+    import synlynk.cli as cli
+
+    monkeypatch.setenv("SYNLYNK_SKIP_RECONCILE", "1")
+
+    assert cli._should_skip_reconciliation() is True
 
 
 def test_detect_drift_between_two_versions_of_a_roadmap_doc():

@@ -6,7 +6,8 @@ import subprocess
 import sys
 
 from synlynk._constants import HARNESS_CAPABILITY_BASELINES
-from synlynk.costs import _HARDCODED_FALLBACK_RATES, _model_rate_for_version
+from synlynk.costs import _model_rate_for_version
+from synlynk.pricing import load_rate_table
 from synlynk.taxonomy_standards import SFIA_CODES
 
 _ESTIMATED_TOKENS_PER_CALL = {"input": 500, "output": 500}
@@ -78,7 +79,7 @@ def _discover_models(conn=None) -> dict:
 
 
 def _fallback_models_for_harness(harness: str) -> list:
-    """Return fallback model names for a harness from the hardcoded rates table."""
+    """Return fallback model names for a harness from the tracked rates table."""
     harness_model_prefixes = {
         "claude": ("claude-",),
         "codex": ("gpt-",),
@@ -89,7 +90,7 @@ def _fallback_models_for_harness(harness: str) -> list:
     prefixes = harness_model_prefixes.get(harness, ())
     return [
         model
-        for model in _HARDCODED_FALLBACK_RATES["models"]
+        for model in load_rate_table()["models"]
         if any(model.startswith(prefix) for prefix in prefixes)
     ]
 
@@ -519,7 +520,7 @@ def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> bool:
                 label = SFIA_CODES.get(skill, {}).get("label", skill)
                 task = f"Write a minimal example demonstrating {label} for a small Python function."
                 executor_result = _dispatch_calibration_task(
-                    harness, task, model=model, role="dev", task_type="implement", requires_gh_write=False
+                    harness, task, model=model, role="dev", task_type="calibration", requires_gh_write=False
                 )
                 running_cost += _extract_task_cost_usd(executor_result)
                 verifier_harness = _pick_verifier_harness(harness, available_harnesses)

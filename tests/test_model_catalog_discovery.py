@@ -183,7 +183,7 @@ def test_codex_reads_config_file_and_falls_back_when_absent(monkeypatch, tmp_pat
 
     (codex_home / "config.toml").unlink()
     fallback = run_model_catalog_discovery(conn)
-    assert {row["model_id"] for row in fallback} == {"gpt-5.6-luna"}
+    assert {row["model_id"] for row in fallback} == {"gpt-5.6-luna", "gpt-6.1-terra"}
     assert fallback[0]["discovery_source"] == "curated_fallback"
     assert _row(conn, "codex", "gpt-5.4-mini")["status"] == "stale"
     assert _row(conn, "codex", "gpt-5.6-luna")["status"] == "active"
