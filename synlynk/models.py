@@ -361,6 +361,36 @@ def _pick_discovered_tier_model(harness: str, tier: str, configured: str, discov
     return configured
 
 
+def _pick_unclassified_tier_model(
+    harness: str, tier: str, configured: str, candidates: list[str],
+) -> str:
+    """Use unclassified rows only when they carry an unambiguous tier signal."""
+    if configured in candidates:
+        return configured
+    preferences = {
+        "agy": _AGY_TIER_DISCOVERY_PREFERENCE,
+        "grok": _GROK_TIER_DISCOVERY_PREFERENCE,
+        "codex": _CODEX_TIER_DISCOVERY_PREFERENCE,
+    }.get(harness, {})
+    preference_tiers = {
+        candidate: sum(candidate in values for values in preferences.values())
+        for values in preferences.values()
+        for candidate in values
+    }
+    for candidate in preferences.get(tier, ()):
+        if candidate in candidates and preference_tiers.get(candidate, 0) == 1:
+            return candidate
+    if len(candidates) < 2:
+        return configured
+    heuristic = (
+        _heuristic_agy_tier_model(tier, candidates) if harness == "agy"
+        else _heuristic_grok_tier_model(tier, candidates) if harness == "grok"
+        else _heuristic_codex_tier_model(tier, candidates) if harness == "codex"
+        else None
+    )
+    return heuristic or configured
+
+
 # A scraped log fragment is not a model id (gh:#2441). Execution-log rows
 # have been observed with values such as "'unknown'\nsynlynk/db.py:3772:",
 # 'job.get("model_version")', and '_pkg("extract_model_version")(log_text,'.
@@ -439,6 +469,31 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
                 if live_models and harness in ("agy", "grok", "codex"):
                     return _pick_discovered_tier_model(harness, tier, model_id, live_models)
                 return model_id
+        if harness in ("agy", "grok", "codex") and not live_models:
+            unclassified_models = [
+                row["model_id"]
+                for row in get_active_harness_models(conn, harness=harness)
+                if row.get("complexity_tier") in (None, "low", "medium", "high")
+                and is_plausible_model_id(row.get("model_id"))
+                and row["model_id"] in allowlisted
+            ]
+            if unclassified_models:
+                configured = _static_tier_model(tier, harness, repo_path)
+                fallback_candidates = unclassified_models
+                static_tiers = {
+                    _static_tier_model(name, harness, repo_path)
+                    for name in ("fast", "pro", "reasoning")
+                }
+                if tier != "fast" and len(static_tiers) == 1 and configured in unclassified_models:
+                    fallback_candidates = [
+                        model_id for model_id in unclassified_models
+                        if model_id != configured
+                    ]
+                fallback = _pick_unclassified_tier_model(
+                    harness, tier, configured, fallback_candidates
+                )
+                if fallback:
+                    return fallback
         # No allowlisted discovery row: fall through to the curated static
         # fallback below instead of returning a scraped or retired model.
 
