@@ -103,3 +103,16 @@ Written to `.synlynk/context-pack/<session_id>.md` (gitignored) and recorded on 
 ## Roadmap placement
 
 Autonomous Product OS roadmap (`docs/strategy/2026-12-04-autonomous-product-os-roadmap-draft.md`): **P1**, with S1+S2 (measure and nudge) first because they ride the LIVE-35 / #5737 cost capture that is already a P0 gate, and S3+S4 after. S0 is an immediate prerequisite and small enough to schedule ahead of both.
+
+## Panel questions (added 2026-12-07, for the `synlynk decide --record` run)
+
+Raised by Nikhil after the first draft; the draft above does not yet answer them.
+
+**Q1. Interaction with the harness's own compaction, especially for long interactive tasks that change shape mid-implementation.**
+The draft keys everything to discrete boundary events (`story_done`, `pr_merged`, `job_terminal`, `manual`). A single task that runs for hours and mutates (scope change, discovered sub-problems, direction reversals) may never hit one, so the harness's own auto-compaction fires mid-task and decides what survives by itself. Questions: (a) what should synlynk do *inside* a task: periodic in-task checkpoints, a semantic "drift" boundary, or only a `PreCompact` re-grounding hook? (b) is a pack a replacement for harness compaction or a post-compaction re-grounding aid, and how does a pack keyed on the story/task description avoid going stale when the task has metamorphosed? (c) how do we avoid fighting the harness (double summarisation, contradictory state)? (d) per-harness differences from the R1/R2 reload tiers.
+
+**Q2. How does this work within the synlynk native skill (Track S, v0.41.0: manifest adapters, `using-synlynk` meta-skill, `instruction_sync.py`, SessionStart hook)?**
+Which parts belong in the skill (instructions telling the agent when and how to checkpoint, to run `context budget`, to treat the pack as authoritative) versus the CLI/hooks (measurement, boundary records, pack writing)? Does the skill make the nudge unnecessary for harnesses that follow it, and what is the fallback when the agent ignores the skill (the instruction-adherence problem, gh:#5353)?
+
+**Q3. How important is this if the synlynk-native TUI / interactive Vizor becomes the primary way to operate a workspace?**
+If synlynk owns the session loop it can manage context directly (it sees every turn, can summarise, branch, or reset itself) and the hook/nudge design becomes a bridge for third-party harness sessions only. Questions: what is worth building now for the harness-hosted case, what should be designed so it carries over to a synlynk-owned loop (boundary records, pack format, `context_boundaries` table, task-scoped readers), and what would be wasted effort? Does this change the P1 placement or the slice order?
