@@ -105,7 +105,7 @@ def _job_execution_identity(conn, job_id: str) -> tuple[str | None, str | None]:
     row = conn.execute(
         """SELECT COALESCE(NULLIF(ce.harness, ''), NULLIF(dj.harness, ''), NULLIF(ce.agent, ''), NULLIF(dj.agent, '')),
                   COALESCE(NULLIF(ce.model, ''), NULLIF(dj.resolved_model, ''), NULLIF(dj.requested_model, ''))
-             FROM cost_entries ce
+             FROM cost_entries_effective ce
              LEFT JOIN daemon_jobs dj ON dj.job_id = ce.job_id
             WHERE ce.job_id=?
             ORDER BY ce.id DESC LIMIT 1""",
@@ -216,7 +216,7 @@ def _native_cost_entry_identity(
     rows = conn.execute(
         f"""SELECT COALESCE(NULLIF(harness, ''), NULLIF(agent, '')),
                          NULLIF(model, '')
-             FROM cost_entries
+             FROM cost_entries_effective
             WHERE pr_number=?
               AND job_id IS NULL
               {role_sql}
@@ -230,14 +230,34 @@ def _implementation_identity_from_native_cost_entry(
     conn, pr_number: int
 ) -> tuple[str | None, str | None]:
     """Resolve implementation identity recorded by a native session."""
-    return _native_cost_entry_identity(conn, pr_number, reviewer=False)
+    ident = _native_cost_entry_identity(conn, pr_number, reviewer=False)
+    if ident != (None, None):
+        return ident
+    try:
+        from synlynk.native_capture import linked_session_identity
+        linked = linked_session_identity(conn, pr_number, "implementer")
+        if linked:
+            return linked
+    except Exception:
+        pass
+    return (None, None)
 
 
 def _review_identity_from_native_cost_entry(
     conn, pr_number: int
 ) -> tuple[str | None, str | None]:
     """Resolve reviewer identity recorded by a native session."""
-    return _native_cost_entry_identity(conn, pr_number, reviewer=True)
+    ident = _native_cost_entry_identity(conn, pr_number, reviewer=True)
+    if ident != (None, None):
+        return ident
+    try:
+        from synlynk.native_capture import linked_session_identity
+        linked = linked_session_identity(conn, pr_number, "reviewer")
+        if linked:
+            return linked
+    except Exception:
+        pass
+    return (None, None)
 
 
 def _review_job_for_pr(conn, pr_number: int):
@@ -359,7 +379,7 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
 
     rows = conn.execute(
         """SELECT DISTINCT ce.job_id, ce.story_id
-            FROM cost_entries ce
+            FROM cost_entries_effective ce
              JOIN daemon_jobs dj ON dj.job_id=ce.job_id
             WHERE ce.story_id=?
             ORDER BY ce.id DESC""",
@@ -377,7 +397,7 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     implementation = conn.execute(
         """SELECT DISTINCT ce.job_id
              FROM capability_ratings cr
-             JOIN cost_entries ce ON ce.story_id=cr.story_id
+             JOIN cost_entries_effective ce ON ce.story_id=cr.story_id
             LEFT JOIN daemon_jobs dj ON dj.job_id=ce.job_id
             WHERE cr.pr_number=?
             ORDER BY ce.id DESC""",
@@ -389,7 +409,7 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         return False, f"ambiguous implementation job provenance for PR #{pr_number}"
     if not implementation_job_id:
         exact = conn.execute(
-            """SELECT DISTINCT ce.job_id FROM cost_entries ce JOIN daemon_jobs dj ON dj.job_id=ce.job_id
+            """SELECT DISTINCT ce.job_id FROM cost_entries_effective ce JOIN daemon_jobs dj ON dj.job_id=ce.job_id
                 WHERE ce.pr_number=? ORDER BY ce.id""",
             (pr_number,),
         ).fetchall()
@@ -2626,8 +2646,9 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
     _run_legacy_migration_and_repairs(conn)
     run_pending_migrations(conn)
     _migrate_archetype_schema(conn)
-    from synlynk.db_schema import ensure_derived_roadmap_views
+    from synlynk.db_schema import ensure_cost_entries_effective_view, ensure_derived_roadmap_views
     ensure_derived_roadmap_views(conn)
+    ensure_cost_entries_effective_view(conn)
 
 
 def _migrate_archetype_schema(conn: sqlite3.Connection) -> None:
@@ -2712,6 +2733,7 @@ def _insert_cost_row(
     total_cost_usd: float = 0.0,
     notes: str = None,
     story_id: str = None,
+    type_id: str = None,
     epic_id: int = None,
     phase_id: int = None,
     estimate_basis: str = None,
@@ -2806,6 +2828,27 @@ def _insert_cost_row(
             except Exception:
                 pass
 
+        if type_id is None and job_id:
+            try:
+                type_row = conn.execute(
+                    "SELECT type_id FROM daemon_jobs WHERE job_id=?",
+                    (job_id,),
+                ).fetchone()
+                if type_row and type_row[0]:
+                    type_id = type_row[0]
+            except Exception:
+                pass
+        if type_id is None and story_id:
+            try:
+                type_row = conn.execute(
+                    "SELECT type_id FROM stories WHERE story_id=?",
+                    (story_id,),
+                ).fetchone()
+                if type_row and type_row[0]:
+                    type_id = type_row[0]
+            except Exception:
+                pass
+
         if epic_id is None and phase_id is None and story_id:
             try:
                 p_row = conn.execute(
@@ -2849,7 +2892,7 @@ def _insert_cost_row(
                 pass
         if job_id is not None:
             existing = conn.execute(
-                "SELECT id FROM cost_entries WHERE job_id=?",
+                "SELECT id FROM cost_entries_effective WHERE job_id=?",
                 (job_id,),
             ).fetchone()
             if existing:
@@ -2870,6 +2913,7 @@ def _insert_cost_row(
                         payment_mode=?,
                         notes=?,
                         story_id=?,
+                        type_id=COALESCE(?, type_id),
                         epic_id=?,
                         phase_id=?,
                         dispatch_context=COALESCE(?, dispatch_context),
@@ -2901,6 +2945,7 @@ def _insert_cost_row(
                         payment_mode,
                         notes,
                         story_id,
+                        type_id,
                         epic_id,
                         phase_id,
                         dispatch_context,
@@ -2933,9 +2978,9 @@ def _insert_cost_row(
                 return
         insert_sql = """INSERT INTO cost_entries
                 (session_date, agent, harness, agent_role, model, input_tokens, output_tokens, cache_read_tokens,
-                 cost_source, estimate_basis, total_cost_usd, api_equivalent_usd, actual_usd, payment_mode, notes, story_id, epic_id, phase_id, job_id, dispatch_context, context_mode, session_id, pr_number, decision_revision, turn_usage_json,
+                 cost_source, estimate_basis, total_cost_usd, api_equivalent_usd, actual_usd, payment_mode, notes, story_id, type_id, epic_id, phase_id, job_id, dispatch_context, context_mode, session_id, pr_number, decision_revision, turn_usage_json,
                  estimated_input_tokens, estimated_output_tokens, estimated_cost_usd, compaction_event_type, requested_harness)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
         insert_params = (
                 session_date,
                 agent_val,
@@ -2953,6 +2998,7 @@ def _insert_cost_row(
                 payment_mode,
                 notes,
                 story_id,
+                type_id,
                 epic_id,
                 phase_id,
                 job_id,
@@ -3004,7 +3050,7 @@ def get_costs_by_harness(conn: sqlite3.Connection = None) -> dict[str, float]:
         rows = conn.execute(
             "SELECT COALESCE(NULLIF(harness, ''), NULLIF(agent, ''), 'unknown'), "
             "SUM(COALESCE(total_cost_usd, 0.0)) "
-            "FROM cost_entries "
+            "FROM cost_entries_effective "
             "GROUP BY COALESCE(NULLIF(harness, ''), NULLIF(agent, ''), 'unknown')"
         ).fetchall()
         return {r[0]: round(float(r[1] or 0.0), 4) for r in rows}
@@ -3025,7 +3071,7 @@ def get_costs_by_agent_role(conn: sqlite3.Connection = None) -> dict[str, float]
         rows = conn.execute(
             "SELECT COALESCE(NULLIF(agent_role, ''), 'unattributed'), "
             "SUM(COALESCE(total_cost_usd, 0.0)) "
-            "FROM cost_entries "
+            "FROM cost_entries_effective "
             "GROUP BY COALESCE(NULLIF(agent_role, ''), 'unattributed')"
         ).fetchall()
         return {r[0]: round(float(r[1] or 0.0), 4) for r in rows}
@@ -3143,7 +3189,7 @@ def _migrate_import(docs_dir: str, dry_run: bool = False) -> None:
                     # Legacy cost rows have no stable unique key (job_id is null).
                     # Match a prior import by the flat-file fingerprint fields.
                     existing = conn.execute(
-                        "SELECT 1 FROM cost_entries "
+                        "SELECT 1 FROM cost_entries_effective "
                         "WHERE session_date=? AND IFNULL(agent,'')=IFNULL(?, '') "
                         "AND IFNULL(model,'')=IFNULL(?, '') "
                         "AND IFNULL(input_tokens, -1)=IFNULL(?, -1) "
@@ -4018,7 +4064,8 @@ def _generate_roadmap_md() -> None:
 
     conn = _get_db()
     arcs = conn.execute(
-        "SELECT version, title, status, target_date, notes FROM roadmap_arcs ORDER BY id ASC"
+        "SELECT version, title, status, target_date, release_anchor, arc_uid, notes "
+        "FROM roadmap_arcs ORDER BY id ASC"
     ).fetchall()
     phases_by_arc = {}
     for arc_version, phase_title, status, priority, story_id, notes in conn.execute(
@@ -4033,9 +4080,17 @@ def _generate_roadmap_md() -> None:
         "# Roadmap (generated - source of truth is state.db)\n",
         "# Edit via: synlynk roadmap add | Do NOT hand-edit this file\n\n",
     ]
-    for version, title, status, target_date, notes in arcs:
+    for version, title, status, target_date, release_anchor, arc_uid, notes in arcs:
         date_str = f" (target: {target_date})" if target_date else ""
-        lines.append(f"## {version} — {title or version} [{status}]{date_str}\n\n")
+        identity = []
+        if release_anchor:
+            identity.append(f"release: {release_anchor}")
+        if arc_uid:
+            identity.append(f"uid: {arc_uid}")
+        identity_str = f" ({'; '.join(identity)})" if identity else ""
+        lines.append(
+            f"## {version} — {title or version} [{status}]{date_str}{identity_str}\n\n"
+        )
         if notes:
             lines.append(f"{notes}\n\n")
         for phase_title, p_status, priority, story_id, p_notes in phases_by_arc.get(version, []):
@@ -4061,10 +4116,10 @@ def _try_sync_arc_by_version(version: str) -> None:
         owner, repo = resolve_owner_repo()
         conn = _get_db()
         row = conn.execute(
-            "SELECT id FROM roadmap_arcs WHERE version=?", (version,)
+            "SELECT arc_uid FROM roadmap_arcs WHERE version=?", (version,)
         ).fetchone()
         if row:
-            sync_arc(conn, arc_id=row[0], owner=owner, repo=repo)
+            sync_arc(conn, arc_uid=row[0], owner=owner, repo=repo)
     except Exception:
         pass
     finally:
@@ -4082,16 +4137,15 @@ def _try_sync_story(story_id: str) -> None:
     try:
         owner, repo = resolve_owner_repo()
         conn = _get_db()
-        phase = conn.execute(
-            "SELECT arc_version FROM roadmap_phases WHERE story_id=?", (story_id,)
-        ).fetchone()
+        from synlynk.gh_sync import story_arc_version
+        arc_ver = story_arc_version(conn, story_id)
         milestone_number = None
-        if phase:
+        if arc_ver:
             mapped = conn.execute(
                 "SELECT gm.github_number FROM github_sync_map gm "
-                "JOIN roadmap_arcs ra ON ra.id = CAST(gm.entity_id AS INTEGER) "
+                "JOIN roadmap_arcs ra ON ra.arc_uid = gm.entity_id "
                 "WHERE gm.entity_type='roadmap_arc' AND ra.version=?",
-                (phase[0],),
+                (arc_ver,),
             ).fetchone()
             milestone_number = mapped[0] if mapped else None
         sync_story(
@@ -4120,7 +4174,7 @@ def _generate_costs_md() -> None:
     conn = _get_db()
     cursor = conn.execute(
         "SELECT session_date, agent, model, input_tokens, output_tokens, "
-        "total_cost_usd, cost_source, story_id, notes, api_equivalent_usd, actual_usd, payment_mode FROM cost_entries ORDER BY id ASC"
+        "total_cost_usd, cost_source, story_id, notes, api_equivalent_usd, actual_usd, payment_mode FROM cost_entries_effective ORDER BY id ASC"
     )
     rows = cursor.fetchall() if hasattr(cursor, "fetchall") else []
     conn.close()
@@ -4155,7 +4209,7 @@ def _generate_costs_md() -> None:
     config = load_config()
     billing = config.get("harness_billing", {})
     conn2 = _get_db()
-    c2 = conn2.execute("SELECT agent, SUM(actual_usd), SUM(api_equivalent_usd) FROM cost_entries WHERE payment_mode='subscription' GROUP BY agent")
+    c2 = conn2.execute("SELECT agent, SUM(actual_usd), SUM(api_equivalent_usd) FROM cost_entries_effective WHERE payment_mode='subscription' GROUP BY agent")
     sub_data = {r[0]: {"actual": r[1] or 0.0, "api": r[2] or 0.0} for r in c2.fetchall()} if hasattr(c2, "fetchall") else {}
     conn2.close()
 
@@ -4308,14 +4362,32 @@ def _write_decision_record_md(decision_id: str) -> str:
     os.makedirs(decisions_dir, exist_ok=True)
 
     slug = re.sub(r'[^a-z0-9]+', '-', topic.lower())[:40].strip('-')
-    candidate = slug
-    suffix = 1
-    while any(
-        os.path.exists(os.path.join(decisions_dir, f"{date}-{candidate}{extension}"))
-        for extension in (".md", ".json")
-    ):
-        suffix += 1
-        candidate = f"{slug}-{suffix}"
+    candidate = None
+    for filename in os.listdir(decisions_dir):
+        if not filename.endswith(".json"):
+            continue
+        path = os.path.join(decisions_dir, filename)
+        try:
+            with open(path) as f:
+                existing_record = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if existing_record.get("decision_id") == decision_id:
+            stem = filename[:-len(".json")]
+            prefix = f"{date}-"
+            if stem.startswith(prefix):
+                candidate = stem[len(prefix):]
+                break
+
+    if candidate is None:
+        candidate = slug
+        suffix = 1
+        while any(
+            os.path.exists(os.path.join(decisions_dir, f"{date}-{candidate}{extension}"))
+            for extension in (".md", ".json")
+        ):
+            suffix += 1
+            candidate = f"{slug}-{suffix}"
     base = os.path.join(decisions_dir, f"{date}-{candidate}")
 
     record = {
@@ -4501,8 +4573,20 @@ def _import_todo_to_stories(docs_dir: str = None, conn=None) -> int:
             status = checkbox_status.get(mark)
             if status is None:
                 continue
+            body_text = checkbox_match.group("body")
+            tag_values = []
+            for tag_match in re.findall(r"\[([^\]]+)\]", body_text):
+                tag_values.extend(
+                    tag.strip() for tag in tag_match.split(",") if tag.strip()
+                )
+            tag_values = _normalize_stack_tags(tag_values)
             id_match = re.search(r'<!--\s*id:\s*([^>\s]+)\s*-->', line)
             if id_match and id_match.group(1) in existing_ids:
+                if tag_values:
+                    conn.execute(
+                        "UPDATE stories SET org_domain_tags=? WHERE story_id=?",
+                        (json.dumps(tag_values), id_match.group(1)),
+                    )
                 continue
 
             title_match = re.match(
@@ -4523,8 +4607,9 @@ def _import_todo_to_stories(docs_dir: str = None, conn=None) -> int:
                 if _fetchone(conn.execute("SELECT 1 FROM stories WHERE title=?", (title,))):
                     continue
                 conn.execute(
-                    "INSERT INTO stories (story_id, title, status) VALUES (?, ?, ?)",
-                    (story_id, title, status),
+                    "INSERT INTO stories (story_id, title, status, org_domain_tags) "
+                    "VALUES (?, ?, ?, ?)",
+                    (story_id, title, status, json.dumps(tag_values)),
                 )
                 try:
                     from synlynk.governs_engine import associate_story
@@ -4552,7 +4637,8 @@ def cmd_story_create(title: str, engg_domain: str = None,
                      role: str = None,
                      stage: str = None,
                      story_id: str = None,
-                     db_path: str = None) -> str:
+                     db_path: str = None,
+                     allow_terminal: bool = False) -> str:
     """Creates a story record in state.db. Returns the generated story_id."""
     from synlynk import _GREEN, _RESET, _generate_todo_md, _get_db, load_config
     import hashlib as _hashlib
@@ -4582,7 +4668,7 @@ def cmd_story_create(title: str, engg_domain: str = None,
          tags_json, stack_tags_json, industry, phase, estimated_tokens)
     )
     from synlynk.governs_engine import associate_story
-    associate_story(conn, story_id, title=title, emit=False)
+    associate_story(conn, story_id, title=title, emit=False, allow_terminal=allow_terminal)
     conn.commit()
     conn.close()
     _generate_todo_md()
@@ -4592,16 +4678,24 @@ def cmd_story_create(title: str, engg_domain: str = None,
     )
     return story_id
 
+def _validate_release_anchor(anchor):
+    if anchor is not None:
+        import re
+        if not re.fullmatch(r"v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", anchor):
+            raise ValueError("release anchor must be a stable semantic version such as v1.2.3")
+
+
 def cmd_roadmap_add(
     version: str,
     title: str = None,
-    status: str = "planned",
+    status: str = None,
     target_date: str = None,
     notes: str = None,
     phase_title: str = None,
     priority: str = None,
     story_id: str = None,
     goal_id: str = None,
+    release_anchor: str = None,
     role: str = "pm",
 ) -> None:
     """Add or update a roadmap arc, or a phase within an existing arc.
@@ -4621,6 +4715,10 @@ def cmd_roadmap_add(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and phase_title is not None:
+        raise ValueError("release anchor applies to an arc, not a phase")
+
     conn = _get_db()
     try:
         arc_row = conn.execute(
@@ -4629,10 +4727,8 @@ def cmd_roadmap_add(
 
         if phase_title is None:
             if arc_row:
-                conn.execute(
-                    "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, notes=? WHERE version=?",
-                    (title, status, target_date, notes, version),
-                )
+                if status is not None:
+                    conn.execute("UPDATE roadmap_arcs SET status=? WHERE version=?", (status, version))
                 if goal_id:
                     current_goal = conn.execute(
                         "SELECT goal_id FROM roadmap_arcs WHERE version=?", (version,)
@@ -4651,11 +4747,14 @@ def cmd_roadmap_add(
                             "UPDATE goals SET arc_version=?, placement_status='placed' WHERE goal_id=?",
                             (version, goal_id),
                         )
+                if release_anchor is not None:
+                    conn.execute("UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'", (release_anchor, version))
             else:
                 conn.execute(
-                    "INSERT INTO roadmap_arcs (version, title, status, target_date, notes, goal_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (version, title, status, target_date, notes, goal_id),
+                    "INSERT INTO roadmap_arcs "
+                    "(version, title, status, target_date, release_anchor, notes, goal_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (version, title, status or "planned", target_date, release_anchor, notes, goal_id),
                 )
         else:
             if not arc_row:
@@ -4663,7 +4762,7 @@ def cmd_roadmap_add(
             conn.execute(
                 "INSERT INTO roadmap_phases (arc_version, phase_title, status, priority, story_id, notes) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (version, phase_title, status, priority, story_id, notes),
+                (version, phase_title, status or "planned", priority, story_id, notes),
             )
         conn.commit()
     finally:
@@ -4687,6 +4786,7 @@ def cmd_roadmap_update(
     priority: str | None = None,
     story_id: str | None = None,
     notes: str | None = None,
+    release_anchor: str | None = None,
     role: str = "pm",
 ) -> None:
     """Update or reassign an existing roadmap phase.
@@ -4703,7 +4803,17 @@ def cmd_roadmap_update(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
-    if phase_id is None and (not arc or not phase_title):
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and (phase_id is not None or phase_title is not None or any(value is not None for value in (target_arc, title, status, priority, story_id, notes))):
+        raise ValueError("release anchor update cannot be combined with phase or other updates")
+
+    updating_arc_anchor = (
+        phase_id is None
+        and bool(arc)
+        and phase_title is None
+        and release_anchor is not None
+    )
+    if not updating_arc_anchor and phase_id is None and (not arc or not phase_title):
         raise ValueError("Must specify either --phase-id or both --arc and --phase-title")
 
     allowed_statuses = {"planned", "in_progress", "done", "deferred", "superseded"}
@@ -4711,6 +4821,32 @@ def cmd_roadmap_update(
         raise ValueError(f"Invalid phase status: {status!r}. Allowed: {sorted(allowed_statuses)}")
 
     conn = _get_db()
+    if updating_arc_anchor:
+        try:
+            arc_row = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE version=?", (arc,)
+            ).fetchone()
+            if not arc_row:
+                raise ValueError(f"No roadmap arc found matching arc={arc!r}")
+            conn.execute(
+                "UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'",
+                (release_anchor, arc),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        _generate_roadmap_md()
+        try:
+            _try_sync_arc_by_version(arc)
+        except Exception:
+            pass
+        print(
+            f"  {_GREEN}✓{_RESET} Roadmap arc updated — {arc}: "
+            f"release anchor {release_anchor}"
+        )
+        return
+
     try:
         if phase_id is not None:
             row = conn.execute(
@@ -4978,6 +5114,7 @@ def cmd_story_update(
     title: Optional[str] = None,
     role: Optional[str] = None,
     phase: Optional[str] = None,
+    umbrella: Optional[bool] = None,
     override: bool = False,
     harness: Optional[str] = None,
     duration_seconds: int = 2700,
@@ -5076,12 +5213,118 @@ def cmd_story_update(
         if phase is not None:
             updates.append("phase=?")
             params.append(phase)
+        if umbrella is not None:
+            cols = {r[1] for r in conn.execute("PRAGMA table_info(stories)").fetchall()}
+            if "umbrella" in cols:
+                updates.append("umbrella=?")
+                params.append(1 if umbrella else 0)
         if updates:
             params.append(story_id)
             conn.execute(f"UPDATE stories SET {', '.join(updates)} WHERE story_id=?", params)
             conn.commit()
 
         print(f"  {_GREEN}✓{_RESET} Story {story_id} updated successfully")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_story_depend(story_id: str, depends_on_story_id: str, conn=None) -> int:
+    """Record that story_id depends on depends_on_story_id."""
+    from synlynk import _GREEN, _RED, _RESET, _get_db
+
+    if story_id == depends_on_story_id:
+        print(f"  {_RED}✗{_RESET} Self-dependency rejected: {story_id} cannot depend on itself.")
+        return 1
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS story_dependencies (
+                story_id            TEXT NOT NULL,
+                depends_on_story_id TEXT NOT NULL,
+                PRIMARY KEY (story_id, depends_on_story_id)
+            )"""
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO story_dependencies (story_id, depends_on_story_id) VALUES (?, ?)",
+            (story_id, depends_on_story_id),
+        )
+        conn.commit()
+        print(f"  {_GREEN}✓{_RESET} Dependency recorded: {story_id} depends on {depends_on_story_id}")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_release_split_approve(goal_id: str, phase: str, role: str = "pm", repo_path: str = ".", conn=None) -> int:
+    """Approve mid-phase release split for an oversized phase (pm role only)."""
+    from synlynk import _GREEN, _RED, _RESET, _get_db
+    from synlynk.policy import check_authority
+
+    auth = check_authority("release_split_approve", role=role, repo_path=repo_path)
+    if not auth.allowed:
+        print(f"  {_RED}✗{_RESET} Authority denied: role {role!r} is not authorized to approve release splits per policy.json.")
+        return 1
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS release_split_approvals (
+                goal_id     TEXT NOT NULL,
+                phase       TEXT NOT NULL,
+                approved_by TEXT,
+                approved_at TEXT DEFAULT (datetime('now')),
+                PRIMARY KEY (goal_id, phase)
+            )"""
+        )
+        conn.execute(
+            "INSERT OR REPLACE INTO release_split_approvals (goal_id, phase, approved_by, approved_at) VALUES (?, ?, ?, datetime('now'))",
+            (goal_id, phase, role),
+        )
+        conn.commit()
+        print(f"  {_GREEN}✓{_RESET} Approved release split for goal {goal_id} phase {phase} (by {role})")
+        return 0
+    finally:
+        if owns_conn:
+            conn.close()
+
+
+def cmd_goal_packaging(goal_id: str, independent_phases: bool, conn=None) -> int:
+    """Configure goal packaging flags (e.g. independent_phases)."""
+    from synlynk import _GREEN, _RESET, _get_db
+
+    owns_conn = False
+    if conn is None:
+        conn = _get_db()
+        owns_conn = True
+
+    try:
+        conn.execute(
+            """CREATE TABLE IF NOT EXISTS goal_packaging_flags (
+                goal_id            TEXT PRIMARY KEY,
+                independent_phases INTEGER NOT NULL DEFAULT 0
+            )"""
+        )
+        val = 1 if independent_phases else 0
+        conn.execute(
+            "INSERT INTO goal_packaging_flags (goal_id, independent_phases) VALUES (?, ?) "
+            "ON CONFLICT(goal_id) DO UPDATE SET independent_phases=excluded.independent_phases",
+            (goal_id, val),
+        )
+        conn.commit()
+        status_label = "enabled" if independent_phases else "disabled"
+        print(f"  {_GREEN}✓{_RESET} Independent phases {status_label} for goal {goal_id}")
         return 0
     finally:
         if owns_conn:
@@ -5169,6 +5412,13 @@ def cmd_goal_create(outcome: str, criterion: str, deadline: str = None, role: st
     from synlynk import _GREEN, _RESET, _get_db
     from synlynk.policy import check_authority
     import hashlib as _hashlib
+
+    outcome = (outcome or "").strip()
+    criterion = (criterion or "").strip()
+    if not criterion:
+        raise ValueError("goal criterion is required")
+    if criterion.casefold() == outcome.casefold():
+        raise ValueError("goal criterion must differ from outcome")
 
     if kind not in ("feature", "loop"):
         kind = "feature"
@@ -5607,6 +5857,7 @@ def cmd_cost_log(
     tokens_in: int,
     tokens_out: int,
     story_id: str = None,
+    task_type: str = None,
     job_id: str = None,
     pr: int = None,
     note: str = None,
@@ -5673,6 +5924,7 @@ def cmd_cost_log(
         total_cost_usd=est_cost,
         notes=note,
         story_id=story_id,
+        type_id=task_type,
         api_equivalent_usd=payment_value.api_equivalent_usd,
         actual_usd=payment_value.actual_usd,
         payment_mode=payment_value.mode,

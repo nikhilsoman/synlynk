@@ -46,6 +46,9 @@ _YELLOW = "\033[33m"
 _DIM = "\033[2m"
 _RESET = "\033[0m"
 
+_CLAUDE_SETTINGS_PATH = Path(os.path.expanduser("~/.claude/settings.json"))
+_CLAUDE_PROJECTS_DIR = Path(os.path.expanduser("~/.claude/projects"))
+
 
 @_dataclass
 class HealthCheck:
@@ -436,6 +439,102 @@ def _hc_todo_drift() -> HealthCheck:
     return HealthCheck("todo_drift", "ok", "todo.md is synchronized")
 
 
+def _hc_pricing_coverage(conn=None) -> HealthCheck:
+    """Report unpriced ledger models that have no known rate."""
+    from synlynk import pricing
+    if conn is None:
+        from synlynk import _get_db
+        conn = _get_db()
+    rows = conn.execute(
+        "SELECT model, COUNT(*) FROM cost_entries_effective WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
+    ).fetchall()
+    known = pricing.load_rate_table()["models"]
+    missing = [(model, count) for model, count in rows if model not in known]
+    if missing:
+        names = ", ".join(f"{model} ({count} rows)" for model, count in missing)
+        return HealthCheck("pricing_coverage", "fail", f"No rate for: {names}",
+                           fix="Add the model to synlynk/model_rates.json, then run: synlynk cost reprice")
+    return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
+
+
+def _hc_native_capture() -> HealthCheck:
+    """Checks native session cost capture hooks, error log, and pending transcripts."""
+    from synlynk import session_hooks as sh
+    from synlynk import native_capture as nc
+
+    # 1. Check settings.json for hook registration
+    settings_path = Path(_CLAUDE_SETTINGS_PATH)
+    if not settings_path.exists():
+        return HealthCheck(
+            "native_capture",
+            "fail",
+            f"Claude settings not found at {settings_path}",
+            fix="Run: synlynk doctor --fix",
+        )
+    try:
+        settings = json.loads(settings_path.read_text())
+        hooks = settings.get("hooks", {})
+        has_stop = any(h.get("command", "").startswith(sh.TAG) for g in hooks.get("Stop", []) for h in g.get("hooks", []))
+        has_end = any(h.get("command", "").startswith(sh.TAG) for g in hooks.get("SessionEnd", []) for h in g.get("hooks", []))
+        if not (has_stop and has_end):
+            return HealthCheck(
+                "native_capture",
+                "fail",
+                "Claude Stop and/or SessionEnd hook is missing",
+                fix="Run: synlynk doctor --fix",
+            )
+    except Exception as exc:
+        return HealthCheck(
+            "native_capture",
+            "fail",
+            f"Failed to read Claude settings: {exc}",
+            fix="Run: synlynk doctor --fix",
+        )
+
+    # 2. Check error log
+    if sh.ERROR_LOG.exists() and sh.ERROR_LOG.stat().st_size > 0:
+        return HealthCheck(
+            "native_capture",
+            "warn",
+            f"Native capture errors logged in {sh.ERROR_LOG}",
+            fix=f"Review and clear {sh.ERROR_LOG}",
+        )
+
+    # 3. Check for uncaptured transcripts or reconciliation issues
+    try:
+        from synlynk import _get_db
+        conn = _get_db()
+        discrepancies = nc.reconcile(conn)
+        if discrepancies:
+            return HealthCheck(
+                "native_capture",
+                "warn",
+                f"Reconcile flagged sessions with mixed dispatch/native rows: {discrepancies}",
+                fix="Inspect cost_entries for flagged sessions",
+            )
+        projects_dir = Path(_CLAUDE_PROJECTS_DIR)
+        if projects_dir.exists():
+            for proj in projects_dir.iterdir():
+                if not proj.is_dir() or nc.is_dispatch_slug(proj.name):
+                    continue
+                for t in proj.glob("*.jsonl"):
+                    sid = t.stem
+                    cur = conn.execute("SELECT byte_offset, final FROM native_capture_cursor WHERE session_id=?", (sid,)).fetchone()
+                    if cur is None:
+                        has_rows = conn.execute("SELECT 1 FROM cost_entries_effective WHERE session_id=? LIMIT 1", (sid,)).fetchone()
+                        if not has_rows:
+                            return HealthCheck(
+                                "native_capture",
+                                "fail",
+                                f"Uncaptured native transcript found: {t.name}",
+                                fix="Run: synlynk cost capture-session --pending",
+                            )
+    except Exception:
+        pass
+
+    return HealthCheck("native_capture", "ok", "Native capture hooks installed and ledger up to date")
+
+
 def _merged_pr_numbers_from_origin_main() -> set[int] | None:
     """Return PR numbers recorded in local ``origin/main`` commit messages."""
     try:
@@ -541,6 +640,52 @@ def _hc_roadmap_decision_drift() -> HealthCheck:
         "warn",
         detail,
         fix="Review with: synlynk roadmap check",
+    )
+
+
+def _hc_roadmap_uid_consistency() -> HealthCheck:
+    """Warn when an arc_version or (arc_version, phase_title) group has more
+    than one arc_uid/phase_uid -- the roadmap_arcs/roadmap_phases views
+    surface this as a NULL uid, which breaks github_sync_map lookups."""
+    try:
+        conn = _pkg("_get_db")()
+        diverged_arcs = conn.execute(
+            "SELECT arc_version FROM goals "
+            "WHERE placement_status = 'placed' AND arc_version IS NOT NULL "
+            "GROUP BY arc_version HAVING COUNT(DISTINCT arc_uid) > 1"
+        ).fetchall()
+        diverged_phases = conn.execute(
+            "SELECT arc_version, phase_title FROM goals "
+            "WHERE placement_status = 'placed' AND arc_version IS NOT NULL "
+            "AND phase_title IS NOT NULL "
+            "GROUP BY arc_version, phase_title HAVING COUNT(DISTINCT phase_uid) > 1"
+        ).fetchall()
+    except Exception as exc:
+        return HealthCheck(
+            "roadmap_uid_consistency",
+            "warn",
+            f"roadmap uid consistency check unavailable: {exc}",
+        )
+
+    if not diverged_arcs and not diverged_phases:
+        return HealthCheck(
+            "roadmap_uid_consistency",
+            "ok",
+            "every arc/phase group has exactly one uid",
+        )
+
+    parts = []
+    if diverged_arcs:
+        parts.append("arcs: " + ", ".join(row[0] for row in diverged_arcs))
+    if diverged_phases:
+        parts.append(
+            "phases: " + ", ".join(f"{av}/{pt}" for av, pt in diverged_phases)
+        )
+    return HealthCheck(
+        "roadmap_uid_consistency",
+        "warn",
+        "uid divergence found -- " + "; ".join(parts),
+        fix="Investigate via `sqlite3 state.db \"SELECT goal_id, arc_uid FROM goals WHERE arc_version='<version>'\"` and reconcile with synlynk.roadmap_identity.merge_arcs",
     )
 
 
@@ -759,25 +904,16 @@ def _hc_instruction_files() -> HealthCheck:
 
 
 def _hc_version_current() -> HealthCheck:
-    """Compares installed VERSION against latest GitHub release tag (best-effort, timeout 5s)."""
-    url = "https://api.github.com/repos/nikhilsoman/synlynk/releases/latest"
+    """Compares installed VERSION against the highest-semver GitHub release tag (gh:#5618)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"synlynk/{VERSION}"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-        latest_tag = data.get("tag_name", "").lstrip("v")
+        from synlynk.upgrade import _ver_tuple, resolve_max_semver_release_tag
+
+        latest_tag = resolve_max_semver_release_tag(timeout=5)
         if not latest_tag:
-            return HealthCheck("version_current", "warn", "Could not parse latest release tag")
+            return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
         if latest_tag == VERSION:
             return HealthCheck("version_current", "ok", f"synlynk {VERSION} is up to date")
-
-        def _ver(s):
-            try:
-                return tuple(int(x) for x in s.split("."))
-            except ValueError:
-                return (0,)
-
-        if _ver(latest_tag) > _ver(VERSION):
+        if _ver_tuple(latest_tag) > _ver_tuple(VERSION):
             return HealthCheck(
                 "version_current",
                 "warn",
@@ -785,8 +921,6 @@ def _hc_version_current() -> HealthCheck:
                 fix="Run: synlynk upgrade",
             )
         return HealthCheck("version_current", "ok", f"synlynk {VERSION} (latest: {latest_tag})")
-    except (urllib.error.URLError, OSError):
-        return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
     except Exception:
         return HealthCheck("version_current", "warn", "Version check failed (unexpected error)")
 
@@ -1183,7 +1317,40 @@ def _fix_graphify() -> int:
     return 0
 
 
+def _fix_native_capture(args=None) -> int:
+    """Consent-gated installer for native Claude session capture hooks."""
+    from synlynk import session_hooks as sh
+    settings_path = Path(_CLAUDE_SETTINGS_PATH)
+    current = {}
+    if settings_path.exists():
+        try:
+            current = json.loads(settings_path.read_text())
+        except Exception:
+            current = {}
+    merged = sh.merge_hooks(current)
+    if merged == current:
+        print("Claude hooks already installed in settings.json.")
+        return 0
+
+    should_write = _confirm_fix(f"Install native cost capture hooks into {settings_path}?", args=args)
+    if not should_write:
+        print("  Aborted. No files written.")
+        return 1
+
+    # Write timestamped backup
+    if settings_path.exists():
+        bak = settings_path.with_name(f"settings.json.synlynk-bak")
+        shutil.copy2(settings_path, bak)
+
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(merged, indent=2))
+    print(f"  ✓ Native capture hooks installed in {settings_path}")
+    return 0
+
+
 def cmd_doctor_fix(agent: str, args=None) -> int:
+    if agent in ("native_capture", "hooks", "capture"):
+        return _fix_native_capture(args=args)
     if agent == "graphify":
         return _fix_graphify()
     if agent == "cli":
@@ -1193,8 +1360,15 @@ def cmd_doctor_fix(agent: str, args=None) -> int:
     if agent == "roadmap":
         repair_roadmap_merge_parity()
         return 0
+    if agent is None or agent == "" or agent is True:
+        # Generic --fix runs applicable automated repairs
+        rc = 0
+        hc = _hc_native_capture()
+        if hc.status == "fail" and "hooks" in hc.message:
+            rc = _fix_native_capture(args=args)
+        return rc
     if agent != "agy":
-        raise ValueError("synlynk doctor --fix currently supports agy, roadmap, cli, or leases")
+        raise ValueError("synlynk doctor --fix currently supports agy, roadmap, cli, leases, or native_capture")
 
     plans = [_build_agy_fix_plan(), _build_agy_stitch_fix_plan()]
     active_plans = [p for p in plans if p.needs_write]
@@ -1661,8 +1835,11 @@ HEALTH_CHECKS = [
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_todo_drift,
+    _hc_native_capture,
+    _hc_pricing_coverage,
     _hc_roadmap_merge_parity,
     _hc_roadmap_decision_drift,
+    _hc_roadmap_uid_consistency,
     _hc_loop_goals_operating_stories,
     _hc_editions_config,
     _hc_identity_key,
@@ -1714,6 +1891,26 @@ def _print_health_check_report(checks: _List) -> bool:
     return bool(failed)
 
 
+def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
+    """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
+    from synlynk.governs_cli import (
+        detect_goal_bucket_drift,
+        format_goal_bucket_drift_warnings,
+    )
+    from synlynk.release_packaging import load_limits
+
+    effective_ceiling = ceiling
+    if effective_ceiling is None:
+        effective_ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+    warnings = format_goal_bucket_drift_warnings(
+        detect_goal_bucket_drift(db_conn, ceiling=effective_ceiling),
+        effective_ceiling,
+    )
+    for warning in warnings:
+        print(f"  {_YELLOW}⚠{_RESET}  {warning}")
+    return warnings
+
+
 def cmd_doctor(args=None, checks: _List = None) -> int:
     """Runs all registered health checks and prints a formatted report.
 
@@ -1756,6 +1953,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
+    emit_goal_bucket_drift_warnings(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False

@@ -44,7 +44,11 @@ def test_graph_needs_refresh_zero_drift(tmp_path):
 
 def test_run_graphify_extract_stamps_both_manifest_and_graph(tmp_path):
     """Dual atomic commit stamping: manifest.json AND graph.json receive HEAD commit."""
-    repo = tmp_path
+    import subprocess
+    from tests.graphify_fixture import git, make_fixture_repo
+
+    repo = make_fixture_repo(tmp_path)
+    target_head = git(repo, "rev-parse", "HEAD")
     out_dir = repo / ".synlynk" / "graphify-out"
     out_dir.mkdir(parents=True)
     manifest = out_dir / "manifest.json"
@@ -52,11 +56,16 @@ def test_run_graphify_extract_stamps_both_manifest_and_graph(tmp_path):
     graph = out_dir / "graph.json"
     graph.write_text(json.dumps({"nodes": [], "edges": [], "built_at_commit": "old_hash"}))
 
-    target_head = "head_commit_xyz_999"
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", return_value=MagicMock(returncode=0)), \
-         patch("synlynk.discovery._get_head_commit", return_value=target_head), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=fake_run), \
          patch("synlynk.graph_cache.write_traversal_cache"):
         ok = _run_graphify_extract(str(repo))
         assert ok is True

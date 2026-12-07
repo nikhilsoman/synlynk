@@ -1,7 +1,7 @@
 import json
 import pytest
 from pathlib import Path
-from synlynk.pack import synthesize_context_pack, _cut_to_token_budget
+from synlynk.pack import pack_body, synthesize_context_pack, _cut_to_token_budget
 
 
 def test_cut_to_token_budget():
@@ -34,7 +34,7 @@ def test_synthesize_context_pack_extracts_target_symbols(tmp_path):
 
 def test_synthesize_context_pack_returns_empty_when_no_graph(tmp_path):
     pack = synthesize_context_pack(str(tmp_path), task_text="Some random task")
-    assert pack == ""
+    assert pack_body(pack) == "" and "unavailable" in pack
 
 
 def test_format_prompt_for_agent_injects_pack_on_turn_1(tmp_path):

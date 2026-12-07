@@ -9,6 +9,82 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+- Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
+
+### Fixed
+- Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+
+## [v0.40.0] - 2026-11-30
+### Added
+- feat(domain): DomainPackV2 typed dataclass schema and validator (synlynk/domain_pack_schema.py) (#5581)
+- feat(scan): Stack fingerprint scanning extensions in scan.py and repo_classifier.py (#5585)
+- feat(domain): Reference domain pack mobile_applications.json and pack loader in synlynk/domain_pack_loader.py (#5587)
+- feat(domain): SWE heuristics regression oracle in software_generic.json (#5588)
+- feat(domain): Tri-Graph compilation and cross-indexing (synlynk/domaingraph.py) (#5589)
+- feat(pack): Prompt sub-slice injection with $\le 1,500$ token hard ceiling (synlynk/pack.py) (#5590)
+- feat(domain): CLI surface for domain list, inspect, and status (synlynk/domain_cli.py) (#5591)
+- docs: Master architecture review and four-track reconciliation (Levels 1-3) (#5592)
+### Fixed
+- fix(tpm): exclude completed stories from _ready_stories() to avoid permanent proposal suppression (#5593, #5594)
+- fix(tpm): map story role to role_task_type_compat authorized task_type in run_sweep_pass() (#5572, #5594)
+- fix(daemon): autonomous comment ingestion for /approve (#5582)
+
+---
+
+## [v0.39.6] - 2026-11-26
+### Added
+- feat(viz): generalize Roadmap Studio into multi-source Proposal Studio (#5568)
+- feat(viz): generic Role Operations Panel for Agent Studio + Overview widget (#5567)
+- feat(cli): add 'synlynk maintainer wake' subcommand (#5564)
+- feat(maintainer): gate a Slack push on promotion via notify_slack setting (#5563)
+- feat(maintainer): register fence-hint contributor for pending proposals (#5562)
+- feat(maintainer): wire run_maintainer_wake_cycle into scheduler triage pass (#5561)
+- feat(maintainer): run_maintainer_wake_cycle acts on triage/burndown/sweep findings (#5560)
+- feat(maintainer): evidence-weighted proximal selection with tier provenance (#5559)
+- feat(maintainer): role-aware action registry with typed FieldSpec (#5558)
+### Fixed
+- fix(onboarding): add maintainer to GitHub App identity roles_info (#5566)
+### Changed
+- ci: add nightly + manual GitHub Actions trigger for Maintainer's wake cycle (#5565)
+- refactor(maintainer): cluster_open_issues and is_issue_remediated read taxonomy from config (#5557)
+
+---
+
+## [v0.39.1] - 2026-11-24
+### Added
+- **Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration (#5360, PR #5464):**
+  - Native stdlib-only REST client `HetznerRunnerDriver` in `synlynk/runners/hetzner.py` supporting dynamic cloud server provisioning (`cpx21`, `cpx31`, `cpx51`, `cax41`).
+  - Dual-mode `synlynk swarm lease` CLI supporting Direct BYOT and Hosted Centralized Relay Dispatch.
+  - Scale-to-zero triple-layer watchdogs (idle timeout, dead-agent watchdog, and max-duration circuit-breaker).
+  - GitHub Actions orchestrator workflow template `.github/workflows/swarm-lease.yml`.
+
+---
+
+## [v0.39.0] - 2026-11-23
+### Added
+- **Hardened FTUE Wizard & Vizor HUD (#5413, #5302, PRs #5426, #5428, #5430, #5432, #5436, #5437):**
+  - Zero-harness OpenRouter BYOK fallback in Screen 1 when 0 CLIs are on PATH (`story-ftue-01`).
+  - Multi-digit index picker and repo scan in `synlynk/wizard.py` (`story-ftue-02`).
+  - CWD guards refusing init in tool checkouts (`story-ftue-03`).
+  - Atomic workspace commitment preserving configured workspace name with zero disk writes on failed dispatch (`story-ftue-04`).
+  - Personal edition bypass of GOVERNS enforce with synthetic first-win story bypass (`story-ftue-05`).
+  - Universal proxy env passthrough and self-healing tool `synlynk onboard repair` (`story-ftue-06`).
+- **Bug-Report Intake & Flight Recorder (#5419, PRs #5427, #5429, #5431):**
+  - Canonical allowlist bundle collector in `synlynk/report_bundle.py` with schema hashing and fingerprinting.
+  - Ring-buffer flight recorder in `synlynk/flight_recorder.py` (`.synlynk/flight.jsonl`).
+  - Interactive preview and whole-body secret scan in `synlynk/report_scan.py`.
+- **Standalone Modular Ecosystem Suite & Law 3 Tier 3 Promotion (PR #5463):**
+  - 5 standalone, zero-dependency packages in `packages/`: `tokenprice`, `tokentrail`, `worktree-lease`, `harness-spec`, `token-breaker`.
+  - Promoted Constitutional Law 3 to `DeliveryTier.INJECTED` with cost provenance gates.
+- **Core Data Integrity Remediations (PR #5462):**
+  - Pre-drop preservation in `synlynk/db_schema.py` auto-inserting unplaced legacy arcs/phases into `goals` (gh:#5443).
+  - Story arc version resolution in `synlynk/gh_sync.py` and `synlynk/gh_sync_backfill.py` resolving milestones across multi-story arcs (gh:#5434).
+  - Cascading timeout and terminal error transitions in `synlynk/jobs.py`.
+  - Scheduler replay atomic reservation constraint in `synlynk/scheduler.py`.
+
+---
+
 ## [v0.38.3] - 2026-11-20
 ### Added
 - **Harness Parity Phase 3: Live Routing & Manifest Mechanics (#5369, #5389, PR #5395):**
