@@ -75,21 +75,36 @@ def _action_card_html(action: dict) -> str:
         for field_spec in (action.get("filter_schema") or [])
     )
     proposals_html = "".join(_proposal_provenance_html(p) for p in pending_proposals)
+    enabled_checked = "checked" if enabled else ""
+    dry_selected = "selected" if mode == "dry_run" else ""
+    promote_selected = "selected" if mode == "promote" else ""
     return f"""
       <div class="ops-action-card" data-action="{name}">
-        <div class="ops-action-header">
-          <span class="ops-action-name">{name}</span>
-          <span class="ops-action-toggle ops-toggle-{'on' if enabled else 'off'}">{toggle_label}</span>
-          <span class="ops-action-mode">{mode}</span>
-          {low_signal_html}
-        </div>
-        <div class="ops-action-meta">
-          <span class="ops-last-run">Last run: {last_run}</span>
-          <span class="ops-pending-count">{pending} pending proposal{'s' if pending != 1 else ''}</span>
-        </div>
-        <div class="ops-action-fields">
-          {fields_html}
-        </div>
+        <form class="ops-action-form" data-action="{name}" onsubmit="return window.__submitRoleOpsUpdate(event)">
+          <div class="ops-action-header">
+            <span class="ops-action-name">{name}</span>
+            <label class="ops-toggle-label">
+              <input type="checkbox" name="enabled" {enabled_checked}>
+              <span class="ops-action-toggle ops-toggle-{'on' if enabled else 'off'}">{toggle_label}</span>
+            </label>
+            <select name="mode" class="ops-action-mode" aria-label="Mode for {name}">
+              <option value="dry_run" {dry_selected}>dry_run</option>
+              <option value="promote" {promote_selected}>promote</option>
+            </select>
+            {low_signal_html}
+          </div>
+          <div class="ops-action-meta">
+            <span class="ops-last-run">Last run: {last_run}</span>
+            <span class="ops-pending-count">{pending} pending proposal{'s' if pending != 1 else ''}</span>
+          </div>
+          <div class="ops-action-fields">
+            {fields_html}
+          </div>
+          <div class="ops-action-footer">
+            <button type="submit" class="ops-save-btn primary">Save</button>
+            <span class="ops-save-status"></span>
+          </div>
+        </form>
         <div class="ops-action-proposals">
           {proposals_html}
         </div>
