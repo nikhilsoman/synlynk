@@ -3668,8 +3668,7 @@ def init(force: bool = False, agents: list = None,
                     f.write(config_json_content)
 
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
