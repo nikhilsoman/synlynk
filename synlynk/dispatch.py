@@ -66,6 +66,117 @@ _ORG_ROLE_TO_BASELINE_ROLE = {
 
 _STARTUP_FAILOVER_ORDER = ("codex", "agy", "claude")
 _CODEX_REVIEW_WRITABLE_ROOTS = "sandbox_workspace_write.writable_roots=[]"
+DISPATCH_GROK_SANDBOX_PROFILE = "synlynk-dispatch"
+_GROK_SANDBOX_MARK_START = "# synlynk-dispatch-sandbox:start"
+_GROK_SANDBOX_MARK_END = "# synlynk-dispatch-sandbox:end"
+
+
+def default_sandbox_writable_paths() -> list[str]:
+    """Extra directories a dispatch sandbox may write outside the worktree.
+
+    ``~/.synlynk/gh-shim`` is where ``install_shim()`` / ``write_shim()`` place
+    the durable ``gh`` guard. Without this grant, a job that self-installs the
+    shim hits ``PermissionError: [Errno 1] Operation not permitted`` (gh:#5242).
+    """
+    return [os.path.expanduser("~/.synlynk/gh-shim")]
+
+
+def sandbox_writable_allows(path: str, roots: Optional[Sequence[str]] = None) -> bool:
+    """Return whether ``path`` is the same as or under a sandbox writable root."""
+    candidate = os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+    allowed = list(roots) if roots is not None else default_sandbox_writable_paths()
+    for root in allowed:
+        base = os.path.normcase(os.path.realpath(os.path.expanduser(root)))
+        if candidate == base or candidate.startswith(base + os.sep):
+            return True
+    return False
+
+
+def render_grok_dispatch_sandbox_profile(paths: Optional[Sequence[str]] = None) -> str:
+    """Render a Grok sandbox profile that extends workspace with the allowlist."""
+    roots = list(paths) if paths is not None else default_sandbox_writable_paths()
+    rendered = ", ".join(json.dumps(path) for path in roots)
+    return (
+        f"{_GROK_SANDBOX_MARK_START}\n"
+        f"[profiles.{DISPATCH_GROK_SANDBOX_PROFILE}]\n"
+        'extends = "workspace"\n'
+        f"read_write = [{rendered}]\n"
+        f"{_GROK_SANDBOX_MARK_END}\n"
+    )
+
+
+def ensure_grok_dispatch_sandbox(worktree_path: str) -> str:
+    """Write the dispatch sandbox profile into the job worktree and return its name."""
+    grok_dir = os.path.join(worktree_path, ".grok")
+    os.makedirs(grok_dir, mode=0o755, exist_ok=True)
+    path = os.path.join(grok_dir, "sandbox.toml")
+    block = render_grok_dispatch_sandbox_profile()
+    existing = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as handle:
+            existing = handle.read()
+    start = existing.find(_GROK_SANDBOX_MARK_START)
+    end = existing.find(_GROK_SANDBOX_MARK_END)
+    if start != -1 and end != -1 and end >= start:
+        end = end + len(_GROK_SANDBOX_MARK_END)
+        if end < len(existing) and existing[end] == "\n":
+            end += 1
+        updated = existing[:start] + block + existing[end:]
+    else:
+        prefix = existing.rstrip() + "\n\n" if existing.strip() else ""
+        updated = prefix + block
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    try:
+        result = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "--git-path", "info/exclude"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            exclude_path = result.stdout.strip()
+            if not os.path.isabs(exclude_path):
+                exclude_path = os.path.join(worktree_path, exclude_path)
+            with open(exclude_path, "a+", encoding="utf-8") as handle:
+                handle.seek(0)
+                existing_excludes = handle.read().splitlines()
+                if "/.grok/sandbox.toml" not in existing_excludes:
+                    handle.write(("\n" if existing_excludes else "") + "/.grok/sandbox.toml\n")
+    except (OSError, subprocess.SubprocessError, TypeError, AttributeError):
+        pass
+    return DISPATCH_GROK_SANDBOX_PROFILE
+
+
+def codex_sandbox_writable_root_flags(
+    read_only: bool = False, existing_flags: Optional[Sequence[str]] = None
+) -> list[str]:
+    """Codex ``-c`` overrides that add the default writable-path allowlist.
+
+    Review dispatches keep ``writable_roots=[]`` so this returns nothing when
+    ``read_only`` is set.
+    """
+    if read_only or any(
+        "sandbox_workspace_write.writable_roots=" in flag for flag in (existing_flags or [])
+    ):
+        return []
+    roots = default_sandbox_writable_paths()
+    if not roots:
+        return []
+    rendered = "[" + ",".join(json.dumps(path) for path in roots) + "]"
+    return ["-c", f"sandbox_workspace_write.writable_roots={rendered}"]
+
+
+def _install_durable_gh_shim() -> Optional[str]:
+    """Install ``~/.synlynk/gh-shim`` from the dispatcher, before the job sandbox applies.
+
+    The parent is outside the job sandbox, so this is the path that does not
+    need a one-off grant. A sandboxed parent that cannot write the directory
+    leaves installation to the job, which holds the writable-path grant.
+    """
+    try:
+        from synlynk.gh_shim import install_shim
+        return install_shim()
+    except OSError:
+        return None
 _LOCAL_PILOT_RECEIPT_KEY = secrets.token_bytes(32)
 
 
@@ -177,15 +288,15 @@ def _job_purpose(role: str | None, task_type: str | None, *, explicit: bool = Tr
 _DEFAULT_MODELS_BY_TIER = {
     MODEL_TIER_FAST: {
         "claude": "claude-haiku-4-5-20251001",
-        "agy": "gemini-3.8-flash-medium",
+        "agy": "gemini-4-hydrogen-medium",
         "codex": "gpt-5.6-luna",
         "grok": "grok-4.6",
         "local": "qwen2.5",
     },
     MODEL_TIER_PRO: {
         "claude": "claude-sonnet-5",
-        "agy": "gemini-3.8-flash-high",
-        "codex": "gpt-5.6-luna",
+        "agy": "gemini-4-hydrogen-high",
+        "codex": "gpt-6.1-terra",
         "grok": "grok-4.7",
         "local": "qwen2.5",
     },
@@ -1710,6 +1821,7 @@ def _build_subprocess_env(
                 "Or set SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH=1 to opt into host `gh` auth "
                 "(uses personal keyring — not recommended; see #569)."
             )
+    _install_durable_gh_shim()
     shim_dir, shim_env_vars = _create_dispatch_shims()
     proc_env["SYNLYNK_HARNESS"] = "1"
     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
@@ -1796,6 +1908,31 @@ def _dispatch_context() -> str:
         # stdin may be closed or replaced with an object without a usable fd
         # when dispatch is invoked from a daemon, CI, or another process.
         return "headless"
+
+
+def _grok_dispatch_rules_flags(*roots: Optional[str]) -> list:
+    """Return ``--rules <GROK.md>`` from the first root that has the file.
+
+    ``synlynk exec grok`` already appends this flag. Headless ``dispatch``
+    did not, so a Grok job's initial context omitted GROK.md and the model
+    correctly printed ``SYNLYNK_INSTRUCTION_VERSION: none`` (gh:#5236).
+    Prefer the job worktree, then the dispatcher checkout, so a sparse
+    worktree that left GROK.md behind still injects the file.
+    """
+    for root in roots:
+        if not root:
+            continue
+        path = os.path.join(root, "GROK.md")
+        if os.path.isfile(path):
+            return ["--rules", os.path.abspath(path)]
+    return []
+
+
+def _append_grok_dispatch_rules(flags: list, *roots: Optional[str]) -> list:
+    """Append Grok's rules flag unless the caller supplied one already."""
+    if "--rules" in flags:
+        return flags
+    return flags + _grok_dispatch_rules_flags(*roots)
 
 
 def _inject_grok_rules(cmd_args: list) -> list:
@@ -2883,7 +3020,12 @@ def _render_instruction_receipt_instruction(instruction_file: Optional[str]) -> 
         "SYNLYNK_INSTRUCTION_VERSION: <version>\n"
         "where <version> is the version string from your instruction file (e.g. from `synlynk:start version=\"...\"` or `synlynk:harness ...`).\n"
         "If no instruction file is loaded, print:\n"
-        "SYNLYNK_INSTRUCTION_VERSION: none\n\n"
+        "SYNLYNK_INSTRUCTION_VERSION: none\n"
+        "Before any `gh pr review --approve` or `gh pr merge`, write that same "
+        "SYNLYNK_INSTRUCTION_VERSION line and nothing else to "
+        "`$SYNLYNK_INSTRUCTION_RECEIPT_FILE` when that variable is set. "
+        "Those GitHub commands are refused while the receipt is missing, `none`, "
+        "or a version other than the instruction file's version.\n\n"
     )
 
 
@@ -3155,14 +3297,23 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
                               instruction_file: Optional[str] = None,
                               role: Optional[str] = None,
                               *, requires_gh_write: bool = False,
-                              full_context: bool = False) -> str:
+                              full_context: bool = False,
+                              instruction_body: Optional[str] = None) -> str:
     """Returns a prompt formatted for the agent's preferred input style."""
     requires_gh_write = bool(
         requires_gh_write or _task_requires_gh_write(task)
     )
     receipt_instruction = _render_task_receipt_instruction(task_sha256)
     instruction_receipt = _render_instruction_receipt_instruction(instruction_file)
-    headers = f"{receipt_instruction}{instruction_receipt}"
+    instruction_section = ""
+    if instruction_body and instruction_file:
+        instruction_section = (
+            f"## Project Instruction File ({instruction_file})\n"
+            "This file is loaded as part of your initial dispatch context. "
+            "Take SYNLYNK_INSTRUCTION_VERSION from its synlynk:start version.\n\n"
+            f"{instruction_body.strip()}\n\n"
+        )
+    headers = f"{receipt_instruction}{instruction_receipt}{instruction_section}"
 
     repo_root = cwd_hint or os.getcwd()
     graph_file = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
@@ -3187,9 +3338,9 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             from synlynk.pack import synthesize_context_pack
             pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
         else:
-            from synlynk.pack import synthesize_sub3k_context_pack
+            from synlynk.pack import pack_body, synthesize_sub3k_context_pack
             pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
-            if not pack_text:
+            if not pack_body(pack_text):
                 from synlynk.pack import synthesize_context_pack
                 pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
@@ -5467,6 +5618,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "agy" and permissions:
         perm_lines = "\n".join(f"- {p}" for p in permissions)
         task = f"## Permissions\n{perm_lines}\n\n{task}"
+    if agent == "grok" and not any(
+        flag == "--sandbox" or flag.startswith("--sandbox=") for flag in flags
+    ):
+        flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
@@ -5586,6 +5741,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     flags = flags + ["--add-dir", git_common_dir]
         except Exception:
             pass
+        write_capable = any((permission or "").startswith("write:") for permission in permissions)
+        if write_capable and task_type != "review":
+            flags = flags + codex_sandbox_writable_root_flags(
+                read_only=False, existing_flags=flags
+            )
     if agent == "muse":
         if "--json" not in flags:
             flags = flags + ["--json"]
@@ -5634,6 +5794,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     base_sha = worktree_info["base_sha"]
     if agent == "grok" and worktree_path and "--cwd" not in flags:
         flags = flags + ["--cwd", worktree_path]
+    if agent == "grok" and worktree_path:
+        ensure_grok_dispatch_sandbox(worktree_path)
+    if agent == "grok":
+        flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
     if agent == "muse" and worktree_path and "--workspace" not in flags:
@@ -5716,6 +5880,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     instruction_file = get_instruction_file_for_agent(agent)
     expected_instruction_version = None
+    instruction_body = None
     if instruction_file:
         instr_path = os.path.join(worktree_path or os.getcwd(), instruction_file)
         if not os.path.exists(instr_path):
@@ -5723,7 +5888,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         if os.path.exists(instr_path):
             try:
                 with open(instr_path, "r", encoding="utf-8") as _f:
-                    expected_instruction_version = extract_instruction_version(_f.read())
+                    instruction_text = _f.read()
+                expected_instruction_version = extract_instruction_version(instruction_text)
+                # Grok does not auto-load GROK.md. Put the file in the prompt
+                # so the receipt has a real version to echo (gh:#5236).
+                if agent == "grok":
+                    instruction_body = instruction_text
             except Exception:
                 pass
 
@@ -5747,6 +5917,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             role=resolved_agent_role,
             requires_gh_write=requires_gh_write,
             full_context=full_context,
+            instruction_body=instruction_body,
         )
     except TypeError:
         prompt = format_prompt(agent, context_text, story_id or "", task, file_section, verify_section)
@@ -5876,12 +6047,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
     )
+    if task_type == "review":
+        # Review children run in a read-only sandbox.  Their own synlynk CLI
+        # must not attempt the flat-file reconciliation lock, which is an
+        # unconditional ``a+`` write even for read-only commands.
+        proc_env["SYNLYNK_SKIP_RECONCILE"] = "1"
     parent_job_id = (
         os.environ.get("SYNLYNK_JOB_ID")
         or os.environ.get("SYNLYNK_PARENT_JOB_ID")
         or None
     )
     proc_env["SYNLYNK_JOB_ID"] = job_id
+    if expected_instruction_version:
+        proc_env["SYNLYNK_EXPECTED_INSTRUCTION_VERSION"] = expected_instruction_version
+    proc_env["SYNLYNK_JOB_LOG"] = log_file
+    proc_env["SYNLYNK_INSTRUCTION_RECEIPT_FILE"] = os.path.join(
+        os.path.dirname(log_file), f"{job_id}.instruction-receipt"
+    )
     if parent_job_id:
         proc_env["SYNLYNK_PARENT_JOB_ID"] = parent_job_id
     else:
