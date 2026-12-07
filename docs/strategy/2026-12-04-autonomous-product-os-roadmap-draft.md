@@ -220,6 +220,26 @@ Track A (Core + Personal Autonomous OS — Add-ins bundled) ──────�
     Gate: both formal `dec-049b4dbf` conditions and every adopted recommendation test-covered; redacted bundle + plan on a live
     issue, no secrets leaked.
 
+Working with synlynk (CLI-harness users: Claude, Codex, Agy, Grok) ─────────────
+  Sequenced AFTER Track A core; does not gate Launch. Benefits anyone driving synlynk
+  from a third-party CLI harness, where the harness owns the session and its compaction.
+  [W1]  Task-boundary context management — gh:#5118, goal-e79062e8,
+    spec 2026-12-07-task-boundary-context-management-design.md, panel dec in
+    project-docs/decisions/2026-12-07-task-boundary-context-management-gh-5118.md
+    Order (panel-revised): S0 scoped audit of the unlanded October slices -> S1 `context
+    budget` + minimal in-task checkpoint -> S3 pack content (live git/DB state) -> S2
+    boundary nudges -> thin S4 Claude hooks (PreCompact writes a pack; SessionStart on
+    clear|compact), capped ~20% of effort. Pack = re-grounding aid, never a replacement
+    for harness compaction. The `using-synlynk` skill is advisory; CLI/hooks are
+    authoritative and correct without skill compliance.
+    Depends on: Track S (v0.41.0 SessionStart hook, instruction_sync, using-synlynk), and
+    LIVE-35 cost capture (occupancy and cost-per-task metrics).
+    Gate: replay of a real mid-task compaction recovers story, open PRs and rescue
+    bullets with zero lost open threads; cost-per-task before/after on >=5 tasks (a
+    signal, not proof).
+    Carry-over: boundary records, pack format and readers survive a synlynk-owned TUI /
+    interactive Vizor loop; the hint and hook plumbing are the harness-hosted bridge.
+
 ────────────────────────────────────  Launch  ────────────────────────────────────
   Public promise = Track A (Core + Add-ins). Hosted Opt-ins available self-serve,
   not required for the announcement. Soak/waiver authority for stable not yet enforced.
@@ -280,7 +300,7 @@ Post-Launch ladder (each needs its own spec + measurement):
 *The gates added to §9 above (metrics trust, upgrade promise, safety envelope, offline pulls) are **proposals** backed by panel consensus, not conclusions established by prior specs.*
 
 - **P0 — gates any public preview:** Release Tracks Phase 0 (fail-closed publication boundary) → state consolidation + LIVE-35 cost capture (gates *metric claims*; confirm whether it also gates publication) → Track S (v0.41.0) → `dec-049b4dbf` intake with telemetry default-off → written upgrade promise → autonomy safety envelope incl. the one reproducible org demo → offline-by-default pulls → **5×2 FTUE matrix green as the publication acceptance criterion**.
-- **P1 — the preview's implementation work:** Lite Add-ins and FTUE build-out; weekly **tagged pre-release** cadence on the preview channel with a named triage owner; self-build metrics with the sample floor of 5. **Task-boundary context management** ([spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md), gh:#5118, `goal-e79062e8`): S0 reconcile the unlanded October slices, then S1+S2 measure-and-nudge (rides the P0 cost-capture work), then S3+S4 pack content and delivery.
+- **P1 — the preview's implementation work:** Lite Add-ins and FTUE build-out; weekly **tagged pre-release** cadence on the preview channel with a named triage owner; self-build metrics with the sample floor of 5. **Task-boundary context management** — roadmap slot [W1] in §8 ("Working with synlynk", after core, not a launch gate; [spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md), gh:#5118, `goal-e79062e8`). Panel order: S0 scoped audit → S1 measure + minimal checkpoint → S3 pack content → S2 nudges → thin S4.
 - **P2:** website, identity/billing (Plan/License Tier), connected Vizor, Deep pack registry, hosted services, reconciling hosted architecture with platform-vision.
 - **FTUE placement (resolved by amendment review):** the 5×2 matrix is an explicit release gate in §8, so it is a **P0 acceptance criterion**; building the FTUE and Lite Add-ins is P1 work. The earlier "P1 content" reading did not reconcile with §8.
 
@@ -296,7 +316,7 @@ Post-Launch ladder (each needs its own spec + measurement):
 5. **Spec: Domain pack Lite vs Deep** — tiered validation in `domain_pack_schema.py` (`Lite` subset vs `Deep` extension), `domain_packs_lite` vs `domain_packs_deep` entitlements, and Deep’s Tri-Graph + verification-oracle binding that runs as a permissioned tool (not a slice). Blocks Expertise proof for both Core Add-ins and Hosted Opt-ins.
 6. **Spec: Domain pack loader → dispatch binding (Lite add-in slice)** — how `load_domain_pack` precedence + `domaingraph` selection becomes a ≤1.5K prompt prior in `dispatch_pipeline.py`. Owner: architect. Thin slice; deep verification follows after wallet isolation proven.
 6a. **Validate: harness permission parity (#5728 under #5054)** — complete the investigation before finalizing per-harness guidance in the native-skill spec/plan (PR #5729 records the dependency). Gates Track S v0.41.0 guidance, not its manifests. Owner: architect.
-7. **Plan: Task-boundary context management** — turn [the 2026-12-07 spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md) into a plan (S0 landing audit → S1 `context budget` → S2 boundary record + nudge → S3 pack readers → S4 Claude hooks). Owner: TPM + codex. P1; consolidates gh:#2603, #2574, #2822 under gh:#5118.
+7. **Plan: Task-boundary context management ([W1])** — turn [the 2026-12-07 spec](../superpowers/specs/2026-12-07-task-boundary-context-management-design.md) into a plan in the panel order (S0 scoped audit → S1 `context budget` + minimal checkpoint → S3 pack readers → S2 nudges → thin S4 hooks). Owner: TPM + codex. P1, sequenced after Track A core; consolidates gh:#2603, #2574, #2822 under gh:#5118.
 8. **Defer explicitly:** Team/Enterprise SSO/RBAC/residency, community marketplace, multi-repo mesh — file as `Later` bucket, no spec work until MAP wallets have one measured cycle.
 
 ---
