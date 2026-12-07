@@ -2,6 +2,7 @@ import os
 import stat
 import subprocess
 import sys
+import pytest
 
 
 def _fake_gh(tmp_path):
@@ -224,6 +225,22 @@ def test_shim_blocks_pr_review_approve_when_instruction_receipt_is_none(tmp_path
     env = _receipt_env(tmp_path, "SYNLYNK_INSTRUCTION_VERSION: none\n")
     rc = gh_shim.run_shim(
         ["pr", "review", "5232", "--approve"],
+        env=env,
+        shim_dir="/tmp/shim",
+    )
+    assert rc == 1
+    assert calls == []
+    assert "unattended completion/merge blocked" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("approve_flag", ["-a", "-ab"])
+def test_shim_blocks_short_pr_review_approve_flags_when_instruction_receipt_is_none(
+    tmp_path, monkeypatch, capsys, approve_flag
+):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(tmp_path, "SYNLYNK_INSTRUCTION_VERSION: none\n")
+    rc = gh_shim.run_shim(
+        ["pr", "review", "5232", approve_flag],
         env=env,
         shim_dir="/tmp/shim",
     )

@@ -4444,3 +4444,9 @@ def test_dispatch_gate_applies_burn_rate_multiplier(tmp_path, monkeypatch):
         assert multiplier > 1.0
     finally:
         conn.close()
+def test_append_grok_dispatch_rules_does_not_duplicate_custom_rules(tmp_path):
+    from synlynk import dispatch
+
+    (tmp_path / "GROK.md").write_text("rules\n")
+    flags = ["--rules", "custom-rules.md"]
+    assert dispatch._append_grok_dispatch_rules(flags, str(tmp_path)) == flags

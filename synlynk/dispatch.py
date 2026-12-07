@@ -1670,6 +1670,13 @@ def _grok_dispatch_rules_flags(*roots: Optional[str]) -> list:
     return []
 
 
+def _append_grok_dispatch_rules(flags: list, *roots: Optional[str]) -> list:
+    """Append Grok's rules flag unless the caller supplied one already."""
+    if "--rules" in flags:
+        return flags
+    return flags + _grok_dispatch_rules_flags(*roots)
+
+
 def _inject_grok_rules(cmd_args: list) -> list:
     """Adds Grok rules flags when invoking grok and the rule files exist."""
     if not cmd_args or cmd_args[0] != "grok":
@@ -5425,7 +5432,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "grok" and worktree_path and "--cwd" not in flags:
         flags = flags + ["--cwd", worktree_path]
     if agent == "grok":
-        flags = flags + _grok_dispatch_rules_flags(worktree_path, os.getcwd())
+        flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
     if agent == "muse" and worktree_path and "--workspace" not in flags:

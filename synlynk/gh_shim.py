@@ -162,7 +162,13 @@ def _gh_action_requires_trusted_receipt(args: list) -> bool:
         return False
     if positionals[1] == "merge":
         return True
-    return positionals[1] == "review" and "--approve" in tokens
+    if positionals[1] != "review":
+        return False
+    return any(
+        token == "--approve"
+        or (token.startswith("-") and not token.startswith("--") and "a" in token[1:])
+        for token in tokens
+    )
 
 
 def _read_instruction_receipt_text(env: Mapping[str, str]) -> str:
