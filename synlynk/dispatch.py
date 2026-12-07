@@ -1204,7 +1204,7 @@ def _infer_dispatch_defaults(
     if inferred_agent is None:
         inferred_agent = "codex"
 
-    if agent is None and inferred_agent:
+    if agent is None and inferred_agent and role is None and story_role is None:
         pool = []
         for name in [default_harness, *list(fallback_list), inferred_agent]:
             if name and name not in pool:
@@ -3187,9 +3187,9 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             from synlynk.pack import synthesize_context_pack
             pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
         else:
-            from synlynk.pack import synthesize_sub3k_context_pack
+            from synlynk.pack import pack_body, synthesize_sub3k_context_pack
             pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
-            if not pack_text:
+            if not pack_body(pack_text):
                 from synlynk.pack import synthesize_context_pack
                 pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
@@ -4147,6 +4147,81 @@ def _dispatch_capability_preflight(
     }
 
 
+def _cleanup_rejected_dispatch_worktree(info: dict, job_id: str, agent: str) -> None:
+    """Remove only the clean worktree allocated for this rejected job."""
+    path, branch = _job_worktree_details(job_id, agent)
+    if (os.path.abspath(info.get("path", "")) != os.path.abspath(path)
+            or info.get("branch") != branch):
+        return
+    ignored = subprocess.run(
+        ["git", "-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        capture_output=True,
+    )
+    if ignored.returncode or ignored.stdout:
+        print(f"  warning: rejected dispatch worktree retained at {path}: ignored files may contain user work", file=sys.stderr)
+        return
+    result = subprocess.run(["git", "worktree", "remove", path], capture_output=True, text=True)
+    if result.returncode:
+        print(f"  warning: rejected dispatch worktree retained at {path}: {result.stderr.strip()}", file=sys.stderr)
+        return
+    deleted = subprocess.run(["git", "branch", "-d", branch], capture_output=True, text=True)
+    if deleted.returncode:
+        print(f"  warning: rejected dispatch branch retained: {branch}", file=sys.stderr)
+    try:
+        from synlynk.worktree_lease import release_worktree_lease
+        release_worktree_lease(path, leased_by=agent)
+    except Exception as exc:
+        print(f"  warning: could not release rejected worktree lease: {exc}", file=sys.stderr)
+
+
+def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
+                             task_type: Optional[str] = None) -> dict:
+    """Check the assembled prompt and the expected repository-read allowance."""
+    from synlynk.status import (
+        TIER1_CAPACITY, _classify_task_type, _estimate_target_diff_size,
+        estimate_dispatch_tokens,
+    )
+
+    task_type = task_type or _infer_task_type(task) or _classify_task_type(task)
+    diff_size = _estimate_target_diff_size(task) if task_type == "review" else 0
+    est = estimate_dispatch_tokens(prompt, "", harness_name, task_type=task_type,
+                                   target_diff_size=diff_size)
+    try:
+        row = db_conn.execute(
+            "SELECT read_budget_tokens, write_budget_tokens, tool_budget_count "
+            "FROM harness_status WHERE harness_name=?", (harness_name,),
+        ).fetchone()
+    except (sqlite3.Error, AttributeError):
+        row = None
+    if row and any(value is not None for value in row):
+        read_budget, write_budget, tool_budget = row
+    else:
+        tier = TIER1_CAPACITY.get(harness_name, {})
+        read_budget = tier.get("read_budget_tokens", 999_999)
+        write_budget = tier.get("write_budget_tokens", 32_000)
+        tool_budget = tier.get("tool_budget_count", 200)
+    if est["input"] >= (read_budget or 0):
+        prompt_tokens = int(len((prompt or "").split()) * 1.3)
+        return {"passed": False, "sentinel": "CAPACITY_EXCEEDED_INPUT", "reason": (
+            f"task needs ~{est['input']:,} input tokens (prompt ~{prompt_tokens:,}; "
+            f"read allowance {est['read_allowance']:,}, plus overhead); "
+            f"{harness_name} budget is {(read_budget or 0):,}."
+        )}
+    if est["output"] >= (write_budget or 0):
+        return {"passed": False, "sentinel": "CAPACITY_EXCEEDED_OUTPUT", "reason": (
+            f"task needs ~{est['output']:,} output tokens; "
+            f"{harness_name} write budget is {(write_budget or 0):,}."
+        )}
+    if tool_budget and est["tools"] > tool_budget * 0.7:
+        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+        try:
+            write_alert("WARNING", "TOOL_PRESSURE",
+                        f"{harness_name} tool budget ~{tool_budget}; estimated usage {est['tools']}")
+        except Exception:
+            pass
+    return {"passed": True, "sentinel": None, "reason": None}
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4406,68 +4481,6 @@ def _preflight_dispatch(
     if headless_failure:
         return headless_failure
 
-    if db_conn and _task_hint:
-        try:
-            from synlynk.status import TIER1_CAPACITY, estimate_dispatch_tokens
-
-            ctx_path = os.path.join(".synlynk", "context.md")
-            context_md = ""
-            if os.path.exists(ctx_path):
-                with open(ctx_path) as f:
-                    context_md = f.read()
-
-            est = estimate_dispatch_tokens(
-                _task_hint, context_md, harness_name,
-                task_type=_infer_task_type(_task_hint),
-            )
-            cap_row = None
-            try:
-                cap_row = db_conn.execute(
-                    "SELECT read_budget_tokens, write_budget_tokens, tool_budget_count "
-                    "FROM harness_status WHERE harness_name=?",
-                    (harness_name,),
-                ).fetchone()
-            except Exception:
-                cap_row = None
-
-            if cap_row and any(v is not None for v in cap_row):
-                read_budget, write_budget, tool_budget = cap_row
-            else:
-                tier1 = TIER1_CAPACITY.get(harness_name, {})
-                read_budget = tier1.get("read_budget_tokens", 999_999)
-                write_budget = tier1.get("write_budget_tokens", 32_000)
-                tool_budget = tier1.get("tool_budget_count", 200)
-
-            if est["input"] >= (read_budget or 0):
-                return {
-                    "passed": False,
-                    "sentinel": "CAPACITY_EXCEEDED_INPUT",
-                    "reason": (
-                        f"task needs ~{est['input']:,} input tokens; "
-                        f"{harness_name} budget is {(read_budget or 0):,}."
-                    ),
-                }
-
-            if est["output"] >= (write_budget or 0):
-                return {
-                    "passed": False,
-                    "sentinel": "CAPACITY_EXCEEDED_OUTPUT",
-                    "reason": (
-                        f"task needs ~{est['output']:,} output tokens; "
-                        f"{harness_name} write budget is {(write_budget or 0):,}."
-                    ),
-                }
-
-            if tool_budget and est["tools"] > tool_budget * 0.7:
-                write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-                write_alert(
-                    "WARNING",
-                    "TOOL_PRESSURE",
-                    f"{harness_name} tool budget ~{tool_budget}; estimated usage {est['tools']}",
-                )
-        except Exception:
-            pass
-
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
     # continue. #1990's hard-fail is still unbuilt. An explicitly supplied
@@ -4510,15 +4523,19 @@ def _preflight_dispatch(
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
+        from synlynk.policy_gates import gate_mode_default_observe
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
-            # gh:#5020 — an unplaced phase follows require_linked_goal_mode.
-            # A missing story or goal still fails closed.
-            if (
-                governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
-                and governs_mode == "observe"
-            ):
+            # gh:#5647/§6 — placement blocking is its own opt-in gate,
+            # independent of require_linked_goal_mode. A missing story or
+            # goal (GOVERNS_LINKAGE_MISSING) still fails closed unconditionally.
+            if governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING":
+                placement_mode = gate_mode_default_observe(
+                    "governs_authority", "require_roadmap_placement_mode"
+                )
+                if placement_mode == "enforce":
+                    return governs_gate
                 print(
                     "  ⚠ [OBSERVE MODE — not blocking] "
                     f"{governs_gate.get('reason')}"
@@ -5229,6 +5246,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     pass
             return result
 
+    capacity_reservation_id = None
     if dconn is not None:
         resolve_story_fn = _pkg("resolve_or_create_story_id")
         _est_tokens = None
@@ -5324,7 +5342,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             ).fetchone()
             if not existing_reservation:
                 try:
-                    open_reservation_fn(
+                    capacity_reservation_id = open_reservation_fn(
                         dconn,
                         agent,
                         _weighted_est_tokens,
@@ -5334,7 +5352,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                         track=qstatus.get("track"),
                     )
                 except TypeError:
-                    open_reservation_fn(
+                    capacity_reservation_id = open_reservation_fn(
                         dconn,
                         agent,
                         _weighted_est_tokens,
@@ -5732,6 +5750,29 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         )
     except TypeError:
         prompt = format_prompt(agent, context_text, story_id or "", task, file_section, verify_section)
+    if not skip_preflight:
+        capacity = _dispatch_capacity_check(agent, prompt, task, dconn, task_type=task_type)
+        if not capacity["passed"]:
+            sentinel_path = os.path.join(".synlynk", "sentinel.md")
+            write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+            try:
+                write_alert("CRITICAL", capacity["sentinel"], capacity["reason"], sentinel_path)
+            except Exception as exc:
+                print(f"  warning: could not record capacity alert: {exc}", file=sys.stderr)
+            try:
+                _cleanup_rejected_dispatch_worktree(worktree_info, job_id, agent)
+            except Exception as exc:
+                print(f"  warning: could not clean rejected worktree: {exc}", file=sys.stderr)
+            try:
+                if capacity_reservation_id is not None:
+                    from synlynk.quota import _release_reservation
+                    _release_reservation(dconn, capacity_reservation_id)
+            except Exception as exc:
+                print(f"  warning: could not release dispatch reservation: {exc}", file=sys.stderr)
+            finally:
+                if owns_dconn:
+                    dconn.close()
+            raise RuntimeError(f"Dispatch blocked — preflight failed: {capacity['reason']}")
     with open(prompt_file, "w") as f:
         f.write(prompt)
 
@@ -5835,6 +5876,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
     )
+    if task_type == "review":
+        # Review children run in a read-only sandbox.  Their own synlynk CLI
+        # must not attempt the flat-file reconciliation lock, which is an
+        # unconditional ``a+`` write even for read-only commands.
+        proc_env["SYNLYNK_SKIP_RECONCILE"] = "1"
     parent_job_id = (
         os.environ.get("SYNLYNK_JOB_ID")
         or os.environ.get("SYNLYNK_PARENT_JOB_ID")

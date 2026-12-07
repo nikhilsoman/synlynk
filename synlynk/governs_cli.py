@@ -18,6 +18,35 @@ from synlynk.context import harvest_workspace_artifacts
 from synlynk.governs_engine import scoped_goals
 
 
+def detect_goal_bucket_drift(
+    conn: sqlite3.Connection, *, ceiling: Optional[int] = None, repo_root: Optional[str] = None
+) -> list[dict[str, int | str]]:
+    """Return active non-loop goals whose active story count exceeds policy."""
+    if ceiling is None:
+        from synlynk.release_packaging import load_limits
+
+        ceiling = load_limits(repo_root or os.getcwd())["goal_story_ceiling"]
+    rows = conn.execute(
+        "SELECT g.goal_id, COUNT(s.story_id) "
+        "FROM goals g JOIN stories s ON s.goal_id=g.goal_id "
+        "WHERE g.status='active' AND COALESCE(g.kind, 'feature')!='loop' "
+        "AND s.status NOT IN ('done', 'archived') "
+        "GROUP BY g.goal_id HAVING COUNT(s.story_id)>? ORDER BY g.goal_id",
+        (int(ceiling),),
+    ).fetchall()
+    return [{"goal_id": goal_id, "count": count} for goal_id, count in rows]
+
+
+def format_goal_bucket_drift_warnings(
+    findings: list[dict[str, int | str]], ceiling: int
+) -> list[str]:
+    return [
+        f"WARN GOAL_BUCKET_DRIFT {finding['goal_id']} has {finding['count']} "
+        f"active stories (ceiling: {ceiling})"
+        for finding in findings
+    ]
+
+
 def cmd_governs_start(
     *,
     outcome: str,
@@ -110,13 +139,17 @@ def cmd_governs_start(
 
 def cmd_governs_audit(
     *, conn: Optional[sqlite3.Connection] = None, strict: bool = False
-) -> dict[str, int | bool]:
+) -> dict[str, Any]:
     """Read-only audit of goal/phase coverage and orphaned roadmap state."""
     owns_conn = conn is None
     if conn is None:
         from synlynk import _get_db
         conn = _get_db()
     try:
+        from synlynk.release_packaging import load_limits
+
+        ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+        bucket_drift = detect_goal_bucket_drift(conn, ceiling=ceiling)
         goals = conn.execute(
             "SELECT placement_status, phase_id FROM goals"
         ).fetchall()
@@ -166,6 +199,8 @@ def cmd_governs_audit(
             "active_stories_without_phase": active_without_phase,
             "duplicate_active_issue_stories": duplicate_active_issue_stories,
             "shadow_state_db_present": shadow_state_db_present,
+            "goal_bucket_drift": bucket_drift,
+            "warnings": format_goal_bucket_drift_warnings(bucket_drift, ceiling),
             "passed": passed and not any((active_without_goal, active_without_phase, duplicate_active_issue_stories)),
         }
         if strict and missing_reasons:

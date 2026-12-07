@@ -75,6 +75,25 @@ def test_resolve_burn_rate_multiplier_computes_ratio_at_threshold(tmp_path):
         conn.close()
 
 
+def test_resolve_burn_rate_multiplier_governor_clamps_extreme_ratios(tmp_path):
+    db_file = tmp_path / "state.db"
+    conn = sl._get_db(str(db_file))
+    try:
+        _seed_cost_entries(
+            conn, [
+                ("claude", "claude-opus-4-7", 100_000, 0),
+                ("claude", "claude-haiku-5-5", 100, 0),
+                ("claude", "claude-sonnet-4-5", 100, 0),
+                ("claude", "claude-sonnet-4-0", 100, 0),
+                ("claude", "claude-opus-4-0", 100, 0),
+            ] * 5,
+        )
+        assert resolve_burn_rate_multiplier("claude", "claude-opus-4-7", conn=conn) == 2.0
+        assert resolve_burn_rate_multiplier("claude", "claude-haiku-5-5", conn=conn) == 0.5
+    finally:
+        conn.close()
+
+
 
 from synlynk.quota import refresh_burn_rate_weights
 

@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
+from contextlib import contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -466,6 +467,29 @@ def _migrate_db_with_schema_retry(conn: _sqlite3.Connection) -> None:
                 pass
 
 
+@contextmanager
+def _database_bootstrap_lock(db_path: str):
+    """Serialize WAL setup and schema bootstrap for one database file."""
+    lock_path = f"{db_path}.bootstrap.lock"
+    handle = open(lock_path, "a+")
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        yield
+    finally:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError):
+            pass
+        handle.close()
+
+
 def migrate_cost_entries_for_compaction(db_path: str) -> None:
     conn = _sqlite3.connect(db_path)
     try:
@@ -635,9 +659,10 @@ def _get_db(
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("ROLLBACK")
             from synlynk.wal_ledger import ensure_wal_pragmas
-            ensure_wal_pragmas(conn)
-            if migrate:
-                _migrate_db_with_schema_retry(conn)
+            with _database_bootstrap_lock(path):
+                ensure_wal_pragmas(conn)
+                if migrate:
+                    _migrate_db_with_schema_retry(conn)
             if migrate and not _IS_TESTING and os.path.abspath(path) == os.path.abspath(DB_PATH):
                 from synlynk.product_store import identity_slug_from_config
                 from synlynk.state_registry import ensure_registered_product, identity_metadata, product_identity
@@ -1253,6 +1278,25 @@ def _apply_workspace_defaults(config: dict) -> dict:
     for key, val in defaults["nudges"].items():
         if key not in config.get("nudges", {}):
             config.setdefault("nudges", {})[key] = val
+    swarm_defaults = {
+        "default": "local",
+        "enabled": ["local"],
+        "timeout_seconds": 900,
+        "hetzner": {
+            "location": "nbg1",
+            "image": "ubuntu-24.04",
+            "default_server_type": "cpx31",
+        },
+    }
+    if not isinstance(config.get("swarm_runners"), dict):
+        config["swarm_runners"] = {}
+    for key, val in swarm_defaults.items():
+        if key not in config["swarm_runners"]:
+            config["swarm_runners"][key] = val.copy() if isinstance(val, dict) else val
+    if not isinstance(config["swarm_runners"].get("hetzner"), dict):
+        config["swarm_runners"]["hetzner"] = {}
+    for key, val in swarm_defaults["hetzner"].items():
+        config["swarm_runners"]["hetzner"].setdefault(key, val)
     return config
 
 
@@ -2943,6 +2987,11 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
 
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
+
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
     if os.path.exists(os.path.join(os.getcwd(), "VERSION")):
@@ -2992,7 +3041,11 @@ def cmd_release(
         expected_readme_version = next_version
 
     findings = validate_readme_for_release(
-        root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+        root,
+        expected_readme_version,
+        waivers=waivers,
+        pr_mode=pr_mode,
+        check_docs=check_docs,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
@@ -3000,7 +3053,11 @@ def cmd_release(
         collected = collect_pytest_test_count(root)
         sync_readme_for_release(root, expected_readme_version, collected_count=collected)
         findings = validate_readme_for_release(
-            root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+            root,
+            expected_readme_version,
+            waivers=waivers,
+            pr_mode=pr_mode,
+            check_docs=check_docs,
         )
 
     report = format_readme_check_report(
@@ -3611,8 +3668,7 @@ def init(force: bool = False, agents: list = None,
                     f.write(config_json_content)
 
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
