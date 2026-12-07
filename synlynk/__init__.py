@@ -2530,20 +2530,14 @@ def resolve_issue_tracking(value: str = None) -> str:
 
 def persist_issue_tracking(value: str = None) -> str:
     """Persist the resolved issue tracking policy in the init config."""
-    resolved = resolve_issue_tracking(value)
-    path = ".synlynk/config.json"
-    if os.path.exists(path):
-        try:
-            with open(path) as handle:
-                payload = json.load(handle)
-        except (OSError, json.JSONDecodeError):
-            payload = {}
-        if not isinstance(payload, dict):
-            payload = {}
-        payload["issue_tracking"] = resolved
-        _write_json_atomic(path, payload)
+    if value is None and os.path.exists(".synlynk/workspace.json"):
+        existing = load_workspace().get("issue_tracking")
+        resolved = existing if existing is not None else resolve_issue_tracking(value)
     else:
-        _write_json_atomic(path, {"schema_version": 1, "issue_tracking": resolved})
+        resolved = resolve_issue_tracking(value)
+    workspace = load_workspace()
+    workspace["issue_tracking"] = resolved
+    _write_json_atomic(".synlynk/workspace.json", workspace)
     return resolved
 
 

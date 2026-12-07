@@ -2348,8 +2348,36 @@ def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
     monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
     monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
     synlynk.init(issue_tracking="both")
-    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
-    assert config["issue_tracking"] == "both"
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert workspace["issue_tracking"] == "both"
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(
+        json.dumps({"schema_version": 1, "issue_tracking": "state_db_only"})
+    )
+
+    assert synlynk.persist_issue_tracking("github") == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert not (tmp_path / ".synlynk" / "config.json").exists()
+
+
+def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    synlynk.init()
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_resolve_issue_tracking_rejects_invalid_value():
+    with pytest.raises(ValueError, match="issue_tracking must be one of"):
+        synlynk.resolve_issue_tracking("invalid")
 
 
 def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):

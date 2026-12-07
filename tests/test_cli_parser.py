@@ -110,6 +110,12 @@ def test_start_command_parses():
     assert args.command == "start"
 
 
+def test_init_parser_accepts_issue_tracking():
+    parser = cli_mod.build_parser()
+    args = parser.parse_args(["init", "--issue-tracking", "both"])
+    assert args.issue_tracking == "both"
+
+
 def test_registry_prune_parser_accepts_dry_run():
     parser = cli_mod.build_parser()
     args = parser.parse_args(["registry", "prune", "--dry-run"])
