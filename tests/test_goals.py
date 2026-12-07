@@ -1,4 +1,5 @@
 import sqlite3
+import pytest
 from synlynk import _get_db
 
 
@@ -9,7 +10,7 @@ def test_goals_table_created():
         "id", "goal_id", "product_id", "outcome", "criterion", "deadline",
         "status", "created_at", "kind", "phase_id", "placement_status",
         "placement_reason", "arc_version", "arc_uid", "phase_title", "phase_uid",
-        "roadmap_priority", "story_id", "notes",
+        "roadmap_priority", "story_id", "notes", "arc_release_anchor",
     }
     conn.close()
 
@@ -53,6 +54,20 @@ def test_goal_create_returns_goal_id_and_persists():
         "2026-09-01",
         "active",
     )
+
+
+@pytest.mark.parametrize(
+    ("outcome", "criterion", "message"),
+    [
+        ("High performance", "", "criterion is required"),
+        ("High performance", "High performance", "criterion must differ"),
+    ],
+)
+def test_goal_create_requires_distinct_non_empty_criterion(outcome, criterion, message):
+    from synlynk.db import cmd_goal_create
+
+    with pytest.raises(ValueError, match=message):
+        cmd_goal_create(outcome, criterion)
 
 
 def test_goal_list_prints_active_goals(capsys):

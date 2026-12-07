@@ -137,6 +137,16 @@ def test_review_estimate_includes_expected_repository_reads():
     assert two_file["input"] >= two_file["read_allowance"]
 
 
+def test_review_estimate_does_not_count_digit_attached_to_file_text():
+    from synlynk.status import estimate_dispatch_tokens
+
+    attached = estimate_dispatch_tokens("review the 2file marker", "", "codex")
+    separated = estimate_dispatch_tokens("review 2 files", "", "codex")
+
+    assert attached["target_diff_size"] == 1
+    assert separated["target_diff_size"] == 2
+
+
 def test_get_avg_tool_calls_default():
     from synlynk.status import _get_avg_tool_calls
 

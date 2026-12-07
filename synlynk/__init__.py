@@ -2987,6 +2987,11 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
 
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
+
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
     if os.path.exists(os.path.join(os.getcwd(), "VERSION")):
@@ -3036,7 +3041,11 @@ def cmd_release(
         expected_readme_version = next_version
 
     findings = validate_readme_for_release(
-        root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+        root,
+        expected_readme_version,
+        waivers=waivers,
+        pr_mode=pr_mode,
+        check_docs=check_docs,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
@@ -3044,7 +3053,11 @@ def cmd_release(
         collected = collect_pytest_test_count(root)
         sync_readme_for_release(root, expected_readme_version, collected_count=collected)
         findings = validate_readme_for_release(
-            root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+            root,
+            expected_readme_version,
+            waivers=waivers,
+            pr_mode=pr_mode,
+            check_docs=check_docs,
         )
 
     report = format_readme_check_report(
@@ -3655,8 +3668,7 @@ def init(force: bool = False, agents: list = None,
                     f.write(config_json_content)
 
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)

@@ -27,12 +27,12 @@ def test_slice_1hop_impact_bounded(tmp_path):
             {"id": "distant.py::far_away", "label": "far_away", "file": "distant.py"},
         ],
         "edges": [
-            {"source": "caller_a.py::call_a", "target": "mod.py::target_fn"},
-            {"source": "caller_b.py::call_b", "target": "mod.py::target_fn"},
-            {"source": "mod.py::target_fn", "target": "callee_x.py::util_x"},
-            {"source": "tests/test_mod.py::test_target", "target": "mod.py::target_fn"},
+            {"source": "caller_a.py::call_a", "target": "mod.py::target_fn", "relation": "calls"},
+            {"source": "caller_b.py::call_b", "target": "mod.py::target_fn", "relation": "calls"},
+            {"source": "mod.py::target_fn", "target": "callee_x.py::util_x", "relation": "calls"},
+            {"source": "tests/test_mod.py::test_target", "target": "mod.py::target_fn", "relation": "calls"},
             # 2-hop edge: far_away -> call_a -> target_fn
-            {"source": "distant.py::far_away", "target": "caller_a.py::call_a"},
+            {"source": "distant.py::far_away", "target": "caller_a.py::call_a", "relation": "calls"},
         ],
     }
     graph_file.write_text(json.dumps(mock_data), encoding="utf-8")
