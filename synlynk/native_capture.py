@@ -336,6 +336,25 @@ def capture(conn, session_id: str, transcript, *, final: bool = False, budget_s=
     return {"records": total, "complete": complete, "rescan": rescan}
 
 
+def session_cost_line(conn, session_id):
+    rows = conn.execute(
+        "SELECT model, total_cost_usd, estimate_basis, "
+        "COALESCE(input_tokens,0)+COALESCE(output_tokens,0)+COALESCE(cache_read_tokens,0) "
+        "FROM cost_entries WHERE cost_source='transcript_derived' AND session_id=?",
+        (session_id,),
+    ).fetchall()
+    if not rows:
+        return None
+    unpriced = sorted(
+        {model for model, cost, basis, _ in rows if cost is None or str(basis or "").startswith("unpriced")}
+    )
+    if unpriced:
+        return f"session cost so far: unpriced: {', '.join(unpriced)}"
+    total = sum(cost for _, cost, _, _ in rows)
+    tokens = sum(token_count for *_, token_count in rows)
+    return f"session cost so far: ${total:,.2f} API-equivalent ({tokens:,} tokens)"
+
+
 def is_dispatch_slug(slug: str) -> bool:
     # Dispatch jobs run in <repo>/worktrees/job-<id>; Claude-managed interactive worktrees are
     # <repo>/.claude/worktrees/<name> (slug contains "claude-worktrees-") and are captured.
