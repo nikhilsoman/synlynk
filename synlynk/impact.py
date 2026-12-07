@@ -5,6 +5,7 @@ import os
 from collections import deque
 from typing import Dict, Any, List, Optional, Set
 
+from synlynk.graph_generation import graph_provenance
 from synlynk.graph_schema import (
     CALL_RELATIONS,
     INFERRED_RELATIONS,
@@ -38,6 +39,7 @@ def calculate_impact(
     
     Returns upstream callers, downstream callees, and associated tests.
     """
+    provenance = graph_provenance(repo_root)
     empty_report = {
         "target": target,
         "target_nodes": [],
@@ -45,6 +47,7 @@ def calculate_impact(
         "downstream_callees": [],
         "associated_tests": [],
         "inferred_callers": [],
+        "graph": provenance,
     }
 
     graph = load_repo_graph(repo_root)
@@ -161,6 +164,7 @@ def calculate_impact(
         "downstream_callees": downstream_nodes,
         "associated_tests": associated_tests,
         "inferred_callers": inferred_callers,
+        "graph": provenance,
     }
 
 
@@ -176,12 +180,14 @@ def slice_1hop_impact(
     Restricts inbound and outbound traversal to direct (1-hop) edges only,
     capping caller, callee, and test arrays to keep the representation bounded.
     """
+    provenance = graph_provenance(repo_root)
     empty_report = {
         "target": target,
         "target_nodes": [],
         "inbound_callers": [],
         "outbound_callees": [],
         "associated_tests": [],
+        "graph": provenance,
     }
 
     graph = load_repo_graph(repo_root)
@@ -269,6 +275,7 @@ def slice_1hop_impact(
         "inbound_callers": inbound_callers,
         "outbound_callees": outbound_callees,
         "associated_tests": associated_tests,
+        "graph": provenance,
     }
 
 
@@ -408,6 +415,16 @@ def cmd_impact(args) -> int:
     if as_json:
         print(json.dumps(report, indent=2))
         return 0
+
+    prov = report.get("graph") or {}
+    gen = (prov.get("generation") or "")[:12] or "-"
+    commit = (prov.get("commit") or "")[:12] or "-"
+    cov = prov.get("coverage") or "-"
+    status = prov.get("status") or "unavailable"
+    print(f"graph: {status} generation={gen} commit={commit} coverage={cov}")
+    if status != "current":
+        reasons = "; ".join(prov.get("reasons") or []) or "no detail"
+        print(f"⚠ graph is {status} ({reasons}); treat results as unverified")
 
     print(f"\n⚡ Blast Radius & Impact Analysis for '{target}':")
     if not report["target_nodes"]:
