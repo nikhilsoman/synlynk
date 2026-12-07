@@ -30,6 +30,7 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
     "org": {"org_id": None, "teams": [], "sso_provider": None, "seat_limits": None},
     "defaults": {
         "role_task_type_compat": ROLE_TASK_TYPE_COMPAT,
+        "workspace_discretion": {"governs": 3, "review": 3, "charter": 3},
         "roadmap_authority": {
             "can_edit_roadmap": ["pm"],
             "can_create_goals": ["pm", "architect"],
@@ -200,7 +201,10 @@ def load_policy(repo_path: str, workspace_name: str = None) -> Dict[str, Any]:
         for key, value in repo_raw.get("overrides", {}).items():
             if key in {"merge_authority", "connector_authority"}:
                 continue
-            merged[key] = value
+            if key == "workspace_discretion" and isinstance(value, dict):
+                merged[key] = {**merged.get(key, {}), **value}
+            else:
+                merged[key] = value
 
     return merged
 
