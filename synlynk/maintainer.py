@@ -78,6 +78,11 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
         first_seen_str = str(alert.get("first_seen") or alert.get("timestamp") or "unknown")
         last_seen_str = str(alert.get("last_seen") or alert.get("timestamp") or "unknown")
         message = str(alert.get("message") or alert.get("raw_line") or "").strip()
+        day_bucket = (
+            last_seen.strftime("%Y-%m-%d")
+            if last_seen is not None
+            else (last_seen_str[:10] if len(last_seen_str) >= 10 and last_seen_str[:4].isdigit() else "unknown")
+        )
 
         if fingerprint not in groups:
             groups[fingerprint] = {
@@ -85,15 +90,19 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
                 "severity": sev,
                 "code": code,
                 "total_occurrences": occurrences,
+                "distinct_alerts": 1,
                 "first_seen": first_seen_str,
                 "last_seen": last_seen_str,
+                "chronology": {day_bucket: occurrences},
                 "sample_messages": [message] if message else [],
                 "alerts": [alert],
             }
         else:
             g = groups[fingerprint]
             g["total_occurrences"] += occurrences
+            g["distinct_alerts"] += 1
             g["last_seen"] = last_seen_str
+            g["chronology"][day_bucket] = g["chronology"].get(day_bucket, 0) + occurrences
             if message and message not in g["sample_messages"]:
                 g["sample_messages"].append(message)
             g["alerts"].append(alert)
@@ -106,27 +115,62 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
     return ranked
 
 
+_SEVERITY_INDICATORS = {
+    "CRITICAL": "🔴 CRITICAL",
+    "ERROR": "🟠 ERROR",
+    "WARN": "🟡 WARN",
+    "INFO": "🔵 INFO",
+}
+
+
+def format_triage_issue_title(group: dict) -> str:
+    """Format a clean single-line GitHub issue title for a sentinel fault group."""
+    code = str(group.get("code") or "GENERAL").strip()
+    sev = str(group.get("severity") or "INFO").strip().upper()
+    occurrences = int(group.get("total_occurrences") or 1)
+    unit = "occurrence" if occurrences == 1 else "occurrences"
+    return f"[Maintainer Triage] [{sev}] {code} ({occurrences} {unit})"
+
+
 def format_triage_issue(group: dict) -> str:
     """Format structured GitHub issue body for a recurring sentinel fault group."""
     code = group.get("code", "GENERAL")
-    sev = group.get("severity", "INFO")
+    sev = str(group.get("severity", "INFO")).upper()
+    sev_indicator = _SEVERITY_INDICATORS.get(sev, sev)
     fingerprint = group.get("fingerprint", f"{sev}:{code}")
-    occurrences = group.get("total_occurrences", 1)
+    occurrences = int(group.get("total_occurrences", 1))
+    distinct_alerts = int(group.get("distinct_alerts") or len(group.get("alerts") or []) or 1)
     first_seen = group.get("first_seen", "unknown")
     last_seen = group.get("last_seen", "unknown")
-    samples = "\n".join(f"- {msg}" for msg in group.get("sample_messages", [])[:5]) or "- No detailed messages."
+    chronology = group.get("chronology") or {}
+    chronology_lines = (
+        "\n".join(f"- `{day}`: {count} occurrences" for day, count in sorted(chronology.items()))
+        if chronology
+        else f"- `{last_seen}`: {occurrences} occurrences"
+    )
+    sample_list = group.get("sample_messages", [])[:5]
+    samples = "\n".join(f"- {msg}" for msg in sample_list) or "- No detailed messages."
+    primary_signal = sample_list[0] if sample_list else "No diagnostic sample captured."
 
     return f"""# [Maintainer Triage] {code}: recurring {sev.lower()} sentinel fault
 
 ## Intent
-Automated triage by workspace Maintainer agent for recurring sentinel fault `{code}`.
+Automated triage by workspace Maintainer agent for recurring sentinel fault `{code}` ({sev_indicator}).
 
 ## Context
-- **Severity:** `{sev}`
+- **Severity:** {sev_indicator} (`{sev}`)
 - **Fingerprint:** `{fingerprint}`
-- **Total Occurrences:** {occurrences}
+- **Total Occurrences:** {occurrences} (across {distinct_alerts} alert entries)
 - **First Seen:** `{first_seen}`
 - **Last Seen:** `{last_seen}`
+
+## Chronology
+{chronology_lines}
+
+## Investigation
+- **Signal pattern:** `{code}` has fired **{occurrences} time(s)** between `{first_seen}` and `{last_seen}`.
+- **Primary evidence:** {primary_signal}
+- **Next step:** Inspect the failing subsystem via `synlynk sentinel list --code {code}` and recent `.synlynk/daemon.log` entries around `{last_seen}`.
 
 ## Diagnostic Evidence
 ```
@@ -142,6 +186,12 @@ Automated triage by workspace Maintainer agent for recurring sentinel fault `{co
 - [ ] Root cause identified and reproduction test committed.
 - [ ] Minimal fix implemented without architectural scope creep.
 - [ ] Sentinel alert cleared via `synlynk sentinel clear --code {code}`.
+
+## Operator Actions
+Reply with one of the following verbs:
+- `/approve` — Approve remediation and dispatch a fix story for `{code}`.
+- `/hold` — Keep open and defer remediation until the next triage cycle.
+- `/dismiss` — Acknowledge as expected/non-actionable and silence via `synlynk sentinel ack --code {code}`.
 """
 
 
@@ -540,6 +590,23 @@ def _qa_role_token_available(repo_root: str = ".") -> bool:
     (spec §5.3a, DECIDE panel defect #2)."""
     import os
 
+    # App material is flat files (qa.json / qa.pem), not a qa/ directory.
+    # Use the same resolution as dispatch/product_store so worktrees and
+    # product-scoped stores are covered. Fall back to the repo-local check
+    # for plain checkouts.
+    try:
+        from synlynk.product_store import resolve_github_apps_dir
+
+        apps_dir = resolve_github_apps_dir(repo_root)
+        qa_json = os.path.join(str(apps_dir), "qa.json")
+        if os.path.isfile(qa_json):
+            return True
+    except Exception:
+        pass
+    app_file = os.path.join(repo_root, ".synlynk", "github_apps", "qa.json")
+    if os.path.isfile(app_file):
+        return True
+    # Legacy fallback: a qa/ directory with any file inside (pre-flat layout)
     app_dir = os.path.join(repo_root, ".synlynk", "github_apps", "qa")
     return os.path.isdir(app_dir) and bool(os.listdir(app_dir))
 
@@ -787,7 +854,8 @@ def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str =
         if severity_label in ("critical", "high"):
             story = {
                 "story_id": group["fingerprint"],
-                "title": format_triage_issue(group)[:80],
+                "title": format_triage_issue_title(group),
+                "body": format_triage_issue(group),
                 "github_issue": None,
             }
             if mode == "promote":
@@ -910,6 +978,24 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
         for proposal in (outcome.get("proposals") or []):
             all_proposals.append({**proposal, "action": action_name})
     _persist_maintainer_proposals(all_proposals, repo_root=repo_root)
+
+    try:
+        from synlynk import _get_db, _write_sentinel_alert
+        from synlynk.governs_cli import detect_goal_bucket_drift, format_goal_bucket_drift_warnings
+        from synlynk.release_packaging import load_limits
+
+        ceiling = load_limits(repo_root)["goal_story_ceiling"]
+        conn = _get_db()
+        try:
+            findings = detect_goal_bucket_drift(conn, ceiling=ceiling, repo_root=repo_root)
+        finally:
+            conn.close()
+        sentinel_path = os.path.join(repo_root, ".synlynk", "sentinel.md")
+        for warning in format_goal_bucket_drift_warnings(findings, ceiling):
+            _write_sentinel_alert("WARN", "GOAL_BUCKET_DRIFT", warning, sentinel_path)
+        results["goal_bucket_drift"] = {"findings": findings}
+    except Exception:
+        pass
 
     return results
 

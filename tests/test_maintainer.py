@@ -596,4 +596,139 @@ def test_sentinel_triage_action_notifies_slack_for_critical_regardless_of_mode(m
     assert len(notified) == 1
 
 
+def test_qa_role_token_available_flat_file_layout(tmp_path):
+    """Regression for 5619: flat files qa.json/qa.pem must be detected, not just qa/ directory."""
+    import json
+    from synlynk.maintainer import _qa_role_token_available
+
+    # Empty -> False
+    assert _qa_role_token_available(str(tmp_path)) is False
+
+    # Flat file layout (current product-store format) -> True
+    apps_dir = tmp_path / ".synlynk" / "github_apps"
+    apps_dir.mkdir(parents=True)
+    (apps_dir / "qa.json").write_text(json.dumps({"installation_id": 123}))
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+    # Clean and test legacy directory fallback -> True
+    (apps_dir / "qa.json").unlink()
+    legacy_dir = apps_dir / "qa"
+    legacy_dir.mkdir()
+    (legacy_dir / "token.json").write_text("{}")
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+    # Empty directory -> False
+    (legacy_dir / "token.json").unlink()
+    assert _qa_role_token_available(str(tmp_path)) is False
+
+
+def test_qa_role_token_available_via_product_store(tmp_path, monkeypatch):
+    """When product_store resolves to a different dir, flat file there must be found."""
+    import json
+    from synlynk.maintainer import _qa_role_token_available
+
+    product_apps = tmp_path / "product_store" / "github_apps"
+    product_apps.mkdir(parents=True)
+    (product_apps / "qa.json").write_text(json.dumps({"installation_id": 999}))
+
+    monkeypatch.setattr("synlynk.product_store.resolve_github_apps_dir", lambda p=".": product_apps)
+    # repo_root has no local qa.json, but product store does
+    assert _qa_role_token_available(str(tmp_path)) is True
+
+
+def test_format_triage_issue_includes_chronology_investigation_and_verbs():
+    from synlynk.maintainer import format_triage_issue, format_triage_issue_title
+
+    group = {
+        "fingerprint": "CRITICAL:GOVERNS_PHASE_MISSING",
+        "severity": "CRITICAL",
+        "code": "GOVERNS_PHASE_MISSING",
+        "total_occurrences": 12,
+        "distinct_alerts": 2,
+        "first_seen": "2026-11-30 10:00:00 UTC",
+        "last_seen": "2026-12-01 18:00:00 UTC",
+        "chronology": {"2026-11-30": 5, "2026-12-01": 7},
+        "sample_messages": ["Missing phase in GOVERNS goal"],
+    }
+    title = format_triage_issue_title(group)
+    assert "\n" not in title
+    assert not title.startswith("#")
+    assert "GOVERNS_PHASE_MISSING" in title
+    assert "12" in title
+
+    body = format_triage_issue(group)
+    assert "## Chronology" in body
+    assert "2026-11-30" in body and "2026-12-01" in body
+    assert "## Investigation" in body
+    assert "## Operator Actions" in body
+    assert "/approve" in body and "/hold" in body and "/dismiss" in body
+    assert "CRITICAL" in body
+
+
+def test_sentinel_triage_action_sets_clean_title_and_full_body(monkeypatch):
+    from synlynk.maintainer import _run_sentinel_triage_action
+
+    group = {
+        "fingerprint": "CRITICAL:STALL_NO_OUTPUT",
+        "severity": "CRITICAL",
+        "code": "STALL_NO_OUTPUT",
+        "total_occurrences": 4,
+        "first_seen": "2026-12-01 01:00:00 UTC",
+        "last_seen": "2026-12-01 02:00:00 UTC",
+        "chronology": {"2026-12-01": 4},
+        "sample_messages": ["Job stalled after 30min"],
+    }
+    monkeypatch.setattr("synlynk.maintainer.triage_sentinel_alerts", lambda **kwargs: [group])
+    captured = []
+    monkeypatch.setattr(
+        "synlynk.maintainer._ensure_github_issue_for_story",
+        lambda story, repo_root=".", cycle_id="": captured.append(story) or 9999,
+    )
+    monkeypatch.setattr("synlynk.maintainer._notify_slack_on_promotion", lambda *a, **kw: None)
+
+    _run_sentinel_triage_action(mode="promote", cycle_id="cycle-test")
+    assert len(captured) == 1
+    story = captured[0]
+    assert "\n" not in story["title"]
+    assert not story["title"].startswith("#")
+    assert "STALL_NO_OUTPUT" in story["title"]
+    assert "## Intent" in story["body"]
+    assert "## Chronology" in story["body"]
+    assert "## Operator Actions" in story["body"]
+
+
+def test_maintainer_wake_emits_goal_bucket_drift(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk import maintainer
+    from synlynk.db import _migrate_db
+
+    db_file = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_file))
+    _migrate_db(conn)
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, kind) VALUES ('goal-drift', 'Drift', 'Drift crit', 'active', 'feature')"
+    )
+    for i in range(31):
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, goal_id) VALUES (?, ?, 'open', 'goal-drift')",
+            (f"s-{i}", f"Story {i}"),
+        )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr("synlynk._get_db", lambda: sqlite3.connect(str(db_file)))
+    alerts = []
+    monkeypatch.setattr(
+        "synlynk._write_sentinel_alert",
+        lambda sev, code, msg, path: alerts.append((sev, code, msg)),
+    )
+    monkeypatch.setattr("synlynk.maintainer.triage_sentinel_alerts", lambda **kw: [])
+    monkeypatch.setattr("synlynk.maintainer.run_backlog_burndown_sweep", lambda **kw: {"proposals": []})
+    monkeypatch.setattr("synlynk.maintainer.cmd_maintainer_sweep", lambda **kw: 0)
+
+    res = maintainer.run_maintainer_wake_cycle(repo_root=str(tmp_path))
+    assert res["goal_bucket_drift"]["findings"] == [{"goal_id": "goal-drift", "count": 31}]
+    assert any(code == "GOAL_BUCKET_DRIFT" for _, code, _ in alerts)
+
+
 

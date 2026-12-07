@@ -7,6 +7,18 @@ import pytest
 
 os.environ.setdefault("SYNLYNK_REGISTRY_PATH", f"/tmp/synlynk-test-reg-{os.getpid()}.json")
 
+
+@pytest.fixture(autouse=True)
+def isolate_instruction_receipt_environment(monkeypatch):
+    """Keep dispatched-job receipt state from affecting unrelated tests."""
+    for key in (
+        "SYNLYNK_EXPECTED_INSTRUCTION_VERSION",
+        "SYNLYNK_JOB_LOG",
+        "SYNLYNK_INSTRUCTION_RECEIPT_FILE",
+        "SYNLYNK_INSTRUCTION_RECEIPT_WAIVER",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 @pytest.fixture(autouse=True)
