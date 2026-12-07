@@ -12,6 +12,11 @@ import synlynk.maintainer_hints  # noqa: F401 -- registers the fence-hint contri
 _SYNLYNK_DIR = ".synlynk"
 
 
+def _should_skip_reconciliation() -> bool:
+    """Return whether this read-only child must avoid flat-file lock writes."""
+    return os.environ.get("SYNLYNK_SKIP_RECONCILE") == "1"
+
+
 def _synlynk_repo_root(start=None):
     """Return the enclosing synlynk checkout, if ``start`` is inside one."""
     path = Path.cwd() if start is None else Path(start)
@@ -1886,6 +1891,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
 
+    reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
+    reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
+    cost_session = cost_sub.add_parser("session", help="Show captured API-equivalent session cost")
+    cost_session.add_argument("--session", dest="session_id", help="Captured session ID (default: newest capture)")
     cap = cost_sub.add_parser("capture-session", help="Capture a native Claude session's usage from its transcript")
     cap.add_argument("--session", dest="session_id")
     cap.add_argument("--transcript")
@@ -2762,7 +2771,11 @@ def _dispatch_command(argv=None) -> None:
             _cmd_name = tok
             break
     _repo_initialized = os.path.exists(".synlynk/config.json") or os.path.exists(".synlynk/workspace.json")
-    if _cmd_name != "report" and (_repo_initialized or _cmd_name != "init"):
+    if (
+        not _should_skip_reconciliation()
+        and _cmd_name != "report"
+        and (_repo_initialized or _cmd_name != "init")
+    ):
         _reconcile_jobs()
         try:
             from synlynk.capability_watch import spawn_staleness_check_thread
@@ -3640,6 +3653,33 @@ def _dispatch_command(argv=None) -> None:
                     args.source_kind, args.account, args.record_id,
                     args.replacement, args.reason, apply=args.apply,
                 )
+        elif args.cost_action == "reprice":
+            from synlynk import _get_db
+            import synlynk.native_backfill as nb
+            conn = _get_db()
+            plan = nb.plan_reprice(conn) if args.dry_run else nb.apply_reprice(conn)
+            total = sum(c.new_cost for c in plan.changes)
+            verb = "Would reprice" if args.dry_run else "Repriced"
+            print(f"{verb} {len(plan.changes)} rows (${total:,.2f} API-equivalent); {len(plan.skipped)} skipped (no rate)")
+            for s in plan.skipped[:10]:
+                print(f"  skipped row {s.row_id}: {s.model}")
+            return 0
+        elif args.cost_action == "session":
+            from synlynk import _get_db
+            import synlynk.native_capture as nc
+            conn = _get_db()
+            session_id = args.session_id
+            if session_id is None:
+                row = conn.execute(
+                    "SELECT session_id FROM native_capture_cursor ORDER BY updated_at DESC LIMIT 1"
+                ).fetchone()
+                session_id = row[0] if row else None
+            line = nc.session_cost_line(conn, session_id) if session_id is not None else None
+            if line is None:
+                print("no captured session")
+                return 1
+            print(line)
+            return 0
         elif args.cost_action == "capture-session":
             from synlynk import _get_db
             import synlynk.native_capture as nc
