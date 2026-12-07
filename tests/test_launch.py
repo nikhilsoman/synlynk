@@ -113,6 +113,56 @@ def test_returning_launch_summary_uses_prior_job_and_scan_delta(tmp_path, monkey
     assert summary["typed_delta"] == 15
 
 
+def test_scan_metrics_use_real_scan_schema_and_preserve_percentage_units():
+    import synlynk.launch as launch
+
+    assert launch._scan_metric({"tests": {"ratio": 1.5}}, "coverage") == 150
+    assert launch._scan_metric({"source": [{"typed_pct": 1}]}, "typed") == 1
+    assert launch._scan_metric({"source": [{"typed_pct": 0.5}]}, "typed") == 0
+
+
+def test_returning_launch_summary_reads_default_state_db_and_nested_scan_ratio(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir()
+    scan_path.write_text(json.dumps({"tests": {"ratio": 0.50}, "source": [{"typed_pct": 40}]}))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(synlynk, "open_state_db", lambda read_only=True: sqlite3.connect(tmp_path / "state.db"))
+
+    summary = synlynk._returning_launch_summary(
+        {"tests": {"ratio": 0.75}, "source": [{"typed_pct": 55}]},
+        repo_dir=str(tmp_path),
+    )
+
+    assert summary["coverage"] == 75
+    assert summary["coverage_delta"] == 25
+
+
+def test_cmd_launch_uses_pkg_summary_and_picker_renders_welcome_card_after_clear(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    import synlynk.wizard as wizard
+    summary = {"last_job": {"status": "completed"}, "coverage": 62, "typed": 55,
+               "coverage_delta": 12, "typed_delta": 15,
+               "next_template": {"title": "Architecture review"}}
+    monkeypatch.setattr(wizard, "_wiz_clear", lambda: None)
+    monkeypatch.setattr(wizard, "_wiz_read_key", lambda: "q")
+    monkeypatch.setattr(wizard, "_pkg", lambda name: {
+        "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
+        "_select_launch_tasks": lambda scan: [],
+        "_returning_launch_summary": lambda scan, repo_dir=".": summary,
+        "_wiz_read_key": lambda: "q",
+    }.get(name, getattr(synlynk, name)))
+
+    synlynk.cmd_launch_ftue()
+    out = capsys.readouterr().out
+    assert out.index("Welcome back") < out.index("Where do you want to start?")
+    assert "Architecture review" in out
+
+
 def test_cmd_launch_shows_welcome_back_card_before_picker(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
     import synlynk.wizard as wizard
@@ -120,12 +170,12 @@ def test_cmd_launch_shows_welcome_back_card_before_picker(monkeypatch, capsys, t
                "coverage_delta": 12, "typed_delta": 15,
                "next_template": {"title": "Architecture review"}}
     monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
-    monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: None)
     monkeypatch.setattr(wizard, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
     monkeypatch.setattr(wizard, "_pkg", lambda name: {
         "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
         "_select_launch_tasks": lambda scan: [],
         "_returning_launch_summary": lambda scan, repo_dir=".": summary,
+        "_wiz_read_key": lambda: "q",
     }.get(name, getattr(synlynk, name)))
 
     synlynk.cmd_launch_ftue()

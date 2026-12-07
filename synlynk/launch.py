@@ -18,11 +18,13 @@ _RESET = "\033[0m"
 
 def _scan_metric(scan: dict, metric: str) -> int:
     if metric == "coverage":
-        value = scan.get("test_ratio", 0)
+        tests = scan.get("tests") or {}
+        value = tests.get("ratio", scan.get("test_ratio", 0)) if isinstance(tests, dict) else scan.get("test_ratio", 0)
+        return round(float(value or 0) * 100)
     else:
         source = scan.get("source") or []
         value = (sum(float(item.get("typed_pct", 0) or 0) for item in source) / len(source)) if source else scan.get("typed_pct", 0)
-    return round(float(value or 0) * 100) if float(value or 0) <= 1 else round(float(value or 0))
+        return round(float(value or 0))
 
 
 def _returning_launch_summary(scan: dict, repo_dir: str = ".", db_path: str = None) -> Optional[dict]:
