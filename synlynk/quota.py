@@ -451,6 +451,8 @@ def resolve_harness_track(harness: str, model: Optional[str] = None) -> str:
 
 
 _BURN_RATE_MIN_SAMPLES = 5
+_BURN_RATE_MULTIPLIER_MIN = 0.5
+_BURN_RATE_MULTIPLIER_MAX = 2.0
 
 
 def resolve_burn_rate_multiplier(harness: str, model: str, conn=None) -> float:
@@ -485,7 +487,13 @@ def resolve_burn_rate_multiplier(harness: str, model: str, conn=None) -> float:
         harness_avg = float(harness_row[0] or 0.0) if harness_row else 0.0
         if harness_avg <= 0.0:
             return 1.0
-        return pair_avg / harness_avg
+        # Govern learned values so one pathological model or a short-lived
+        # telemetry skew cannot make a reservation effectively unbounded (or
+        # under-reserve enough to defeat the quota gate).
+        return max(
+            _BURN_RATE_MULTIPLIER_MIN,
+            min(_BURN_RATE_MULTIPLIER_MAX, pair_avg / harness_avg),
+        )
     finally:
         if own_conn:
             conn.close()
