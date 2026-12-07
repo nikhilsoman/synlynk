@@ -142,6 +142,23 @@ def test_returning_launch_summary_reads_default_state_db_and_nested_scan_ratio(t
     assert summary["coverage_delta"] == 25
 
 
+def test_returning_launch_summary_ignores_non_mapping_prior_scan(tmp_path):
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir()
+    scan_path.write_text("null")
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+
+    assert synlynk._returning_launch_summary(
+        {"tests": {"ratio": 0.75}},
+        repo_dir=str(tmp_path),
+        db_path=str(tmp_path / "state.db"),
+    ) is None
+
+
 def test_cmd_launch_uses_pkg_summary_and_picker_renders_welcome_card_after_clear(monkeypatch, capsys, tmp_path):
     monkeypatch.chdir(tmp_path)
     import synlynk.wizard as wizard
@@ -160,29 +177,6 @@ def test_cmd_launch_uses_pkg_summary_and_picker_renders_welcome_card_after_clear
     synlynk.cmd_launch_ftue()
     out = capsys.readouterr().out
     assert out.index("Welcome back") < out.index("Where do you want to start?")
-    assert "Architecture review" in out
-
-
-def test_cmd_launch_shows_welcome_back_card_before_picker(monkeypatch, capsys, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    import synlynk.wizard as wizard
-    summary = {"last_job": {"status": "completed"}, "coverage": 62, "typed": 55,
-               "coverage_delta": 12, "typed_delta": 15,
-               "next_template": {"title": "Architecture review"}}
-    monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
-    monkeypatch.setattr(wizard, "_returning_launch_summary", lambda scan, repo_dir=".": summary)
-    monkeypatch.setattr(wizard, "_pkg", lambda name: {
-        "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
-        "_select_launch_tasks": lambda scan: [],
-        "_returning_launch_summary": lambda scan, repo_dir=".": summary,
-        "_wiz_read_key": lambda: "q",
-    }.get(name, getattr(synlynk, name)))
-
-    synlynk.cmd_launch_ftue()
-    out = capsys.readouterr().out
-    assert "Welcome back" in out
-    assert "12%" in out
-    assert "15%" in out
     assert "Architecture review" in out
 
 

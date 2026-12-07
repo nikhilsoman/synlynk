@@ -35,6 +35,8 @@ def _returning_launch_summary(scan: dict, repo_dir: str = ".", db_path: str = No
             previous_scan = json.load(handle)
     except (OSError, ValueError, TypeError):
         return None
+    if not isinstance(previous_scan, dict):
+        return None
 
     close_conn = False
     try:

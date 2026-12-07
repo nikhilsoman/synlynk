@@ -18,7 +18,6 @@ from synlynk.launch import (
     find_top_scan_finding,
     prompt_first_win_remediation,
     dispatch_first_win_remediation,
-    _returning_launch_summary,
 )
 from synlynk.taxonomy import entries_for_tier
 
@@ -264,7 +263,8 @@ def cmd_launch_ftue(
 
     tasks = _pkg("_select_launch_tasks")(scan)
 
-    summary = _pkg("_returning_launch_summary")(scan)
+    summary_fn = _pkg("_returning_launch_summary")
+    summary = summary_fn(scan) if callable(summary_fn) else None
     if summary:
         scan = dict(scan)
         scan["_welcome_back"] = summary
