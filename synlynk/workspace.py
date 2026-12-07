@@ -50,8 +50,6 @@ def cmd_workspace_add(args) -> int:
     except RuntimeError as exc:
         print(f"Error: {exc}")
         return 1
-    if result["status"] == "added":
-        print(f"  added {args.path} to workspace")
     return 0
 
 

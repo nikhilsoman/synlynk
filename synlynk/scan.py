@@ -2001,23 +2001,31 @@ def write_workspace_config(scan_result: dict, workspace_name: str) -> str:
     """
     import json as _json
     ws_dir = _workspace_config_dir(workspace_name)
+    config_path = os.path.join(ws_dir, "config.json")
+    existing = {}
+    if os.path.exists(config_path):
+        try:
+            with open(config_path) as fh:
+                existing = _json.load(fh)
+        except (_json.JSONDecodeError, OSError):
+            existing = {}
+    incoming_repos = [{
+        "path": r["path"], "name": r["name"], "stack_labels": r["stack_labels"]
+    } for r in scan_result.get("repos", [])]
+    repos = list(existing.get("repos", [])) if isinstance(existing.get("repos"), list) else []
+    paths = {os.path.abspath(r.get("path", "")) for r in repos if isinstance(r, dict)}
+    for repo in incoming_repos:
+        if os.path.abspath(repo["path"]) not in paths:
+            repos.append(repo)
     config = {
         "workspace_name": workspace_name,
-        "topology": scan_result.get("topology", "single"),
-        "home_harness": scan_result.get("home_harness"),
-        "repos": [
-            {
-                "path": r["path"],
-                "name": r["name"],
-                "stack_labels": r["stack_labels"],
-            }
-            for r in scan_result.get("repos", [])
-        ],
-        "agent_roles": {},  # populated by wizard Screen 5
-        "created_at": scan_result.get("scanned_at", ""),
+        "topology": "multi" if len(repos) > 1 else scan_result.get("topology", "single"),
+        "home_harness": existing.get("home_harness", scan_result.get("home_harness")),
+        "repos": repos,
+        "agent_roles": existing.get("agent_roles", {}),
+        "created_at": existing.get("created_at", scan_result.get("scanned_at", "")),
         "last_scanned_at": scan_result.get("scanned_at", ""),
     }
-    config_path = os.path.join(ws_dir, "config.json")
     open(config_path, "w").write(_json.dumps(config, indent=2))
     return config_path
 

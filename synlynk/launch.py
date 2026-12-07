@@ -16,7 +16,6 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
-<<<<<<< HEAD
 def _scan_metric(scan: dict, metric: str) -> int:
     if metric == "coverage":
         tests = scan.get("tests") or {}
