@@ -435,6 +435,17 @@ def test_calibration_dispatch_rejects_unlinked_story(monkeypatch):
         capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1", db_conn=conn)
 
 
+@pytest.mark.parametrize("flag", ["force_agent", "skip_preflight", "skip_permissions"])
+def test_calibration_dispatch_rejects_preflight_bypasses(monkeypatch, flag):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="cannot bypass"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1", **{flag: True})
+
+
 def test_calibration_verifier_receives_story(monkeypatch):
     from synlynk import capability_sweep
 

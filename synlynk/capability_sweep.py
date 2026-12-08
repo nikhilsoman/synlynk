@@ -432,7 +432,7 @@ def _dispatch_calibration_task(harness: str, task: str, **kwargs) -> dict:
     conn = dispatch_kwargs.get("db_conn") or _get_db()
     if not story_governs_linkage(conn, story_id).get("linked"):
         raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
-    if dispatch_kwargs.get("skip_preflight") or dispatch_kwargs.get("skip_permissions"):
+    if any(dispatch_kwargs.get(flag) for flag in ("skip_preflight", "skip_permissions", "force_agent")):
         raise RuntimeError("Calibration dispatch cannot bypass preflight or permissions")
     job = dispatch_agent(harness, task, **dispatch_kwargs)
     result = _await_calibration_job(job, timeout_s=timeout_s)
