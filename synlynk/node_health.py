@@ -6,6 +6,7 @@ import configparser
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -45,19 +46,91 @@ def _read_pytest_ini_policy(ini_path: Path) -> str | None:
     return value.strip().lower() if isinstance(value, str) and value.strip() else None
 
 
-def _read_pyproject_policy(toml_path: Path) -> str | None:
+_TOML_SECTION_RE = re.compile(r"^\s*\[\s*([^\[\]]+?)\s*\]\s*(?:#.*)?$")
+_TOML_STRING_KV_RE = re.compile(
+    r"""^\s*([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)')\s*(?:#.*)?$"""
+)
+_PYTEST_INI_OPT_TOML_KEYS = frozenset(
+    {
+        ("tool.pytest.ini_options", "tmp_path_retention_policy"),
+        ("tool.pytest", "ini_options.tmp_path_retention_policy"),
+        ("tool", "pytest.ini_options.tmp_path_retention_policy"),
+    }
+)
+
+
+def _load_toml_module():
+    """Return stdlib tomllib (3.11+) or optional tomli if installed."""
     try:
         import tomllib
-    except ImportError:  # pragma: no cover - Python <3.11 fallback
+
+        return tomllib
+    except ImportError:
+        try:
+            import tomli  # type: ignore[import-not-found]
+
+            return tomli
+        except ImportError:
+            return None
+
+
+def _read_pyproject_policy_stdlib(toml_path: Path) -> str | None:
+    """Fallback stdlib parser for pyproject.toml pytest retention policy on Python <3.11."""
+    try:
+        text = toml_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
         return None
+
+    current_section = ""
+    ini_options_val: str | None = None
+    has_ini_options_key = False
+    pytest_val: str | None = None
+
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if stripped.startswith("[["):
+            current_section = ""
+            continue
+        sec_match = _TOML_SECTION_RE.match(raw_line)
+        if sec_match:
+            parts = [part.strip().strip("\"'") for part in sec_match.group(1).split(".")]
+            current_section = ".".join(parts)
+            continue
+        kv_match = _TOML_STRING_KV_RE.match(raw_line)
+        if not kv_match:
+            continue
+        key = kv_match.group(1)
+        raw_val = kv_match.group(2) if kv_match.group(2) is not None else kv_match.group(3)
+        normalized = raw_val.strip().lower() or None
+
+        if (current_section, key) in _PYTEST_INI_OPT_TOML_KEYS:
+            ini_options_val = normalized
+            has_ini_options_key = True
+        elif (current_section, key) == ("tool.pytest", "tmp_path_retention_policy"):
+            pytest_val = normalized
+
+    return ini_options_val if has_ini_options_key else pytest_val
+
+
+def _read_pyproject_policy(toml_path: Path) -> str | None:
+    toml_mod = _load_toml_module()
+    if toml_mod is None:
+        return _read_pyproject_policy_stdlib(toml_path)
 
     try:
         with toml_path.open("rb") as f:
-            data = tomllib.load(f)
+            data = toml_mod.load(f)
     except (OSError, ValueError):
         return None
 
-    pytest_cfg = data.get("tool", {}).get("pytest", {})
+    if not isinstance(data, dict):
+        return None
+    tool_cfg = data.get("tool", {})
+    if not isinstance(tool_cfg, dict):
+        return None
+    pytest_cfg = tool_cfg.get("pytest", {})
     if not isinstance(pytest_cfg, dict):
         return None
     ini_opts = pytest_cfg.get("ini_options", {})

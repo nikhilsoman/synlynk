@@ -1,4 +1,5 @@
 import os
+import sys
 import time
 from synlynk.autonomy import AutonomyLevel
 from synlynk.node_health import (
@@ -77,6 +78,42 @@ def test_check_pytest_ini_retention_accepts_pytest_ini_and_pyproject(tmp_path):
     assert res_toml["configured"] is True
     assert res_toml["source"] == "pyproject.toml"
     assert res_toml["policy"] == "failed"
+
+
+def test_check_pytest_ini_retention_pyproject_stdlib_fallback(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "tomllib", None)
+    monkeypatch.setitem(sys.modules, "tomli", None)
+
+    toml_path = tmp_path / "pyproject.toml"
+    toml_path.write_text(
+        "[tool.pytest.ini_options] # comment\n"
+        '  tmp_path_retention_policy = "failed" # bounded\n'
+    )
+    res_ini_opts = check_pytest_ini_retention(str(tmp_path))
+    assert res_ini_opts["applicable"] is True
+    assert res_ini_opts["configured"] is True
+    assert res_ini_opts["source"] == "pyproject.toml"
+    assert res_ini_opts["policy"] == "failed"
+
+    toml_path.write_text("[tool.pytest]\ntmp_path_retention_policy = 'none'\n")
+    res_pytest_tbl = check_pytest_ini_retention(str(tmp_path))
+    assert res_pytest_tbl["configured"] is True
+    assert res_pytest_tbl["policy"] == "none"
+
+    toml_path.write_text(
+        "[tool.pytest.ini_options]\n"
+        '# tmp_path_retention_policy = "failed"\n'
+    )
+    res_commented = check_pytest_ini_retention(str(tmp_path))
+    assert res_commented["configured"] is False
+    assert res_commented["policy"] is None
+
+    toml_path.write_text(
+        '[tool.pytest.ini_options]\ntmp_path_retention_policy = "all"\n'
+    )
+    res_invalid = check_pytest_ini_retention(str(tmp_path))
+    assert res_invalid["configured"] is False
+    assert res_invalid["policy"] == "all"
 
 
 def test_check_pytest_ini_retention_not_applicable_when_no_config(tmp_path):
