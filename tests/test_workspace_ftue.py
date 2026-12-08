@@ -1,4 +1,5 @@
 import json
+import pytest
 
 import synlynk
 from synlynk.workspace import cmd_workspace_add, workspace_add_ftue
@@ -79,3 +80,48 @@ def test_launch_screen_uses_prioritized_multi_repo_scan(monkeypatch, capsys):
     wizard._launch_screen_tasks([{"id": "task", "title": "Task", "cycle": "build", "description": "x"}], scan)
     output = capsys.readouterr().out
     assert "urgent" in output and "first" in output
+
+
+@pytest.mark.parametrize("value", [[], None])
+def test_workspace_config_accepts_non_object_json(tmp_path, monkeypatch, value):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    config_dir = tmp_path / ".synlynk" / "workspaces" / "platform"
+    config_dir.mkdir(parents=True)
+    (config_dir / "config.json").write_text(json.dumps(value))
+    path = synlynk.write_workspace_config({"repos": []}, "platform")
+    assert json.loads(open(path).read())["repos"] == []
+
+
+def test_workspace_add_cli_dispatch(tmp_path, monkeypatch):
+    from synlynk import cli, workspace
+    calls = []
+    monkeypatch.setattr(workspace, "cmd_workspace_add", lambda args: calls.append((args.path, args.workspace_name)) or 0)
+    args = cli.build_parser().parse_args(["workspace", "add", str(tmp_path), "--workspace", "platform"])
+    assert args.workspace_name == "platform"
+    with pytest.raises(SystemExit) as result:
+        cli._dispatch_command(["workspace", "add", str(tmp_path), "--workspace", "platform"])
+    assert result.value.code == 0
+    assert calls == [(str(tmp_path), "platform")]
+
+
+def test_multi_repo_scan_prioritizes_and_selects_repo_tasks(tmp_path, monkeypatch, capsys):
+    from synlynk import wizard
+    roots = [tmp_path / "first", tmp_path / "urgent"]
+    for root in roots:
+        root.mkdir()
+    monkeypatch.setattr(synlynk, "_scan_stage_tests", lambda root, out: out.update(tests={"gap_count": 9 if root.endswith("urgent") else 1}))
+    monkeypatch.setattr(synlynk, "_scan_stage_git", lambda root, out: out.update(git={"churn": []}))
+    for name in ("_scan_stage_stack", "_scan_stage_source", "_scan_stage_complexity", "_scan_stage_arch"):
+        monkeypatch.setattr(synlynk, name, lambda root, out: None)
+    scan = synlynk.run_workspace_scan(roots=[str(root) for root in roots], deep=True)
+    assert [r["name"] for r in synlynk._prioritize_launch_repos(scan)] == ["urgent", "first"]
+    keys = iter(["2", "s"])
+    monkeypatch.setattr(synlynk, "_wiz_read_key", lambda: next(keys))
+    monkeypatch.setattr(wizard, "_wiz_clear", lambda: None)
+    selected = []
+    monkeypatch.setattr(synlynk, "_select_launch_tasks", lambda data: selected.append(data) or [])
+    monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda data: None)
+    assert wizard.cmd_launch_ftue(workspace=scan)
+    assert selected[0]["repos"][0]["name"] == "first"
+    assert selected[0]["tests"]["gap_count"] == 1
+    assert "urgent" in capsys.readouterr().out

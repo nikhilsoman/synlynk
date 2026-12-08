@@ -1981,6 +1981,13 @@ def run_workspace_scan(roots: list = None, workspace_name: str = None,
         avg_typed = sum(row.get("typed_pct", 0) for row in source_rows) / len(source_rows)
         base["has_type_hints"] = avg_typed > 30.0
 
+    if topology == "multi":
+        # Keep a complete scan for each repository, including task trigger fields.
+        primary_scan = dict(base, repos=[dict(repos[0])], topology="single")
+        repos[0]["scan"] = primary_scan
+        for repo in repos[1:]:
+            repo["scan"] = run_workspace_scan(roots=[repo["path"]], deep=True)
+
     return base
 
 def _workspace_config_dir(workspace_name: str) -> str:
@@ -2009,6 +2016,8 @@ def write_workspace_config(scan_result: dict, workspace_name: str) -> str:
                 existing = _json.load(fh)
         except (_json.JSONDecodeError, OSError):
             existing = {}
+    if not isinstance(existing, dict):
+        existing = {}
     incoming_repos = [{
         "path": r["path"], "name": r["name"], "stack_labels": r["stack_labels"]
     } for r in scan_result.get("repos", [])]

@@ -261,6 +261,21 @@ def cmd_launch_ftue(
     else:
         scan = workspace
 
+    if scan.get("topology") == "multi" and scan.get("repos"):
+        from synlynk.launch import prioritize_launch_repos
+        repos = prioritize_launch_repos(scan)
+        if dry_run:
+            chosen_repo = repos[0]
+        else:
+            chosen_repo = _launch_screen_repos(repos)
+            if chosen_repo is None:
+                return True
+        selected_scan = chosen_repo.get("scan")
+        if selected_scan:
+            scan = dict(selected_scan)
+        else:
+            scan = dict(scan, repos=[chosen_repo])
+
     tasks = _pkg("_select_launch_tasks")(scan)
 
     summary_fn = _pkg("_returning_launch_summary")
@@ -1103,6 +1118,21 @@ def _launch_screen_preview(task: dict, scan: dict) -> tuple:
             except (EOFError, KeyboardInterrupt):
                 pass
             continue
+
+def _launch_screen_repos(repos: list):
+    """Screen 0: select the repository whose findings drive task selection."""
+    while True:
+        _wiz_clear()
+        print("\n  Screen 0 — prioritized repositories:")
+        for index, repo in enumerate(repos, 1):
+            print(f"  [{index}] {repo.get('name', '')}  {repo.get('path', '')}")
+        print("  [s] skip")
+        key = _pkg("_wiz_read_key")()
+        if key in ("s", "q", "\x03"):
+            return None
+        if key.isdigit() and 1 <= int(key) <= len(repos):
+            return repos[int(key) - 1]
+
 
 def _launch_screen_tasks(tasks: list, scan: dict):
     """Screen 1 — task selection TUI. Returns chosen template dict or None if user skips."""

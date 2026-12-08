@@ -17,8 +17,9 @@ _RESET = "\033[0m"
 
 
 def _repo_urgency(repo: dict, fallback: dict = None) -> float:
-    tests = repo.get("tests") or {}
-    git = repo.get("git") or {}
+    data = repo.get("scan") or repo
+    tests = data.get("tests") or {}
+    git = data.get("git") or {}
     if fallback and not tests and not git:
         tests = fallback.get("tests") or {}
         git = fallback.get("git") or {}
