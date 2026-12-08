@@ -148,6 +148,9 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None, s
         raise SystemExit(1)
 
     completed = _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap, story_id=story_id)
+    if completed is False:
+        print("  Capability sweep incomplete: running cost cap reached.", file=sys.stderr)
+        raise SystemExit(1)
     from synlynk.capability_watch import mark_capability_sweep_run
     if completed:
         mark_capability_sweep_run(_get_db())
@@ -223,6 +226,7 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
         executor_result = _dispatch_calibration_task(
             harness_name, prompt, model=model_id, db_conn=conn, story_id=story_id
         )
+        _require_successful_calibration_job(executor_result)
         cost_usd = _extract_task_cost_usd(executor_result)
         total_cost += cost_usd
         verifier_agent = _pick_verifier_agent(harness_name, available_agents)
@@ -332,9 +336,15 @@ def _await_calibration_job(job: dict, timeout_s: int = 120) -> dict:
             job["status"] = "timeout"
 
     try:
-        from synlynk.jobs import _reconcile_jobs
+        from synlynk.jobs import _load_jobs, _reconcile_jobs
 
         _reconcile_jobs()
+        if job.get("status") != "timeout" and job.get("job_id"):
+            for record in _load_jobs():
+                if record.get("id") == job["job_id"]:
+                    job["status"] = record.get("status")
+                    job["exit_code"] = record.get("exit_code")
+                    break
     except Exception:
         pass
 
@@ -444,6 +454,14 @@ def _dispatch_calibration_task(harness: str, task: str, **kwargs) -> dict:
 
 
 
+def _require_successful_calibration_job(job: dict) -> None:
+    if job.get("job_id") and (job.get("status") != "completed" or job.get("exit_code") != 0):
+        raise RuntimeError(
+            f"Calibration job {job['job_id']} did not complete successfully "
+            f"(status={job.get('status')}, exit_code={job.get('exit_code')})"
+        )
+
+
 def _verify_calibration_result(
     verifier_harness: str,
     executor_harness: str,
@@ -480,6 +498,7 @@ def _verify_calibration_result(
         requires_gh_write=False,
         story_id=story_id,
     )
+    _require_successful_calibration_job(result)
     from synlynk.costs import extract_verifier_meta
 
     raw_output = result.get("output", "")
@@ -535,7 +554,10 @@ def _run_sweep(discovered: dict, skills: list, cost_cap: float = None, story_id:
                 executor_result = _dispatch_calibration_task(
                     harness, task, model=model, role="dev", task_type="calibration", requires_gh_write=False, story_id=story_id
                 )
+                _require_successful_calibration_job(executor_result)
                 running_cost += _extract_task_cost_usd(executor_result)
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
                 verifier_harness = _pick_verifier_harness(harness, available_harnesses)
                 verifier_kwargs = {"story_id": story_id} if story_id is not None else {}
                 verdict = _verify_calibration_result(

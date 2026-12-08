@@ -90,6 +90,54 @@ def test_sweep_aborts_when_estimate_exceeds_cap(monkeypatch, tmp_path, capsys):
     assert "exceeds cap" in captured.out.lower() or "exceeds cap" in captured.err.lower()
 
 
+def test_sweep_exits_nonzero_when_running_cap_stops_it(monkeypatch, capsys):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_discover_models", lambda: {"codex": ["model"]})
+    monkeypatch.setattr(capability_sweep, "_estimate_sweep_cost", lambda *_: 0.1)
+    monkeypatch.setattr(capability_sweep, "_run_sweep", lambda *a, **kw: False)
+    with pytest.raises(SystemExit) as exc:
+        capability_sweep.cmd_capability_sweep(cost_cap_override=1.0, story_id="story-1")
+    assert exc.value.code != 0
+    assert "incomplete" in capsys.readouterr().err.lower()
+
+
+def test_await_uses_reconciled_failure_instead_of_dispatch_snapshot(monkeypatch):
+    from synlynk import capability_sweep, jobs
+
+    monkeypatch.setattr(jobs, "_reconcile_jobs", lambda: None)
+    monkeypatch.setattr(jobs, "_load_jobs", lambda: [{
+        "id": "job-1", "status": "task_delivery_failed", "exit_code": 0,
+    }])
+    result = capability_sweep._await_calibration_job({
+        "job_id": "job-1", "status": "running", "output": "some output", "cost_usd": 0.1,
+    })
+    assert result["status"] == "task_delivery_failed"
+
+
+@pytest.mark.parametrize("status", ["task_delivery_failed", "failed_noop_denied", "running", "timeout"])
+def test_sweep_does_not_score_failed_or_unsettled_executor(monkeypatch, tmp_path, status):
+    from synlynk import capability_sweep
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-1", "status": status, "exit_code": 0, "output": "code"
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("scored failed job"))
+    with pytest.raises(RuntimeError, match="job-1"):
+        capability_sweep._run_sweep({"codex": ["model"]}, ["PROG"], story_id="story-1")
+
+
+def test_sweep_does_not_dispatch_verifier_after_executor_exhausts_cap(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-1", "status": "completed", "exit_code": 0, "cost_usd": 1.0,
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("over-cap verifier dispatched"))
+    assert capability_sweep._run_sweep({"codex": ["model"]}, ["PROG"], cost_cap=1.0, story_id="story-1") is False
+
+
 def test_seed_from_baseline_only_when_ledger_empty(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.makedirs(".synlynk", exist_ok=True)
@@ -523,6 +571,7 @@ def test_verify_calibration_result_captures_real_verifier_meta_from_log(tmp_path
                 "job_id": "job-verifier",
                 "output": verifier_log.read_text(encoding="utf-8"),
                 "status": "completed",
+                "exit_code": 0,
             }
         return {
             "job_id": "job-executor",
@@ -767,6 +816,19 @@ def test_harness_model_sweep_treats_none_cap_as_unlimited(tmp_path, monkeypatch)
     monkeypatch.setattr(capability_sweep, "_pick_verifier_agent", lambda *a: "codex")
 
     capability_sweep.cmd_capability_sweep_for_harness_model("agy", "gemini-specific", conn=conn)
+
+
+def test_harness_model_sweep_does_not_score_failed_executor(tmp_path, monkeypatch):
+    from synlynk import db, capability_sweep
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
+    conn = db._get_db()
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-failed", "status": "task_delivery_failed", "exit_code": 0,
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("scored failed job"))
+    with pytest.raises(RuntimeError, match="job-failed"):
+        capability_sweep.cmd_capability_sweep_for_harness_model("agy", "model", conn=conn)
 
 
 def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
