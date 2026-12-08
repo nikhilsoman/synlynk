@@ -397,7 +397,7 @@ def test_dispatch_calibration_task_passes_model_to_dispatch_agent(monkeypatch):
         (
             "agy",
             "calibrate",
-            {"model": "gemini-specific", "story_id": "story-1"},
+            {"model": "gemini-specific", "story_id": "story-1", "pin_harness": True, "_startup_failover": False},
         )
     ]
 

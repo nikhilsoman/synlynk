@@ -5034,7 +5034,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_receipt: Optional[dict] = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
-                   full_context: bool = False) -> dict:
+                   full_context: bool = False,
+                   pin_harness: bool = False) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5178,7 +5179,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     request = DispatchRequest(
         agent=agent, task=task, story_id=story_id, agent_id=agent_id,
-        force_agent=force_agent, context_mode=context_mode, cycle=cycle,
+        force_agent=force_agent, pin_harness=pin_harness, context_mode=context_mode, cycle=cycle,
         skip_preflight=skip_preflight, requires_gh_write=requires_gh_write,
         static_baseline=static_baseline, task_type=task_type,
         requires=requires or [], grants=grants or [], revokes=revokes or [],
