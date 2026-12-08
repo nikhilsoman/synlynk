@@ -73,6 +73,7 @@ WORKSPACE_SCHEMA = {
         "repo_id": {"type": str},
         "dr_sync_path": {"type": str},
         "mode": {"type": str, "enum": ["solo", "team"]},
+        "issue_tracking": {"type": str, "enum": ["github", "state_db_only", "both"]},
         "termination_grace_seconds": {"type": (int, float), "minimum": 0},
         "cleanup_verification_timeout_seconds": {"type": (int, float), "minimum": 0},
         "maintainer": {
