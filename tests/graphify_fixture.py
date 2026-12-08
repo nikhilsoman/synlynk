@@ -1,5 +1,6 @@
 # tests/graphify_fixture.py
 """Build a tiny git repo and run the REAL graphify on it. Used by contract tests."""
+import hashlib
 import json
 import os
 import shutil
@@ -63,3 +64,20 @@ def run_real_extract(repo: Path) -> dict:
     assert _run_graphify_extract(str(repo)) is True
     graph_path = repo / ".synlynk" / "graphify-out" / "graph.json"
     return json.loads(graph_path.read_text())
+
+
+GOOD_GRAPH = {"nodes": [{"id": "n", "source_file": "a.py"}], "links": []}
+
+
+def stage_generation(root: Path, name: str, graph=None, manifest=None) -> Path:
+    """Write a staging dir with a correct artifact hash (tests tamper with it deliberately)."""
+    graph = GOOD_GRAPH if graph is None else graph
+    d = root / ".synlynk" / "graph" / "generations" / f"{name}.staging"
+    d.mkdir(parents=True, exist_ok=True)
+    gpath = d / "graph.json"
+    gpath.write_text(json.dumps(graph))
+    m = dict(manifest or {})
+    m.setdefault("commit", name)
+    m["artifacts"] = {"graph.json": hashlib.sha256(gpath.read_bytes()).hexdigest()}
+    (d / "generation.json").write_text(json.dumps(m))
+    return d

@@ -31,7 +31,8 @@ def test_default_models_by_tier_parity_with_catalog():
         assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
 
         # Check codex tier alignment
-        assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == "gpt-5.6-luna"
+        expected_codex = "gpt-6.1-terra" if tier == MODEL_TIER_PRO else "gpt-5.6-luna"
+        assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == expected_codex
 
         # Check grok tier alignment
         assert _DEFAULT_MODELS_BY_TIER[tier]["grok"] in ("grok-4.6", "grok-4.7")
@@ -40,10 +41,10 @@ def test_default_models_by_tier_parity_with_catalog():
 def test_resolve_dispatch_model_agy_resolves_to_2026_models():
     """Verify resolve_dispatch_model resolves agy tiers to 2026 models."""
     fast_res = resolve_dispatch_model("agy", "simple syntax validation", model_tier="fast")
-    assert fast_res["resolved_model"] == "gemini-3.8-flash-medium"
+    assert fast_res["resolved_model"] == "gemini-4-hydrogen-medium"
 
     pro_res = resolve_dispatch_model("agy", "multi-file refactor", model_tier="pro")
-    assert pro_res["resolved_model"] == "gemini-3.8-flash-high"
+    assert pro_res["resolved_model"] == "gemini-4-hydrogen-high"
 
     reasoning_res = resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
     assert reasoning_res["resolved_model"] == "claude-opus-4-6-thinking"

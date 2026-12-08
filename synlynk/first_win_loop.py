@@ -56,30 +56,40 @@ def execute_first_win_cycle(
     from synlynk.onboarding_state import get_or_create_session, advance_stage, STAGE_S10_BUILD_EXPERIENCE
 
     conn = sqlite3.connect(db_path)
+    session_id = None
+    try:
+        session = get_or_create_session(conn, product_id)
+        session_id = session["session_id"]
 
-    session = get_or_create_session(conn, product_id)
-    session_id = session["session_id"]
+        meta = {
+            "prompt": prompt,
+            "started_at": time.time(),
+            "status": "in_progress",
+        }
+        conn.execute(
+            "UPDATE onboarding_sessions SET first_win_meta = ? WHERE session_id = ?",
+            (json.dumps(meta), session_id),
+        )
+        conn.commit()
 
-    meta = {
-        "prompt": prompt,
-        "started_at": time.time(),
-        "status": "in_progress",
-    }
-    conn.execute(
-        "UPDATE onboarding_sessions SET first_win_meta = ? WHERE session_id = ?",
-        (json.dumps(meta), session_id),
-    )
-    conn.commit()
-
-    session = advance_stage(conn, session_id, STAGE_S10_BUILD_EXPERIENCE)
-    meta["status"] = "completed"
-    meta["completed_at"] = time.time()
-    conn.execute(
-        "UPDATE onboarding_sessions SET first_win_meta = ?, updated_at = ? WHERE session_id = ?",
-        (json.dumps(meta), time.time(), session_id),
-    )
-    conn.commit()
-    conn.close()
+        session = advance_stage(conn, session_id, STAGE_S10_BUILD_EXPERIENCE)
+        meta["status"] = "completed"
+        meta["completed_at"] = time.time()
+        conn.execute(
+            "UPDATE onboarding_sessions SET first_win_meta = ?, updated_at = ? WHERE session_id = ?",
+            (json.dumps(meta), time.time(), session_id),
+        )
+        conn.commit()
+    except Exception:
+        if session_id is not None:
+            conn.execute(
+                "UPDATE onboarding_sessions SET first_win_meta = NULL WHERE session_id = ?",
+                (session_id,),
+            )
+            conn.commit()
+        raise
+    finally:
+        conn.close()
 
     return {
         "status": "completed",
