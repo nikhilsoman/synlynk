@@ -109,7 +109,7 @@ def _estimate_sweep_cost(discovered: dict, skills: list) -> float:
     return float(total)
 
 
-def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -> None:
+def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None, story_id: str = None) -> None:
     """Run the calibration sweep after enforcing a cost guardrail."""
     from synlynk import load_config
 
@@ -147,7 +147,7 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -
         )
         raise SystemExit(1)
 
-    completed = _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap)
+    completed = _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap, story_id=story_id)
     from synlynk.capability_watch import mark_capability_sweep_run
     if completed:
         mark_capability_sweep_run(_get_db())
@@ -189,7 +189,7 @@ def _extract_task_cost_usd(result: dict) -> float:
     return float(result.get("cost_usd", 0.0) or 0.0)
 
 
-def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, conn=None) -> None:
+def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, conn=None, story_id: str = None) -> None:
     """Auto-triggered single-(harness,model) sweep against the full
     difficulty-graded task pool for every charter role (#786 Plan B).
     Reuses the existing dispatch/verify pair and cost-cap guardrail that
@@ -221,12 +221,13 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
             break
         prompt = template.format(context=f"a {skill} scenario at {difficulty} difficulty")
         executor_result = _dispatch_calibration_task(
-            harness_name, prompt, model=model_id, db_conn=conn
+            harness_name, prompt, model=model_id, db_conn=conn, story_id=story_id
         )
         cost_usd = _extract_task_cost_usd(executor_result)
         total_cost += cost_usd
         verifier_agent = _pick_verifier_agent(harness_name, available_agents)
-        verdict = _verify_calibration_result(verifier_agent, harness_name, model_id, skill, executor_result)
+        verifier_kwargs = {"story_id": story_id} if story_id is not None else {}
+        verdict = _verify_calibration_result(verifier_agent, harness_name, model_id, skill, executor_result, **verifier_kwargs)
         total_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
         conn.execute(
             "INSERT INTO capability_calibration_results "
@@ -424,12 +425,20 @@ def _dispatch_calibration_task(harness: str, task: str, **kwargs) -> dict:
 
     dispatch_kwargs = dict(kwargs)
     timeout_s = dispatch_kwargs.pop("timeout_s", 120)
-    dispatch_kwargs.setdefault("force_agent", True)
-    dispatch_kwargs.setdefault("skip_preflight", True)
-    if harness == "grok":
-        dispatch_kwargs.setdefault("skip_permissions", True)
+    story_id = dispatch_kwargs.get("story_id")
+    if not story_id:
+        raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
+    from synlynk.governs_gate import story_governs_linkage
+    conn = dispatch_kwargs.get("db_conn") or _get_db()
+    if not story_governs_linkage(conn, story_id).get("linked"):
+        raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
+    if dispatch_kwargs.get("skip_preflight") or dispatch_kwargs.get("skip_permissions"):
+        raise RuntimeError("Calibration dispatch cannot bypass preflight or permissions")
     job = dispatch_agent(harness, task, **dispatch_kwargs)
-    return _await_calibration_job(job, timeout_s=timeout_s)
+    result = _await_calibration_job(job, timeout_s=timeout_s)
+    if result.get("agent") and result["agent"] != harness:
+        raise RuntimeError(f"Calibration routed to {result['agent']!r}, not requested harness {harness!r}")
+    return result
 
 
 
@@ -439,6 +448,7 @@ def _verify_calibration_result(
     model: str,
     skill: str,
     executor_output: dict,
+    story_id: str = None,
 ) -> dict:
     """Ask a different harness to score the executor output and parse its verdict.
 
@@ -466,6 +476,7 @@ def _verify_calibration_result(
         role="qa",
         task_type="review",
         requires_gh_write=False,
+        story_id=story_id,
     )
     from synlynk.costs import extract_verifier_meta
 
@@ -492,7 +503,7 @@ def _verify_calibration_result(
     }
 
 
-def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> bool:
+def _run_sweep(discovered: dict, skills: list, cost_cap: float = None, story_id: str = None) -> bool:
     """Dispatches one calibration task per (harness, model, skill), scored by a
     different harness (never the executor), and writes a baseline_seed row with
     a phantom sample_count (3-5) per result - light enough that real organic
@@ -520,12 +531,13 @@ def _run_sweep(discovered: dict, skills: list, cost_cap: float = None) -> bool:
                 label = SFIA_CODES.get(skill, {}).get("label", skill)
                 task = f"Write a minimal example demonstrating {label} for a small Python function."
                 executor_result = _dispatch_calibration_task(
-                    harness, task, model=model, role="dev", task_type="calibration", requires_gh_write=False
+                    harness, task, model=model, role="dev", task_type="calibration", requires_gh_write=False, story_id=story_id
                 )
                 running_cost += _extract_task_cost_usd(executor_result)
                 verifier_harness = _pick_verifier_harness(harness, available_harnesses)
+                verifier_kwargs = {"story_id": story_id} if story_id is not None else {}
                 verdict = _verify_calibration_result(
-                    verifier_harness, harness, model, skill, executor_result
+                    verifier_harness, harness, model, skill, executor_result, **verifier_kwargs
                 )
                 running_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
 

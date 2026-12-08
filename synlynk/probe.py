@@ -310,7 +310,7 @@ def _diff_and_queue_new_models(harness_name: str, discovered_model_ids: list, co
         discovered_new_model = True
     conn.commit()
     if discovered_new_model:
-        print("  New harness model recorded; run `synlynk capability sweep` to calibrate.")
+        print("  New harness model recorded; run `synlynk capability sweep --story <linked-story-id>` to calibrate.")
 
 
 def _scan_repo_requirements(repo_path: str) -> set[str]:

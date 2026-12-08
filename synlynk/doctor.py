@@ -1639,7 +1639,7 @@ def _hc_capability_reassessment() -> HealthCheck:
             "warn",
             f"capability sweep overdue ({status['jobs_since_sweep']} jobs since last sweep; "
             f"threshold {status['job_threshold']} or {status['max_age_days']} days)",
-            fix="Run: synlynk capability sweep",
+            fix="Run: synlynk capability sweep --story <linked-story-id>",
         )
     except Exception as exc:
         return HealthCheck("capability_reassessment", "warn", f"cadence check unavailable: {exc}")

@@ -6,6 +6,16 @@ import pytest
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ""))
 
 
+def test_sweep_cli_requires_story():
+    from synlynk.cli import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["capability", "sweep"])
+    args = parser.parse_args(["capability", "sweep", "--story", "story-1"])
+    assert args.story == "story-1"
+
+
 def test_estimate_sweep_cost_multiplies_agents_models_skills(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
     from synlynk.capability_sweep import _estimate_sweep_cost
@@ -147,18 +157,20 @@ def test_run_sweep_writes_baseline_seed_rows_with_independent_verifier(tmp_path,
     calls = []
 
     def fake_dispatch(agent, task, **kwargs):
+        assert kwargs["story_id"] == "story-1"
         calls.append((agent, task))
         return {"exit_code": 0, "output": "task complete", "agent": agent}
 
-    def fake_verify(verifier_agent, executor_agent, model, skill, executor_output):
+    def fake_verify(verifier_agent, executor_agent, model, skill, executor_output, story_id=None):
         assert verifier_agent != executor_agent
+        assert story_id == "story-1"
         return {"quality": 8.0, "correct": True, "quality_verified": True}
 
     monkeypatch.setattr("synlynk.capability_sweep._dispatch_calibration_task", fake_dispatch)
     monkeypatch.setattr("synlynk.capability_sweep._verify_calibration_result", fake_verify)
 
     discovered = {"codex": ["gpt-5-codex"], "agy": ["gemini-2.5-pro"]}
-    _run_sweep(discovered, ["PROG"])
+    _run_sweep(discovered, ["PROG"], story_id="story-1")
 
     conn = sl._get_db()
     rows = conn.execute(
@@ -374,18 +386,72 @@ def test_dispatch_calibration_task_passes_model_to_dispatch_agent(monkeypatch):
         return {"output": "ok"}
 
     monkeypatch.setattr("synlynk.dispatch.dispatch_agent", fake_dispatch)
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
 
     capability_sweep._dispatch_calibration_task(
-        "agy", "calibrate", model="gemini-specific"
+        "agy", "calibrate", model="gemini-specific", story_id="story-1"
     )
 
     assert calls == [
         (
             "agy",
             "calibrate",
-            {"model": "gemini-specific", "force_agent": True, "skip_preflight": True},
+            {"model": "gemini-specific", "story_id": "story-1"},
         )
     ]
+
+
+def test_calibration_dispatch_rejects_missing_story_without_dispatch(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="GOVERNS story"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate")
+
+
+def test_calibration_dispatch_keeps_preflight_and_permissions(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    calls = []
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: calls.append(kw) or {"output": "ok"})
+    capability_sweep._dispatch_calibration_task("grok", "calibrate", story_id="story-1")
+    assert calls[0]["story_id"] == "story-1"
+    assert not calls[0].get("skip_preflight", False)
+    assert not calls[0].get("skip_permissions", False)
+
+
+def test_calibration_dispatch_rejects_unlinked_story(monkeypatch):
+    import sqlite3
+    from synlynk import capability_sweep
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("create table stories (story_id text, goal_id text)")
+    conn.execute("insert into stories values ('story-1', NULL)")
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="GOVERNS story"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1", db_conn=conn)
+
+
+def test_calibration_verifier_receives_story(monkeypatch):
+    from synlynk import capability_sweep
+
+    calls = []
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **kw: calls.append(kw) or {"output": ""})
+    capability_sweep._verify_calibration_result("agy", "codex", "model", "PROG", {"output": "ok"}, story_id="story-1")
+    assert calls[0]["story_id"] == "story-1"
+
+
+def test_calibration_rejects_rerouted_output(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: {"agent": "agy", "output": "ok"})
+    with pytest.raises(RuntimeError, match="not requested harness"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1")
 
 
 def test_dispatch_calibration_task_awaits_async_job_and_captures_output(tmp_path, monkeypatch):
@@ -407,13 +473,15 @@ def test_dispatch_calibration_task_awaits_async_job_and_captures_output(tmp_path
     }
 
     monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: dict(raw_job))
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
     # Mock PID check so process appears immediately finished
     monkeypatch.setattr("os.kill", lambda pid, sig: None if sig != 0 else (_ for _ in ()).throw(ProcessLookupError()))
 
     reconciled = []
     monkeypatch.setattr("synlynk.jobs._reconcile_jobs", lambda: reconciled.append(True))
 
-    result = capability_sweep._dispatch_calibration_task("codex", "write a hello function")
+    result = capability_sweep._dispatch_calibration_task("codex", "write a hello function", story_id="story-1")
 
     assert "output" in result, "dispatch_calibration_task must populate 'output' key"
     assert "def hello():" in result["output"]
