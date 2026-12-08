@@ -1824,6 +1824,31 @@ def _hc_daemon_liveness() -> HealthCheck:
     )
 
 
+def _hc_pytest_retention() -> HealthCheck:
+    """Check that pytest.ini or pyproject.toml sets tmp_path_retention_policy."""
+    from synlynk.node_health import check_pytest_ini_retention
+
+    res = check_pytest_ini_retention(os.getcwd())
+    if not res.get("applicable"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            "No pytest.ini or pyproject.toml found; check skipped",
+        )
+    if res.get("configured"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            f"{res['source']} sets tmp_path_retention_policy = {res['policy']}",
+        )
+    return HealthCheck(
+        "pytest_retention",
+        "warn",
+        res.get("message") or "tmp_path_retention_policy = failed is not configured",
+        fix="Add 'tmp_path_retention_policy = failed' under [pytest] in pytest.ini (or [tool.pytest.ini_options] in pyproject.toml)",
+    )
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -1862,6 +1887,7 @@ HEALTH_CHECKS = [
     _hc_daemon_service,
     _hc_daemon_liveness,
     _hc_task_leases_integrity,
+    _hc_pytest_retention,
     _hc_graphify_dependency,
 ]
 
