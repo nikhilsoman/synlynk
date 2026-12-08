@@ -4403,17 +4403,24 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
                         f"{harness_name} tool budget ~{tool_budget}; estimated usage {est['tools']}")
         except Exception:
             pass
-    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
-
-    breaker = check_dispatch_worktree_circuit_breaker(check_root)
-    if not breaker["allowed"]:
-        return {
-            "passed": False,
-            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
-            "reason": breaker["reason"],
-        }
-
     return {"passed": True, "sentinel": None, "reason": None}
+
+
+def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
+    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    import inspect
+
+    try:
+        params = inspect.signature(preflight_fn).parameters
+    except (TypeError, ValueError):
+        return preflight_fn(**preflight_kwargs)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return preflight_fn(**preflight_kwargs)
+    candidate_kwargs = dict(preflight_kwargs)
+    if "agent_name" in params and "harness_name" not in params:
+        candidate_kwargs["agent_name"] = agent
+    accepted = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return preflight_fn(**accepted)
 
 
 def _preflight_dispatch(
@@ -5718,35 +5725,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
     if not skip_preflight:
         preflight_fn = _pkg("_preflight_dispatch", _preflight_dispatch)
-        try:
-            preflight = preflight_fn(
-                harness_name=agent,
-                dispatch_flags=flags,
-                db_conn=dconn,
-                _task_hint=task,
-                permissions=permissions,
-                force_agent=force_agent,
-                declared_requires=declared_requires,
-                story_id=story_id,
-                issue=issue,
-                pr=pr,
-                governs_story_id=caller_story_id,
-            )
-        except TypeError:
-            try:
-                preflight = preflight_fn(
-                    harness_name=agent,
-                    dispatch_flags=flags,
-                    db_conn=dconn,
-                    _task_hint=task,
-                )
-            except TypeError:
-                try:
-                    preflight = preflight_fn(
-                        agent_name=agent, dispatch_flags=flags, db_conn=dconn
-                    )
-                except TypeError:
-                    raise
+        preflight_kwargs = {
+            "harness_name": agent,
+            "dispatch_flags": flags,
+            "db_conn": dconn,
+            "_task_hint": task,
+            "permissions": permissions,
+            "force_agent": force_agent,
+            "declared_requires": declared_requires,
+            "story_id": story_id,
+            "issue": issue,
+            "pr": pr,
+            "governs_story_id": caller_story_id,
+        }
+        if preflight_fn is _preflight_dispatch:
+            preflight = preflight_fn(**preflight_kwargs)
+        else:
+            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
         if isinstance(preflight, dict):
             if not preflight.get("passed", False):
                 sentinel_path = os.path.join(".synlynk", "sentinel.md")

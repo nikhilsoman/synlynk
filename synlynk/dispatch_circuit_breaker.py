@@ -30,9 +30,23 @@ def _measure_free_gb(repo_root: str) -> float:
     return round(free_bytes / (1024 ** 3), 2)
 
 
+def _inside_git_repo(path: str) -> bool:
+    """Return True if ``path`` sits inside a git repository or worktree."""
+    if os.environ.get("GIT_DIR") or os.environ.get("GIT_COMMON_DIR"):
+        return True
+    cur = os.path.abspath(path)
+    while True:
+        if os.path.exists(os.path.join(cur, ".git")):
+            return True
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            return False
+        cur = parent
+
+
 def _count_git_worktrees(repo_root: str) -> int:
     """Count registered git worktrees for ``repo_root`` via ``git worktree list``."""
-    if not repo_root or not os.path.isdir(repo_root):
+    if not repo_root or not os.path.isdir(repo_root) or not _inside_git_repo(repo_root):
         return 0
     try:
         res = subprocess.run(

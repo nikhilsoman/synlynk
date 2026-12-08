@@ -227,3 +227,63 @@ def test_circuit_breaker_reads_real_disk_and_git_worktree_count(git_worktree_rep
     assert res["free_gb"] == 50.0
     assert res["worktree_count"] == 1
 
+
+def test_dispatch_capacity_check_succeeds_without_check_root_or_post_worktree_breaker(tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        "synlynk.dispatch_circuit_breaker.check_dispatch_worktree_circuit_breaker",
+        lambda *a, **kw: {
+            "allowed": False,
+            "reason": "excessive git worktrees: 150 active (>= 150 limit)",
+            "free_gb": 100.0,
+            "worktree_count": 150,
+        },
+    )
+    res = _dispatch_capacity_check("codex", "small prompt", "implement feature", None)
+    assert res["passed"] is True
+
+
+def test_circuit_breaker_non_git_dir_skips_git_subprocess(tmp_path, monkeypatch):
+    import subprocess
+    from synlynk.dispatch_circuit_breaker import _count_git_worktrees
+
+    class FakeProc:
+        pid = 123
+
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **kw: FakeProc())
+    non_git = tmp_path / "non_git_dir"
+    non_git.mkdir()
+    assert _count_git_worktrees(str(non_git)) == 0
+
+
+def test_dispatch_agent_surfaces_internal_preflight_type_error(project_dir, monkeypatch):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    class FakeProc:
+        pid = 12345
+
+    def broken_preflight(
+        harness_name,
+        dispatch_flags,
+        db_conn=None,
+        _task_hint="",
+        permissions=None,
+        force_agent=False,
+        root=None,
+        declared_requires=None,
+        story_id=None,
+        issue=None,
+        pr=None,
+        governs_story_id=None,
+    ):
+        raise TypeError("internal preflight type bug")
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", broken_preflight)
+    monkeypatch.setattr(sl, "_preflight_dispatch", broken_preflight)
+
+    with pytest.raises(TypeError, match="internal preflight type bug"):
+        sl.dispatch_agent("codex", "add a unit test", force_agent=True, context_mode="none")
