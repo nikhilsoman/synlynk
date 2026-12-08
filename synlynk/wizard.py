@@ -247,7 +247,7 @@ def cmd_launch_ftue(
 
     if workspace is None:
         try:
-            scan = _pkg("run_workspace_scan")(deep=False)
+            scan = _pkg("run_workspace_scan")(deep=True)
         except Exception:
             scan = {
                 "workspace_name": os.path.basename(os.getcwd()) or "workspace",
@@ -262,6 +262,12 @@ def cmd_launch_ftue(
         scan = workspace
 
     tasks = _pkg("_select_launch_tasks")(scan)
+
+    summary_fn = _pkg("_returning_launch_summary")
+    summary = summary_fn(scan) if callable(summary_fn) else None
+    if summary:
+        scan = dict(scan)
+        scan["_welcome_back"] = summary
 
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
@@ -1102,6 +1108,15 @@ def _launch_screen_tasks(tasks: list, scan: dict):
     """Screen 1 — task selection TUI. Returns chosen template dict or None if user skips."""
     while True:
         _wiz_clear()
+        summary = scan.get("_welcome_back")
+        if summary:
+            last = summary["last_job"]
+            template = summary.get("next_template") or {}
+            print(f"\n  {_BOLD}{_CYAN}◆ Welcome back{_RESET}")
+            print(f"  {_DIM}Last job: {last['status']} · coverage {summary['coverage']}% ({summary['coverage_delta']:+d}%) · "
+                  f"typed {summary['typed']}% ({summary['typed_delta']:+d}%) vs last scan{_RESET}")
+            if template:
+                print(f"  {_GREEN}Next recommended template:{_RESET} {template.get('title', template.get('id', ''))}\n")
         ws_name = scan.get("workspace_name", "workspace")
         repos = scan.get("repos", [])
         from synlynk.launch import prioritize_launch_repos

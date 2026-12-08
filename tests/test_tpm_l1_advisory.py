@@ -1153,10 +1153,10 @@ def test_package_next_release_proposal_explicit_arc_goal_alignment(tmp_path):
     try:
         conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT, role TEXT, estimated_tokens INTEGER, gh_issue TEXT, readiness TEXT, status TEXT, goal_id TEXT, priority INTEGER)")
         conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, phase_title TEXT, status TEXT, roadmap_priority TEXT)")
-        conn.execute("CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, status TEXT, goal_id TEXT)")
+        conn.execute("CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, status TEXT, goal_id TEXT, release_anchor TEXT)")
 
         # Arc for v0.38.3 linked to goal-phase3
-        conn.execute("INSERT INTO roadmap_arcs (id, version, title, status, goal_id) VALUES (1, 'v0.38.3', 'Harness Parity Phase 3', 'in_progress', 'goal-phase3')")
+        conn.execute("INSERT INTO roadmap_arcs (id, version, title, status, goal_id, release_anchor) VALUES (1, 'v0.38.3', 'Harness Parity Phase 3', 'in_progress', 'goal-phase3', 'v0.38.3')")
 
         # Unrelated ready stories under goal-other
         for i in range(1, 6):

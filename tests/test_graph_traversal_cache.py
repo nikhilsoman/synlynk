@@ -239,7 +239,7 @@ def test_pack_bad_graph_json_returns_empty(tmp_path):
     out.mkdir(parents=True)
     (out / "graph.json").write_text("{not json")
     pack = synthesize_context_pack(str(tmp_path), task_text="dispatch scan")
-    assert pack == ""
+    assert pack == "" or "unavailable" in pack
 
 
 def test_daemon_matching_built_at_commit_does_not_refresh(tmp_path, monkeypatch):

@@ -110,6 +110,8 @@ def test_check_and_trigger_post_release_all_done(tmp_path, monkeypatch):
         called.append(version)
         return {"success": True}
 
+    # Simulate unlocked publication gate to retain unit coverage of post-gate trigger wiring.
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", mock_execute_sop)
 
     res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
@@ -121,6 +123,7 @@ def test_check_and_trigger_post_release_all_done(tmp_path, monkeypatch):
 
 def test_create_and_push_git_tag_refuses_when_head_already_tagged(tmp_path, monkeypatch):
     import subprocess as subprocess_mod
+    import synlynk.release_sop as release_sop
     from synlynk.release_sop import create_and_push_git_tag
 
     calls = []
@@ -133,6 +136,7 @@ def test_create_and_push_git_tag_refuses_when_head_already_tagged(tmp_path, monk
             return subprocess_mod.CompletedProcess(args, 1, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
     monkeypatch.setattr(subprocess_mod, "run", fake_run)
     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
     assert ok is False
@@ -142,6 +146,7 @@ def test_create_and_push_git_tag_refuses_when_head_already_tagged(tmp_path, monk
 
 def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch):
     import subprocess as subprocess_mod
+    import synlynk.release_sop as release_sop
     from synlynk.release_sop import create_and_push_git_tag
 
     tag_create_calls = []
@@ -160,6 +165,7 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
             return subprocess_mod.CompletedProcess(args, 0, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
     monkeypatch.setattr(subprocess_mod, "run", fake_run)
     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
     assert ok is True
@@ -213,6 +219,7 @@ def test_reconcile_latest_release_noop_when_already_correct(monkeypatch):
 def test_publish_github_release_calls_reconcile_on_success(monkeypatch):
     import synlynk.release_sop as release_sop
 
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
     monkeypatch.setattr(release_sop, "run_gh_as_role", None, raising=False)
 
     reconcile_calls = []
@@ -269,3 +276,190 @@ def test_check_and_trigger_post_release_pending_stories(tmp_path):
     res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
     assert res is None
     conn.close()
+
+
+def test_assert_release_publication_enabled_raises_without_side_effects(monkeypatch):
+    import builtins
+    import socket
+    import subprocess as subprocess_mod
+    import urllib.request
+    import synlynk.release_sop as release_sop
+
+    side_effects = []
+    monkeypatch.setattr(subprocess_mod, "run", lambda *a, **k: side_effects.append(("run", a)))
+    monkeypatch.setattr(subprocess_mod, "check_output", lambda *a, **k: side_effects.append(("check_output", a)))
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: side_effects.append(("sqlite", a)))
+    monkeypatch.setattr(socket, "create_connection", lambda *a, **k: side_effects.append(("socket", a)))
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: side_effects.append(("urlopen", a)))
+
+    real_open = builtins.open
+    monkeypatch.setattr(builtins, "open", lambda *a, **k: side_effects.append(("open", a)))
+    try:
+        assert hasattr(release_sop, "ReleasePublicationBlocked"), "ReleasePublicationBlocked missing"
+        assert hasattr(release_sop, "assert_release_publication_enabled"), "assert_release_publication_enabled missing"
+        assert issubclass(release_sop.ReleasePublicationBlocked, RuntimeError)
+        with pytest.raises(release_sop.ReleasePublicationBlocked, match="#5706") as exc_info:
+            release_sop.assert_release_publication_enabled()
+        assert "disabled" in str(exc_info.value).lower()
+        assert "release coordinator" in str(exc_info.value).lower()
+        assert side_effects == []
+    finally:
+        monkeypatch.setattr(builtins, "open", real_open)
+
+
+def test_create_and_push_git_tag_blocked_before_git_calls(tmp_path, monkeypatch):
+    import subprocess as subprocess_mod
+    import synlynk.release_sop as release_sop
+
+    git_calls = []
+    monkeypatch.setattr(
+        subprocess_mod,
+        "run",
+        lambda *a, **k: git_calls.append(a) or subprocess_mod.CompletedProcess(a, 0, stdout="", stderr=""),
+    )
+
+    exc_cls = getattr(release_sop, "ReleasePublicationBlocked", RuntimeError)
+    for push_flag in (True, False):
+        with pytest.raises(exc_cls, match="#5706") as exc_info:
+            create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=push_flag)
+        assert isinstance(exc_info.value, release_sop.ReleasePublicationBlocked)
+    assert git_calls == []
+
+
+def test_publish_github_release_blocked_before_network_or_gh_calls(tmp_path, monkeypatch):
+    import subprocess as subprocess_mod
+    import synlynk.gh_role as gh_role
+    import synlynk.release_sop as release_sop
+
+    calls = []
+    monkeypatch.setattr(
+        gh_role,
+        "run_gh_as_role",
+        lambda *a, **k: calls.append(("run_gh_as_role", a)) or subprocess_mod.CompletedProcess(a, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        subprocess_mod,
+        "run",
+        lambda *a, **k: calls.append(("subprocess.run", a)) or subprocess_mod.CompletedProcess(a, 0, stdout="", stderr=""),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "reconcile_latest_release",
+        lambda *a, **k: calls.append(("reconcile", a)) or (True, "ok"),
+    )
+
+    exc_cls = getattr(release_sop, "ReleasePublicationBlocked", RuntimeError)
+    with pytest.raises(exc_cls, match="#5706") as exc_info:
+        publish_github_release("1.3.0", notes="Release notes", repo_root=str(tmp_path), dry_run=False)
+    assert isinstance(exc_info.value, release_sop.ReleasePublicationBlocked)
+    assert calls == []
+
+
+def test_execute_post_release_sop_blocked_before_any_side_effect(tmp_path, monkeypatch):
+    import subprocess as subprocess_mod
+    import synlynk.release_marketing as release_marketing
+    import synlynk.release_sop as release_sop
+
+    (tmp_path / "VERSION").write_text("0.33.0\n", encoding="utf-8")
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [v0.33.0]\n- Item\n", encoding="utf-8")
+
+    side_effects = []
+    monkeypatch.setattr(
+        release_marketing,
+        "execute_release_ceremony",
+        lambda **kwargs: side_effects.append(("ceremony", kwargs)),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: side_effects.append(("git_tag", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: side_effects.append(("gh_release", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "mark_milestone_shipped_in_db",
+        lambda *a, **k: side_effects.append(("db_closeout", a)) or 1,
+    )
+    monkeypatch.setattr(
+        subprocess_mod,
+        "run",
+        lambda *a, **k: side_effects.append(("subprocess.run", a)),
+    )
+    monkeypatch.setattr(
+        subprocess_mod,
+        "check_output",
+        lambda *a, **k: side_effects.append(("subprocess.check_output", a)) or b"",
+    )
+
+    exc_cls = getattr(release_sop, "ReleasePublicationBlocked", RuntimeError)
+    with pytest.raises(exc_cls, match="#5706") as exc_info:
+        execute_post_release_sop(version="0.33.0", repo_root=str(tmp_path), dry_run=False)
+    assert isinstance(exc_info.value, release_sop.ReleasePublicationBlocked)
+
+    with pytest.raises(exc_cls, match="#5706") as exc_info_skip:
+        execute_post_release_sop(
+            version="0.33.0",
+            repo_root=str(tmp_path),
+            dry_run=False,
+            skip_git=True,
+            skip_gh=True,
+            skip_marketing=True,
+        )
+    assert isinstance(exc_info_skip.value, release_sop.ReleasePublicationBlocked)
+    assert side_effects == []
+
+
+def test_check_and_trigger_post_release_blocked_never_calls_publisher(tmp_path, monkeypatch):
+    import subprocess as subprocess_mod
+    import synlynk.release_sop as release_sop
+
+    conn = sqlite3.connect(tmp_path / "test.db")
+    conn.execute(
+        "CREATE TABLE approval_tickets (id INTEGER PRIMARY KEY, story_id TEXT, action TEXT, status TEXT, constituent_story_ids TEXT)"
+    )
+    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, status TEXT)")
+    conn.execute(
+        "INSERT INTO approval_tickets (story_id, action, status, constituent_story_ids) "
+        "VALUES ('v0.33.0', 'release_proposal', 'approved', ?)",
+        (json.dumps(["story-1", "story-2"]),),
+    )
+    conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
+    conn.execute("INSERT INTO stories VALUES ('story-2', 'merged')")
+    conn.commit()
+
+    called = []
+    monkeypatch.setattr(
+        release_sop,
+        "execute_post_release_sop",
+        lambda *a, **k: called.append(("execute_post_release_sop", a, k)) or {"success": True},
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: called.append(("create_and_push_git_tag", a, k)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: called.append(("publish_github_release", a, k)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        subprocess_mod,
+        "run",
+        lambda *a, **k: called.append(("subprocess.run", a, k)),
+    )
+
+    try:
+        res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
+        assert called == []
+        assert res is not None
+        assert res["release_version"] == "v0.33.0"
+        assert res["blocked"] is True
+        assert res["status"] == "blocked"
+        assert "#5706" in res["reason"]
+    finally:
+        conn.close()

@@ -9,8 +9,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  publication-hold:
+    name: Hold release publication (gh:#5706)
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail closed while release publication is disabled
+        run: |
+          echo "Release publication disabled pending gh:#5706" >&2
+          exit 1
+
   publish:
     name: Package and publish extension
+    needs: publication-hold
     runs-on: ubuntu-latest
 
     steps:

@@ -439,6 +439,24 @@ def _hc_todo_drift() -> HealthCheck:
     return HealthCheck("todo_drift", "ok", "todo.md is synchronized")
 
 
+def _hc_pricing_coverage(conn=None) -> HealthCheck:
+    """Report unpriced ledger models that have no known rate."""
+    from synlynk import pricing
+    if conn is None:
+        from synlynk import _get_db
+        conn = _get_db()
+    rows = conn.execute(
+        "SELECT model, COUNT(*) FROM cost_entries_effective WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
+    ).fetchall()
+    known = pricing.load_rate_table()["models"]
+    missing = [(model, count) for model, count in rows if model not in known]
+    if missing:
+        names = ", ".join(f"{model} ({count} rows)" for model, count in missing)
+        return HealthCheck("pricing_coverage", "fail", f"No rate for: {names}",
+                           fix="Add the model to synlynk/model_rates.json, then run: synlynk cost reprice")
+    return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
+
+
 def _hc_native_capture() -> HealthCheck:
     """Checks native session cost capture hooks, error log, and pending transcripts."""
     from synlynk import session_hooks as sh
@@ -1806,6 +1824,31 @@ def _hc_daemon_liveness() -> HealthCheck:
     )
 
 
+def _hc_pytest_retention() -> HealthCheck:
+    """Check that pytest.ini or pyproject.toml sets tmp_path_retention_policy."""
+    from synlynk.node_health import check_pytest_ini_retention
+
+    res = check_pytest_ini_retention(os.getcwd())
+    if not res.get("applicable"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            "No pytest.ini or pyproject.toml found; check skipped",
+        )
+    if res.get("configured"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            f"{res['source']} sets tmp_path_retention_policy = {res['policy']}",
+        )
+    return HealthCheck(
+        "pytest_retention",
+        "warn",
+        res.get("message") or "tmp_path_retention_policy = failed is not configured",
+        fix="Add 'tmp_path_retention_policy = failed' under [pytest] in pytest.ini (or [tool.pytest.ini_options] in pyproject.toml)",
+    )
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -1818,6 +1861,7 @@ HEALTH_CHECKS = [
     _hc_docs_dir,
     _hc_todo_drift,
     _hc_native_capture,
+    _hc_pricing_coverage,
     _hc_roadmap_merge_parity,
     _hc_roadmap_decision_drift,
     _hc_roadmap_uid_consistency,
@@ -1843,6 +1887,7 @@ HEALTH_CHECKS = [
     _hc_daemon_service,
     _hc_daemon_liveness,
     _hc_task_leases_integrity,
+    _hc_pytest_retention,
     _hc_graphify_dependency,
 ]
 
@@ -1870,6 +1915,26 @@ def _print_health_check_report(checks: _List) -> bool:
         print(f"  {_GREEN}All checks passed.{_RESET}")
     print()
     return bool(failed)
+
+
+def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
+    """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
+    from synlynk.governs_cli import (
+        detect_goal_bucket_drift,
+        format_goal_bucket_drift_warnings,
+    )
+    from synlynk.release_packaging import load_limits
+
+    effective_ceiling = ceiling
+    if effective_ceiling is None:
+        effective_ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+    warnings = format_goal_bucket_drift_warnings(
+        detect_goal_bucket_drift(db_conn, ceiling=effective_ceiling),
+        effective_ceiling,
+    )
+    for warning in warnings:
+        print(f"  {_YELLOW}⚠{_RESET}  {warning}")
+    return warnings
 
 
 def cmd_doctor(args=None, checks: _List = None) -> int:
@@ -1914,6 +1979,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
+    emit_goal_bucket_drift_warnings(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False

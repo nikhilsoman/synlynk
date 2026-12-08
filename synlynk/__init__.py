@@ -136,6 +136,10 @@ def __getattr__(name):
         value = getattr(_importlib.import_module(module_name), name)
         globals()[name] = value
         return value
+    if name == "_returning_launch_summary":
+        value = getattr(_importlib.import_module("synlynk.launch"), name)
+        globals()[name] = value
+        return value
     raise AttributeError(name)
 
 CYCLE_COLORS = {
@@ -2992,6 +2996,11 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
 
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
+
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
     if os.path.exists(os.path.join(os.getcwd(), "VERSION")):
@@ -3668,8 +3677,7 @@ def init(force: bool = False, agents: list = None,
                     f.write(config_json_content)
 
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
