@@ -48,6 +48,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 

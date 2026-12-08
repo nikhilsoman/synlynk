@@ -66,6 +66,117 @@ _ORG_ROLE_TO_BASELINE_ROLE = {
 
 _STARTUP_FAILOVER_ORDER = ("codex", "agy", "claude")
 _CODEX_REVIEW_WRITABLE_ROOTS = "sandbox_workspace_write.writable_roots=[]"
+DISPATCH_GROK_SANDBOX_PROFILE = "synlynk-dispatch"
+_GROK_SANDBOX_MARK_START = "# synlynk-dispatch-sandbox:start"
+_GROK_SANDBOX_MARK_END = "# synlynk-dispatch-sandbox:end"
+
+
+def default_sandbox_writable_paths() -> list[str]:
+    """Extra directories a dispatch sandbox may write outside the worktree.
+
+    ``~/.synlynk/gh-shim`` is where ``install_shim()`` / ``write_shim()`` place
+    the durable ``gh`` guard. Without this grant, a job that self-installs the
+    shim hits ``PermissionError: [Errno 1] Operation not permitted`` (gh:#5242).
+    """
+    return [os.path.expanduser("~/.synlynk/gh-shim")]
+
+
+def sandbox_writable_allows(path: str, roots: Optional[Sequence[str]] = None) -> bool:
+    """Return whether ``path`` is the same as or under a sandbox writable root."""
+    candidate = os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+    allowed = list(roots) if roots is not None else default_sandbox_writable_paths()
+    for root in allowed:
+        base = os.path.normcase(os.path.realpath(os.path.expanduser(root)))
+        if candidate == base or candidate.startswith(base + os.sep):
+            return True
+    return False
+
+
+def render_grok_dispatch_sandbox_profile(paths: Optional[Sequence[str]] = None) -> str:
+    """Render a Grok sandbox profile that extends workspace with the allowlist."""
+    roots = list(paths) if paths is not None else default_sandbox_writable_paths()
+    rendered = ", ".join(json.dumps(path) for path in roots)
+    return (
+        f"{_GROK_SANDBOX_MARK_START}\n"
+        f"[profiles.{DISPATCH_GROK_SANDBOX_PROFILE}]\n"
+        'extends = "workspace"\n'
+        f"read_write = [{rendered}]\n"
+        f"{_GROK_SANDBOX_MARK_END}\n"
+    )
+
+
+def ensure_grok_dispatch_sandbox(worktree_path: str) -> str:
+    """Write the dispatch sandbox profile into the job worktree and return its name."""
+    grok_dir = os.path.join(worktree_path, ".grok")
+    os.makedirs(grok_dir, mode=0o755, exist_ok=True)
+    path = os.path.join(grok_dir, "sandbox.toml")
+    block = render_grok_dispatch_sandbox_profile()
+    existing = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as handle:
+            existing = handle.read()
+    start = existing.find(_GROK_SANDBOX_MARK_START)
+    end = existing.find(_GROK_SANDBOX_MARK_END)
+    if start != -1 and end != -1 and end >= start:
+        end = end + len(_GROK_SANDBOX_MARK_END)
+        if end < len(existing) and existing[end] == "\n":
+            end += 1
+        updated = existing[:start] + block + existing[end:]
+    else:
+        prefix = existing.rstrip() + "\n\n" if existing.strip() else ""
+        updated = prefix + block
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    try:
+        result = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "--git-path", "info/exclude"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            exclude_path = result.stdout.strip()
+            if not os.path.isabs(exclude_path):
+                exclude_path = os.path.join(worktree_path, exclude_path)
+            with open(exclude_path, "a+", encoding="utf-8") as handle:
+                handle.seek(0)
+                existing_excludes = handle.read().splitlines()
+                if "/.grok/sandbox.toml" not in existing_excludes:
+                    handle.write(("\n" if existing_excludes else "") + "/.grok/sandbox.toml\n")
+    except (OSError, subprocess.SubprocessError, TypeError, AttributeError):
+        pass
+    return DISPATCH_GROK_SANDBOX_PROFILE
+
+
+def codex_sandbox_writable_root_flags(
+    read_only: bool = False, existing_flags: Optional[Sequence[str]] = None
+) -> list[str]:
+    """Codex ``-c`` overrides that add the default writable-path allowlist.
+
+    Review dispatches keep ``writable_roots=[]`` so this returns nothing when
+    ``read_only`` is set.
+    """
+    if read_only or any(
+        "sandbox_workspace_write.writable_roots=" in flag for flag in (existing_flags or [])
+    ):
+        return []
+    roots = default_sandbox_writable_paths()
+    if not roots:
+        return []
+    rendered = "[" + ",".join(json.dumps(path) for path in roots) + "]"
+    return ["-c", f"sandbox_workspace_write.writable_roots={rendered}"]
+
+
+def _install_durable_gh_shim() -> Optional[str]:
+    """Install ``~/.synlynk/gh-shim`` from the dispatcher, before the job sandbox applies.
+
+    The parent is outside the job sandbox, so this is the path that does not
+    need a one-off grant. A sandboxed parent that cannot write the directory
+    leaves installation to the job, which holds the writable-path grant.
+    """
+    try:
+        from synlynk.gh_shim import install_shim
+        return install_shim()
+    except OSError:
+        return None
 _LOCAL_PILOT_RECEIPT_KEY = secrets.token_bytes(32)
 
 
@@ -1710,6 +1821,7 @@ def _build_subprocess_env(
                 "Or set SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH=1 to opt into host `gh` auth "
                 "(uses personal keyring — not recommended; see #569)."
             )
+    _install_durable_gh_shim()
     shim_dir, shim_env_vars = _create_dispatch_shims()
     proc_env["SYNLYNK_HARNESS"] = "1"
     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
@@ -3786,6 +3898,12 @@ def _create_job_worktree(
 
     Returns {"path": str, "branch": str, "base_branch": str, "base_sha": str}
     """
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
+    if not breaker["allowed"]:
+        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
 
@@ -3827,6 +3945,7 @@ def _create_job_worktree(
                 )
             if sparse_ok:
                 _provision_job_github_apps(worktree_path)
+                _provision_shared_graph_caches(worktree_path)
                 _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
                 try:
                     from synlynk.worktree_lease import acquire_worktree_lease
@@ -3883,6 +4002,7 @@ def _create_job_worktree(
             + (f" {details}" if details else "")
         )
     _provision_job_github_apps(worktree_path)
+    _provision_shared_graph_caches(worktree_path)
     _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
     try:
         from synlynk.worktree_lease import acquire_worktree_lease
@@ -3897,17 +4017,42 @@ def _create_job_worktree(
     }
 
 
-def _provision_job_github_apps(worktree_path: str) -> None:
-    """Expose the main checkout's role-token directory inside a job worktree."""
+def _resolve_main_repo_root(cwd: Optional[str] = None) -> Optional[str]:
+    """Return the main repository root via ``--git-common-dir``, or None."""
+    target_cwd = cwd or os.getcwd()
     try:
         common = subprocess.run(
-            ["git", "-C", os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            ["git", "-C", target_cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True, text=True, check=False,
         )
         if common.returncode != 0 or not common.stdout.strip():
-            return
+            return None
         git_dir = os.path.realpath(common.stdout.strip())
-        main_repo = os.path.dirname(git_dir) if os.path.basename(git_dir) == ".git" else os.path.dirname(git_dir)
+        return os.path.dirname(git_dir)
+    except OSError:
+        return None
+
+
+def _provision_shared_graph_caches(worktree_path: str) -> None:
+    """Symlink heavy graph cache artifacts from the active or main repo into a job worktree."""
+    try:
+        from synlynk.worktree_sparse import link_shared_graph_caches
+
+        cwd = os.getcwd()
+        link_shared_graph_caches(cwd, worktree_path)
+        main_repo = _resolve_main_repo_root(cwd)
+        if main_repo and os.path.realpath(main_repo) != os.path.realpath(cwd):
+            link_shared_graph_caches(main_repo, worktree_path)
+    except (OSError, ValueError):
+        logger.debug("Shared graph cache provisioning advisory failure", exc_info=True)
+
+
+def _provision_job_github_apps(worktree_path: str) -> None:
+    """Expose the main checkout's role-token directory inside a job worktree."""
+    try:
+        main_repo = _resolve_main_repo_root()
+        if not main_repo:
+            return
         source = os.path.join(main_repo, ".synlynk", "github_apps")
         target = os.path.join(worktree_path, ".synlynk", "github_apps")
         if os.path.lexists(target):
@@ -4261,6 +4406,23 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
     return {"passed": True, "sentinel": None, "reason": None}
 
 
+def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
+    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    import inspect
+
+    try:
+        params = inspect.signature(preflight_fn).parameters
+    except (TypeError, ValueError):
+        return preflight_fn(**preflight_kwargs)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return preflight_fn(**preflight_kwargs)
+    candidate_kwargs = dict(preflight_kwargs)
+    if "agent_name" in params and "harness_name" not in params:
+        candidate_kwargs["agent_name"] = agent
+    accepted = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return preflight_fn(**accepted)
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4582,6 +4744,16 @@ def _preflight_dispatch(
             else:
                 return governs_gate
 
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(check_root)
+    if not breaker["allowed"]:
+        return {
+            "passed": False,
+            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "reason": breaker["reason"],
+        }
+
     return {"passed": True, "sentinel": None, "reason": None}
 
 
@@ -4862,7 +5034,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_receipt: Optional[dict] = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
-                   full_context: bool = False) -> dict:
+                   full_context: bool = False,
+                   pin_harness: bool = False) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5006,7 +5179,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     request = DispatchRequest(
         agent=agent, task=task, story_id=story_id, agent_id=agent_id,
-        force_agent=force_agent, context_mode=context_mode, cycle=cycle,
+        force_agent=force_agent, pin_harness=pin_harness, context_mode=context_mode, cycle=cycle,
         skip_preflight=skip_preflight, requires_gh_write=requires_gh_write,
         static_baseline=static_baseline, task_type=task_type,
         requires=requires or [], grants=grants or [], revokes=revokes or [],
@@ -5506,6 +5679,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "agy" and permissions:
         perm_lines = "\n".join(f"- {p}" for p in permissions)
         task = f"## Permissions\n{perm_lines}\n\n{task}"
+    if agent == "grok" and not any(
+        flag == "--sandbox" or flag.startswith("--sandbox=") for flag in flags
+    ):
+        flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
@@ -5549,35 +5726,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
     if not skip_preflight:
         preflight_fn = _pkg("_preflight_dispatch", _preflight_dispatch)
-        try:
-            preflight = preflight_fn(
-                harness_name=agent,
-                dispatch_flags=flags,
-                db_conn=dconn,
-                _task_hint=task,
-                permissions=permissions,
-                force_agent=force_agent,
-                declared_requires=declared_requires,
-                story_id=story_id,
-                issue=issue,
-                pr=pr,
-                governs_story_id=caller_story_id,
-            )
-        except TypeError:
-            try:
-                preflight = preflight_fn(
-                    harness_name=agent,
-                    dispatch_flags=flags,
-                    db_conn=dconn,
-                    _task_hint=task,
-                )
-            except TypeError:
-                try:
-                    preflight = preflight_fn(
-                        agent_name=agent, dispatch_flags=flags, db_conn=dconn
-                    )
-                except TypeError:
-                    raise
+        preflight_kwargs = {
+            "harness_name": agent,
+            "dispatch_flags": flags,
+            "db_conn": dconn,
+            "_task_hint": task,
+            "permissions": permissions,
+            "force_agent": force_agent,
+            "declared_requires": declared_requires,
+            "story_id": story_id,
+            "issue": issue,
+            "pr": pr,
+            "governs_story_id": caller_story_id,
+        }
+        if preflight_fn is _preflight_dispatch:
+            preflight = preflight_fn(**preflight_kwargs)
+        else:
+            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
         if isinstance(preflight, dict):
             if not preflight.get("passed", False):
                 sentinel_path = os.path.join(".synlynk", "sentinel.md")
@@ -5625,6 +5790,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     flags = flags + ["--add-dir", git_common_dir]
         except Exception:
             pass
+        write_capable = any((permission or "").startswith("write:") for permission in permissions)
+        if write_capable and task_type != "review":
+            flags = flags + codex_sandbox_writable_root_flags(
+                read_only=False, existing_flags=flags
+            )
     if agent == "muse":
         if "--json" not in flags:
             flags = flags + ["--json"]
@@ -5673,6 +5843,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     base_sha = worktree_info["base_sha"]
     if agent == "grok" and worktree_path and "--cwd" not in flags:
         flags = flags + ["--cwd", worktree_path]
+    if agent == "grok" and worktree_path:
+        ensure_grok_dispatch_sandbox(worktree_path)
     if agent == "grok":
         flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:

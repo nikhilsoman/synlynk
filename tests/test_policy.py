@@ -299,6 +299,18 @@ def test_repo_policy_routes_muse_to_calibration_lanes_only():
     assert "muse" not in table["gh_write"]["fallback"]
 
 
+def test_calibration_dispatch_authorized_for_dev_in_default_and_repo_policy(tmp_path, monkeypatch):
+    """The sweep's calibration lane must pass the real dispatch authority gate."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo_root = Path(__file__).resolve().parent.parent
+    empty_repo = tmp_path / "empty"
+    empty_repo.mkdir()
+    for repo in (empty_repo, repo_root):
+        assert check_authority("task_dispatch:calibration", role="dev", repo_path=str(repo)).allowed
+        with pytest.raises(RuntimeError, match="not an authorized task_type"):
+            check_authority("task_dispatch:calibration", role="qa", repo_path=str(repo))
+
+
 def test_repo_policy_widens_every_task_type_to_eligible_harnesses():
     """Each task type falls back to all other calibrated harnesses, plus muse
     only in calibration lanes (implement, test) per dec-6555a0f5."""
@@ -306,7 +318,7 @@ def test_repo_policy_widens_every_task_type_to_eligible_harnesses():
     policy = load_policy(repo_path=str(repo_root))
     table = policy["dev_authority"]["task_allocation"]
     calibrated_harnesses = {"claude", "codex", "agy", "grok"}
-    calibration_lanes = {"implement", "test"}
+    calibration_lanes = {"implement", "test", "calibration"}
 
     for task_type, allocation in table.items():
         expected = set(calibrated_harnesses)
