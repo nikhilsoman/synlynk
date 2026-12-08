@@ -28,6 +28,9 @@ def _check_field(data: dict, key: str, spec: dict, path: str, errors: list) -> N
     minimum = spec.get("minimum")
     if minimum is not None and isinstance(value, (int, float)) and value < minimum:
         errors.append(f"{path}{key}: value {value!r} must be >= {minimum}")
+    maximum = spec.get("maximum")
+    if maximum is not None and isinstance(value, (int, float)) and value > maximum:
+        errors.append(f"{path}{key}: value {value!r} must be <= {maximum}")
     nested = spec.get("fields")
     if nested and isinstance(value, dict):
         validate_fields(value, nested, path=f"{path}{key}.", errors=errors)
@@ -72,6 +75,45 @@ WORKSPACE_SCHEMA = {
         "mode": {"type": str, "enum": ["solo", "team"]},
         "termination_grace_seconds": {"type": (int, float), "minimum": 0},
         "cleanup_verification_timeout_seconds": {"type": (int, float), "minimum": 0},
+        "maintainer": {
+            "type": dict,
+            "fields": {
+                "nightly_worktree_cleanup_hour": {"type": int, "minimum": 0, "maximum": 23},
+                "stale_worktree_ttl_days": {"type": int, "minimum": 1},
+                "bookkeeping_noise_files": {"type": list},
+            },
+        },
+        "cycle_sla": {
+            "type": dict,
+            "fields": {
+                "pause_on_quota_exhaustion": {"type": bool},
+                "per_stage_hours": {
+                    "type": dict,
+                    "fields": {
+                        "goal": {"type": (int, float), "minimum": 0},
+                        "spec": {"type": (int, float), "minimum": 0},
+                        "plan": {"type": (int, float), "minimum": 0},
+                        "implement": {"type": (int, float), "minimum": 0},
+                        "review": {"type": (int, float), "minimum": 0},
+                        "merge": {"type": (int, float), "minimum": 0},
+                    },
+                },
+                "breach_action": {
+                    "type": str,
+                    "enum": ["alert_only", "auto_nudge", "reroute_or_park"],
+                },
+            },
+        },
+        "node_health": {
+            "type": dict,
+            "fields": {
+                "warn_free_pct": {"type": (int, float), "minimum": 0, "maximum": 100},
+                "cleanup_free_pct": {"type": (int, float), "minimum": 0, "maximum": 100},
+                "emergency_free_pct": {"type": (int, float), "minimum": 0, "maximum": 100},
+                "daemon_log_max_mb": {"type": (int, float), "minimum": 1},
+                "log_retention_days": {"type": int, "minimum": 1},
+            },
+        },
     }
 }
 
