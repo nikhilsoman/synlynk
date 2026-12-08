@@ -2183,6 +2183,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         dest="harness",
         help="Run calibration sweep only for the specified harness (e.g. codex, claude, agy)",
     )
+    sweep_parser.add_argument("--story", required=True, help="GOVERNS-linked story for sweep dispatches")
 
     report_parser = capability_sub.add_parser(
         "report",
@@ -3972,6 +3973,7 @@ def _dispatch_command(argv=None) -> None:
             cmd_capability_sweep(
                 cost_cap_override=getattr(args, "cost_cap", None),
                 harness=getattr(args, "harness", None),
+                story_id=args.story,
             )
         elif args.capability_action == "regen":
             from synlynk.capability_regen import cmd_capability_regen
