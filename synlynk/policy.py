@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 ROLE_TASK_TYPE_COMPAT: Dict[str, List[str]] = {
     "dev": [
         "implement", "test", "css", "templates", "content", "subpages",
-        "canvas", "js", "infra", "refactor", "cli-plumbing",
+        "canvas", "js", "infra", "refactor", "cli-plumbing", "calibration",
     ],
     "qa": ["review", "test"],
     "architect": ["review"],
@@ -37,6 +37,7 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
         },
         "dev_authority": {
             "task_allocation": {
+                "calibration": {"harness": "codex", "fallback": ["grok", "agy", "claude"]},
                 "implement": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "test": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "css": {"harness": "agy", "fallback": []},
