@@ -434,6 +434,8 @@ def _dispatch_calibration_task(harness: str, task: str, **kwargs) -> dict:
         raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
     if any(dispatch_kwargs.get(flag) for flag in ("skip_preflight", "skip_permissions", "force_agent")):
         raise RuntimeError("Calibration dispatch cannot bypass preflight or permissions")
+    dispatch_kwargs["pin_harness"] = True
+    dispatch_kwargs["_startup_failover"] = False
     job = dispatch_agent(harness, task, **dispatch_kwargs)
     result = _await_calibration_job(job, timeout_s=timeout_s)
     if result.get("agent") and result["agent"] != harness:
