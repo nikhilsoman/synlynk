@@ -3898,6 +3898,12 @@ def _create_job_worktree(
 
     Returns {"path": str, "branch": str, "base_branch": str, "base_sha": str}
     """
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
+    if not breaker["allowed"]:
+        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
 
@@ -3939,6 +3945,7 @@ def _create_job_worktree(
                 )
             if sparse_ok:
                 _provision_job_github_apps(worktree_path)
+                _provision_shared_graph_caches(worktree_path)
                 _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
                 try:
                     from synlynk.worktree_lease import acquire_worktree_lease
@@ -3995,6 +4002,7 @@ def _create_job_worktree(
             + (f" {details}" if details else "")
         )
     _provision_job_github_apps(worktree_path)
+    _provision_shared_graph_caches(worktree_path)
     _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
     try:
         from synlynk.worktree_lease import acquire_worktree_lease
@@ -4009,17 +4017,42 @@ def _create_job_worktree(
     }
 
 
-def _provision_job_github_apps(worktree_path: str) -> None:
-    """Expose the main checkout's role-token directory inside a job worktree."""
+def _resolve_main_repo_root(cwd: Optional[str] = None) -> Optional[str]:
+    """Return the main repository root via ``--git-common-dir``, or None."""
+    target_cwd = cwd or os.getcwd()
     try:
         common = subprocess.run(
-            ["git", "-C", os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            ["git", "-C", target_cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True, text=True, check=False,
         )
         if common.returncode != 0 or not common.stdout.strip():
-            return
+            return None
         git_dir = os.path.realpath(common.stdout.strip())
-        main_repo = os.path.dirname(git_dir) if os.path.basename(git_dir) == ".git" else os.path.dirname(git_dir)
+        return os.path.dirname(git_dir)
+    except OSError:
+        return None
+
+
+def _provision_shared_graph_caches(worktree_path: str) -> None:
+    """Symlink heavy graph cache artifacts from the active or main repo into a job worktree."""
+    try:
+        from synlynk.worktree_sparse import link_shared_graph_caches
+
+        cwd = os.getcwd()
+        link_shared_graph_caches(cwd, worktree_path)
+        main_repo = _resolve_main_repo_root(cwd)
+        if main_repo and os.path.realpath(main_repo) != os.path.realpath(cwd):
+            link_shared_graph_caches(main_repo, worktree_path)
+    except (OSError, ValueError):
+        logger.debug("Shared graph cache provisioning advisory failure", exc_info=True)
+
+
+def _provision_job_github_apps(worktree_path: str) -> None:
+    """Expose the main checkout's role-token directory inside a job worktree."""
+    try:
+        main_repo = _resolve_main_repo_root()
+        if not main_repo:
+            return
         source = os.path.join(main_repo, ".synlynk", "github_apps")
         target = os.path.join(worktree_path, ".synlynk", "github_apps")
         if os.path.lexists(target):
@@ -4373,6 +4406,23 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
     return {"passed": True, "sentinel": None, "reason": None}
 
 
+def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
+    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    import inspect
+
+    try:
+        params = inspect.signature(preflight_fn).parameters
+    except (TypeError, ValueError):
+        return preflight_fn(**preflight_kwargs)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return preflight_fn(**preflight_kwargs)
+    candidate_kwargs = dict(preflight_kwargs)
+    if "agent_name" in params and "harness_name" not in params:
+        candidate_kwargs["agent_name"] = agent
+    accepted = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return preflight_fn(**accepted)
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4693,6 +4743,16 @@ def _preflight_dispatch(
                 )
             else:
                 return governs_gate
+
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(check_root)
+    if not breaker["allowed"]:
+        return {
+            "passed": False,
+            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "reason": breaker["reason"],
+        }
 
     return {"passed": True, "sentinel": None, "reason": None}
 
@@ -5665,35 +5725,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
     if not skip_preflight:
         preflight_fn = _pkg("_preflight_dispatch", _preflight_dispatch)
-        try:
-            preflight = preflight_fn(
-                harness_name=agent,
-                dispatch_flags=flags,
-                db_conn=dconn,
-                _task_hint=task,
-                permissions=permissions,
-                force_agent=force_agent,
-                declared_requires=declared_requires,
-                story_id=story_id,
-                issue=issue,
-                pr=pr,
-                governs_story_id=caller_story_id,
-            )
-        except TypeError:
-            try:
-                preflight = preflight_fn(
-                    harness_name=agent,
-                    dispatch_flags=flags,
-                    db_conn=dconn,
-                    _task_hint=task,
-                )
-            except TypeError:
-                try:
-                    preflight = preflight_fn(
-                        agent_name=agent, dispatch_flags=flags, db_conn=dconn
-                    )
-                except TypeError:
-                    raise
+        preflight_kwargs = {
+            "harness_name": agent,
+            "dispatch_flags": flags,
+            "db_conn": dconn,
+            "_task_hint": task,
+            "permissions": permissions,
+            "force_agent": force_agent,
+            "declared_requires": declared_requires,
+            "story_id": story_id,
+            "issue": issue,
+            "pr": pr,
+            "governs_story_id": caller_story_id,
+        }
+        if preflight_fn is _preflight_dispatch:
+            preflight = preflight_fn(**preflight_kwargs)
+        else:
+            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
         if isinstance(preflight, dict):
             if not preflight.get("passed", False):
                 sentinel_path = os.path.join(".synlynk", "sentinel.md")
