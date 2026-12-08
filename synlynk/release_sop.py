@@ -18,7 +18,18 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 
-def get_current_repo_version(repo_root: str = ".") -> str:
+class ReleasePublicationBlocked(RuntimeError):
+    """Raised when release publication is held closed pending gh:#5706."""
+
+
+def assert_release_publication_enabled() -> None:
+    """Fail closed while release publication is disabled pending an authorized release coordinator."""
+    raise ReleasePublicationBlocked(
+        "Release publication is disabled pending an authorized release coordinator (gh:#5706)."
+    )
+
+
+def get_current_repo_version(repo_root: str = ".") -> Optional[str]:
     """Read the version string from the VERSION file in the repo root."""
     vfile = os.path.join(repo_root, "VERSION")
     if os.path.isfile(vfile):
@@ -27,7 +38,7 @@ def get_current_repo_version(repo_root: str = ".") -> str:
                 return f.read().strip()
         except Exception as exc:
             logger.warning("Failed to read VERSION file: %s", exc)
-    return "0.32.5"
+    return None
 
 
 def extract_release_notes(version: str, repo_root: str = ".") -> str:
@@ -77,6 +88,7 @@ def create_and_push_git_tag(
     tag_name = f"v{version.lstrip('v')}"
     if dry_run:
         return True, f"[DRY-RUN] Would create and push tag {tag_name}"
+    assert_release_publication_enabled()
 
     try:
         points_at_head = subprocess.run(
@@ -150,6 +162,7 @@ def publish_github_release(
     tag_name = f"v{version.lstrip('v')}"
     if dry_run:
         return True, f"[DRY-RUN] Would publish GitHub release {tag_name}"
+    assert_release_publication_enabled()
 
     # Try publishing via synlynk gh_role
     try:
@@ -300,8 +313,14 @@ def execute_post_release_sop(
     skip_marketing: bool = False,
 ) -> Dict[str, Any]:
     """Execute the end-to-end Autonomous Post-Release SOP."""
+    if not dry_run:
+        assert_release_publication_enabled()
+
     if not version:
         version = get_current_repo_version(repo_root)
+
+    if not version or not version.strip():
+        raise ValueError("release version is required")
 
     clean_ver = version.lstrip("v")
     results: Dict[str, Any] = {

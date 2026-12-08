@@ -68,3 +68,49 @@ def test_watch_no_drift_skips_extract(tmp_path, monkeypatch):
     refreshed = check_and_refresh_ast_on_drift(str(repo))
     assert refreshed is False
     assert len(extracted) == 0
+
+
+def test_watch_writes_viz_cache_for_dirty_tree(tmp_path, monkeypatch):
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("x = 1\n")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "i"],
+        cwd=repo,
+        check=True,
+    )
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"],
+        cwd=repo,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.strip()
+    # Dirty in-scope edit
+    (repo / "app.py").write_text("x = 2\n")
+
+    graph_out = repo / ".synlynk" / "graphify-out"
+    graph_out.mkdir(parents=True)
+    (graph_out / "manifest.json").write_text(json.dumps({"built_at_commit": "old-sha"}))
+
+    def fake_extract(r):
+        (graph_out / "manifest.json").write_text(json.dumps({"built_at_commit": head}))
+        (graph_out / "graph.json").write_text(json.dumps({
+            "nodes": [{"id": "app", "source_file": "app.py"}],
+            "links": [],
+            "built_at_commit": head,
+        }))
+        return True
+
+    cache_calls = []
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    monkeypatch.setattr("synlynk.scan._run_graphify_extract", fake_extract)
+    monkeypatch.setattr("synlynk.viz._write_cache", lambda r: cache_calls.append(r))
+
+    refreshed = check_and_refresh_ast_on_drift(str(repo))
+    assert refreshed is True
+    assert cache_calls == [str(repo)]

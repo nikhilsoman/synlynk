@@ -80,7 +80,7 @@ def test_format_scan_delta_accepts_scan_delta_container():
 
 
 def test_persist_scan_delta_compares_real_scan_to_previous_result(tmp_path):
-    from synlynk.scan import persist_scan_delta
+    from synlynk.scan import format_scan_delta, persist_scan_delta
 
     (tmp_path / ".synlynk").mkdir()
     (tmp_path / ".synlynk" / "scan-result.json").write_text(json.dumps({
@@ -97,6 +97,58 @@ def test_persist_scan_delta_compares_real_scan_to_previous_result(tmp_path):
     persist_scan_delta(current, str(tmp_path))
 
     assert current["delta"] == {"coverage_pct": 15, "typed_pct": 20}
+    assert current["git"]["churn_trend"] == "up"
+    assert "typed 60%" in format_scan_delta(current)
+
+
+def test_persist_scan_delta_formats_signed_typed_delta_without_mislabeling_coverage(tmp_path):
+    from synlynk.scan import format_scan_delta, persist_scan_delta
+
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(json.dumps({
+        "tests": {"ratio": 0.60}, "source": [{"typed_pct": 60}],
+        "git": {"churn": []},
+    }))
+    current = {
+        "tests": {"ratio": 0.70}, "source": [{"typed_pct": 50}],
+        "git": {"churn": []},
+    }
+
+    persist_scan_delta(current, str(tmp_path))
+
+    rendered = format_scan_delta(current)
+    assert "coverage +10% since last scan" in rendered
+    assert "typed 50%" in rendered
+    assert "typed -10%" not in rendered
+
+
+def test_persist_scan_delta_tolerates_nullable_churn_and_missing_baselines(tmp_path):
+    from synlynk.scan import persist_scan_delta
+
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(json.dumps({
+        "git": {"churn": [{"commits": None}, {"commits": "bad"}, {"commits": True}]},
+    }))
+    current = {
+        "tests": {"ratio": 0.5}, "source": [], "git": None,
+    }
+
+    assert persist_scan_delta(current, str(tmp_path)) is current
+    assert current["git"] is None
+    assert "churn_trend" not in current
+
+
+def test_persist_scan_delta_computes_churn_without_previous_tests(tmp_path):
+    from synlynk.scan import persist_scan_delta
+
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(json.dumps({
+        "git": {"churn": [{"commits": 2}]},
+    }))
+    current = {"git": {"churn": [{"commits": 5}]}}
+
+    persist_scan_delta(current, str(tmp_path))
+
     assert current["git"]["churn_trend"] == "up"
 
 

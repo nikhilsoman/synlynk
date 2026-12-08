@@ -6,7 +6,8 @@ import subprocess
 import sys
 
 from synlynk._constants import HARNESS_CAPABILITY_BASELINES
-from synlynk.costs import _HARDCODED_FALLBACK_RATES, _model_rate_for_version
+from synlynk.costs import _model_rate_for_version
+from synlynk.pricing import load_rate_table
 from synlynk.taxonomy_standards import SFIA_CODES
 
 _ESTIMATED_TOKENS_PER_CALL = {"input": 500, "output": 500}
@@ -14,6 +15,18 @@ _CALLS_PER_COMBINATION = 2
 _DEFAULT_SWEEP_COST_CAP_USD = 10.0
 _CALIBRATION_SKILLS = [skill for skill in ("PROG", "TEST", "REQM") if skill in SFIA_CODES]
 _SKILL_TO_DISCIPLINE = {"PROG": "backend", "TEST": "testing", "REQM": "architecture"}
+_HARNESS_MODEL_PREFIXES = {
+    "claude": ("claude-",),
+    "codex": ("gpt-",),
+    "agy": ("gemini-",),
+    "grok": ("grok-",),
+    "muse": ("muse-",),
+}
+
+
+def _model_prefixes_for_harness(harness: str) -> tuple[str, ...]:
+    """Return the model-id prefixes accepted for a harness's catalog rows."""
+    return _HARNESS_MODEL_PREFIXES.get(harness, ())
 
 
 def _discover_models(conn=None) -> dict:
@@ -35,14 +48,7 @@ def _discover_models(conn=None) -> dict:
                 from synlynk.db import get_active_harness_models
                 active = get_active_harness_models(conn, harness=harness)
                 if active:
-                    harness_model_prefixes = {
-                        "claude": ("claude-",),
-                        "codex": ("gpt-",),
-                        "agy": ("gemini-",),
-                        "grok": ("grok-",),
-                        "muse": ("muse-",),
-                    }
-                    prefixes = harness_model_prefixes.get(harness, ())
+                    prefixes = _model_prefixes_for_harness(harness)
                     prefix_models = [
                         row["model_id"]
                         for row in active
@@ -78,18 +84,11 @@ def _discover_models(conn=None) -> dict:
 
 
 def _fallback_models_for_harness(harness: str) -> list:
-    """Return fallback model names for a harness from the hardcoded rates table."""
-    harness_model_prefixes = {
-        "claude": ("claude-",),
-        "codex": ("gpt-",),
-        "agy": ("gemini-",),
-        "grok": ("grok-",),
-        "muse": ("muse-",),
-    }
-    prefixes = harness_model_prefixes.get(harness, ())
+    """Return fallback model names for a harness from the tracked rates table."""
+    prefixes = _model_prefixes_for_harness(harness)
     return [
         model
-        for model in _HARDCODED_FALLBACK_RATES["models"]
+        for model in load_rate_table()["models"]
         if any(model.startswith(prefix) for prefix in prefixes)
     ]
 
@@ -108,7 +107,7 @@ def _estimate_sweep_cost(discovered: dict, skills: list) -> float:
     return float(total)
 
 
-def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -> None:
+def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None, story_id: str = None) -> None:
     """Run the calibration sweep after enforcing a cost guardrail."""
     from synlynk import load_config
 
@@ -135,9 +134,10 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -
         f"{len(_CALIBRATION_SKILLS)} SFIA skills",
         flush=True,
     )
-    print(f"  Estimated cost: ${estimated_cost:.4f} (cap: ${cost_cap:.2f})", flush=True)
+    cap_display = "unlimited" if cost_cap is None else f"${cost_cap:.2f}"
+    print(f"  Estimated cost: ${estimated_cost:.4f} (cap: {cap_display})", flush=True)
 
-    if estimated_cost > cost_cap:
+    if cost_cap is not None and estimated_cost > cost_cap:
         print(
             f"  Aborting: estimated cost ${estimated_cost:.4f} exceeds cap ${cost_cap:.2f} "
             "Re-run with a higher --cost-cap to override",
@@ -145,9 +145,13 @@ def cmd_capability_sweep(cost_cap_override: float = None, harness: str = None) -
         )
         raise SystemExit(1)
 
-    _run_sweep(discovered, _CALIBRATION_SKILLS)
+    completed = _run_sweep(discovered, _CALIBRATION_SKILLS, cost_cap=cost_cap, story_id=story_id)
+    if completed is False:
+        print("  Capability sweep incomplete: running cost cap reached.", file=sys.stderr)
+        raise SystemExit(1)
     from synlynk.capability_watch import mark_capability_sweep_run
-    mark_capability_sweep_run(_get_db())
+    if completed:
+        mark_capability_sweep_run(_get_db())
 
 
 
@@ -186,7 +190,7 @@ def _extract_task_cost_usd(result: dict) -> float:
     return float(result.get("cost_usd", 0.0) or 0.0)
 
 
-def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, conn=None) -> None:
+def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, conn=None, story_id: str = None) -> None:
     """Auto-triggered single-(harness,model) sweep against the full
     difficulty-graded task pool for every charter role (#786 Plan B).
     Reuses the existing dispatch/verify pair and cost-cap guardrail that
@@ -209,20 +213,24 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
     total_cost = 0.0
     now = datetime.now(timezone.utc).isoformat()
     for task_id, role, skill, difficulty, template in tasks:
-        prompt = template.format(context=f"a {skill} scenario at {difficulty} difficulty")
-        executor_result = _dispatch_calibration_task(
-            harness_name, prompt, model=model_id, db_conn=conn
-        )
-        cost_usd = _extract_task_cost_usd(executor_result)
-        total_cost += cost_usd
-        if total_cost > cost_cap:
+        if cost_cap is not None and total_cost >= cost_cap:
             print(
-                f"  Calibration sweep for {harness_name}/{model_id} stopped: cost cap ${cost_cap:.2f} reached",
+                f"  Calibration sweep for {harness_name}/{model_id} stopped: "
+                f"running cost ${total_cost:.2f} reached cap ${cost_cap:.2f}",
                 file=sys.stderr,
             )
             break
+        prompt = template.format(context=f"a {skill} scenario at {difficulty} difficulty")
+        executor_result = _dispatch_calibration_task(
+            harness_name, prompt, model=model_id, db_conn=conn, story_id=story_id
+        )
+        _require_successful_calibration_job(executor_result)
+        cost_usd = _extract_task_cost_usd(executor_result)
+        total_cost += cost_usd
         verifier_agent = _pick_verifier_agent(harness_name, available_agents)
-        verdict = _verify_calibration_result(verifier_agent, harness_name, model_id, skill, executor_result)
+        verifier_kwargs = {"story_id": story_id} if story_id is not None else {}
+        verdict = _verify_calibration_result(verifier_agent, harness_name, model_id, skill, executor_result, **verifier_kwargs)
+        total_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
         conn.execute(
             "INSERT INTO capability_calibration_results "
             "(result_id, harness_name, model_id, task_id, score, cost_usd, verified_by, run_at, quality_verified) "
@@ -239,6 +247,13 @@ def cmd_capability_sweep_for_harness_model(harness_name: str, model_id: str, con
                 1 if verdict["quality_verified"] else 0,
             ),
         )
+        if cost_cap is not None and total_cost >= cost_cap:
+            print(
+                f"  Calibration sweep for {harness_name}/{model_id} stopped: "
+                f"running cost ${total_cost:.2f} reached cap ${cost_cap:.2f}",
+                file=sys.stderr,
+            )
+            break
     conn.commit()
 
 
@@ -319,11 +334,30 @@ def _await_calibration_job(job: dict, timeout_s: int = 120) -> dict:
             job["status"] = "timeout"
 
     try:
-        from synlynk.jobs import _reconcile_jobs
+        from synlynk.jobs import _load_jobs, _reconcile_jobs
 
         _reconcile_jobs()
+        if job.get("status") != "timeout" and job.get("job_id"):
+            for record in _load_jobs():
+                if record.get("id") == job["job_id"]:
+                    job["status"] = record.get("status")
+                    job["exit_code"] = record.get("exit_code")
+                    break
     except Exception:
         pass
+
+    if not job.get("cost_usd") and job.get("job_id"):
+        try:
+            conn = _get_db()
+            row = conn.execute(
+                "SELECT COALESCE(SUM(total_cost_usd), 0.0) "
+                "FROM cost_entries_effective WHERE job_id=?",
+                (job["job_id"],),
+            ).fetchone()
+            job["cost_usd"] = float(row[0] or 0.0) if row else 0.0
+            conn.close()
+        except Exception:
+            pass
 
     if "output" not in job or not job["output"]:
         from synlynk.jobs import _read_job_log
@@ -399,13 +433,31 @@ def _dispatch_calibration_task(harness: str, task: str, **kwargs) -> dict:
 
     dispatch_kwargs = dict(kwargs)
     timeout_s = dispatch_kwargs.pop("timeout_s", 120)
-    dispatch_kwargs.setdefault("force_agent", True)
-    dispatch_kwargs.setdefault("skip_preflight", True)
-    if harness == "grok":
-        dispatch_kwargs.setdefault("skip_permissions", True)
+    story_id = dispatch_kwargs.get("story_id")
+    if not story_id:
+        raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
+    from synlynk.governs_gate import story_governs_linkage
+    conn = dispatch_kwargs.get("db_conn") or _get_db()
+    if not story_governs_linkage(conn, story_id).get("linked"):
+        raise RuntimeError("Calibration dispatch requires a linked GOVERNS story")
+    if any(dispatch_kwargs.get(flag) for flag in ("skip_preflight", "skip_permissions", "force_agent")):
+        raise RuntimeError("Calibration dispatch cannot bypass preflight or permissions")
+    dispatch_kwargs["pin_harness"] = True
+    dispatch_kwargs["_startup_failover"] = False
     job = dispatch_agent(harness, task, **dispatch_kwargs)
-    return _await_calibration_job(job, timeout_s=timeout_s)
+    result = _await_calibration_job(job, timeout_s=timeout_s)
+    if result.get("agent") and result["agent"] != harness:
+        raise RuntimeError(f"Calibration routed to {result['agent']!r}, not requested harness {harness!r}")
+    return result
 
+
+
+def _require_successful_calibration_job(job: dict) -> None:
+    if job.get("job_id") and (job.get("status") != "completed" or job.get("exit_code") != 0):
+        raise RuntimeError(
+            f"Calibration job {job['job_id']} did not complete successfully "
+            f"(status={job.get('status')}, exit_code={job.get('exit_code')})"
+        )
 
 
 def _verify_calibration_result(
@@ -414,6 +466,7 @@ def _verify_calibration_result(
     model: str,
     skill: str,
     executor_output: dict,
+    story_id: str = None,
 ) -> dict:
     """Ask a different harness to score the executor output and parse its verdict.
 
@@ -441,7 +494,9 @@ def _verify_calibration_result(
         role="qa",
         task_type="review",
         requires_gh_write=False,
+        story_id=story_id,
     )
+    _require_successful_calibration_job(result)
     from synlynk.costs import extract_verifier_meta
 
     raw_output = result.get("output", "")
@@ -463,10 +518,11 @@ def _verify_calibration_result(
         "quality": float(meta.get("quality", 5.0)),
         "correct": bool(meta.get("correct", True)),
         "quality_verified": quality_verified,
+        "cost_usd": _extract_task_cost_usd(result),
     }
 
 
-def _run_sweep(discovered: dict, skills: list) -> None:
+def _run_sweep(discovered: dict, skills: list, cost_cap: float = None, story_id: str = None) -> bool:
     """Dispatches one calibration task per (harness, model, skill), scored by a
     different harness (never the executor), and writes a baseline_seed row with
     a phantom sample_count (3-5) per result - light enough that real organic
@@ -485,19 +541,27 @@ def _run_sweep(discovered: dict, skills: list) -> None:
     # Independent verifier must be selected from all available configured harnesses,
     # so single-harness sweeps have an independent verifier available.
     available_harnesses = [h for h in HARNESS_CAPABILITY_BASELINES if h != "local"]
+    running_cost = 0.0
     for harness, models in discovered.items():
         for model in models:
             for skill in skills:
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
                 label = SFIA_CODES.get(skill, {}).get("label", skill)
                 task = f"Write a minimal example demonstrating {label} for a small Python function."
                 executor_result = _dispatch_calibration_task(
-                    harness, task, model=model, role="dev", task_type="implement", requires_gh_write=False
+                    harness, task, model=model, role="dev", task_type="calibration", requires_gh_write=False, story_id=story_id
                 )
-
+                _require_successful_calibration_job(executor_result)
+                running_cost += _extract_task_cost_usd(executor_result)
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
                 verifier_harness = _pick_verifier_harness(harness, available_harnesses)
+                verifier_kwargs = {"story_id": story_id} if story_id is not None else {}
                 verdict = _verify_calibration_result(
-                    verifier_harness, harness, model, skill, executor_result
+                    verifier_harness, harness, model, skill, executor_result, **verifier_kwargs
                 )
+                running_cost += float(verdict.get("cost_usd", 0.0) or 0.0)
 
 
                 conn = conn_get()
@@ -539,6 +603,9 @@ def _run_sweep(discovered: dict, skills: list) -> None:
                     f"  [sweep] {harness} / {model} / {skill}: quality={verdict['quality']} "
                     f"(verified by {verifier_harness})"
                 )
+                if cost_cap is not None and running_cost >= cost_cap:
+                    return False
+    return True
 
 
 def _seed_capability_ledger_from_baseline(conn) -> None:

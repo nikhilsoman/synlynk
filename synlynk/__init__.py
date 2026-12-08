@@ -136,6 +136,10 @@ def __getattr__(name):
         value = getattr(_importlib.import_module(module_name), name)
         globals()[name] = value
         return value
+    if name == "_returning_launch_summary":
+        value = getattr(_importlib.import_module("synlynk.launch"), name)
+        globals()[name] = value
+        return value
     raise AttributeError(name)
 
 CYCLE_COLORS = {
@@ -1225,7 +1229,7 @@ _WORKSPACE_KEYS = [
     "dispatch_mode", "fenced_commands", "nudges", "exec_timeout_minutes",
     "stall_timeout_minutes", "review_stall_timeout_minutes", "swarm_runners",
     "last_housekeeping_date", "features", "repo_id", "dr_sync_path", "mode",
-    "termination_grace_seconds", "cleanup_verification_timeout_seconds",
+    "termination_grace_seconds", "cleanup_verification_timeout_seconds", "issue_tracking",
 ]
 _BILLING_KEYS = ["budget", "harness_billing", "payment_models", "capability_sweep"]
 _POLICY_MIGRATED_KEYS = ["qa_gate_mode", "roles", "story_classification", "sentinel"]
@@ -1266,6 +1270,7 @@ def _apply_workspace_defaults(config: dict) -> dict:
         "repo_id": None,
         "dr_sync_path": None,
         "mode": "solo",
+        "issue_tracking": "state_db_only",
     }
     if not isinstance(config, dict):
         config = {}
@@ -2516,6 +2521,38 @@ def detect_remote_owner_repo() -> tuple:
         return None, None
 
 
+def resolve_issue_tracking(value: str = None) -> str:
+    """Resolve the issue tracker policy, defaulting to GitHub when origin is GitHub."""
+    valid = {"github", "state_db_only", "both"}
+    if value is not None:
+        if value not in valid:
+            raise ValueError(f"issue_tracking must be one of: {', '.join(sorted(valid))}")
+        return value
+    owner, repo = detect_remote_owner_repo()
+    return "github" if owner and repo else "state_db_only"
+
+
+def persist_issue_tracking(value: str = None, *, force: bool = False) -> str:
+    """Persist the resolved issue tracking policy in the init config."""
+    workspace_path = ".synlynk/workspace.json"
+    if value is None and os.path.exists(workspace_path) and not force:
+        try:
+            with open(workspace_path) as f:
+                raw_workspace = json.load(f)
+        except (json.JSONDecodeError, IOError):
+            raw_workspace = {}
+        if isinstance(raw_workspace, dict) and "issue_tracking" in raw_workspace:
+            resolved = raw_workspace["issue_tracking"]
+        else:
+            resolved = resolve_issue_tracking(value)
+    else:
+        resolved = resolve_issue_tracking(value)
+    workspace = load_workspace()
+    workspace["issue_tracking"] = resolved
+    _write_json_atomic(workspace_path, workspace)
+    return resolved
+
+
 def _update_config(updates: dict) -> None:
     """Merges updates into the owning split config file(s) (workspace.json / billing.json / policy.json)."""
     if not os.path.exists(".synlynk"):
@@ -2986,6 +3023,11 @@ def cmd_release(
         authority = check_authority("release_cut", role=role, repo_path=os.getcwd())
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
+
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
 
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
@@ -3492,7 +3534,7 @@ def init(force: bool = False, agents: list = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
          replace_generated_docs: bool = False,
          non_interactive: bool = False,
-         require_git: bool = False) -> None:
+         require_git: bool = False, issue_tracking: str = None) -> None:
     """Progressive wizard: semantic scan → harness discovery → doc bootstrap → nudge."""
 
     from synlynk.wizard import ensure_safe_init_cwd
@@ -3647,6 +3689,8 @@ def init(force: bool = False, agents: list = None,
 
         install_pre_commit_hook(repo_root=Path.cwd())
 
+        resolved_issue_tracking = persist_issue_tracking(issue_tracking, force=force)
+
         # Write config.json if needed.
         config_json_content = templates.get("config.json", "")
         if config_json_content:
@@ -3658,13 +3702,12 @@ def init(force: bool = False, agents: list = None,
                 if isinstance(config_payload, dict):
                     config_payload.setdefault("local_auto_threshold", 0.5)
                     config_payload.setdefault("local_fallback", "agy")
+                    config_payload["issue_tracking"] = resolved_issue_tracking
                     config_json_content = json.dumps(config_payload, indent=2) + "\n"
                 with open(config_path, "w") as f:
                     f.write(config_json_content)
-
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
