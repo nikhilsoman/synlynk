@@ -99,6 +99,8 @@ def test_cmd_launch_dry_run_surfaces_scan_delta(monkeypatch, capsys, tmp_path):
         "workspace_name": "delta-ws", "repos": [], "test_ratio": 1.0,
         "readme_word_count": 100, "has_ci": True, "has_docs": True,
         "has_type_hints": True, "has_orm": False,
+        "delta": {"coverage_pct": 8}, "typed_pct": 71,
+        "git": {"churn_trend": "down"},
     })
 
     out = capsys.readouterr().out
@@ -343,7 +345,7 @@ def test_launch_screen_tasks_renders_scan_delta_after_clear(monkeypatch, capsys,
     synlynk._launch_screen_tasks([task], _minimal_scan())
 
     out = capsys.readouterr().out
-    assert out.index('SCREEN_CLEAR') < out.index('Scan delta: coverage +50% since last scan')
+    assert 'Scan delta:' not in out
 
 
 def test_launch_screen_cycles_returns_on_any_key(monkeypatch, capsys):

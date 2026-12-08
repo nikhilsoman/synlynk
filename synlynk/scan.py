@@ -1995,6 +1995,39 @@ def load_scan_delta(path: str = ".synlynk/scan-result.json") -> dict:
     return result if isinstance(result, dict) else {}
 
 
+def persist_scan_delta(scan: dict, root: str = ".") -> dict:
+    """Attach deltas and churn trend derived from the previous persisted scan."""
+    previous = load_scan_delta(os.path.join(root, ".synlynk", "scan-result.json"))
+    current_tests = scan.get("tests") if isinstance(scan, dict) else None
+    previous_tests = previous.get("tests") if isinstance(previous, dict) else None
+    if not isinstance(current_tests, dict) or not isinstance(previous_tests, dict):
+        return scan
+    current_ratio = current_tests.get("ratio")
+    previous_ratio = previous_tests.get("ratio")
+    if (isinstance(current_ratio, (int, float)) and not isinstance(current_ratio, bool)
+            and isinstance(previous_ratio, (int, float)) and not isinstance(previous_ratio, bool)):
+        delta = {"coverage_pct": round((current_ratio - previous_ratio) * 100)}
+        current_source = scan.get("source") if isinstance(scan.get("source"), list) else []
+        previous_source = previous.get("source") if isinstance(previous.get("source"), list) else []
+        current_typed = [row.get("typed_pct") for row in current_source
+                         if isinstance(row, dict) and isinstance(row.get("typed_pct"), (int, float))
+                         and not isinstance(row.get("typed_pct"), bool)]
+        previous_typed = [row.get("typed_pct") for row in previous_source
+                          if isinstance(row, dict) and isinstance(row.get("typed_pct"), (int, float))
+                          and not isinstance(row.get("typed_pct"), bool)]
+        if current_typed and previous_typed:
+            delta["typed_pct"] = round(sum(current_typed) / len(current_typed)
+                                        - sum(previous_typed) / len(previous_typed))
+        scan["delta"] = delta
+    current_churn = scan.get("git", {}).get("churn", []) if isinstance(scan.get("git"), dict) else []
+    previous_churn = previous.get("git", {}).get("churn", []) if isinstance(previous.get("git"), dict) else []
+    if isinstance(current_churn, list) and isinstance(previous_churn, list):
+        current_total = sum(row.get("commits", 0) for row in current_churn if isinstance(row, dict))
+        previous_total = sum(row.get("commits", 0) for row in previous_churn if isinstance(row, dict))
+        scan.setdefault("git", {})["churn_trend"] = "up" if current_total > previous_total else "down" if current_total < previous_total else "steady"
+    return scan
+
+
 def format_scan_delta(scan: Optional[dict] = None) -> str:
     """Render scan progress as one compact operator-facing line.
 
@@ -2009,15 +2042,19 @@ def format_scan_delta(scan: Optional[dict] = None) -> str:
     def _first_present(*values):
         return next((value for value in values if value is not None), None)
 
-    coverage = _first_present(
-        delta.get("coverage_pct"), delta.get("coverage_delta_pct"),
-        (scan.get("tests") or {}).get("ratio") * 100
-        if isinstance(scan.get("tests"), dict) and isinstance((scan.get("tests") or {}).get("ratio"), (int, float))
-        else None,
+    delta_coverage = _first_present(delta.get("coverage_pct"), delta.get("coverage_delta_pct"))
+    tests = scan.get("tests")
+    snapshot_coverage = (
+        tests.get("ratio") * 100
+        if isinstance(tests, dict)
+        and isinstance(tests.get("ratio"), (int, float))
+        and not isinstance(tests.get("ratio"), bool)
+        else None
     )
+    coverage = delta_coverage if isinstance(delta_coverage, (int, float)) and not isinstance(delta_coverage, bool) else None
     typed = _first_present(scan.get("typed_pct"), delta.get("typed_pct"))
     if typed is None:
-        source = scan.get("source") or []
+        source = scan.get("source") if isinstance(scan.get("source"), list) else []
         typed_values = [row.get("typed_pct") for row in source
                         if isinstance(row, dict)
                         and isinstance(row.get("typed_pct"), (int, float))
@@ -2038,8 +2075,10 @@ def format_scan_delta(scan: Optional[dict] = None) -> str:
             parts.append(f"coverage {rendered}% since last scan")
         except (TypeError, ValueError):
             pass
-    if typed is not None:
-        parts.append(f"typed {typed:g}%" if isinstance(typed, (int, float)) else f"typed {typed}%")
+    elif snapshot_coverage is not None:
+        parts.append(f"coverage {snapshot_coverage:g}% current")
+    if isinstance(typed, (int, float)) and not isinstance(typed, bool):
+        parts.append(f"typed {typed:g}%")
     if trend:
         parts.append(f"git churn trend: {trend}")
     return "Scan delta: " + " · ".join(parts) if parts else ""

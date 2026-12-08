@@ -31,7 +31,7 @@ def test_format_scan_delta_reads_persisted_scan_schema():
         "git": {"churn": [{"path": "a.py", "commits": 3}]},
     })
 
-    assert "coverage +75% since last scan" in result
+    assert "coverage 75% current" in result
     assert "typed 50%" in result
 
 
@@ -63,6 +63,43 @@ def test_format_scan_delta_handles_corrupt_and_missing_files(tmp_path):
     assert format_scan_delta({"source": [{"typed_pct": "bad"}]}) == ""
 
 
+def test_format_scan_delta_rejects_bool_and_invalid_snapshot_values():
+    from synlynk.scan import format_scan_delta
+
+    assert format_scan_delta({"tests": {"ratio": True}, "typed_pct": True}) == ""
+    assert format_scan_delta({"tests": {"ratio": "bad"}, "typed_pct": "bad"}) == ""
+    assert format_scan_delta({"source": 123}) == ""
+
+
+def test_format_scan_delta_accepts_scan_delta_container():
+    from synlynk.scan import format_scan_delta
+
+    assert "coverage +6% since last scan" in format_scan_delta(
+        {"scan_delta": {"coverage_pct": 6}}
+    )
+
+
+def test_persist_scan_delta_compares_real_scan_to_previous_result(tmp_path):
+    from synlynk.scan import persist_scan_delta
+
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(json.dumps({
+        "tests": {"ratio": 0.40},
+        "source": [{"typed_pct": 40}],
+        "git": {"churn": [{"path": "a.py", "commits": 2}]},
+    }))
+    current = {
+        "tests": {"ratio": 0.55},
+        "source": [{"typed_pct": 60}],
+        "git": {"churn": [{"path": "a.py", "commits": 5}]},
+    }
+
+    persist_scan_delta(current, str(tmp_path))
+
+    assert current["delta"] == {"coverage_pct": 15, "typed_pct": 20}
+    assert current["git"]["churn_trend"] == "up"
+
+
 def test_jobs_summary_separates_scan_delta_when_summary_has_no_newline(project_dir, capsys):
     from synlynk.jobs import cmd_jobs
 
@@ -75,4 +112,4 @@ def test_jobs_summary_separates_scan_delta_when_summary_has_no_newline(project_d
 
     cmd_jobs(summary="job-2")
 
-    assert capsys.readouterr().out == "job complete\nScan delta: coverage +50% since last scan\n"
+    assert capsys.readouterr().out == "job complete\nScan delta: coverage 50% current\n"
