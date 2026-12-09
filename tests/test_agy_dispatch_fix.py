@@ -5,6 +5,11 @@ import tempfile
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def stub_identity_key_generation(monkeypatch, tmp_path):
+    import synlynk.team as team_mod
+    monkeypatch.setattr(team_mod, "_ensure_identity_key", lambda: str(tmp_path / "missing.key"))
+
 
 def _job_id(agent: str, task: str, timestamp: float) -> str:
     return "job-" + hashlib.md5(f"{agent}{task}{timestamp}".encode()).hexdigest()[:8]

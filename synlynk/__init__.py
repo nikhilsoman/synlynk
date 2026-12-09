@@ -1002,12 +1002,23 @@ def _build_relay_event(event_type: str, payload: dict) -> dict:
 
 # Default paths scanned for agent CLI config directories.
 # Overridable in .synlynk/config.json under "agent_discovery_paths".
-AGENT_DISCOVERY_DEFAULTS = {
-    "claude": os.path.expanduser("~/.claude"),
-    "codex": os.path.expanduser("~/.codex"),
-    "agy": os.path.expanduser("~/.agy"),
-    "grok": os.path.expanduser("~/.grok"),
-}
+class _LazyAgentDiscoveryDefaults(dict):
+    """Resolve home-relative defaults when accessed, not at import time."""
+    _names = ("claude", "codex", "agy", "grok")
+
+    def __init__(self):
+        super().__init__((name, None) for name in self._names)
+
+    def __getitem__(self, key):
+        if key in self._names:
+            return os.path.expanduser(f"~/.{key}")
+        raise KeyError(key)
+
+    def copy(self):
+        return {name: self[name] for name in self._names}
+
+
+AGENT_DISCOVERY_DEFAULTS = _LazyAgentDiscoveryDefaults()
 
 _AGENT_DIRECTIVE_FILES = {
     "claude": "CLAUDE.md",
@@ -1761,7 +1772,7 @@ def discover_agents(config: dict = None) -> list:
         config = load_config()
 
     # Allow per-project overrides of discovery paths.
-    discovery_paths = {**AGENT_DISCOVERY_DEFAULTS}
+    discovery_paths = AGENT_DISCOVERY_DEFAULTS.copy()
     discovery_paths.update(config.get("agent_discovery_paths", {}))
 
     found = []

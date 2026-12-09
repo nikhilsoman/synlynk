@@ -2153,6 +2153,7 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
+    monkeypatch.setattr(synlynk, "_ensure_vizor_daemon_installed", lambda: None)
 
     fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
 
@@ -8098,6 +8099,11 @@ def test_agent_discovery_defaults_includes_grok():
     import synlynk, os
     assert "grok" in synlynk.AGENT_DISCOVERY_DEFAULTS
     assert synlynk.AGENT_DISCOVERY_DEFAULTS["grok"] == os.path.expanduser("~/.grok")
+
+
+def test_isolate_user_home_fixture_sets_both_home_variables():
+    assert os.environ["HOME"].endswith("isolated-home")
+    assert os.environ["USERPROFILE"] == os.environ["HOME"]
 
 
 def test_probe_grok_version(tmp_path, monkeypatch):

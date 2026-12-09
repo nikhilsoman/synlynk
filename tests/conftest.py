@@ -3,9 +3,23 @@ import json
 import sys
 import subprocess
 import shutil
+import tempfile
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+_collection_home = tempfile.mkdtemp(prefix="synlynk-test-home-")
+os.environ["HOME"] = _collection_home
+os.environ["USERPROFILE"] = _collection_home
+
+@pytest.fixture(autouse=True)
+def isolate_user_home(tmp_path, monkeypatch):
+    """Give every test a fresh home before other autouse fixtures run."""
+    home = tmp_path / "isolated-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    yield
 
 @pytest.fixture(autouse=True)
 def _reset_routing_fallback():
@@ -52,22 +66,6 @@ def isolate_local_http_token(tmp_path, monkeypatch):
 
     token_path = str(tmp_path / ".synlynk-http" / "daemon.token")
     monkeypatch.setattr(http_auth, "http_token_path", lambda: token_path)
-
-
-@pytest.fixture(autouse=True)
-def isolate_user_home(tmp_path, monkeypatch):
-    """Keep tests independent of files in the developer's real ~/.synlynk.
-
-    CI runners start with a clean home directory, while local machines may
-    have persistent Synlynk state that changes probe and configuration
-    behavior. A per-test HOME gives both environments the same baseline.
-    """
-    home = tmp_path / "isolated-home"
-    home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
-    # Python uses USERPROFILE for expanduser on Windows; keeping it aligned
-    # makes this fixture portable if the CI matrix gains Windows later.
-    monkeypatch.setenv("USERPROFILE", str(home))
 
 
 @pytest.fixture
