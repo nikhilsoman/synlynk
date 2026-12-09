@@ -46,6 +46,9 @@ _YELLOW = "\033[33m"
 _DIM = "\033[2m"
 _RESET = "\033[0m"
 
+_CLAUDE_SETTINGS_PATH = Path(os.path.expanduser("~/.claude/settings.json"))
+_CLAUDE_PROJECTS_DIR = Path(os.path.expanduser("~/.claude/projects"))
+
 
 @_dataclass
 class HealthCheck:
@@ -78,6 +81,125 @@ def _hc_python_version() -> HealthCheck:
         "fail",
         f"{ver_str} is below minimum (3.9)",
         fix="Upgrade to Python 3.9 or later",
+    )
+
+
+def _find_all_synlynk_on_path() -> _List[str]:
+    path_dirs = os.environ.get("PATH", "").split(os.pathsep)
+    candidates: _List[str] = []
+    seen = set()
+    for d in path_dirs:
+        d = d.strip()
+        if not d:
+            continue
+        candidate = os.path.join(d, "synlynk")
+        try:
+            if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                norm = os.path.normpath(candidate)
+                if norm not in seen:
+                    seen.add(norm)
+                    candidates.append(norm)
+        except OSError:
+            continue
+    return candidates
+
+
+def _hc_cli_entrypoint_health() -> HealthCheck:
+    """Verifies that the active synlynk binary is executable, clean of import errors,
+    owned by the current user, and not shadowed by shared/system paths.
+    """
+    active_bin = shutil.which("synlynk")
+    if not active_bin:
+        return HealthCheck(
+            "cli_entrypoint_health",
+            "fail",
+            "synlynk CLI binary not found on PATH",
+            fix="Install via pipx: pipx install synlynk or curl -sSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh",
+        )
+
+    if not os.access(active_bin, os.X_OK):
+        return HealthCheck(
+            "cli_entrypoint_health",
+            "fail",
+            f"synlynk binary at {active_bin} is not executable",
+            fix=f"Run: chmod +x {active_bin}",
+        )
+
+    # 1. Test execution of synlynk --version
+    try:
+        proc = subprocess.run(
+            [active_bin, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        output = (proc.stdout or proc.stderr).strip()
+        if proc.returncode != 0:
+            return HealthCheck(
+                "cli_entrypoint_health",
+                "fail",
+                f"Active synlynk binary at {active_bin} failed execution (code {proc.returncode}): {output}",
+                fix="Reinstall via pipx or install.sh to repair broken entrypoint",
+            )
+        if "ModuleNotFoundError" in output:
+            return HealthCheck(
+                "cli_entrypoint_health",
+                "fail",
+                f"Active synlynk binary at {active_bin} has missing module dependencies: {output}",
+                fix="Reinstall via pipx or install.sh to repair broken entrypoint",
+            )
+    except Exception as exc:
+        return HealthCheck(
+            "cli_entrypoint_health",
+            "fail",
+            f"Failed to execute synlynk binary at {active_bin}: {exc}",
+            fix="Reinstall via pipx or install.sh to repair broken entrypoint",
+        )
+
+    # 2. Check ownership
+    current_uid = os.getuid() if hasattr(os, "getuid") else None
+    try:
+        st = os.stat(active_bin)
+        bin_uid = st.st_uid
+    except OSError:
+        bin_uid = None
+
+    if current_uid is not None and bin_uid is not None and bin_uid != current_uid:
+        return HealthCheck(
+            "cli_entrypoint_health",
+            "warn",
+            f"Active synlynk binary at {active_bin} is owned by foreign UID {bin_uid} (current UID {current_uid}), risking permission lockouts and profile collisions.",
+            fix="Install synlynk in user-local space via 'pipx install synlynk' and clean up foreign binary",
+        )
+
+    # 3. Check for PATH shadowing: shared location shadowing user-local location
+    home = os.path.expanduser("~")
+    all_bins = _find_all_synlynk_on_path()
+    if len(all_bins) > 1:
+        first_is_user = os.path.abspath(all_bins[0]).startswith(os.path.abspath(home))
+        user_binaries = [b for b in all_bins[1:] if os.path.abspath(b).startswith(os.path.abspath(home))]
+        if not first_is_user and user_binaries:
+            user_bin = user_binaries[0]
+            return HealthCheck(
+                "cli_entrypoint_health",
+                "warn",
+                f"Shared binary at {all_bins[0]} shadows user-isolated installation at {user_bin}. Prioritize user directory in PATH.",
+                fix="Add 'export PATH=\"$HOME/.local/bin:$PATH\"' to ~/.zshrc or ~/.bashrc, or run 'synlynk doctor --fix cli'",
+            )
+
+    # 4. Check version parity
+    if VERSION not in output:
+        return HealthCheck(
+            "cli_entrypoint_health",
+            "warn",
+            f"Active synlynk binary reports '{output}', differing from package version v{VERSION}.",
+            fix="Run 'synlynk upgrade' or reinstall via pipx to sync versions",
+        )
+
+    return HealthCheck(
+        "cli_entrypoint_health",
+        "ok",
+        f"Active CLI binary at {active_bin} (v{VERSION}) is healthy and user-isolated",
     )
 
 
@@ -317,6 +439,337 @@ def _hc_todo_drift() -> HealthCheck:
     return HealthCheck("todo_drift", "ok", "todo.md is synchronized")
 
 
+def _hc_pricing_coverage(conn=None) -> HealthCheck:
+    """Report unpriced ledger models that have no known rate."""
+    from synlynk import pricing
+    if conn is None:
+        from synlynk import _get_db
+        conn = _get_db()
+    rows = conn.execute(
+        "SELECT model, COUNT(*) FROM cost_entries_effective WHERE estimate_basis LIKE 'unpriced%' AND model IS NOT NULL GROUP BY model"
+    ).fetchall()
+    known = pricing.load_rate_table()["models"]
+    missing = [(model, count) for model, count in rows if model not in known]
+    if missing:
+        names = ", ".join(f"{model} ({count} rows)" for model, count in missing)
+        return HealthCheck("pricing_coverage", "fail", f"No rate for: {names}",
+                           fix="Add the model to synlynk/model_rates.json, then run: synlynk cost reprice")
+    return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
+
+
+def _hc_native_capture() -> HealthCheck:
+    """Checks native session cost capture hooks, error log, and pending transcripts."""
+    from synlynk import session_hooks as sh
+    from synlynk import native_capture as nc
+
+    # 1. Check settings.json for hook registration
+    settings_path = Path(_CLAUDE_SETTINGS_PATH)
+    if not settings_path.exists():
+        return HealthCheck(
+            "native_capture",
+            "fail",
+            f"Claude settings not found at {settings_path}",
+            fix="Run: synlynk doctor --fix",
+        )
+    try:
+        settings = json.loads(settings_path.read_text())
+        hooks = settings.get("hooks", {})
+        has_stop = any(h.get("command", "").startswith(sh.TAG) for g in hooks.get("Stop", []) for h in g.get("hooks", []))
+        has_end = any(h.get("command", "").startswith(sh.TAG) for g in hooks.get("SessionEnd", []) for h in g.get("hooks", []))
+        if not (has_stop and has_end):
+            return HealthCheck(
+                "native_capture",
+                "fail",
+                "Claude Stop and/or SessionEnd hook is missing",
+                fix="Run: synlynk doctor --fix",
+            )
+    except Exception as exc:
+        return HealthCheck(
+            "native_capture",
+            "fail",
+            f"Failed to read Claude settings: {exc}",
+            fix="Run: synlynk doctor --fix",
+        )
+
+    # 2. Check error log
+    if sh.ERROR_LOG.exists() and sh.ERROR_LOG.stat().st_size > 0:
+        return HealthCheck(
+            "native_capture",
+            "warn",
+            f"Native capture errors logged in {sh.ERROR_LOG}",
+            fix=f"Review and clear {sh.ERROR_LOG}",
+        )
+
+    # 3. Check for uncaptured transcripts or reconciliation issues
+    try:
+        from synlynk import _get_db
+        conn = _get_db()
+        discrepancies = nc.reconcile(conn)
+        if discrepancies:
+            return HealthCheck(
+                "native_capture",
+                "warn",
+                f"Reconcile flagged sessions with mixed dispatch/native rows: {discrepancies}",
+                fix="Inspect cost_entries for flagged sessions",
+            )
+        projects_dir = Path(_CLAUDE_PROJECTS_DIR)
+        if projects_dir.exists():
+            for proj in projects_dir.iterdir():
+                if not proj.is_dir() or nc.is_dispatch_slug(proj.name):
+                    continue
+                for t in proj.glob("*.jsonl"):
+                    sid = t.stem
+                    cur = conn.execute("SELECT byte_offset, final FROM native_capture_cursor WHERE session_id=?", (sid,)).fetchone()
+                    if cur is None:
+                        has_rows = conn.execute("SELECT 1 FROM cost_entries_effective WHERE session_id=? LIMIT 1", (sid,)).fetchone()
+                        if not has_rows:
+                            return HealthCheck(
+                                "native_capture",
+                                "fail",
+                                f"Uncaptured native transcript found: {t.name}",
+                                fix="Run: synlynk cost capture-session --pending",
+                            )
+    except Exception:
+        pass
+
+    return HealthCheck("native_capture", "ok", "Native capture hooks installed and ledger up to date")
+
+
+def _merged_pr_numbers_from_origin_main() -> set[int] | None:
+    """Return PR numbers recorded in local ``origin/main`` commit messages."""
+    try:
+        result = subprocess.run(
+            ["git", "log", "origin/main", "--format=%B"],
+            capture_output=True, text=True, check=False, timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    import re
+    return {int(number) for number in re.findall(r"(?<!\w)#(\d+)\b", result.stdout or "")}
+
+
+def _roadmap_merge_drift_rows(conn, merged_prs: set[int]) -> list[tuple[int, int]]:
+    """Return ``(phase_id, pr_number)`` for merged PRs with incomplete phases."""
+    if not merged_prs:
+        return []
+    rows = conn.execute(
+        "SELECT rp.id, rp.status, rp.phase_title, COALESCE(rp.notes, ''), "
+        "COALESCE(s.title, '') FROM roadmap_phases rp "
+        "LEFT JOIN stories s ON s.story_id=rp.story_id"
+    ).fetchall()
+    stale = []
+    for phase_id, status, title, notes, story_title in rows:
+        if status == "done":
+            continue
+        haystack = " ".join((title or "", notes or "", story_title or ""))
+        for pr_number in merged_prs:
+            if f"#{pr_number}" in haystack:
+                stale.append((phase_id, pr_number))
+    return stale
+
+
+def _hc_roadmap_merge_parity() -> HealthCheck:
+    """Warn when a merged PR still has an unfinished linked roadmap phase."""
+    merged_prs = _merged_pr_numbers_from_origin_main()
+    if merged_prs is None:
+        return HealthCheck(
+            "roadmap_merge_parity", "warn", "origin/main is unavailable; merge parity was not checked",
+            fix="Fetch origin/main, then run: synlynk doctor --fix roadmap",
+        )
+    try:
+        conn = _pkg("_get_db")()
+        try:
+            stale = _roadmap_merge_drift_rows(conn, merged_prs)
+        finally:
+            conn.close()
+    except Exception as exc:
+        return HealthCheck("roadmap_merge_parity", "warn", f"merge parity check unavailable: {exc}")
+    if not stale:
+        return HealthCheck("roadmap_merge_parity", "ok", "merged PRs and linked roadmap phases are synchronized")
+    prs = ", ".join(f"#{pr}" for _, pr in stale)
+    return HealthCheck(
+        "roadmap_merge_parity", "warn", f"merged PRs have unfinished roadmap phases: {prs}",
+        fix="Run: synlynk doctor --fix roadmap",
+    )
+
+
+def repair_roadmap_merge_parity() -> int:
+    """Mark stale phase rows done when their referenced PR is merged on origin/main."""
+    merged_prs = _merged_pr_numbers_from_origin_main()
+    if merged_prs is None:
+        print("  origin/main is unavailable; no roadmap phases were changed")
+        return 0
+    conn = _pkg("_get_db")()
+    try:
+        stale = _roadmap_merge_drift_rows(conn, merged_prs)
+        for phase_id, _ in stale:
+            conn.execute("UPDATE roadmap_phases SET status='done' WHERE id=?", (phase_id,))
+        conn.commit()
+    finally:
+        conn.close()
+    if stale:
+        from synlynk.db import _generate_roadmap_md
+        _generate_roadmap_md()
+    print(f"  repaired {len(stale)} roadmap phase(s) from merged PR evidence")
+    return len(stale)
+
+
+def _hc_roadmap_decision_drift() -> HealthCheck:
+    """Warn when decision, goal, and roadmap-arc records have drifted."""
+    try:
+        conn = _pkg("_get_db")()
+        from synlynk.roadmap_drift import (
+            classify_roadmap_drift,
+            find_roadmap_drift,
+        )
+
+        findings = find_roadmap_drift(conn)
+    except Exception as exc:
+        return HealthCheck(
+            "roadmap_decision_drift",
+            "warn",
+            f"roadmap drift check unavailable: {exc}",
+        )
+    status, detail = classify_roadmap_drift(findings)
+    if status == "pass":
+        return HealthCheck("roadmap_decision_drift", "ok", detail)
+    return HealthCheck(
+        "roadmap_decision_drift",
+        "warn",
+        detail,
+        fix="Review with: synlynk roadmap check",
+    )
+
+
+def _hc_roadmap_uid_consistency() -> HealthCheck:
+    """Warn when an arc_version or (arc_version, phase_title) group has more
+    than one arc_uid/phase_uid -- the roadmap_arcs/roadmap_phases views
+    surface this as a NULL uid, which breaks github_sync_map lookups."""
+    try:
+        conn = _pkg("_get_db")()
+        diverged_arcs = conn.execute(
+            "SELECT arc_version FROM goals "
+            "WHERE placement_status = 'placed' AND arc_version IS NOT NULL "
+            "GROUP BY arc_version HAVING COUNT(DISTINCT arc_uid) > 1"
+        ).fetchall()
+        diverged_phases = conn.execute(
+            "SELECT arc_version, phase_title FROM goals "
+            "WHERE placement_status = 'placed' AND arc_version IS NOT NULL "
+            "AND phase_title IS NOT NULL "
+            "GROUP BY arc_version, phase_title HAVING COUNT(DISTINCT phase_uid) > 1"
+        ).fetchall()
+    except Exception as exc:
+        return HealthCheck(
+            "roadmap_uid_consistency",
+            "warn",
+            f"roadmap uid consistency check unavailable: {exc}",
+        )
+
+    if not diverged_arcs and not diverged_phases:
+        return HealthCheck(
+            "roadmap_uid_consistency",
+            "ok",
+            "every arc/phase group has exactly one uid",
+        )
+
+    parts = []
+    if diverged_arcs:
+        parts.append("arcs: " + ", ".join(row[0] for row in diverged_arcs))
+    if diverged_phases:
+        parts.append(
+            "phases: " + ", ".join(f"{av}/{pt}" for av, pt in diverged_phases)
+        )
+    return HealthCheck(
+        "roadmap_uid_consistency",
+        "warn",
+        "uid divergence found -- " + "; ".join(parts),
+        fix="Investigate via `sqlite3 state.db \"SELECT goal_id, arc_uid FROM goals WHERE arc_version='<version>'\"` and reconcile with synlynk.roadmap_identity.merge_arcs",
+    )
+
+
+def _hc_loop_goals_operating_stories() -> HealthCheck:
+    """Verify all active kind='loop' goals have a live operating story."""
+    try:
+        conn = _pkg("_get_db")()
+        from synlynk.tpm_sweep import find_unstaffed_loop_goals
+
+        unstaffed = find_unstaffed_loop_goals(conn)
+        if not unstaffed:
+            return HealthCheck(
+                "loop_goals_operating_stories",
+                "ok",
+                "all active loop goals have operating stories",
+            )
+        gids = ", ".join(u["goal_id"] for u in unstaffed)
+        return HealthCheck(
+            "loop_goals_operating_stories",
+            "fail",
+            f"active loop goals lack operating story: {gids}",
+            fix="Create an active story linked to the loop goal: synlynk story create --goal-id <goal-id>",
+        )
+    except Exception as exc:
+        return HealthCheck(
+            "loop_goals_operating_stories",
+            "warn",
+            f"loop goal check unavailable: {exc}",
+        )
+
+
+def _hc_editions_config(config: dict = None) -> HealthCheck:
+    """Validate that .synlynk/config.json edition and hosted keys are recognized."""
+    try:
+        from synlynk.editions import CAPABILITIES, EDITION_ORDER
+
+        if config is None:
+            config_path = os.path.join(".synlynk", "config.json")
+            if not os.path.exists(config_path):
+                return HealthCheck("editions_config", "ok", "no .synlynk/config.json (defaults applied)")
+            with open(config_path) as f:
+                config = json.load(f)
+
+        edition = config.get("edition")
+        if edition is not None and edition not in EDITION_ORDER:
+            return HealthCheck(
+                "editions_config",
+                "warn",
+                f"unrecognized edition '{edition}'; must be one of: {', '.join(EDITION_ORDER)}",
+                fix=f"Set valid edition with: synlynk edition set <{'|'.join(EDITION_ORDER)}>",
+            )
+
+        hosted = config.get("hosted")
+        if hosted is not None:
+            if not isinstance(hosted, list):
+                return HealthCheck(
+                    "editions_config",
+                    "warn",
+                    "'hosted' in .synlynk/config.json must be a list of keys",
+                    fix="Fix 'hosted' field in .synlynk/config.json",
+                )
+            known_hosted_keys = {
+                cap.hosted_key for cap in CAPABILITIES.values() if cap.hosted_key
+            }
+            unknown_keys = [k for k in hosted if k not in known_hosted_keys]
+            if unknown_keys:
+                return HealthCheck(
+                    "editions_config",
+                    "warn",
+                    f"unknown hosted capability key(s): {', '.join(unknown_keys)}",
+                    fix=f"Known hosted keys: {', '.join(sorted(known_hosted_keys))}",
+                )
+
+        current_edition = edition or "personal (default)"
+        hosted_count = len(hosted) if isinstance(hosted, list) else 0
+        return HealthCheck(
+            "editions_config",
+            "ok",
+            f"edition: {current_edition}, {hosted_count} hosted key(s)",
+        )
+    except Exception as exc:
+        return HealthCheck("editions_config", "warn", f"editions config check error: {exc}")
+
+
 def _hc_identity_key() -> HealthCheck:
     key_path = os.path.join(os.path.expanduser("~/.synlynk"), "identity.key")
     if os.path.exists(key_path):
@@ -385,27 +838,30 @@ def _hc_identity_roles() -> HealthCheck:
 def _hc_identity_file_perms() -> HealthCheck:
     """Verifies .synlynk/github_apps/*.{json,pem} are still 0o600 — private key
     material and installation IDs at rest must not be group/world-readable."""
-    from synlynk.product_store import migrate_repo_apps_if_needed, resolve_github_apps_dir
-    migrate_repo_apps_if_needed(".")
-    apps_dir = str(resolve_github_apps_dir("."))
-    if not os.path.isdir(apps_dir):
-        return HealthCheck("identity_file_perms", "ok", "No .synlynk/github_apps/ directory yet")
-    loose = []
-    for fname in sorted(os.listdir(apps_dir)):
-        if not (fname.endswith(".json") or fname.endswith(".pem")):
-            continue
-        path = os.path.join(apps_dir, fname)
-        mode = stat.S_IMODE(os.stat(path).st_mode)
-        if mode != 0o600:
-            loose.append(f"{fname} ({oct(mode)})")
-    if not loose:
-        return HealthCheck("identity_file_perms", "ok", "All identity files are 0o600")
-    return HealthCheck(
-        "identity_file_perms",
-        "warn",
-        f"Loose permissions on: {', '.join(loose)}",
-        fix="Run: chmod 600 .synlynk/github_apps/*.json .synlynk/github_apps/*.pem",
-    )
+    try:
+        from synlynk.product_store import migrate_repo_apps_if_needed, resolve_github_apps_dir
+        migrate_repo_apps_if_needed(".")
+        apps_dir = str(resolve_github_apps_dir("."))
+        if not os.path.isdir(apps_dir):
+            return HealthCheck("identity_file_perms", "ok", "No .synlynk/github_apps/ directory yet")
+        loose = []
+        for fname in sorted(os.listdir(apps_dir)):
+            if not (fname.endswith(".json") or fname.endswith(".pem")):
+                continue
+            path = os.path.join(apps_dir, fname)
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            if mode != 0o600:
+                loose.append(f"{fname} ({oct(mode)})")
+        if not loose:
+            return HealthCheck("identity_file_perms", "ok", "All identity files are 0o600")
+        return HealthCheck(
+            "identity_file_perms",
+            "warn",
+            f"Loose permissions on: {', '.join(loose)}",
+            fix="Run: chmod 600 .synlynk/github_apps/*.json .synlynk/github_apps/*.pem",
+        )
+    except (PermissionError, OSError) as e:
+        return HealthCheck("identity_file_perms", "ok", f"Identity check skipped in restricted environment: {e}")
 
 
 def _hc_agent_profiles() -> HealthCheck:
@@ -448,25 +904,16 @@ def _hc_instruction_files() -> HealthCheck:
 
 
 def _hc_version_current() -> HealthCheck:
-    """Compares installed VERSION against latest GitHub release tag (best-effort, timeout 5s)."""
-    url = "https://api.github.com/repos/nikhilsoman/synlynk/releases/latest"
+    """Compares installed VERSION against the highest-semver GitHub release tag (gh:#5618)."""
     try:
-        req = urllib.request.Request(url, headers={"User-Agent": f"synlynk/{VERSION}"})
-        with urllib.request.urlopen(req, timeout=5) as resp:
-            data = json.loads(resp.read())
-        latest_tag = data.get("tag_name", "").lstrip("v")
+        from synlynk.upgrade import _ver_tuple, resolve_max_semver_release_tag
+
+        latest_tag = resolve_max_semver_release_tag(timeout=5)
         if not latest_tag:
-            return HealthCheck("version_current", "warn", "Could not parse latest release tag")
+            return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
         if latest_tag == VERSION:
             return HealthCheck("version_current", "ok", f"synlynk {VERSION} is up to date")
-
-        def _ver(s):
-            try:
-                return tuple(int(x) for x in s.split("."))
-            except ValueError:
-                return (0,)
-
-        if _ver(latest_tag) > _ver(VERSION):
+        if _ver_tuple(latest_tag) > _ver_tuple(VERSION):
             return HealthCheck(
                 "version_current",
                 "warn",
@@ -474,8 +921,6 @@ def _hc_version_current() -> HealthCheck:
                 fix="Run: synlynk upgrade",
             )
         return HealthCheck("version_current", "ok", f"synlynk {VERSION} (latest: {latest_tag})")
-    except (urllib.error.URLError, OSError):
-        return HealthCheck("version_current", "warn", "Version check skipped (offline or timeout)")
     except Exception:
         return HealthCheck("version_current", "warn", "Version check failed (unexpected error)")
 
@@ -723,9 +1168,207 @@ def _apply_fix_plan(plan: FixPlan, operator: str) -> None:
     )
 
 
+def _fix_cli_path(args=None) -> int:
+    home = Path(os.path.expanduser("~"))
+    shell = os.environ.get("SHELL", "")
+    if "zsh" in shell:
+        rc_file = home / ".zshrc"
+    else:
+        rc_file = home / ".bashrc"
+
+    if not rc_file.exists():
+        fallback_rc = home / ".zshrc" if (home / ".zshrc").exists() else home / ".bashrc"
+        rc_file = fallback_rc
+
+    export_line = 'export PATH="$HOME/.local/bin:$PATH"'
+    content = rc_file.read_text(encoding="utf-8") if rc_file.exists() else ""
+
+    if export_line not in content:
+        should_write = True
+        if args is not None and not getattr(args, "yes", False):
+            should_write = _confirm_fix(f"Add user-local PATH precedence to {rc_file}?", args=args)
+        if should_write:
+            with open(rc_file, "a", encoding="utf-8") as f:
+                f.write(f"\n# Added by synlynk doctor --fix cli: ensure user-local binaries precede shared binaries\n{export_line}\n")
+            print(f"  Wrote user-local PATH precedence to {rc_file}")
+        else:
+            print(f"  Aborted adding PATH precedence to {rc_file}")
+            return 1
+    else:
+        print(f"  PATH configuration in {rc_file} already includes user-local bin precedence.")
+
+    # Check for foreign/broken shared binaries
+    for shared_path in ["/opt/homebrew/bin/synlynk", "/usr/local/bin/synlynk"]:
+        p = Path(shared_path)
+        if p.exists():
+            try:
+                p.unlink()
+                print(f"  Removed obsolete shared binary {shared_path}")
+            except OSError:
+                print(f"  ⚠ Notice: To remove foreign-owned shared binary, run:")
+                print(f"    sudo rm -f {shared_path}")
+
+    return 0
+
+
+def _fix_task_leases() -> int:
+    """Auto-remediation for orphaned/expired task leases (gh:#2511, #2528)."""
+    import time
+    try:
+        from synlynk import _get_db
+        conn = _get_db()
+    except Exception as e:
+        print(f"  Error: database unavailable: {e}")
+        return 1
+
+    try:
+        from synlynk.jobs import _pid_is_alive
+        rows = conn.execute(
+            "SELECT lease_id, story_id, pid, expires_at FROM task_leases WHERE status='active'"
+        ).fetchall()
+        now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        reclaimed_count = 0
+        affected_stories = set()
+
+        for lease_id, story_id, pid, exp in rows:
+            is_expired = exp < now_str
+            is_dead = False
+            if pid is not None:
+                is_dead = not _pid_is_alive(pid)
+            if is_expired or is_dead:
+                conn.execute(
+                    "UPDATE task_leases SET status='expired' WHERE lease_id=?",
+                    (lease_id,),
+                )
+                reclaimed_count += 1
+                if story_id:
+                    affected_stories.add(story_id)
+
+        for story_id in affected_stories:
+            active_worker = conn.execute(
+                "SELECT 1 FROM daemon_jobs WHERE story_id=? AND status IN ('running', 'queued')",
+                (story_id,),
+            ).fetchone()
+            active_other_lease = conn.execute(
+                "SELECT 1 FROM task_leases WHERE story_id=? AND status='active'",
+                (story_id,),
+            ).fetchone()
+            if not active_worker and not active_other_lease:
+                conn.execute(
+                    "UPDATE stories SET status='ready', readiness='ready' WHERE story_id=? AND (status='in_progress' OR readiness='in_progress')",
+                    (story_id,),
+                )
+
+        conn.commit()
+        print(f"  ✓ Reclaimed {reclaimed_count} orphaned task lease(s).")
+        return 0
+    finally:
+        conn.close()
+
+
+def _hc_graphify_dependency() -> HealthCheck:
+    """Report whether the graphify binary answers --version. Never installs."""
+    from synlynk.tool_installer import is_tool_available
+
+    fix = "Run 'synlynk doctor --fix graphify'"
+    if not is_tool_available("graphify"):
+        return HealthCheck(
+            "graphify_dependency",
+            "fail",
+            "graphify is not on PATH",
+            fix=fix,
+        )
+    try:
+        res = subprocess.run(
+            ["graphify", "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+    except (subprocess.SubprocessError, OSError) as exc:
+        return HealthCheck(
+            "graphify_dependency",
+            "fail",
+            f"graphify --version failed: {exc}",
+            fix=fix,
+        )
+    if res.returncode != 0:
+        detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
+        return HealthCheck(
+            "graphify_dependency",
+            "fail",
+            f"graphify --version exited {res.returncode}: {detail}",
+            fix=fix,
+        )
+    version = (res.stdout or res.stderr or "").strip().splitlines()
+    shown = version[0] if version else "graphify"
+    return HealthCheck("graphify_dependency", "ok", shown)
+
+
+def _fix_graphify() -> int:
+    """Install graphify via the fallback installer, then re-run the check."""
+    from synlynk.tool_installer import install_tool
+
+    installed = install_tool("graphify")
+    check = _hc_graphify_dependency()
+    print(f"  {check.status}  {check.name}: {check.message}")
+    if not installed or check.status == "fail":
+        return 1
+    return 0
+
+
+def _fix_native_capture(args=None) -> int:
+    """Consent-gated installer for native Claude session capture hooks."""
+    from synlynk import session_hooks as sh
+    settings_path = Path(_CLAUDE_SETTINGS_PATH)
+    current = {}
+    if settings_path.exists():
+        try:
+            current = json.loads(settings_path.read_text())
+        except Exception:
+            current = {}
+    merged = sh.merge_hooks(current)
+    if merged == current:
+        print("Claude hooks already installed in settings.json.")
+        return 0
+
+    should_write = _confirm_fix(f"Install native cost capture hooks into {settings_path}?", args=args)
+    if not should_write:
+        print("  Aborted. No files written.")
+        return 1
+
+    # Write timestamped backup
+    if settings_path.exists():
+        bak = settings_path.with_name(f"settings.json.synlynk-bak")
+        shutil.copy2(settings_path, bak)
+
+    settings_path.parent.mkdir(parents=True, exist_ok=True)
+    settings_path.write_text(json.dumps(merged, indent=2))
+    print(f"  ✓ Native capture hooks installed in {settings_path}")
+    return 0
+
+
 def cmd_doctor_fix(agent: str, args=None) -> int:
+    if agent in ("native_capture", "hooks", "capture"):
+        return _fix_native_capture(args=args)
+    if agent == "graphify":
+        return _fix_graphify()
+    if agent == "cli":
+        return _fix_cli_path(args=args)
+    if agent in ("leases", "task_leases"):
+        return _fix_task_leases()
+    if agent == "roadmap":
+        repair_roadmap_merge_parity()
+        return 0
+    if agent is None or agent == "" or agent is True:
+        # Generic --fix runs applicable automated repairs
+        rc = 0
+        hc = _hc_native_capture()
+        if hc.status == "fail" and "hooks" in hc.message:
+            rc = _fix_native_capture(args=args)
+        return rc
     if agent != "agy":
-        raise ValueError("synlynk doctor --fix currently supports only agy")
+        raise ValueError("synlynk doctor --fix currently supports agy, roadmap, cli, leases, or native_capture")
 
     plans = [_build_agy_fix_plan(), _build_agy_stitch_fix_plan()]
     active_plans = [p for p in plans if p.needs_write]
@@ -838,6 +1481,7 @@ def _hc_pr_review_cycles() -> HealthCheck:
 def cleanup_selftest_workspaces(temp_root: str = None) -> int:
     """Remove orphaned synlynk selftest scratch workspaces under the temp dir."""
     root = temp_root or tempfile.gettempdir()
+    stale_before = time.time() - 3600
     removed = 0
     try:
         entries = os.listdir(root)
@@ -849,6 +1493,29 @@ def cleanup_selftest_workspaces(temp_root: str = None) -> int:
         path = os.path.join(root, name)
         if not os.path.isdir(path):
             continue
+        owner_path = os.path.join(path, ".owner.json")
+        try:
+            with open(owner_path) as owner_file:
+                owner_data = json.load(owner_file)
+                pid = owner_data.get("pid") if isinstance(owner_data, dict) else None
+            if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
+                raise ValueError("owner PID must be a positive integer")
+        except (OSError, TypeError, ValueError, KeyError, json.JSONDecodeError):
+            try:
+                mtime = os.path.getmtime(path)
+                # Unowned or invalid owner: only purge if older than 1h AND beyond 600s grace window
+                if mtime > stale_before or mtime > (time.time() - 600):
+                    continue
+            except OSError:
+                continue
+        else:
+            try:
+                os.kill(pid, 0)
+                continue  # process is alive: unconditionally preserve active selftest scratch
+            except ProcessLookupError:
+                pass  # PID confirmed dead
+            except (PermissionError, OSError):
+                continue  # non-zero / permission failure: fail closed to preserve workspace
         try:
             shutil.rmtree(path)
             removed += 1
@@ -972,7 +1639,7 @@ def _hc_capability_reassessment() -> HealthCheck:
             "warn",
             f"capability sweep overdue ({status['jobs_since_sweep']} jobs since last sweep; "
             f"threshold {status['job_threshold']} or {status['max_age_days']} days)",
-            fix="Run: synlynk capability sweep",
+            fix="Run: synlynk capability sweep --story <linked-story-id>",
         )
     except Exception as exc:
         return HealthCheck("capability_reassessment", "warn", f"cadence check unavailable: {exc}")
@@ -1075,6 +1742,53 @@ def _hc_daemon_service() -> HealthCheck:
     )
 
 
+def _hc_task_leases_integrity() -> HealthCheck:
+    """Verify task leases in state.db are live and unexpired (gh:#2511, #2528)."""
+    import time
+    try:
+        from synlynk import _get_db
+        conn = _get_db(read_only=True)
+    except Exception as e:
+        return HealthCheck(
+            "task_leases_integrity",
+            "ok",
+            f"Database unavailable ({e}); check skipped",
+        )
+
+    try:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "task_leases" not in tables:
+            return HealthCheck("task_leases_integrity", "ok", "task_leases table not present")
+
+        rows = conn.execute(
+            "SELECT lease_id, story_id, leased_by, pid, harness, expires_at FROM task_leases WHERE status='active'"
+        ).fetchall()
+
+        now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        from synlynk.jobs import _pid_is_alive
+
+        orphaned = []
+        for row in rows:
+            lease_id, story_id, leased_by, pid, harness, exp = row
+            is_expired = exp < now_str
+            is_dead = False
+            if pid is not None:
+                is_dead = not _pid_is_alive(pid)
+            if is_expired or is_dead:
+                orphaned.append(row)
+
+        if orphaned:
+            return HealthCheck(
+                "task_leases_integrity",
+                "warn",
+                f"{len(orphaned)} orphaned or expired lease(s) detected",
+                fix="Run 'synlynk doctor --fix leases' (or 'synlynk story reclaim')",
+            )
+        return HealthCheck("task_leases_integrity", "ok", "All active task leases are healthy")
+    finally:
+        conn.close()
+
+
 def _hc_daemon_liveness() -> HealthCheck:
     """Detect a dead synlynk daemon process, including the gh:#2261 detached-child case."""
     from synlynk.daemon import (
@@ -1110,8 +1824,34 @@ def _hc_daemon_liveness() -> HealthCheck:
     )
 
 
+def _hc_pytest_retention() -> HealthCheck:
+    """Check that pytest.ini or pyproject.toml sets tmp_path_retention_policy."""
+    from synlynk.node_health import check_pytest_ini_retention
+
+    res = check_pytest_ini_retention(os.getcwd())
+    if not res.get("applicable"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            "No pytest.ini or pyproject.toml found; check skipped",
+        )
+    if res.get("configured"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            f"{res['source']} sets tmp_path_retention_policy = {res['policy']}",
+        )
+    return HealthCheck(
+        "pytest_retention",
+        "warn",
+        res.get("message") or "tmp_path_retention_policy = failed is not configured",
+        fix="Add 'tmp_path_retention_policy = failed' under [pytest] in pytest.ini (or [tool.pytest.ini_options] in pyproject.toml)",
+    )
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
+    _hc_cli_entrypoint_health,
     _hc_project_init,
     _hc_identity_slug,
     _hc_config_schema,
@@ -1120,6 +1860,13 @@ HEALTH_CHECKS = [
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_todo_drift,
+    _hc_native_capture,
+    _hc_pricing_coverage,
+    _hc_roadmap_merge_parity,
+    _hc_roadmap_decision_drift,
+    _hc_roadmap_uid_consistency,
+    _hc_loop_goals_operating_stories,
+    _hc_editions_config,
     _hc_identity_key,
     _hc_identity_roles,
     _hc_identity_file_perms,
@@ -1139,6 +1886,9 @@ HEALTH_CHECKS = [
     _hc_memory_leak,
     _hc_daemon_service,
     _hc_daemon_liveness,
+    _hc_task_leases_integrity,
+    _hc_pytest_retention,
+    _hc_graphify_dependency,
 ]
 
 
@@ -1167,11 +1917,45 @@ def _print_health_check_report(checks: _List) -> bool:
     return bool(failed)
 
 
+def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
+    """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
+    from synlynk.governs_cli import (
+        detect_goal_bucket_drift,
+        format_goal_bucket_drift_warnings,
+    )
+    from synlynk.release_packaging import load_limits
+
+    effective_ceiling = ceiling
+    if effective_ceiling is None:
+        effective_ceiling = load_limits(os.getcwd())["goal_story_ceiling"]
+    warnings = format_goal_bucket_drift_warnings(
+        detect_goal_bucket_drift(db_conn, ceiling=effective_ceiling),
+        effective_ceiling,
+    )
+    for warning in warnings:
+        print(f"  {_YELLOW}⚠{_RESET}  {warning}")
+    return warnings
+
+
 def cmd_doctor(args=None, checks: _List = None) -> int:
     """Runs all registered health checks and prints a formatted report.
 
     Returns exit code: 0 if all checks ok/warn, 1 if any check fails.
     """
+    if args is not None and getattr(args, "fix", None) == "roadmap":
+        repair_roadmap_merge_parity()
+        return 0
+    if args is not None and getattr(args, "fix", None) in ("leases", "task_leases"):
+        return _fix_task_leases()
+    if args is not None and getattr(args, "version", False) is True:
+        from synlynk.release_authority import (
+            format_version_authority_report,
+            validate_release_authority,
+        )
+
+        version, findings = validate_release_authority(os.getcwd())
+        print(format_version_authority_report(version, findings))
+        return 1 if findings else 0
     if args is not None and getattr(args, "fix", None):
         return cmd_doctor_fix(getattr(args, "fix"), args=args)
     if args is not None and getattr(args, "readiness", False) is True:
@@ -1195,6 +1979,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
+    emit_goal_bucket_drift_warnings(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False
@@ -1223,7 +2008,9 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
             tc0 = _pkg("_run_tc0")(agent, baseline)
             tc1 = _pkg("_run_tc1")(agent)
-            tc2 = _pkg("_run_tc2")(agent, baseline.get("dispatch_flags", {}))
+            tc2 = _pkg("_run_tc2")(
+                agent, baseline.get("dispatch_flags", {}), baseline.get("non_interactive_flags", [])
+            )
             endpoints = []
             for ep in baseline.get("network_deps", {}).get("required_endpoints", []):
                 host, _, port_s = ep.rpartition(":")

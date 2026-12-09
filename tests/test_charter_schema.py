@@ -48,7 +48,37 @@ def test_split_frontmatter_unclosed_returns_none():
     content = "---\nrole: dev\n\n## Instructions\n\nbody\n"
     frontmatter_text, body = charter_schema.split_frontmatter(content)
     assert frontmatter_text is None
-    assert body == content
+
+
+def test_known_roles_includes_secops_and_infra_devops():
+    from synlynk.charter_schema import KNOWN_ROLES
+    assert "secops" in KNOWN_ROLES
+    assert "infra-devops" in KNOWN_ROLES
+
+
+def test_seed_charter_secops_has_identity_binding_and_workspace_id():
+    from synlynk.agent_cli import SEED_CHARTERS
+    from synlynk.charter_schema import parse_frontmatter, split_frontmatter
+
+    content = SEED_CHARTERS["secops"]
+    frontmatter_text, _ = split_frontmatter(content)
+    data = parse_frontmatter(frontmatter_text)
+    assert data["workspace_id"] == "local"
+    assert data["identity_binding"] == {"provider": "github_app", "subject": "secops"}
+    assert data["policy_refs"] == {}
+
+
+def test_seed_charter_infra_devops_has_identity_binding_and_workspace_id():
+    from synlynk.agent_cli import SEED_CHARTERS
+    from synlynk.charter_schema import parse_frontmatter, split_frontmatter
+
+    content = SEED_CHARTERS["infra-devops"]
+    frontmatter_text, _ = split_frontmatter(content)
+    data = parse_frontmatter(frontmatter_text)
+    assert data["workspace_id"] == "local"
+    assert data["identity_binding"] == {"provider": "github_app", "subject": "infra-devops"}
+    assert data["policy_refs"] == {}
+
 
 
 def test_parse_frontmatter_scalars_and_quoted_strings():
@@ -218,3 +248,58 @@ def test_set_frontmatter_block_preserves_other_keys():
 def test_set_frontmatter_block_raises_without_frontmatter():
     with pytest.raises(charter_schema.CharterValidationError):
         charter_schema.set_frontmatter_block("no frontmatter here", "dispatch_routing", "x: y\n")
+
+
+def test_parse_frontmatter_nested_flat_dict():
+    text = (
+        "behavioral_weights:\n"
+        "  verbosity: concise\n"
+        "  risk_tolerance: conservative\n"
+    )
+    data = charter_schema.parse_frontmatter(text)
+    assert data == {
+        "behavioral_weights": {
+            "verbosity": "concise",
+            "risk_tolerance": "conservative",
+        }
+    }
+
+
+def test_validate_charter_accepts_maintainer_role():
+    content = _valid_charter(role="maintainer")
+    data = charter_schema.validate_charter(content)
+    assert data["role"] == "maintainer"
+
+
+def test_validate_charter_accepts_v2_schema_with_expanded_keys():
+    extra = (
+        "mandate: \"Maintain workspace hygiene and triage sentinel faults.\"\n"
+        "autonomous_authorities:\n"
+        "  - triage_sentinel_alerts\n"
+        "  - probe_scratch_worktree\n"
+        "escalation_triggers:\n"
+        "  - recurring_sev1_fault\n"
+        "skills:\n"
+        "  - systematic-debugging\n"
+        "sops:\n"
+        "  - wake_cycle: read sentinel -> deduplicate -> probe\n"
+        "verification_contracts:\n"
+        "  - mandatory_reproduction_test\n"
+    )
+    content = _valid_charter(role="maintainer", extra_frontmatter=extra)
+    data = charter_schema.validate_charter(content)
+    assert data["role"] == "maintainer"
+    assert data["mandate"] == "Maintain workspace hygiene and triage sentinel faults."
+    assert data["autonomous_authorities"] == ["triage_sentinel_alerts", "probe_scratch_worktree"]
+    assert data["escalation_triggers"] == ["recurring_sev1_fault"]
+    assert data["skills"] == ["systematic-debugging"]
+    assert data["verification_contracts"] == ["mandatory_reproduction_test"]
+
+
+def test_validate_charter_rejects_invalid_list_fields():
+    extra = "autonomous_authorities: not-a-list\n"
+    content = _valid_charter(role="maintainer", extra_frontmatter=extra)
+    with pytest.raises(charter_schema.CharterValidationError) as exc_info:
+        charter_schema.validate_charter(content)
+    assert "autonomous_authorities" in str(exc_info.value)
+

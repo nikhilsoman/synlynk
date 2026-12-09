@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
+from contextlib import contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -21,14 +22,32 @@ __version__ = VERSION
 _IS_TESTING = "pytest" in sys.modules or any("pytest" in str(arg) for arg in sys.argv)
 _FAST_CLI = not _IS_TESTING and (
     os.environ.get("SYNLYNK_CLI_ENTRYPOINT") == "1" or (
-        os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py"}
+        os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py", "cli.py"}
         or (os.path.basename(sys.argv[0]) == "__main__.py" and "synlynk" in str(sys.argv[0]))
     ) or any(flag in sys.argv[1:] for flag in ("-h", "--help", "--version"))
 )
 
+
+def _vizor_daemon_process() -> bool:
+    """True only for the machine-scoped Vizor daemon or its ensure tick.
+
+    Those processes start with cwd set to the daemon home, which is not a git
+    checkout. Skipping product-root resolution here must not weaken gh:#1831
+    for any other import.
+    """
+    if os.environ.get("SYNLYNK_VIZOR_DAEMON") == "1":
+        return True
+    # python -m synlynk.vizor_daemon sets argv[0] to the module file, so the
+    # basename covers that invocation. A later argv entry that only names the
+    # module is not this process (gh:#1831).
+    names = {"vizor_daemon.py", "vizor_ensure.py"}
+    argv0 = os.path.basename(sys.argv[0]) if sys.argv else ""
+    return argv0 in names
+
 if not _FAST_CLI:
     import argparse
     from pathlib import Path
+    from synlynk.db import _try_sync_arc_by_version
 
 # The compatibility surface below historically relied on these names being
 # available from the package module.  Keep that behavior for imports/tests,
@@ -86,10 +105,6 @@ def _load_legacy_imports():
     globals()["cmd_ecosystem_status"] = _importlib.import_module("synlynk.status").cmd_status
     globals()["cmd_viz"] = _importlib.import_module("synlynk.viz").cmd_viz
     globals()["cmd_schedule"] = _importlib.import_module("synlynk.scheduler").cmd_schedule
-    globals()["main"], globals()["cmd_watch"] = (
-        _importlib.import_module("synlynk.cli").main,
-        _importlib.import_module("synlynk.cli").cmd_watch,
-    )
     db = _importlib.import_module("synlynk.db")
     globals().update({
         name: value
@@ -109,11 +124,20 @@ def main(argv=None):
     return _importlib.import_module("synlynk.cli").main(argv)
 
 
+def cmd_watch(*args, **kwargs):
+    """Lazy compatibility entry point for watch command."""
+    return _importlib.import_module("synlynk.cli").cmd_watch(*args, **kwargs)
+
+
 def __getattr__(name):
     """Lazily preserve compatibility exports removed from the fast path."""
     if name in {"LAUNCH_TASK_TEMPLATES", "_DB_SCHEMA", "_DB_SCORES_VIEW"}:
         module_name = "synlynk.launch_templates" if name == "LAUNCH_TASK_TEMPLATES" else "synlynk.db_schema"
         value = getattr(_importlib.import_module(module_name), name)
+        globals()[name] = value
+        return value
+    if name == "_returning_launch_summary":
+        value = getattr(_importlib.import_module("synlynk.launch"), name)
         globals()[name] = value
         return value
     raise AttributeError(name)
@@ -291,6 +315,27 @@ def _project_root() -> str:
     return os.getcwd()
 
 
+def _working_tree_root() -> str:
+    """Return the root of the current checkout, not its shared Git directory."""
+    import subprocess
+
+    try:
+        root = subprocess.check_output(
+            ["git", "rev-parse", "--show-toplevel"],
+            stderr=subprocess.DEVNULL,
+        ).decode().strip()
+        if root:
+            return os.path.abspath(root)
+        raise ValueError("git returned an empty worktree root")
+    except Exception as exc:
+        if os.environ.get("SYNLYNK_ALLOW_CWD_FALLBACK") == "1":
+            return os.getcwd()
+        raise RuntimeError(
+            "could not resolve git worktree root; refusing to write generated "
+            "project docs relative to an unknown checkout"
+        ) from exc
+
+
 def _get_project_root() -> str:
     """Backwards-compatible alias for callers that expect a root helper."""
     return _project_root()
@@ -298,6 +343,9 @@ def _get_project_root() -> str:
 
 def _resolve_db_path() -> str:
     """Resolve the product graph, migrating the legacy path once if needed."""
+    if os.environ.get("SYNLYNK_STATE_DB_PATH"):
+        return os.environ["SYNLYNK_STATE_DB_PATH"]
+
     from synlynk.product_store import identity_slug_from_config, migrate_state_db_if_needed, state_db_path
     from synlynk.state_registry import canonical_path
 
@@ -348,12 +396,20 @@ def _is_git_worktree() -> bool:
         return False
 
 
+def _safe_working_tree_root() -> str:
+    try:
+        return _working_tree_root()
+    except Exception:
+        return ""
+
+
 # Resolve once at import time so ordinary test doubles for subprocess calls do
 # not accidentally change DB-path safety decisions mid-test.
 # The linked-worktree guard only protects pytest from accidentally touching the
 # shared product ledger.  The CLI fast path has no pytest state to isolate and
 # must not pay for two git subprocesses before a read-only command starts.
-_INITIAL_GIT_WORKTREE = False if _FAST_CLI else _is_git_worktree()
+_INITIAL_GIT_WORKTREE = False if (_FAST_CLI or _vizor_daemon_process()) else _is_git_worktree()
+_INITIAL_WORKING_TREE_ROOT = "" if (_FAST_CLI or _vizor_daemon_process()) else _safe_working_tree_root()
 
 
 def _test_isolation_db_path() -> str:
@@ -378,7 +434,14 @@ def _should_isolate_worktree_db(db_path: str) -> bool:
     return os.path.abspath(db_path).startswith(canonical_root + os.sep)
 
 
-DB_PATH = os.environ.get("SYNLYNK_STATE_DB_PATH") if _FAST_CLI else _resolve_db_path()
+# The Vizor daemon home is not a checkout. Point DB_PATH at devnull so import
+# cannot mint a product ledger there (gh:#1831). Nothing in the daemon opens it.
+if _FAST_CLI:
+    DB_PATH = os.environ.get("SYNLYNK_STATE_DB_PATH")
+elif _vizor_daemon_process():
+    DB_PATH = os.devnull
+else:
+    DB_PATH = _resolve_db_path()
 # The configured path is intentionally distinct from the path selected by the
 # last successful connection.  Away sandboxes may need the local fallback.
 ACTIVE_DB_PATH = None
@@ -406,6 +469,61 @@ def _migrate_db_with_schema_retry(conn: _sqlite3.Connection) -> None:
                 conn.rollback()
             except _sqlite3.Error:
                 pass
+
+
+@contextmanager
+def _database_bootstrap_lock(db_path: str):
+    """Serialize WAL setup and schema bootstrap for one database file."""
+    lock_path = f"{db_path}.bootstrap.lock"
+    handle = open(lock_path, "a+")
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        yield
+    finally:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError):
+            pass
+        handle.close()
+
+
+def migrate_cost_entries_for_compaction(db_path: str) -> None:
+    conn = _sqlite3.connect(db_path)
+    try:
+        existing_cols = {row[1] for row in conn.execute("PRAGMA table_info(cost_entries)")}
+        if "compaction_event_type" not in existing_cols:
+            conn.execute("ALTER TABLE cost_entries ADD COLUMN compaction_event_type TEXT")
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def log_cost_entry(db_path: str, harness: str, tokens_in: int, tokens_out: int,
+                    total_cost_usd: float, compaction_event_type=None) -> None:
+    """Record a compaction-related cost row through the single sanctioned
+    cost_entries write path (db.py's _insert_cost_row), not raw SQL here."""
+    import datetime
+    from synlynk.db import _insert_cost_row
+
+    _insert_cost_row(
+        session_date=datetime.date.today().isoformat(),
+        agent=harness,
+        harness=harness,
+        input_tokens=tokens_in,
+        output_tokens=tokens_out,
+        total_cost_usd=total_cost_usd,
+        compaction_event_type=compaction_event_type,
+        db_path=db_path,
+    )
+
+
 
 
 def _get_db(
@@ -463,8 +581,8 @@ def _get_db(
 
         parent = os.path.dirname(path) or "."
         if os.path.exists(path):
-            fd = os.open(path, os.O_RDWR)
-            os.close(fd)
+            if not (os.access(path, os.R_OK) and os.access(path, os.W_OK)):
+                raise PermissionError(f"[Errno 13] Permission denied: {path!r}")
             return
 
         # A new database has no file to open yet.  Probe the parent directory
@@ -512,6 +630,29 @@ def _get_db(
             ACTIVE_DB_PATH = os.path.abspath(path)
             return conn
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        # Enforce canonical state DB: block creation of shadow state.db inside linked git worktrees (gh:#4239)
+        if (
+            not read_only
+            and not _IS_TESTING
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+            and _INITIAL_GIT_WORKTREE
+            and os.environ.get("SYNLYNK_ALLOW_WORKTREE_DB") != "1"
+        ):
+            try:
+                resolved_worktree_root = _INITIAL_WORKING_TREE_ROOT or _safe_working_tree_root()
+                abs_path = os.path.abspath(path)
+                if resolved_worktree_root and abs_path.startswith(resolved_worktree_root + os.sep) and (
+                    os.path.basename(abs_path).startswith("state.db") or os.path.basename(abs_path) == "state.db"
+                ):
+                    raise RuntimeError(
+                        f"refusing to create or open shadow state database inside linked worktree: {path}; "
+                        "all worktrees must resolve to the canonical workspace ledger via state_registry. "
+                        "Set SYNLYNK_ALLOW_WORKTREE_DB=1 only for explicit isolated testing."
+                    )
+            except (RuntimeError, ValueError):
+                raise
+            except Exception:
+                pass
         _check_write_capability(path)
         conn = _sqlite3.connect(path, timeout=30.0)
         try:
@@ -522,9 +663,10 @@ def _get_db(
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("ROLLBACK")
             from synlynk.wal_ledger import ensure_wal_pragmas
-            ensure_wal_pragmas(conn)
-            if migrate:
-                _migrate_db_with_schema_retry(conn)
+            with _database_bootstrap_lock(path):
+                ensure_wal_pragmas(conn)
+                if migrate:
+                    _migrate_db_with_schema_retry(conn)
             if migrate and not _IS_TESTING and os.path.abspath(path) == os.path.abspath(DB_PATH):
                 from synlynk.product_store import identity_slug_from_config
                 from synlynk.state_registry import ensure_registered_product, identity_metadata, product_identity
@@ -695,9 +837,18 @@ def _synlynk_project_docs_dir() -> str:
 
 
 def _dr_sync(relative_path: str) -> None:
+    if not _generated_doc_side_effects_allowed():
+        return
+
+    from synlynk.db import _resolved_docs_dir
+
+    # Root resolution is mandatory even when the DR destination is absolute:
+    # the source document must belong to the invoking checkout.
+    root = _working_tree_root()
+    src = os.path.join(_resolved_docs_dir(), relative_path)
     try:
-        workspace_path = os.path.join('.synlynk', 'workspace.json')
-        legacy_path = os.path.join('.synlynk', 'config.json')
+        workspace_path = os.path.join(root, '.synlynk', 'workspace.json')
+        legacy_path = os.path.join(root, '.synlynk', 'config.json')
         cfg_path = workspace_path if os.path.exists(workspace_path) else legacy_path
         if not os.path.exists(cfg_path):
             return
@@ -707,19 +858,33 @@ def _dr_sync(relative_path: str) -> None:
         if not dr_path:
             return
         dr_path = os.path.expanduser(str(dr_path))
-        if not os.path.isdir(dr_path):
-            return
-        src = os.path.join(_docs_dir(), relative_path)
-        if not os.path.exists(src):
-            src = os.path.join('.synlynk', 'project-docs', relative_path)
-        if not os.path.exists(src):
-            return
-        dst = os.path.join(dr_path, 'project-docs', relative_path)
+    except Exception:
+        pass
+        return
+    if not os.path.isabs(dr_path):
+        dr_path = os.path.abspath(os.path.join(root, dr_path))
+        try:
+            inside_root = os.path.commonpath(
+                [os.path.realpath(root), os.path.realpath(dr_path)]
+            ) == os.path.realpath(root)
+        except ValueError:
+            inside_root = False
+        if not inside_root:
+            raise RuntimeError("relative dr_sync_path escapes the current checkout")
+    if not os.path.isdir(dr_path) or not os.path.exists(src):
+        return
+    dst = os.path.join(dr_path, 'project-docs', relative_path)
+    try:
         os.makedirs(os.path.dirname(os.path.abspath(dst)), exist_ok=True)
         import shutil as _shutil
         _shutil.copy2(src, dst)
     except Exception:
         pass
+
+
+def _generated_doc_side_effects_allowed() -> bool:
+    """Return false for dispatcher jobs that must not emit project-wide docs."""
+    return "SYNLYNK_JOB_ID" not in os.environ
 
 
 def _seed_verb_map(db_conn):
@@ -1064,6 +1229,7 @@ _WORKSPACE_KEYS = [
     "dispatch_mode", "fenced_commands", "nudges", "exec_timeout_minutes",
     "stall_timeout_minutes", "review_stall_timeout_minutes", "swarm_runners",
     "last_housekeeping_date", "features", "repo_id", "dr_sync_path", "mode",
+    "termination_grace_seconds", "cleanup_verification_timeout_seconds", "issue_tracking",
 ]
 _BILLING_KEYS = ["budget", "harness_billing", "payment_models", "capability_sweep"]
 _POLICY_MIGRATED_KEYS = ["qa_gate_mode", "roles", "story_classification", "sentinel"]
@@ -1097,11 +1263,14 @@ def _apply_workspace_defaults(config: dict) -> dict:
         "stall_timeout_minutes": 30,
         "swarm_runners": {"default": "local", "enabled": ["local"], "timeout_seconds": 900},
         "review_stall_timeout_minutes": 90,
+        "termination_grace_seconds": 5,
+        "cleanup_verification_timeout_seconds": 300,
         "agents": {},
         "features": {},
         "repo_id": None,
         "dr_sync_path": None,
         "mode": "solo",
+        "issue_tracking": "state_db_only",
     }
     if not isinstance(config, dict):
         config = {}
@@ -1114,6 +1283,25 @@ def _apply_workspace_defaults(config: dict) -> dict:
     for key, val in defaults["nudges"].items():
         if key not in config.get("nudges", {}):
             config.setdefault("nudges", {})[key] = val
+    swarm_defaults = {
+        "default": "local",
+        "enabled": ["local"],
+        "timeout_seconds": 900,
+        "hetzner": {
+            "location": "nbg1",
+            "image": "ubuntu-24.04",
+            "default_server_type": "cpx31",
+        },
+    }
+    if not isinstance(config.get("swarm_runners"), dict):
+        config["swarm_runners"] = {}
+    for key, val in swarm_defaults.items():
+        if key not in config["swarm_runners"]:
+            config["swarm_runners"][key] = val.copy() if isinstance(val, dict) else val
+    if not isinstance(config["swarm_runners"].get("hetzner"), dict):
+        config["swarm_runners"]["hetzner"] = {}
+    for key, val in swarm_defaults["hetzner"].items():
+        config["swarm_runners"]["hetzner"].setdefault(key, val)
     return config
 
 
@@ -2333,6 +2521,38 @@ def detect_remote_owner_repo() -> tuple:
         return None, None
 
 
+def resolve_issue_tracking(value: str = None) -> str:
+    """Resolve the issue tracker policy, defaulting to GitHub when origin is GitHub."""
+    valid = {"github", "state_db_only", "both"}
+    if value is not None:
+        if value not in valid:
+            raise ValueError(f"issue_tracking must be one of: {', '.join(sorted(valid))}")
+        return value
+    owner, repo = detect_remote_owner_repo()
+    return "github" if owner and repo else "state_db_only"
+
+
+def persist_issue_tracking(value: str = None, *, force: bool = False) -> str:
+    """Persist the resolved issue tracking policy in the init config."""
+    workspace_path = ".synlynk/workspace.json"
+    if value is None and os.path.exists(workspace_path) and not force:
+        try:
+            with open(workspace_path) as f:
+                raw_workspace = json.load(f)
+        except (json.JSONDecodeError, IOError):
+            raw_workspace = {}
+        if isinstance(raw_workspace, dict) and "issue_tracking" in raw_workspace:
+            resolved = raw_workspace["issue_tracking"]
+        else:
+            resolved = resolve_issue_tracking(value)
+    else:
+        resolved = resolve_issue_tracking(value)
+    workspace = load_workspace()
+    workspace["issue_tracking"] = resolved
+    _write_json_atomic(workspace_path, workspace)
+    return resolved
+
+
 def _update_config(updates: dict) -> None:
     """Merges updates into the owning split config file(s) (workspace.json / billing.json / policy.json)."""
     if not os.path.exists(".synlynk"):
@@ -2760,7 +2980,30 @@ def checkpoint() -> None:
         print(f"  Archived: {names}")
     print(f"  Budget: ${total_usd:.2f} / ${limit_usd:.2f} ({pct:.0f}%)  ·  {total_requests} requests")
 
-def cmd_release(dry_run: bool = False, version: Optional[str] = None, bump: bool = False, minor: bool = False, role: str = "pm", check_docs: bool = False, waive: Optional[list] = None) -> None:
+def _mark_roadmap_arc_shipped(version: str) -> None:
+    """Flip a roadmap arc to shipped and sync its Milestone closed."""
+    conn = _get_db()
+    try:
+        conn.execute(
+            "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (version,)
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    _try_sync_arc_by_version(version)
+
+
+def cmd_release(
+    dry_run: bool = False,
+    version: Optional[str] = None,
+    bump: bool = False,
+    minor: bool = False,
+    role: str = "pm",
+    check_docs: bool = False,
+    pr_mode: bool = False,
+    waive: Optional[list] = None,
+    auto_publish: bool = False,
+) -> None:
     """Cut a named release: bump version, prepend CHANGELOG.md, write blog stub, print checklist."""
     import datetime
     import re
@@ -2780,6 +3023,11 @@ def cmd_release(dry_run: bool = False, version: Optional[str] = None, bump: bool
         authority = check_authority("release_cut", role=role, repo_path=os.getcwd())
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
+
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
 
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
@@ -2830,7 +3078,11 @@ def cmd_release(dry_run: bool = False, version: Optional[str] = None, bump: bool
         expected_readme_version = next_version
 
     findings = validate_readme_for_release(
-        root, expected_readme_version, waivers=waivers
+        root,
+        expected_readme_version,
+        waivers=waivers,
+        pr_mode=pr_mode,
+        check_docs=check_docs,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
@@ -2838,13 +3090,28 @@ def cmd_release(dry_run: bool = False, version: Optional[str] = None, bump: bool
         collected = collect_pytest_test_count(root)
         sync_readme_for_release(root, expected_readme_version, collected_count=collected)
         findings = validate_readme_for_release(
-            root, expected_readme_version, waivers=waivers
+            root,
+            expected_readme_version,
+            waivers=waivers,
+            pr_mode=pr_mode,
+            check_docs=check_docs,
         )
 
     report = format_readme_check_report(
         findings, expected_readme_version, waivers=waivers
     )
     print(report)
+    if check_docs:
+        from synlynk.release_authority import (
+            format_version_authority_report,
+            validate_release_authority,
+        )
+
+        authority_version, authority_findings = validate_release_authority(
+            root, expected_version=expected_readme_version
+        )
+        print(format_version_authority_report(authority_version, authority_findings))
+        findings.extend(authority_findings)
     if findings:
         if check_docs:
             sys.exit(1)
@@ -3048,9 +3315,20 @@ merged: YYYY-MM-DD (or status: open)
     print("    - [x] GitHub README synchronized")
     print(f"    - [{'x' if ceremony_res.website_updated else ' '}] Synlynk.com website (website/) updated for release")
     print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
-    print(f"[ ] git tag v{next_version} && git push --tags")
-    print(f"[ ] gh release create v{next_version}")
-    print("[ ] Roadmap row marked shipped")
+    if auto_publish and not dry_run:
+        from synlynk.release_sop import create_and_push_git_tag, publish_github_release
+        tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
+        print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
+        gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
+        print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
+    else:
+        print(f"[ ] git tag v{next_version} && git push --tags")
+        print(f"[ ] gh release create v{next_version}")
+    if dry_run:
+        print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
+    else:
+        _mark_roadmap_arc_shipped(next_version)
+        print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
 
 
 def cmd_marketing_ceremony(
@@ -3255,8 +3533,13 @@ def init(force: bool = False, agents: list = None,
          org: str = None, repo: str = None, project_id: str = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
          replace_generated_docs: bool = False,
-         non_interactive: bool = False) -> None:
+         non_interactive: bool = False,
+         require_git: bool = False, issue_tracking: str = None) -> None:
     """Progressive wizard: semantic scan → harness discovery → doc bootstrap → nudge."""
+
+    from synlynk.wizard import ensure_safe_init_cwd
+
+    ensure_safe_init_cwd(require_git=require_git)
 
     # An explicit non-interactive flag always uses defaults.  Otherwise keep
     # prompting even when stdin is not a TTY: callers and tests may provide a
@@ -3271,7 +3554,7 @@ def init(force: bool = False, agents: list = None,
 
     # ── Step 1: Detect existing state ──────────────────────────────────────
     _print_step(1, "Scanning repository")
-    synlynk_exists = os.path.exists(".synlynk")
+    synlynk_exists = os.path.exists(".synlynk/config.json") or os.path.exists(".synlynk/workspace.json")
     if synlynk_exists and not force:
         print(f"  {_YELLOW}⚠ .synlynk/ already exists.{_RESET} "
               "Use --force to reinitialise.\n  Updating agent files only.")
@@ -3406,6 +3689,8 @@ def init(force: bool = False, agents: list = None,
 
         install_pre_commit_hook(repo_root=Path.cwd())
 
+        resolved_issue_tracking = persist_issue_tracking(issue_tracking, force=force)
+
         # Write config.json if needed.
         config_json_content = templates.get("config.json", "")
         if config_json_content:
@@ -3417,13 +3702,12 @@ def init(force: bool = False, agents: list = None,
                 if isinstance(config_payload, dict):
                     config_payload.setdefault("local_auto_threshold", 0.5)
                     config_payload.setdefault("local_fallback", "agy")
+                    config_payload["issue_tracking"] = resolved_issue_tracking
                     config_json_content = json.dumps(config_payload, indent=2) + "\n"
                 with open(config_path, "w") as f:
                     f.write(config_json_content)
-
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
@@ -3519,10 +3803,12 @@ def init(force: bool = False, agents: list = None,
                   f"← runs {agent_names} in parallel")
     print(f"\n  Background Supervision:")
     print(f"    {_CYAN}synlynk daemon --install-service{_RESET}  ← supervise daemon across reboots (launchd/systemd)")
+    print(f"\n  Native Session Cost Capture:")
+    print(f"    {_CYAN}synlynk doctor --fix{_RESET}  ← install Stop/SessionEnd hooks in ~/.claude/settings.json")
     print(f"\n  Next: {_DIM}synlynk status  ·  synlynk jobs  ·  synlynk dispatch --help{_RESET}\n")
 
 # --- module extractions (backwards compat) ---
 # Normal library imports retain the historical package-level exports. CLI
 # startup skips this fan-out until after argparse has parsed the command.
-if not _FAST_CLI:
+if not _FAST_CLI and not _vizor_daemon_process():
     _load_legacy_imports()

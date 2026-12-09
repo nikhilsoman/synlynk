@@ -24,6 +24,17 @@ def gate_mode(gate_section: str, mode_key: str) -> str:
     return value if value in ("enforce", "observe") else "enforce"
 
 
+def gate_mode_default_observe(gate_section: str, mode_key: str) -> str:
+    """Return 'enforce' or 'observe' (default) for an opt-in gate's mode flag.
+
+    Unlike gate_mode(), an absent or invalid override defaults to 'observe' —
+    for gates that must be explicitly opted into enforcement (gh:#5647/§6).
+    """
+    overrides = _read_repo_policy_overrides()
+    value = overrides.get(gate_section, {}).get(mode_key)
+    return value if value in ("enforce", "observe") else "observe"
+
+
 _INSUFFICIENT_DATA_MARKERS = (
     "no implementing job provenance found",
     "no reviewing job provenance found",
@@ -51,6 +62,8 @@ def classify_governs_violations(violations: list[dict]) -> tuple[str, str]:
 
 
 def record_gate_event(conn, *, pr_number: int, gate: str, mode: str, verdict: str, detail: str) -> None:
+    if pr_number is None:
+        return
     try:
         conn.execute(
             "INSERT INTO policy_gate_events (pr_number, gate, mode, verdict, detail, recorded_at) "

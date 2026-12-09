@@ -38,6 +38,33 @@ def test_gate_mode_reads_governs_authority_independently(tmp_path, monkeypatch):
     assert gate_mode("merge_authority", "cross_harness_review_required_mode") == "enforce"
 
 
+def test_gate_mode_default_observe_defaults_to_observe_when_key_absent(tmp_path, monkeypatch):
+    from synlynk.policy_gates import gate_mode_default_observe
+    _write_policy(tmp_path, {"governs_authority": {"require_linked_goal": True}})
+    monkeypatch.chdir(tmp_path)
+    assert gate_mode_default_observe("governs_authority", "require_roadmap_placement_mode") == "observe"
+
+
+def test_gate_mode_default_observe_defaults_to_observe_when_policy_file_missing(tmp_path, monkeypatch):
+    from synlynk.policy_gates import gate_mode_default_observe
+    monkeypatch.chdir(tmp_path)
+    assert gate_mode_default_observe("governs_authority", "require_roadmap_placement_mode") == "observe"
+
+
+def test_gate_mode_default_observe_reads_explicit_enforce_value(tmp_path, monkeypatch):
+    from synlynk.policy_gates import gate_mode_default_observe
+    _write_policy(tmp_path, {"governs_authority": {"require_roadmap_placement_mode": "enforce"}})
+    monkeypatch.chdir(tmp_path)
+    assert gate_mode_default_observe("governs_authority", "require_roadmap_placement_mode") == "enforce"
+
+
+def test_gate_mode_default_observe_rejects_invalid_value(tmp_path, monkeypatch):
+    from synlynk.policy_gates import gate_mode_default_observe
+    _write_policy(tmp_path, {"governs_authority": {"require_roadmap_placement_mode": "bogus"}})
+    monkeypatch.chdir(tmp_path)
+    assert gate_mode_default_observe("governs_authority", "require_roadmap_placement_mode") == "observe"
+
+
 def test_classify_cross_harness_verdict_pass():
     from synlynk.policy_gates import classify_cross_harness_verdict
     verdict, detail = classify_cross_harness_verdict(True, "implementation codex / gpt-5.3-codex reviewed by claude / claude-sonnet-5")

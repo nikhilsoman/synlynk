@@ -90,7 +90,7 @@ def test_agent_reservations_table_exists(project_dir):
     cols = {row[1] for row in conn.execute("PRAGMA table_info(harness_reservations)")}
     assert cols == {
         "id", "harness", "tokens", "scope", "scope_id", "job_id",
-        "status", "created_at", "released_at",
+        "status", "created_at", "released_at", "track",
     }
     daemon_cols = {row[1] for row in conn.execute("PRAGMA table_info(daemon_jobs)")}
     assert "blocked_reason" in daemon_cols
@@ -267,14 +267,18 @@ def test_repair_sops_only_injects_synlynks_own_h_repo_specific_config(tmp_path, 
     gemini = (tmp_path / "GEMINI.md").read_text()
     agents = (tmp_path / "AGENTS.md").read_text()
 
-    assert "escalate to Agy." in gemini
-    assert "`feat/agy/<description>`" in gemini
-    assert "| pm / review | Agy | pm, review |" in gemini
-    assert "| implement / test / refactor | Codex | implement, test, refactor |" in gemini
+    # GEMINI.md is a per-turn file: it converges to the lean SOP index
+    # (gh:#2284), while the session-tier AGENTS.md keeps full SOP bodies.
+    assert "## SOP Index (load on demand)" in gemini
+    assert "## PR Review Discipline" in gemini
+    assert "escalate to Agy." not in gemini
+    assert "| pm / review | Agy | pm, review |" not in gemini
+    assert "| implement / test / refactor | Codex | implement, test, refactor |" not in gemini
 
     assert "escalate to Agy." in agents
     assert "`feat/codex/<description>`" in agents
     assert "| pm / review | Agy | pm, review |" in agents
+    assert "| implement / test / refactor | Codex | implement, test, refactor |" in agents
 
 
 def test_repair_sops_only_injects_synlynks_own_h_generic_branch_fallback(tmp_path, monkeypatch):
@@ -1296,7 +1300,7 @@ def test_wire_health_checks_into_real_synlynk_doc(project_dir, monkeypatch, caps
     )
     monkeypatch.setattr(sl, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(sl, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(sl, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(sl, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(sl, "_run_tc5", lambda files: {"passed": True, "missing": {}})
@@ -1340,7 +1344,7 @@ def test_synlynk_doctor_tc1tc2tc3tc5_silently_noop_regression_reports_schema_inc
     monkeypatch.setattr(sl._constants, "HARNESS_CAPABILITY_BASELINES", sl.HARNESS_CAPABILITY_BASELINES)
     monkeypatch.setattr(sl.doctor, "HARNESS_CAPABILITY_BASELINES", sl.HARNESS_CAPABILITY_BASELINES)
     monkeypatch.setattr(sl, "_run_tc1", lambda agent: {"passed": True, "requires_pty": False})
-    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(sl, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(sl, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(sl, "_run_tc5", lambda files: {"passed": True, "missing": {}})
@@ -1384,7 +1388,7 @@ def test_synlynk_doctor_reports_local_tc5_skip(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(sl.doctor, "HARNESS_CAPABILITY_BASELINES", patched_baselines)
     monkeypatch.setattr(sl, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(sl, "_run_tc1", lambda agent: {"passed": True, "requires_pty": False})
-    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(sl, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(sl, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(sl, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(sl, "_run_tc5", lambda files: {"passed": True, "missing": {}})

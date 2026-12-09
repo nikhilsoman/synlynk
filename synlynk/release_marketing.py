@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
@@ -162,25 +163,32 @@ def compile_html_to_pdf(
     """Compiles an HTML file to PDF using headless Chrome."""
     if dry_run:
         return True
+    if "PYTEST_CURRENT_TEST" in os.environ and not os.environ.get("SYNLYNK_ALLOW_LIVE_BROWSER"):
+        # Guard against unit tests launching host GUI Chrome processes
+        if getattr(subprocess.run, "__module__", None) == "subprocess":
+            return False
     binary = chrome_bin or find_chrome_binary()
     if not binary:
         return False
     abs_html = os.path.abspath(html_path)
     abs_pdf = os.path.abspath(pdf_path)
     os.makedirs(os.path.dirname(abs_pdf), exist_ok=True)
-    cmd = [
-        binary,
-        "--headless",
-        "--disable-gpu",
-        "--no-pdf-header-footer",
-        f"--print-to-pdf={abs_pdf}",
-        f"file://{abs_html}",
-    ]
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
-        return proc.returncode == 0 and os.path.isfile(abs_pdf) and os.path.getsize(abs_pdf) > 0
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    with tempfile.TemporaryDirectory() as tmp_user_dir:
+        cmd = [
+            binary,
+            "--headless=new",
+            "--no-sandbox",
+            "--disable-gpu",
+            f"--user-data-dir={tmp_user_dir}",
+            "--no-pdf-header-footer",
+            f"--print-to-pdf={abs_pdf}",
+            f"file://{abs_html}",
+        ]
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            return proc.returncode == 0 and os.path.isfile(abs_pdf) and os.path.getsize(abs_pdf) > 0
+        except (OSError, subprocess.TimeoutExpired):
+            return False
 
 
 def compile_docs_pdfs(
@@ -402,23 +410,26 @@ def execute_release_ceremony(
 
     # 3. PDF compilation
     pdfs_compiled: List[str] = []
-    try:
-        pdfs_compiled = compile_docs_pdfs(root=root, dry_run=dry_run)
-    except Exception as exc:
-        errors.append(f"PDF compilation failed: {exc}")
+    if not skip_build:
+        try:
+            pdfs_compiled = compile_docs_pdfs(root=root, dry_run=dry_run)
+        except Exception as exc:
+            errors.append(f"PDF compilation failed: {exc}")
 
     # 4. EPUB compilation
     epub_compiled: Optional[str] = None
-    try:
-        epub_compiled = compile_book_epub(root=root, dry_run=dry_run)
-    except Exception as exc:
-        errors.append(f"EPUB compilation failed: {exc}")
+    if not skip_build:
+        try:
+            epub_compiled = compile_book_epub(root=root, dry_run=dry_run)
+        except Exception as exc:
+            errors.append(f"EPUB compilation failed: {exc}")
 
     # 5. Mirror PDF and EPUB assets to website
-    try:
-        mirror_docs_pdfs_to_website(root=root, dry_run=dry_run)
-    except Exception as exc:
-        errors.append(f"PDF/EPUB mirroring failed: {exc}")
+    if not skip_build:
+        try:
+            mirror_docs_pdfs_to_website(root=root, dry_run=dry_run)
+        except Exception as exc:
+            errors.append(f"PDF/EPUB mirroring failed: {exc}")
 
     # 6. Website metadata update
     website_updated = False

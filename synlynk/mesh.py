@@ -61,6 +61,34 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
     }
 
 
+def contract_drift(previous_edges: List[Dict[str, Any]], current_edges: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return prior cross-repo calls whose route disappeared while the client remains.
+
+    A row is non-blocking. The caller records MESH_CONTRACT_DRIFT and still exits 0.
+    """
+    def endpoints(edges: List[Dict[str, Any]]) -> set:
+        found = set()
+        for edge in edges or []:
+            if not isinstance(edge, dict):
+                continue
+            if edge.get("source"):
+                found.add(str(edge.get("source")))
+            if edge.get("target"):
+                found.add(str(edge.get("target")))
+        return found
+
+    current_ids = endpoints(current_edges)
+    rows = []
+    for edge in previous_edges or []:
+        if not isinstance(edge, dict) or edge.get("kind") != "cross-repo-call":
+            continue
+        client = str(edge.get("source") or "")
+        route = str(edge.get("target") or "")
+        if client and route and client in current_ids and route not in current_ids:
+            rows.append({"source": client, "target": route, "kind": "cross-repo-call"})
+    return rows
+
+
 def infer_cross_repo_edges(merged_graph: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Infer cross-repository dependencies such as HTTP API contracts and client fetches."""
     nodes = merged_graph.get("nodes") or []
@@ -332,22 +360,26 @@ def get_worktree_modified_symbols(
     # Get active branch name
     branch_res = subprocess.run(
         ["git", "-C", str(worktree_dir), "branch", "--show-current"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
     )
     branch = branch_res.stdout.strip() or "(detached)"
 
     # Determine base ref for diff
     diff_args = ["git", "-C", str(worktree_dir), "diff", "-U0", f"{base_ref}...HEAD"]
-    diff_res = subprocess.run(diff_args, capture_output=True, text=True, check=False)
+    diff_res = subprocess.run(
+        diff_args, capture_output=True, text=True, errors="replace", check=False,
+    )
 
     if diff_res.returncode != 0:
         diff_args = ["git", "-C", str(worktree_dir), "diff", "-U0", "HEAD"]
-        diff_res = subprocess.run(diff_args, capture_output=True, text=True, check=False)
+        diff_res = subprocess.run(
+            diff_args, capture_output=True, text=True, errors="replace", check=False,
+        )
 
     # Also capture uncommitted (staged/unstaged) diff
     uncommitted_res = subprocess.run(
         ["git", "-C", str(worktree_dir), "diff", "-U0", "HEAD"],
-        capture_output=True, text=True, check=False,
+        capture_output=True, text=True, errors="replace", check=False,
     )
 
     combined_diff = diff_res.stdout + "\n" + uncommitted_res.stdout
@@ -389,7 +421,7 @@ def detect_worktree_ast_conflicts(
         # Discover worktrees via git
         res = subprocess.run(
             ["git", "-C", str(root_dir), "worktree", "list", "--porcelain"],
-            capture_output=True, text=True, check=False,
+            capture_output=True, text=True, errors="replace", check=False,
         )
         if res.returncode == 0:
             for line in res.stdout.splitlines():
@@ -399,13 +431,20 @@ def detect_worktree_ast_conflicts(
 
     # Collect modifications per worktree
     wt_data: List[Dict[str, Any]] = []
+    warnings: List[Dict[str, Any]] = []
     for wt in discovered_worktrees:
-        data = get_worktree_modified_symbols(wt, base_ref=base_ref)
+        try:
+            data = get_worktree_modified_symbols(wt, base_ref=base_ref)
+        except (UnicodeDecodeError, OSError, subprocess.SubprocessError) as exc:
+            warnings.append({
+                "worktree": wt,
+                "error": f"Unable to inspect worktree: {exc}",
+            })
+            continue
         if data.get("files"):
             wt_data.append(data)
 
     conflicts: List[Dict[str, Any]] = []
-    warnings: List[Dict[str, Any]] = []
     compatible: List[Dict[str, Any]] = []
 
     # Pairwise comparison
@@ -502,6 +541,11 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Colliding Symbols: {', '.join(c['conflicting_symbols'])}")
                 print(f"      💡 Recommendation: {c['recommendation']}")
 
+        if report["warnings"]:
+            print(f"\n  Worktrees skipped ({len(report['warnings'])}):")
+            for warning in report["warnings"]:
+                print(f"    - {warning['worktree']}: {warning['error']}")
+
         if report["ast_compatible"]:
             print(f"\n  ✅ AST-Compatible Concurrent Edits ({len(report['ast_compatible'])}):")
             for comp in report["ast_compatible"]:
@@ -510,7 +554,7 @@ def cmd_multirepo_mesh(args) -> int:
                 print(f"      Branch B: {comp['branch_b']} -> {', '.join(comp['symbols_b'][:3])}")
                 print(f"      Status: Disjoint AST symbols (Parallel-safe)")
 
-        if not report["critical_conflicts"] and not report["ast_compatible"]:
+        if not report["critical_conflicts"] and not report["ast_compatible"] and not report["warnings"]:
             print("  No overlapping modified files or AST symbol collisions across active worktrees.")
 
         print()

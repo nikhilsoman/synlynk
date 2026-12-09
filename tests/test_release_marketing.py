@@ -105,6 +105,8 @@ def test_execute_release_ceremony_live(tmp_path):
     assert res.readme_updated is True
     assert res.website_updated is True
     assert len(res.docs_updated) == 3
+    assert res.pdfs_compiled == []
+    assert res.epub_compiled is None
     readme = open(os.path.join(root, "README.md")).read()
     assert "version-0.20.0" in readme
     assert "2750%20collected" in readme
@@ -147,9 +149,26 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     monkeypatch.setattr("synlynk.policy.check_authority", lambda *args, **kwargs: type("Auth", (), {"allowed": True})())
 
     waives = ["hero=test", "install=test", "links=test", "commands=test"]
-    # Dry-run release should trigger dry-run marketing ceremony
+    # A plain release cut must reach the ceremony even though release.json
+    # still describes the previous release; the ceremony owns that sync.
     cmd_release(dry_run=True, version="0.19.0", role="dev", waive=waives)
-    # Release check docs
+    # Model the metadata committed with the proposed release before its
+    # fail-closed validation. The validator deliberately does not let a
+    # marketing dry-run create a new source-of-truth version.
+    (tmp_path / "VERSION").write_text("0.19.0\n")
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [v0.19.0]\n- Test release\n")
+    readme = tmp_path / "README.md"
+    readme.write_text(readme.read_text().replace("**v0.18.0:**", "**v0.19.0:**"))
+    (tmp_path / "website" / "src" / "_data" / "release.json").write_text(
+        json.dumps({"version": "0.19.0"})
+    )
+    (tmp_path / "pyproject.toml").write_text(
+        "[project]\n"
+        "dynamic = [\"version\"]\n\n"
+        "[tool.setuptools.dynamic]\n"
+        "version = {file = [\"VERSION\"]}\n"
+    )
+    # Release check docs validates the committed metadata without writing it.
     cmd_release(check_docs=True, version="0.19.0", role="dev", waive=waives)
 
 
@@ -177,4 +196,85 @@ def test_find_binaries():
     assert chrome is None or os.path.exists(chrome)
     pandoc = find_pandoc_binary()
     assert pandoc is None or os.path.exists(pandoc)
+
+
+def test_compile_html_to_pdf_headless_flags(monkeypatch, tmp_path):
+    html_file = tmp_path / "test.html"
+    html_file.write_text("<html><body>Test</body></html>")
+    pdf_file = tmp_path / "test.pdf"
+
+    captured_cmds = []
+
+    def mock_run(cmd, *args, **kwargs):
+        captured_cmds.append(cmd)
+        # Create dummy pdf file so compile_html_to_pdf sees success
+        pdf_file.write_bytes(b"%PDF-1.4 dummy content")
+        class MockProc:
+            returncode = 0
+        return MockProc()
+
+    monkeypatch.setattr("subprocess.run", mock_run)
+
+    success = compile_html_to_pdf(
+        str(html_file),
+        str(pdf_file),
+        chrome_bin="/usr/bin/fake-chrome",
+    )
+    assert success is True
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert cmd[0] == "/usr/bin/fake-chrome"
+    assert "--headless=new" in cmd
+    assert "--no-sandbox" in cmd
+    assert "--disable-gpu" in cmd
+    assert any(arg.startswith("--user-data-dir=") for arg in cmd)
+
+
+def test_execute_release_ceremony_respects_skip_build(monkeypatch, tmp_path):
+    import synlynk.release_marketing as rm
+    root = _setup_fixture_repo(tmp_path)
+
+    pdf_called = []
+    epub_called = []
+    mirror_called = []
+
+    monkeypatch.setattr(rm, "compile_docs_pdfs", lambda **kw: pdf_called.append(kw) or ["mock.pdf"])
+    monkeypatch.setattr(rm, "compile_book_epub", lambda **kw: epub_called.append(kw) or "mock.epub")
+    monkeypatch.setattr(rm, "mirror_docs_pdfs_to_website", lambda **kw: mirror_called.append(kw))
+    monkeypatch.setattr(rm, "verify_website_build", lambda **kw: (True, "Mock website build ok"))
+
+    # When skip_build=True, none of these should be called
+    res_skip = execute_release_ceremony(root, version="0.21.0", dry_run=False, skip_build=True)
+    assert res_skip.ok is True
+    assert len(pdf_called) == 0
+    assert len(epub_called) == 0
+    assert len(mirror_called) == 0
+    assert res_skip.pdfs_compiled == []
+    assert res_skip.epub_compiled is None
+
+    # When skip_build=False, all build steps should be called
+    res_build = execute_release_ceremony(root, version="0.21.0", dry_run=False, skip_build=False)
+    assert res_build.ok is True
+    assert len(pdf_called) == 1
+    assert len(epub_called) == 1
+    assert len(mirror_called) == 1
+    assert res_build.pdfs_compiled == ["mock.pdf"]
+    assert res_build.epub_compiled == "mock.epub"
+
+
+def test_compile_html_to_pdf_unmocked_under_pytest_is_safely_blocked(tmp_path):
+    html_file = tmp_path / "test.html"
+    html_file.write_text("<html><body>Test</body></html>")
+    pdf_file = tmp_path / "test.pdf"
+
+    # Under pytest with unmocked subprocess.run, it must refuse to spawn real host Chrome
+    success = compile_html_to_pdf(
+        str(html_file),
+        str(pdf_file),
+        chrome_bin="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    )
+    assert success is False
+    assert not pdf_file.exists()
+
+
 

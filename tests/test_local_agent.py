@@ -12,7 +12,10 @@ from synlynk import local_agent
 class TestLocalAgentConfigEditFormat(unittest.TestCase):
     def test_active_roster_pins_ornith_and_keeps_qwen_benchmark_only(self):
         repo_root = Path(__file__).resolve().parents[1]
-        with open(repo_root / ".agents" / "local.json") as f:
+        config_path = repo_root / ".agents" / "local.json"
+        if not config_path.is_file():
+            self.skipTest("local policy is omitted from this sparse worktree; full-checkout CI covers it")
+        with open(config_path) as f:
             config = json.load(f)
         self.assertEqual(config["pinned_model"], "Ornith-1.0-9B-4bit")
         ornith = next(m for m in config["models"] if m["id"] == "Ornith-1.0-9B-4bit")
@@ -24,6 +27,41 @@ class TestLocalAgentConfigEditFormat(unittest.TestCase):
         self.assertEqual(qwen["qualification"], "benchmark-only")
         self.assertNotIn("Qwen3.6-27B-4bit", [m["id"] for m in config["models"]])
         self.assertNotIn("Ternary-Bonsai-2-27B-mlx-2bit", [m["id"] for m in config["models"]])
+
+
+
+    def test_qualified_profiles_ornith_qwen_bonsai_gemma4(self):
+        """Verify all qualified profiles (Ornith, Qwen 3.6, Bonsai, Gemma4)
+        are properly configured according to their qualification status."""
+        repo_root = Path(__file__).resolve().parents[1]
+        with open(repo_root / ".agents" / "local.json") as f:
+            config = json.load(f)
+        
+        model_ids = [m["id"] for m in config["models"]]
+        
+        # Ornith: passed qualification, dispatch-eligible, pinned
+        self.assertIn("Ornith-1.0-9B-4bit", model_ids)
+        ornith = next(m for m in config["models"] if m["id"] == "Ornith-1.0-9B-4bit")
+        self.assertTrue(ornith.get("pinned", False))
+        self.assertNotEqual(ornith.get("dispatch_eligible"), False)
+        
+        # Qwen2.5-Coder: passed benchmark, not dispatch-eligible, marked benchmark-only
+        self.assertIn("Qwen2.5-Coder-14B-Instruct-4bit", model_ids)
+        qwen = next(m for m in config["models"] if m["id"] == "Qwen2.5-Coder-14B-Instruct-4bit")
+        self.assertFalse(qwen.get("dispatch_eligible"))
+        self.assertEqual(qwen.get("qualification"), "benchmark-only")
+        
+        # Qwen3.6: rejected for insufficient storage, should not be in roster
+        self.assertNotIn("Qwen3.6-27B-4bit", model_ids)
+        
+        # Bonsai: blocked on prism-ml support, should not be in roster
+        self.assertNotIn("Ternary-Bonsai-2-27B-mlx-2bit", model_ids)
+        
+        # Gemma4: serving-only qualification, not dispatch-eligible
+        self.assertIn("gemma-4-12B-it-qat-4bit", model_ids)
+        gemma4 = next(m for m in config["models"] if m["id"] == "gemma-4-12B-it-qat-4bit")
+        self.assertFalse(gemma4.get("dispatch_eligible"))
+        self.assertEqual(gemma4.get("qualification"), "serving-only")
 
 
 class TestPrismMlCheck(unittest.TestCase):
@@ -107,7 +145,7 @@ class TestNewRosterSchema(unittest.TestCase):
         }
         self.assertEqual(local_agent._pinned_model(config), "ornith")
 
-    def test_returns_empty_dispatch_flags_when_no_model_is_eligible(self):
+    def test_refuses_dispatch_flags_when_no_model_is_eligible(self):
         config = {
             "endpoint": "http://127.0.0.1:8000",
             "models": [{"id": "qwen", "dispatch_eligible": False}],
@@ -117,11 +155,12 @@ class TestNewRosterSchema(unittest.TestCase):
             json.dump(config, f)
             path = f.name
         try:
-            self.assertEqual(local_agent._local_dispatch_model_flags(path), [])
+            with self.assertRaisesRegex(ValueError, "no dispatch-eligible models"):
+                local_agent._local_dispatch_model_flags(path)
         finally:
             os.unlink(path)
 
-    def test_bonsai_excluded_when_prism_ml_absent(self):
+    def test_bonsai_refused_when_prism_ml_absent_without_silent_fallback(self):
         config = {
             "endpoint": "http://127.0.0.1:8000",
             "pinned_model": "Ternary-Bonsai-2-27B-mlx-2bit",
@@ -135,11 +174,10 @@ class TestNewRosterSchema(unittest.TestCase):
             path = f.name
         try:
             with patch("importlib.util.find_spec", return_value=None):
-                flags = local_agent._local_dispatch_model_flags(config_path=path)
+                with self.assertRaisesRegex(ValueError, "refusing to substitute"):
+                    local_agent._local_dispatch_model_flags(config_path=path)
         finally:
             os.unlink(path)
-        self.assertIn("openai/Ornith-1.0-9B-4bit", flags)
-        self.assertNotIn("openai/Ternary-Bonsai-2-27B-mlx-2bit", flags)
 
 
 class TestLoadLocalConfig(unittest.TestCase):
@@ -181,6 +219,130 @@ class TestPinnedModel(unittest.TestCase):
         self.assertEqual(local_agent._pinned_model(config), "a")
 
 
+class TestEffectiveLocalModelResolution(unittest.TestCase):
+    def _policy_path(self):
+        handle = tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False)
+        json.dump(
+            {
+                "endpoint": "http://127.0.0.1:8000",
+                "pinned_model": "ornith",
+                "models": [
+                    {"id": "ornith", "pinned": True, "edit_format": "diff"},
+                    {"id": "qwen", "dispatch_eligible": False, "edit_format": "whole"},
+                ],
+            },
+            handle,
+        )
+        handle.close()
+        return handle.name
+
+    def test_reports_effective_model_and_all_three_source_layers(self):
+        path = self._policy_path()
+        try:
+            result = local_agent.resolve_effective_local_model(
+                config_path=path,
+                live_model_ids=["ornith", "qwen", "gemma"],
+                catalog={
+                    "models": [
+                        {"model_id": "ornith", "harness": "local"},
+                        {"model_id": "gemma", "harness": "local"},
+                    ]
+                },
+            )
+        finally:
+            os.unlink(path)
+        self.assertEqual(result["effective_model"], "ornith")
+        self.assertEqual(result["edit_format"], "diff")
+        self.assertEqual(result["health"], "available")
+        self.assertEqual(result["sources"], {
+            "policy": "ornith", "catalog": "ornith", "live_inventory": "ornith"
+        })
+        self.assertEqual(result["drift"]["live_but_unapproved"], ["gemma", "qwen"])
+        self.assertEqual(result["drift"]["catalog_only"], ["gemma"])
+
+    def test_rejects_benchmark_only_model_for_dispatch_selection(self):
+        path = self._policy_path()
+        try:
+            with self.assertRaisesRegex(ValueError, "not dispatch-approved"):
+                local_agent.resolve_effective_local_model(path, requested_model="qwen")
+        finally:
+            os.unlink(path)
+
+    def test_selects_exact_approved_live_model_and_preserves_other_layers(self):
+        with tempfile.NamedTemporaryFile(mode="w", suffix=".json", delete=False) as handle:
+            json.dump({
+                "endpoint": "http://127.0.0.1:8000",
+                "pinned_model": "ornith",
+                "models": [
+                    {"id": "ornith", "pinned": True, "edit_format": "diff"},
+                    {"id": "other", "dispatch_eligible": True, "edit_format": "whole"},
+                ],
+            }, handle)
+            path = handle.name
+        try:
+            result = local_agent.resolve_effective_local_model(
+                config_path=path,
+                requested_model="other",
+                live_model_ids=["ornith", "other", "unapproved"],
+                catalog={"models": [{"model_id": "other", "harness": "local"}]},
+            )
+        finally:
+            os.unlink(path)
+
+        self.assertEqual(result["requested_model"], "other")
+        self.assertEqual(result["effective_model"], "other")
+        self.assertEqual(result["edit_format"], "whole")
+        self.assertEqual(result["sources"], {
+            "policy": "other", "catalog": "other", "live_inventory": "other"
+        })
+        self.assertEqual(result["drift"]["live_but_unapproved"], ["unapproved"])
+        self.assertEqual(result["catalog_model"]["model_id"], "other")
+
+    def test_rejects_policy_model_absent_from_live_inventory_without_fallback(self):
+        path = self._policy_path()
+        try:
+            with self.assertRaisesRegex(ValueError, "not currently served.*Start oMLX"):
+                local_agent.resolve_effective_local_model(
+                    config_path=path, live_model_ids=["qwen-coder"]
+                )
+        finally:
+            os.unlink(path)
+
+    @patch("synlynk.local_agent._health_check")
+    def test_requires_healthy_live_inventory_for_production_resolution(self, mock_health):
+        path = self._policy_path()
+        mock_health.return_value = {
+            "reachable": True,
+            "status": "healthy",
+            "available_models": ["ornith"],
+        }
+        try:
+            result = local_agent.resolve_effective_local_model(
+                config_path=path, require_live_inventory=True
+            )
+        finally:
+            os.unlink(path)
+        self.assertEqual(result["inventory_status"], "healthy")
+        self.assertEqual(result["health"], "available")
+
+    @patch("synlynk.local_agent._health_check")
+    def test_auth_failure_is_actionable_and_does_not_leak_api_key(self, mock_health):
+        path = self._policy_path()
+        mock_health.return_value = {
+            "reachable": False, "status": "unauthenticated", "error": "HTTP 401 Unauthorized"
+        }
+        try:
+            with self.assertRaisesRegex(ValueError, "configure OPENAI_API_KEY") as raised:
+                local_agent.resolve_effective_local_model(
+                    config_path=path,
+                    require_live_inventory=True,
+                    api_key="never-print-this-secret",
+                )
+        finally:
+            os.unlink(path)
+        self.assertNotIn("never-print-this-secret", str(raised.exception))
+
+
 class TestHealthCheck(unittest.TestCase):
     """oMLX's OpenAI-compatible /v1/models endpoint."""
 
@@ -193,6 +355,7 @@ class TestHealthCheck(unittest.TestCase):
         mock_urlopen.return_value.__enter__.return_value = mock_resp
         result = local_agent._health_check("http://127.0.0.1:8080")
         self.assertTrue(result["reachable"])
+        self.assertEqual(result["status"], "healthy")
         self.assertIn("ornith-1.0-9b", result["available_models"])
 
     @patch("synlynk.local_agent.urllib.request.urlopen")
@@ -202,7 +365,43 @@ class TestHealthCheck(unittest.TestCase):
         mock_urlopen.side_effect = urllib.error.URLError("connection refused")
         result = local_agent._health_check("http://127.0.0.1:8080")
         self.assertFalse(result["reachable"])
+        self.assertEqual(result["status"], "endpoint_unavailable")
         self.assertIn("connection refused", result["error"])
+
+    @patch("synlynk.local_agent.urllib.request.urlopen")
+    def test_health_check_rejects_malformed_inventory(self, mock_urlopen):
+        mock_resp = MagicMock()
+        mock_resp.read.return_value = json.dumps({"models": [{"id": "ornith"}]}).encode("utf-8")
+        mock_urlopen.return_value.__enter__.return_value = mock_resp
+
+        result = local_agent._health_check("http://127.0.0.1:8080")
+
+        self.assertFalse(result["reachable"])
+        self.assertEqual(result["status"], "malformed_inventory")
+
+    @patch("synlynk.local_agent.urllib.request.urlopen")
+    def test_health_check_classifies_unauthenticated_without_echoing_key(self, mock_urlopen):
+        import urllib.error
+
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            "http://127.0.0.1:8080/v1/models", 401, "Unauthorized", {}, None
+        )
+        result = local_agent._health_check(
+            "http://127.0.0.1:8080", api_key="never-print-this-secret"
+        )
+
+        self.assertFalse(result["reachable"])
+        self.assertEqual(result["status"], "unauthenticated")
+        self.assertNotIn("never-print-this-secret", json.dumps(result))
+
+    @patch("synlynk.local_agent.urllib.request.urlopen")
+    def test_health_check_classifies_direct_timeout(self, mock_urlopen):
+        mock_urlopen.side_effect = TimeoutError("timed out")
+
+        result = local_agent._health_check("http://127.0.0.1:8080")
+
+        self.assertFalse(result["reachable"])
+        self.assertEqual(result["status"], "timeout")
 
 
 class TestLocalDispatchModelFlags(unittest.TestCase):
@@ -267,6 +466,26 @@ class TestLocalDispatchModelFlagsProviderPrefix(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertIn("Ornith-1.0-9B-4bit", printed)
         self.assertNotIn("Missing models", printed)
+        self.assertIn("effective model: Ornith-1.0-9B-4bit", printed)
+
+    def test_doctor_reports_live_inventory_drift(self):
+        healthy_response = {"reachable": True, "available_models": ["ornith", "qwen"]}
+        with patch("synlynk.local_agent._health_check", return_value=healthy_response), \
+             patch("synlynk.local_agent.shutil.which", return_value="/usr/local/bin/aider"), \
+             patch("synlynk.local_agent._get_db"), \
+             patch("synlynk.local_agent_seed.seed_local_capability_envelope"):
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "local.json")
+                with open(path, "w") as f:
+                    json.dump({
+                        "endpoint": "http://127.0.0.1:8000",
+                        "models": [{"id": "ornith", "pinned": True, "edit_format": "whole"}],
+                    }, f)
+                with patch("builtins.print") as mock_print:
+                    result = local_agent.cmd_local_doctor(path)
+        printed = " ".join(str(call.args[0]) for call in mock_print.call_args_list)
+        self.assertEqual(result, 0)
+        self.assertIn("model drift [live_but_unapproved]: qwen", printed)
 
 
 class TestLocalDispatchStarterTierGuardrails(unittest.TestCase):

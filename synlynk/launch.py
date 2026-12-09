@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+import sqlite3
 from typing import Optional
 
 _BOLD = "\033[1m"
@@ -13,6 +14,63 @@ _YELLOW = "\033[33m"
 _CYAN = "\033[36m"
 _DIM = "\033[2m"
 _RESET = "\033[0m"
+
+
+def _scan_metric(scan: dict, metric: str) -> int:
+    if metric == "coverage":
+        tests = scan.get("tests") or {}
+        value = tests.get("ratio", scan.get("test_ratio", 0)) if isinstance(tests, dict) else scan.get("test_ratio", 0)
+        return round(float(value or 0) * 100)
+    else:
+        source = scan.get("source") or []
+        value = (sum(float(item.get("typed_pct", 0) or 0) for item in source) / len(source)) if source else scan.get("typed_pct", 0)
+        return round(float(value or 0))
+
+
+def _returning_launch_summary(scan: dict, repo_dir: str = ".", db_path: str = None) -> Optional[dict]:
+    """Return the welcome-back data when the canonical ledger has prior jobs."""
+    scan_path = os.path.join(repo_dir, ".synlynk", "scan-result.json")
+    try:
+        with open(scan_path, encoding="utf-8") as handle:
+            previous_scan = json.load(handle)
+    except (OSError, ValueError, TypeError):
+        return None
+    if not isinstance(previous_scan, dict):
+        return None
+
+    close_conn = False
+    try:
+        if db_path is None:
+            import synlynk
+            conn = synlynk.open_state_db(read_only=True)
+            close_conn = True
+        else:
+            conn = sqlite3.connect(db_path)
+            close_conn = True
+        row = conn.execute(
+            "SELECT status, job_id FROM daemon_jobs ORDER BY enqueued_at DESC LIMIT 1"
+        ).fetchone()
+    except (OSError, sqlite3.Error, AttributeError):
+        return None
+    finally:
+        if close_conn and "conn" in locals():
+            conn.close()
+    if not row:
+        return None
+
+    try:
+        from synlynk import _select_launch_tasks
+        next_template = (_select_launch_tasks(scan) or [None])[0]
+    except Exception:
+        next_template = None
+    return {
+        "last_job": {"status": row[0], "job_id": row[1]},
+        "coverage": _scan_metric(scan, "coverage"),
+        "typed": _scan_metric(scan, "typed"),
+        "coverage_delta": _scan_metric(scan, "coverage") - _scan_metric(previous_scan, "coverage"),
+        "typed_delta": _scan_metric(scan, "typed") - _scan_metric(previous_scan, "typed"),
+        "next_template": next_template,
+    }
 
 
 def find_top_scan_finding(scan: dict = None, repo_dir: str = ".") -> dict:
@@ -133,6 +191,7 @@ def dispatch_first_win_remediation(
         job = dispatch_agent(
             agent=target_agent,
             task=prompt,
+            story_id="story-ftue-firstwin",
             requires_gh_write=True,
             force_agent=True,
         )
