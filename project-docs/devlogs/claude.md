@@ -634,6 +634,8 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - Found: `test_e2e.py::test_init_force_reruns_without_error` is flaky on main (about 1 in 3). Cause: `init --force` rollback stash conflicts on ephemeral `.codex/tmp/arg0-macos/*` files created by the codex discovery probe. Filed gh:#5424; goal-7ddc0d0e, story-ef4299fd, v0.39.0 phase 15.
 - Ops lessons: role App token cache went stale (restart the daemon refreshes it; `daemon --install-service` is the durable fix); git push needs the role token via `http.extraheader` because the credential helper goes through the gh shim; `synlynk pr check` needs `GH_TOKEN` set to the role token or its sentinel check fails closed; zsh `GID` is a read-only variable.
 - Cost: native PM work logged for #5420 (450K in / 45K out, est.) and #5421 (150K in / 10K out, est.).
+[@claude]
+
 ## 2026-11-23 — gh:#5443 (LIVE-34) item 3 shipped: PR #5459 merged, two harness failures worked around
 
 - Fixed the `github_sync_map` entity_id drift bug for roadmap arcs/phases (`synlynk/roadmap_identity.py` —
