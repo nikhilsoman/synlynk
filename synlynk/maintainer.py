@@ -124,10 +124,12 @@ _SEVERITY_INDICATORS = {
 
 
 def format_triage_issue_title(group: dict) -> str:
-    """Format a clean single-line GitHub issue title for a recurring sentinel."""
+    """Format a clean single-line GitHub issue title for a sentinel fault group."""
     code = str(group.get("code") or "GENERAL").strip()
     sev = str(group.get("severity") or "INFO").strip().upper()
-    return f"[Maintainer Triage] {code}: recurring {sev.lower()} sentinel"
+    occurrences = int(group.get("total_occurrences") or 1)
+    unit = "occurrence" if occurrences == 1 else "occurrences"
+    return f"[Maintainer Triage] [{sev}] {code} ({occurrences} {unit})"
 
 
 def format_triage_issue(group: dict) -> str:

@@ -654,7 +654,7 @@ def test_format_triage_issue_includes_chronology_investigation_and_verbs():
     assert "\n" not in title
     assert not title.startswith("#")
     assert "GOVERNS_PHASE_MISSING" in title
-    assert title == "[Maintainer Triage] GOVERNS_PHASE_MISSING: recurring critical sentinel"
+    assert title == "[Maintainer Triage] [CRITICAL] GOVERNS_PHASE_MISSING (12 occurrences)"
 
     body = format_triage_issue(group)
     assert "## Chronology" in body
@@ -663,6 +663,14 @@ def test_format_triage_issue_includes_chronology_investigation_and_verbs():
     assert "## Operator Actions" in body
     assert "/approve" in body and "/hold" in body and "/dismiss" in body
     assert "CRITICAL" in body
+
+
+def test_format_triage_issue_title_uses_singular_occurrence_count():
+    from synlynk.maintainer import format_triage_issue_title
+
+    assert format_triage_issue_title(
+        {"code": "ONE", "severity": "warning", "total_occurrences": 1}
+    ) == "[Maintainer Triage] [WARNING] ONE (1 occurrence)"
 
 
 def test_sentinel_triage_action_sets_clean_title_and_full_body(monkeypatch):
