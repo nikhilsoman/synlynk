@@ -509,48 +509,29 @@ def test_ensure_github_issue_for_story_parses_issue_number_from_url_stdout(tmp_p
     assert result == 123
 
 
-def test_ensure_github_issue_for_story_writes_unverified_entry_if_number_parse_fails(tmp_path, monkeypatch):
+def test_ensure_github_issue_for_story_records_success_and_blocks_duplicate_retry_if_number_parse_fails(tmp_path, monkeypatch):
     import subprocess
     from synlynk.maintainer import _ensure_github_issue_for_story, _read_promotion_audit_log
 
     _fake_qa_token(tmp_path)
+    calls = []
 
     def _fake_run(cmd, **kwargs):
         if "list" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
+        calls.append(cmd)
         return subprocess.CompletedProcess(cmd, 0, stdout="no issue number here", stderr="")
 
     monkeypatch.setattr("subprocess.run", _fake_run)
 
-    result = _ensure_github_issue_for_story({"story_id": "s1", "title": "t"}, repo_root=str(tmp_path), cycle_id="cycle-1")
-    assert result is None  # number unknown, so the write cannot be verified
+    story = {"story_id": "s1", "title": "t"}
+    result = _ensure_github_issue_for_story(story, repo_root=str(tmp_path), cycle_id="cycle-1")
+    retry = _ensure_github_issue_for_story(story, repo_root=str(tmp_path), cycle_id="cycle-2")
+    assert result is None  # number unknown, but the write still succeeded
+    assert retry is None
+    assert len(calls) == 1
     entries = _read_promotion_audit_log(str(tmp_path))
-    assert any(e["status"] == "unverified" and e["signature"] == "s1" for e in entries)
-
-
-def test_ensure_github_issue_for_story_does_not_mark_unverified_write_completed(tmp_path, monkeypatch):
-    import subprocess
-    from synlynk.maintainer import _ensure_github_issue_for_story, _read_promotion_audit_log
-
-    _fake_qa_token(tmp_path)
-
-    def _fake_run(cmd, **kwargs):
-        if "list" in cmd:
-            return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
-        return subprocess.CompletedProcess(cmd, 0, stdout="created without a verifiable issue URL", stderr="")
-
-    monkeypatch.setattr("subprocess.run", _fake_run)
-
-    result = _ensure_github_issue_for_story(
-        {"story_id": "s-unverified", "title": "t"},
-        repo_root=str(tmp_path),
-        cycle_id="cycle-1",
-    )
-
-    assert result is None
-    entries = _read_promotion_audit_log(str(tmp_path))
-    assert not any(e["status"] == "completed" and e["signature"] == "s-unverified" for e in entries)
-    assert any(e["status"] == "unverified" and e["signature"] == "s-unverified" for e in entries)
+    assert any(e["status"] == "completed" and e["signature"] == "s1" for e in entries)
 
 
 def test_ensure_github_issue_for_story_blocks_retry_while_attempt_in_flight(tmp_path, monkeypatch):

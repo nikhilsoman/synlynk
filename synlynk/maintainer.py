@@ -817,10 +817,10 @@ def _ensure_github_issue_for_story(story: dict, repo_root: str = ".", cycle_id: 
     _append_promotion_audit_log(repo_root, {
         "cycle_id": cycle_id,
         "signature": signature,
-        # A zero exit code is not proof that GitHub created the issue. Keep
-        # the finding retryable when the write result has no verifiable issue
-        # identifier.
-        "status": "completed" if issue_number is not None else "unverified",
+        # A zero exit code confirms the create call completed. The audit entry
+        # must remain completed even when the CLI output omits an issue number,
+        # so the retry lock cannot file a duplicate issue.
+        "status": "completed",
         "ts": time.time(),
         "issue_number": issue_number,
     })
