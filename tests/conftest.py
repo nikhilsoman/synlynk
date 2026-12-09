@@ -3,6 +3,8 @@ import json
 import sys
 import subprocess
 import shutil
+import tempfile
+import atexit
 import pytest
 
 os.environ.setdefault("SYNLYNK_REGISTRY_PATH", f"/tmp/synlynk-test-reg-{os.getpid()}.json")
@@ -20,6 +22,20 @@ def isolate_instruction_receipt_environment(monkeypatch):
         monkeypatch.delenv(key, raising=False)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+
+_collection_home = tempfile.mkdtemp(prefix="synlynk-test-home-")
+atexit.register(shutil.rmtree, _collection_home, ignore_errors=True)
+os.environ["HOME"] = _collection_home
+os.environ["USERPROFILE"] = _collection_home
+
+@pytest.fixture(autouse=True)
+def isolate_user_home(tmp_path_factory, monkeypatch):
+    """Give every test a fresh home before other autouse fixtures run."""
+    home = tmp_path_factory.mktemp("home") / "isolated-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    yield
 
 @pytest.fixture(autouse=True)
 def _reset_routing_fallback():
