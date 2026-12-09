@@ -5,17 +5,331 @@ The ecosystem block is the existing ``synlynk status --json`` seam
 a second status API."""
 import json
 import os
+import re
 import subprocess
 import sys
+import tempfile
+import threading
 import time
 from typing import Optional
+from urllib.parse import urlsplit
 from synlynk.observatory import build_job_observatory_snapshot
 from synlynk.viz_views import build_workspace_views_snapshot
-from synlynk import _query_repo_file_tree
+from synlynk.scan import _query_repo_file_tree
 def _pkg():
     """Package namespace tests and the Vizor daemon rebind."""
     import synlynk.viz as viz
     return viz
+
+
+def report_issue_payload(route: str, meta: dict) -> dict:
+    """Build the public-safe Vizor issue payload from allowlisted fields."""
+    from synlynk.report_bundle import fingerprint
+
+    route_path = urlsplit(str(route or "")).path or "/"
+    version = str((meta or {}).get("version") or "unavailable")
+    if not re.fullmatch(r"[A-Za-z0-9._+-]{1,64}", version):
+        version = "unavailable"
+
+    issue_fingerprint = str((meta or {}).get("fingerprint") or "")
+    if not re.fullmatch(r"[0-9a-f]{12}", issue_fingerprint):
+        issue_fingerprint = fingerprint([], f"vizor:{route_path}", 0, "")
+
+    return {
+        "route": route_path,
+        "version": version,
+        "fingerprint": issue_fingerprint,
+    }
+
+
+def load_workspace_sentinel_alerts(sentinel_path: str, *, active_only: bool = False) -> list:
+    """Project sentinel.md into the Overview and SSE alert shape.
+
+    The message text is the reproduction record. This function does not write
+    the file and does not execute anything inside it.
+    """
+    from synlynk.sentinel import _iter_sentinel_alerts
+
+    alerts = []
+    try:
+        parsed = _iter_sentinel_alerts(sentinel_path, active_only=active_only)
+    except Exception:
+        return []
+    for alert in parsed:
+        sev = alert.get("original_severity") or alert.get("severity") or "INFO"
+        sev_upper = str(sev).strip().upper()
+        if sev_upper in ("CRITICAL", "CRIT"):
+            severity_out = "CRITICAL"
+        elif sev_upper in ("WARNING", "WARN"):
+            severity_out = "WARNING"
+        else:
+            severity_out = "INFO"
+        raw_line = alert.get("raw_line") or ""
+        alerts.append({
+            "ts": alert.get("timestamp") or "",
+            "pattern": alert.get("code") or "",
+            "severity": severity_out,
+            "resolved": "[RESOLVED]" in raw_line or alert.get("code") == "RESOLVED",
+            "message": alert.get("message") or "",
+            "raw_line": raw_line,
+            "occurrences": int(alert.get("occurrences") or 1),
+            "first_seen": alert.get("first_seen") or alert.get("timestamp") or "",
+            "last_seen": alert.get("last_seen") or alert.get("timestamp") or "",
+        })
+    return alerts
+
+
+def load_sentinel_acks(path: str) -> dict:
+    """Read the ack sidecar. A missing or corrupt file is an empty ack set.
+
+    Writes land in a later change. This reader must not create the file.
+    """
+    empty = {"version": 1, "acks": []}
+    if not path or not os.path.isfile(path):
+        return empty
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError):
+        import logging
+        logging.getLogger(__name__).info("sentinel acks unreadable: %s", path)
+        return {"version": 1, "acks": []}
+    if not isinstance(data, dict) or not isinstance(data.get("acks"), list):
+        import logging
+        logging.getLogger(__name__).info("sentinel acks unreadable: %s", path)
+        return {"version": 1, "acks": []}
+    result = {"version": 1, "acks": data["acks"]}
+    if data.get("slug") is not None:
+        result["slug"] = str(data["slug"])
+    return result
+
+
+_ACK_LOCKS = {}
+_ACK_LOCKS_GUARD = threading.Lock()
+
+
+def _ack_lock(path: str):
+    key = os.path.abspath(path)
+    with _ACK_LOCKS_GUARD:
+        return _ACK_LOCKS.setdefault(key, threading.Lock())
+
+
+def save_sentinel_ack(path: str, row: dict, *, slug: str) -> dict:
+    """Upsert one ack in a workspace-owned sidecar using atomic replace."""
+    parent = os.path.dirname(path)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with _ack_lock(path):
+        data = load_sentinel_acks(path)
+        rows = list(data.get("acks") or [])
+        kind = str(row.get("kind") or "")
+
+        def _matches(existing: dict) -> bool:
+            if str(existing.get("kind") or "") != kind:
+                return False
+            if kind == "occurrence":
+                return list(existing.get("identity") or []) == list(row.get("identity") or [])
+            return str(existing.get("code") or "").upper() == str(row.get("code") or "").upper()
+
+        rows = [existing for existing in rows if not _matches(existing)]
+        rows.append(dict(row))
+        output = {"version": 1, "slug": str(slug), "acks": rows}
+        fd, temporary = tempfile.mkstemp(
+            prefix="sentinel-acks-", suffix=".tmp", dir=parent or "."
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                json.dump(output, handle, indent=2)
+                handle.write("\n")
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return output
+
+
+def raise_sentinel_issue(slug: str, repo_path: str, group: dict) -> str:
+    """Create one bounded support issue for a sentinel group."""
+    code = str(group.get("code") or "UNPARSED").upper()
+    count = int(group.get("count") or 1)
+    brief = investigate_brief(slug, group)
+    raw_lines = [
+        str(member.get("raw_line") or "")
+        for member in (group.get("members") or [])[:20]
+        if member.get("raw_line")
+    ]
+    body_lines = [
+        f"Workspace: {slug}",
+        f"Code: {code}",
+        f"Severity: {group.get('severity') or 'WARNING'}",
+        f"First seen: {group.get('first_seen') or ''}",
+        f"Last seen: {group.get('last_seen') or ''}",
+        f"Count: {count}",
+        "",
+        "Sample alerts:",
+        *[f"- {line}" for line in raw_lines],
+        "",
+        "Investigation brief:",
+        "```json",
+        json.dumps(brief, indent=2),
+        "```",
+    ]
+    env = os.environ.copy()
+    env.pop("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", None)
+    argv = [
+        "synlynk", "gh", "--role", "support", "--",
+        "issue", "create",
+        "--title", f"[support] sentinel: {code} ({count})",
+        "--body", "\n".join(body_lines),
+    ]
+    result = subprocess.run(
+        argv, capture_output=True, text=True, check=False, env=env,
+        cwd=str(repo_path),
+    )
+    if result.returncode != 0:
+        raise RuntimeError("gh failed")
+    for line in reversed((result.stdout or "").splitlines()):
+        candidate = line.strip()
+        if candidate.startswith("https://"):
+            return candidate
+    raise RuntimeError("gh returned no issue URL")
+
+
+def investigate_brief(slug: str, group: dict) -> dict:
+    """Build the bounded, command-free clipboard payload for one group."""
+    from synlynk.sentinel import _alert_identity, _extract_sentinel_agent
+
+    code = str(group.get("code") or "UNPARSED").upper()
+    members = list(group.get("members") or [])[:20]
+    messages = [str(member.get("message") or "") for member in members]
+    identities = [list(_alert_identity({
+        "severity": member.get("severity"),
+        "code": code if code != "UNPARSED" else "",
+        "message": member.get("message") or "",
+    })) for member in members]
+    job_ids = []
+    agents = []
+    for member in members:
+        source = " ".join((
+            str(member.get("message") or ""),
+            str(member.get("raw_line") or ""),
+        ))
+        for job_id in re.findall(r"\bjob-[0-9a-f]+\b", source, flags=re.IGNORECASE):
+            if job_id not in job_ids and len(job_ids) < 20:
+                job_ids.append(job_id)
+        agent = _extract_sentinel_agent(str(member.get("raw_line") or ""))
+        if agent and agent not in agents and len(agents) < 20:
+            agents.append(agent)
+    return {
+        "slug": str(slug),
+        "code": code,
+        "severity": str(group.get("severity") or "WARNING").upper(),
+        "count": int(group.get("count") or 0),
+        "first_seen": str(group.get("first_seen") or ""),
+        "last_seen": str(group.get("last_seen") or ""),
+        "sample_messages": messages,
+        "identities": identities,
+        "job_ids": job_ids,
+        "agents": agents,
+    }
+
+
+_SEV_RANK = {"CRITICAL": 3, "CRIT": 3, "WARNING": 2, "WARN": 2, "INFO": 1}
+
+
+def _code_key(alert: dict) -> str:
+    code = str(alert.get("pattern") or alert.get("code") or "").strip().upper()
+    return code or "UNPARSED"
+
+
+def _last_seen(alert: dict) -> str:
+    return str(alert.get("last_seen") or alert.get("ts") or "")
+
+
+def group_workspace_sentinel_alerts(alerts, acks=None, *, member_cap: int = 50) -> dict:
+    """Split projected alerts into Active groups and Acked groups.
+
+    ``acks`` is the sidecar object ``{"version": 1, "acks": [...]}`` or ``{}``.
+    Occurrence / pattern hide rules are applied here so Overview and SSE share one shape.
+    """
+    from synlynk.sentinel import _alert_identity
+
+    acks = acks or {}
+    ack_rows = list(acks.get("acks") or [])
+    active_alerts = [a for a in (alerts or []) if not a.get("resolved")]
+    buckets = {}
+    for alert in active_alerts:
+        key = _code_key(alert)
+        bucket = buckets.setdefault(key, [])
+        bucket.append(alert)
+
+    def _hidden(alert, code, pattern_rows):
+        identity = list(_alert_identity({
+            "severity": alert.get("severity"),
+            "code": code if code != "UNPARSED" else "",
+            "message": alert.get("message") or "",
+        }))
+        last = _last_seen(alert)
+        for row in ack_rows:
+            kind = row.get("kind")
+            if kind == "occurrence" and list(row.get("identity") or []) == identity:
+                watermark = str(row.get("last_seen_at_ack") or "")
+                if not last or last <= watermark:
+                    return True
+            if row in pattern_rows:
+                watermark = str(row.get("last_seen_at_ack") or "")
+                if not last or last <= watermark:
+                    return True
+        return False
+
+    def _pack(code, members, collapsed_default):
+        count = sum(int(m.get("occurrences") or 1) for m in members)
+        firsts = [m.get("first_seen") or m.get("ts") or "" for m in members]
+        lasts = [_last_seen(m) for m in members]
+        worst = max(members, key=lambda m: _SEV_RANK.get(str(m.get("severity") or "").upper(), 0))
+        shown = members[:member_cap]
+        return {
+            "code": code,
+            "severity": str(worst.get("severity") or "WARNING").upper(),
+            "count": count,
+            "first_seen": min((x for x in firsts if x), default=""),
+            "last_seen": max((x for x in lasts if x), default=""),
+            "collapsed": bool(collapsed_default if collapsed_default is not None else count > 3),
+            "members": shown,
+            "hidden_member_count": max(0, len(members) - len(shown)),
+        }
+
+    groups = []
+    acked = []
+    for code, members in buckets.items():
+        pattern_rows = []
+        for row in ack_rows:
+            if row.get("kind") not in ("pattern", "group"):
+                continue
+            if str(row.get("code") or "").upper() != code:
+                continue
+            watermark = str(row.get("last_seen_at_ack") or "")
+            if not any(_last_seen(member) and _last_seen(member) > watermark for member in members):
+                pattern_rows.append(row)
+        visible = [m for m in members if not _hidden(m, code, pattern_rows)]
+        hidden = [m for m in members if _hidden(m, code, pattern_rows)]
+        if visible:
+            packed = _pack(code, visible, None)
+            packed["collapsed"] = packed["count"] > 3
+            groups.append(packed)
+        if hidden:
+            packed = _pack(code, hidden, True)
+            packed["collapsed"] = True
+            acked.append(packed)
+    groups.sort(key=lambda g: (-_SEV_RANK.get(g["severity"], 0), -g["count"], g["code"]))
+    acked.sort(key=lambda g: g["code"])
+    return {
+        "groups": groups,
+        "acked": acked,
+        "active_count": sum(g["count"] for g in groups),
+        "acked_count": sum(g["count"] for g in acked),
+    }
+
 
 def collect_data(*, db_path: Optional[str] = None) -> dict:
     """Collect workspace-owned goal data from an explicitly scoped ledger.
@@ -91,6 +405,50 @@ def _repo_github_url(repo_path: str) -> Optional[str]:
         return None
     slug = slug[:-4] if slug.endswith(".git") else slug
     return f"https://github.com/{slug}" if slug else None
+
+
+def _load_pending_approvable_prs() -> list[dict]:
+    """Return open, non-draft PRs that GitHub currently considers clean."""
+    try:
+        result = subprocess.run(
+            [
+                "gh", "pr", "list", "--state", "open",
+                "--json", "number,isDraft,mergeStateStatus",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    if result.returncode != 0:
+        return []
+    try:
+        pull_requests = json.loads(result.stdout or "[]")
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(pull_requests, list):
+        return []
+    return [
+        pull_request
+        for pull_request in pull_requests
+        if isinstance(pull_request, dict)
+        and not pull_request.get("isDraft")
+        and pull_request.get("mergeStateStatus") == "CLEAN"
+    ]
+
+
+def _merge_routes_through_reviewer_dispatch() -> bool:
+    """Whether policy delegates every merge to a review role."""
+    try:
+        from synlynk.policy import load_policy
+
+        can_merge = load_policy(repo_path=os.getcwd()).get("merge_authority", {}).get("can_merge", [])
+    except Exception:
+        return False
+    if not isinstance(can_merge, list) or not can_merge:
+        return False
+    return set(can_merge).issubset({"qa", "reviewer", "architect"})
 
 def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _ts() -> str:
@@ -198,11 +556,17 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
             "costs": {"total_usd": 0.0, "total_usd_estimated": 0.0, "by_agent": {}, "by_stage": {}},
             "agents": {},
             "workspace_agents": _load_workspace_agents(),
+            "maintainer_ops": _load_role_ops_data("maintainer"),
+            "archetypes": _load_archetypes(),
+            "workflow_edges": _load_workflow_edges(),
+            "capability_registry": _load_capability_registry(),
             "workspace_map": _load_workspace_map(),
             "file_tree": file_tree,
             "notes": _load_json_optional(_pkg().VIZ_NOTES_PATH, default={}),
             "jobs": observatory.get("jobs", []),
             "actions": _load_action_history(),
+            "pending_approvable_prs": _load_pending_approvable_prs(),
+            "reviewer_dispatch": _merge_routes_through_reviewer_dispatch(),
             "ecosystem": {},
             "observatory": observatory,
         }
@@ -226,6 +590,67 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 return json.load(f)
         except Exception:
             return {}
+
+    def _load_capability_registry() -> list:
+        from synlynk import capability_registry
+        try:
+            native_caps = capability_registry.load_native_capabilities()
+        except ValueError:
+            native_caps = []
+        try:
+            local_caps = capability_registry.load_local_capabilities()
+        except ValueError:
+            local_caps = []
+        return native_caps + local_caps
+
+    _ENFORCED_AUTHORITIES = {"worktree_cleanup", "release_cut", "policy_sync", "approve_priority"}
+
+    def _load_archetypes() -> list:
+        try:
+            from synlynk.db import _get_db
+            from synlynk.archetypes import list_archetypes
+            conn = _get_db()
+            try:
+                return list_archetypes(conn)
+            finally:
+                conn.close()
+        except Exception:
+            return []
+
+    def _load_workflow_edges() -> list:
+        try:
+            from synlynk.db import _get_db
+            conn = _get_db()
+            try:
+                rows = conn.execute(
+                    "SELECT edge_id, source_agent_id, target_agent_id, edge_type, properties_json FROM agent_workflow_edges"
+                ).fetchall()
+                return [
+                    {
+                        "edge_id": r[0],
+                        "source_agent_id": r[1],
+                        "target_agent_id": r[2],
+                        "edge_type": r[3],
+                        "properties_json": r[4],
+                    }
+                    for r in rows
+                ]
+            finally:
+                conn.close()
+        except Exception:
+            return []
+
+    def _load_role_ops_data(role_slug: str) -> Optional[dict]:
+        """Build Role Operations Panel data if role_slug has registered actions."""
+        try:
+            import synlynk.maintainer  # noqa: F401 - ensures maintainer actions are registered
+            from synlynk.maintainer_registry import build_maintainer_ops_data, registered_actions
+
+            if not registered_actions(role_slug=role_slug):
+                return None
+            return build_maintainer_ops_data(role_slug, repo_root=".")
+        except Exception:
+            return None
 
     def _load_workspace_agents() -> list:
         """Project the durable agent registry into the Vizor data shape."""
@@ -251,6 +676,12 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 charter, revision = agent_store.read_charter(entry.get("agent_id", ""))
             except Exception:
                 charter, revision = "", 0
+            if not charter:
+                try:
+                    from synlynk import agent_cli
+                    charter = agent_cli.SEED_CHARTERS.get(role, "")
+                except Exception:
+                    charter = ""
             metadata = {}
             body = charter
             if charter.startswith("---\n"):
@@ -260,16 +691,23 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
             harnesses = metadata.get("harnesses") or metadata.get("target_harnesses") or []
             if isinstance(harnesses, str):
                 harnesses = [item.strip() for item in harnesses.strip("[]").split(",") if item.strip()]
+            raw_authorities = metadata.get("autonomous_authorities") or []
+            authorities = [
+                {"name": a, "enforced": a in _ENFORCED_AUTHORITIES}
+                for a in (raw_authorities if isinstance(raw_authorities, list) else [])
+            ]
             projected.append({
                 "agent_id": entry.get("agent_id", ""),
                 "role": role,
                 "durability": metadata.get("durability", "dispatch-only"),
                 "target_harnesses": list(harnesses) if isinstance(harnesses, list) else [],
+                "autonomous_authorities": authorities,
                 "charter": charter,
                 "charter_excerpt": " ".join(body.strip().split())[:220],
                 "charter_revision": revision,
                 "disabled": bool(entry.get("disabled")),
                 "created_at": entry.get("created_at", ""),
+                "ops_data": _load_role_ops_data(role),
             })
         return projected
 
@@ -334,29 +772,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
         return recent
 
     def _load_sentinel_alerts() -> list:
-        sentinel_path = ".synlynk/sentinel.md"
-        from synlynk.sentinel import _iter_sentinel_alerts
-        alerts = []
-        try:
-            for alert in _iter_sentinel_alerts(sentinel_path, active_only=False):
-                sev = alert.get("original_severity") or alert.get("severity") or "INFO"
-                sev_upper = str(sev).strip().upper()
-                if sev_upper in ("CRITICAL", "CRIT"):
-                    severity_out = "CRITICAL"
-                elif sev_upper in ("WARNING", "WARN"):
-                    severity_out = "WARNING"
-                else:
-                    severity_out = "INFO"
-                alerts.append({
-                    "ts": alert.get("timestamp") or "",
-                    "pattern": alert.get("code") or "",
-                    "severity": severity_out,
-                    "resolved": "[RESOLVED]" in alert.get("raw_line", "") or alert.get("code") == "RESOLVED",
-                    "message": alert.get("message") or "",
-                })
-        except Exception:
-            pass
-        return alerts
+        return load_workspace_sentinel_alerts(".synlynk/sentinel.md")
 
     def _load_spec_verifications(limit: int = 20) -> list:
         try:
@@ -434,7 +850,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _story_cost_actual(conn, story_id: str) -> float:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries WHERE notes LIKE ?",
+                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective WHERE notes LIKE ?",
                 (f"%{story_id}%",),
             ).fetchone()
         except Exception:
@@ -444,7 +860,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _dream_cost_breakdown(conn, dream_id: str) -> tuple:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries "
+                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries_effective "
                 "WHERE notes LIKE ? GROUP BY cost_source",
                 (f"%{dream_id}%",),
             ).fetchall()
@@ -490,7 +906,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
         )
         tables = {
             row[0]
-            for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type IN ('table', 'view')").fetchall()
         }
         db_path = None
         try:

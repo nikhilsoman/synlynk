@@ -16,6 +16,7 @@ TIER1_CAPACITY = {
     "agy": {"ctx_window_tokens": 1_000_000, "read_budget_tokens": 900_000, "write_budget_tokens": 65_000, "tool_budget_count": 500},
     "codex": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},
     "grok": {"ctx_window_tokens": 131_000, "read_budget_tokens": 115_000, "write_budget_tokens": 16_000, "tool_budget_count": 100},
+    "muse": {"ctx_window_tokens": None, "read_budget_tokens": None, "write_budget_tokens": None, "tool_budget_count": None},
 }
 
 TOOL_DEF_OVERHEAD = {"claude": 2200, "agy": 1800, "codex": 1600, "grok": 1400}
@@ -103,7 +104,7 @@ def _estimate_target_diff_size(prompt: str) -> int:
     import re
 
     lower = (prompt or "").lower()
-    match = re.search(r"\b(\d+)\s*[- ]?\s*(?:file|files|fichier)", lower)
+    match = re.search(r"\b(\d+)(?:\s+|-\s*)(?:file|files|fichier)\b", lower)
     if match:
         return max(1, int(match.group(1)))
     if any(word in lower for word in ("large", "complex", "many files", "broad")):
@@ -414,10 +415,10 @@ def _format_status_terminal(
     lines += ["", f"{'CAPACITY':<14} {'R(read)':>8}  {'W(write)':>9}  {'T(tools)':>8}  {'CTX':>8}"]
     for agent in agents:
         cap = TIER1_CAPACITY.get(agent, {})
-        r_tok = f"{cap.get('read_budget_tokens', 0) // 1000}K"
-        w_tok = f"{cap.get('write_budget_tokens', 0) // 1000}K"
-        t_bud = f"~{cap.get('tool_budget_count', 0)}"
-        ctx = f"{cap.get('ctx_window_tokens', 0) // 1000}K"
+        r_tok = f"{cap['read_budget_tokens'] // 1000}K" if cap.get("read_budget_tokens") is not None else "unknown"
+        w_tok = f"{cap['write_budget_tokens'] // 1000}K" if cap.get("write_budget_tokens") is not None else "unknown"
+        t_bud = f"~{cap['tool_budget_count']}" if cap.get("tool_budget_count") is not None else "unknown"
+        ctx = f"{cap['ctx_window_tokens'] // 1000}K" if cap.get("ctx_window_tokens") is not None else "unknown"
         lines.append(
             f"  {agent:<12} {r_tok:>8}  {w_tok:>9}  {t_bud:>8}  {ctx:>8}"
         )
@@ -454,31 +455,37 @@ def cmd_status(
         from synlynk.worktree import _worktree_status_hint
 
     if db_conn is None:
-        db_conn = _get_db()
+        try:
+            db_conn = _get_db(read_only=True)
+        except Exception:
+            db_conn = None
 
     config = load_config()
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
-    harness_rows = _load_harness_status_rows(db_conn)
+    harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
     # Annotate fleet operability tier (Supported / Proven / Experimental / …)
     if include_worktree_hint:
         try:
             from synlynk.fleet import tier_for_agent
 
             for row in harness_rows:
-                row["fleet_tier"] = tier_for_agent(db_conn, row.get("harness_name", ""))
+                row["fleet_tier"] = tier_for_agent(db_conn, row.get("harness_name", "")) if db_conn is not None else "—"
         except Exception:
             for row in harness_rows:
                 row.setdefault("fleet_tier", "—")
-    cycle_map = _load_cycle_capability_rows(db_conn)
+    cycle_map = _load_cycle_capability_rows(db_conn) if db_conn is not None else {}
     efficiency = _headless_efficiency_ratio(_load_exec_jobs_from_telemetry())
     sentinels_active = len(_read_sentinel_alerts())
     rates_updated_at = _load_model_rates().get("rates_updated_at") if include_worktree_hint else None
     worktree_hint = _worktree_status_hint() if include_worktree_hint else None
-    reassessment = (
-        capability_sweep_status(db_conn)
-        if include_worktree_hint
-        else {"overdue": False, "last_sweep_at": None, "jobs_since_sweep": 0, "job_threshold": 25, "max_age_days": 30}
-    )
+    try:
+        reassessment = (
+            capability_sweep_status(db_conn)
+            if include_worktree_hint and db_conn is not None
+            else {"overdue": False, "last_sweep_at": None, "jobs_since_sweep": 0, "job_threshold": 25, "max_age_days": 30}
+        )
+    except Exception:
+        reassessment = {"overdue": False, "last_sweep_at": None, "jobs_since_sweep": 0, "job_threshold": 25, "max_age_days": 30}
     host_auth_events = _host_auth_audit_events()
     output = _format_status_terminal(
         harness_rows,
@@ -496,18 +503,38 @@ def cmd_status(
         extra_lines = []
         if reassessment["overdue"]:
             extra_lines.append(
-                "⚠ capability sweep overdue - run `synlynk capability sweep` "
+                "⚠ capability sweep overdue - run `synlynk capability sweep --story <linked-story-id>` "
                 f"({reassessment['jobs_since_sweep']} jobs since last sweep)"
             )
-        if is_smoke_test_stale(db_conn, threshold_days=7):
+        from synlynk.jobs import _RECONCILE_NOOP_COUNTER
+
+        if _RECONCILE_NOOP_COUNTER["count"]:
+            extra_lines.append(
+                f"⚠ {_RECONCILE_NOOP_COUNTER['count']} reconcile no-ops this process "
+                "(gh:#2139) — jobs.json terminal records that could not be applied "
+                "to daemon_jobs"
+            )
+        if db_conn is not None and is_smoke_test_stale(db_conn, threshold_days=7):
             extra_lines.append(
                 "⚠ smoke test overdue - run `synlynk selftest --live` or enable `auto_smoke_test` in config"
             )
 
-        recent_incidents = db_conn.execute(
-            "SELECT harness, failing_path, classification, detected_at FROM capability_incidents "
-            "WHERE classification = 'regression' ORDER BY detected_at DESC LIMIT 5"
-        ).fetchall()
+        from synlynk.quota import is_quota_calibration_stale
+
+        if db_conn is not None and is_quota_calibration_stale(db_conn, threshold_hours=24):
+            extra_lines.append(
+                "⚠ quota calibration overdue - run `synlynk quota calibrate` "
+                "or ensure the daemon is running (`synlynk daemon start`)"
+            )
+
+        recent_incidents = (
+            db_conn.execute(
+                "SELECT harness, failing_path, classification, detected_at FROM capability_incidents "
+                "WHERE classification = 'regression' ORDER BY detected_at DESC LIMIT 5"
+            ).fetchall()
+            if db_conn is not None
+            else []
+        )
         if recent_incidents:
             extra_lines.append("Recent regressions:")
             for harness, path, classification, detected_at in recent_incidents:

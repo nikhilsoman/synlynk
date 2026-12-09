@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 ROLE_TASK_TYPE_COMPAT: Dict[str, List[str]] = {
     "dev": [
         "implement", "test", "css", "templates", "content", "subpages",
-        "canvas", "js", "infra", "refactor", "cli-plumbing",
+        "canvas", "js", "infra", "refactor", "cli-plumbing", "calibration",
     ],
     "qa": ["review", "test"],
     "architect": ["review"],
@@ -30,12 +30,14 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
     "org": {"org_id": None, "teams": [], "sso_provider": None, "seat_limits": None},
     "defaults": {
         "role_task_type_compat": ROLE_TASK_TYPE_COMPAT,
+        "workspace_discretion": {"governs": 3, "review": 3, "charter": 3},
         "roadmap_authority": {
             "can_edit_roadmap": ["pm"],
             "can_create_goals": ["pm", "architect"],
         },
         "dev_authority": {
             "task_allocation": {
+                "calibration": {"harness": "codex", "fallback": ["grok", "agy", "claude"]},
                 "implement": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "test": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "css": {"harness": "agy", "fallback": []},
@@ -60,7 +62,14 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
             "require_non_authoring_review": True,
             "review_fallback": "same_identity_comment_checklist",
         },
+        "sub_floor_exploration_mode": "observe",
+        "conductor_authority": ["claude", "agy", "codex", "grok"],
         "release_authority": {"can_cut_release": ["pm"], "requires_human_approval": True},
+        "release_packaging": {
+            "goal_story_ceiling": 30,
+            "goal_token_ceiling": 1_500_000,
+            "mixed_pool_cap": 5,
+        },
         "human_authority_role": {"role": "pm", "requires_human_approval": True},
         "approval_required_for": [
             "security_sensitive_paths:.github/workflows/**,.synlynk/policy.json,.synlynk/github_apps/**",
@@ -130,6 +139,20 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
             "per_pr_blog_convention": "retired",
             "milestone_blog_focus": ["intent", "context", "pathway", "outcome"],
         },
+        "policy_inheritance": {
+            "mode": "standalone",
+            "parent_policy_uri": None,
+            "immutable_enterprise_rules": [
+                "merge_authority.can_merge",
+                "merge_authority.require_non_authoring_review",
+                "governs_authority.require_linked_goal",
+            ],
+            "workspace_configurable_rules": [
+                "dev_authority.task_allocation",
+                "conductor_authority",
+                "ceremony_policy",
+            ],
+        },
     },
 }
 
@@ -174,10 +197,15 @@ def load_policy(repo_path: str, workspace_name: str = None) -> Dict[str, Any]:
 
     repo_raw = _read_json(_repo_policy_path(repo_path))
     if repo_raw:
+        if "policy_inheritance" in repo_raw:
+            merged["policy_inheritance"] = repo_raw["policy_inheritance"]
         for key, value in repo_raw.get("overrides", {}).items():
             if key in {"merge_authority", "connector_authority"}:
                 continue
-            merged[key] = value
+            if key == "workspace_discretion" and isinstance(value, dict):
+                merged[key] = {**merged.get(key, {}), **value}
+            else:
+                merged[key] = value
 
     return merged
 
@@ -198,7 +226,7 @@ class AuthorityResult:
     reason: str = ""
 
 
-_ACTION_PREFIXES = ("roadmap_edit", "goal_create", "merge", "release_cut", "task_dispatch:")
+_ACTION_PREFIXES = ("roadmap_edit", "goal_create", "merge", "release_cut", "release_split_approve", "task_dispatch:")
 
 
 def _matches_approval_rule(action: str, policy: Dict[str, Any]) -> Optional[str]:
@@ -267,6 +295,8 @@ def check_authority(
         allowed = _merge_role_allowed(role, policy, repo_path)
     elif action == "release_cut":
         allowed = role in policy["release_authority"]["can_cut_release"]
+    elif action == "release_split_approve":
+        allowed = role in policy.get("release_authority", {}).get("can_split_releases", ["pm"])
     elif action.startswith("task_dispatch:"):
         task_type = action.split(":", 1)[1]
         table = policy["dev_authority"]["task_allocation"]
@@ -343,5 +373,20 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
     policy = load_policy(repo_path=repo_path)
     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
     return profiles.get(role, profiles.get("dev", {}))
+
+
+DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]
+
+
+def check_conductor_authority(harness: str, repo_path: str = ".") -> bool:
+    """Return True if *harness* is authorized as a Mode A Home Conductor."""
+    policy = load_policy(repo_path=repo_path)
+    allowed = (
+        policy.get("conductor_authority")
+        or policy.get("defaults", {}).get("conductor_authority")
+        or DEFAULT_CONDUCTOR_AUTHORITY
+    )
+    return str(harness).lower() in [str(h).lower() for h in allowed]
+
 
 

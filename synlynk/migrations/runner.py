@@ -15,10 +15,36 @@ from synlynk.migrations.m0020_quota_snapshots import MIGRATION as M0020
 from synlynk.migrations.m0021_harness_model_catalog import MIGRATION as M0021
 from synlynk.migrations.m0022_subscriptions_harness_name import MIGRATION as M0022
 from synlynk.migrations.m0023_cleanse_execution_log_models import MIGRATION as M0023
+from synlynk.migrations.m0024_local_pilot_ledger import MIGRATION as M0024
+from synlynk.migrations.m0025_local_pilot_review_selection import MIGRATION as M0025
+from synlynk.migrations.m0026_local_pilot_resume_authorization import MIGRATION as M0026
+from synlynk.migrations.m0027_local_pilot_resume_lifecycle_serialization import MIGRATION as M0027
+from synlynk.migrations.m0028_deprecate_execution_log_models import MIGRATION as M0028
+from synlynk.migrations.m0029_roadmap_arcs_milestone_eligibility import MIGRATION as M0029
+from synlynk.migrations.m0030_github_sync_map import MIGRATION as M0030
+from synlynk.migrations.m0031_quota_burn_rate_weights import MIGRATION as M0031
+from synlynk.migrations.m0032_approval_tickets_constituent_stories import MIGRATION as M0032
+from synlynk.migrations.m0033_stories_proposal_order import MIGRATION as M0033
+from synlynk.migrations.m0034_approval_tickets_theme import MIGRATION as M0034
+from synlynk.migrations.m0035_routing_rotation_state import MIGRATION as M0035
+from synlynk.migrations.m0036_requested_harness_attribution import MIGRATION as M0036
+from synlynk.migrations.m0037_goals_arc_phase_uid import MIGRATION as M0037
+from synlynk.migrations.m0038_github_sync_map_uid_cutover import MIGRATION as M0038
+from synlynk.migrations.m0039_exploration_spend_cap import MIGRATION as M0039
+from synlynk.migrations.m0040_exploration_spend_tracking import MIGRATION as M0040
+from synlynk.migrations.m0041_native_session_capture import MIGRATION as M0041
+from synlynk.migrations.m0042_release_packaging import MIGRATION as M0042
+from synlynk.migrations.m0043_roadmap_arc_relabel import MIGRATION as M0043
+from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
 # in ascending version order — no dynamic directory scanning.
-MIGRATIONS: list[Migration] = [M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023]
+MIGRATIONS: list[Migration] = [
+    M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023,
+    M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
+    M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
+    M0042, M0043,
+]
 
 
 def _ensure_migration_history_table(conn: sqlite3.Connection) -> None:
@@ -41,6 +67,19 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         key=lambda m: m.version,
     )
     for migration in pending:
+        # Migration 24 deliberately avoids executescript, so its schema,
+        # version marker, and history entry can be committed atomically.
+        # Earlier migrations predate this contract and may use executescript.
+        if migration.version in {M0024.version, M0026.version}:
+            with write_transaction(conn):
+                migration.up(conn)
+                conn.execute(f"PRAGMA user_version = {migration.version}")
+                conn.execute(
+                    "INSERT OR REPLACE INTO migration_history (version, name, applied_at) VALUES (?, ?, ?)",
+                    (migration.version, migration.name, datetime.now(timezone.utc).isoformat()),
+                )
+            continue
+
         migration.up(conn)
         conn.execute(f"PRAGMA user_version = {migration.version}")
         conn.execute(

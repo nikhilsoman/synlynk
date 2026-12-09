@@ -1,6 +1,7 @@
 """Shared constants used across synlynk modules."""
 
 from importlib.metadata import PackageNotFoundError, version as _package_version
+import os
 from pathlib import Path
 
 
@@ -59,6 +60,11 @@ _PERMISSION_TO_TOOL_MAP = {
 # Explicit grant required to enable Codex workspace network egress.
 _CODEX_NETWORK_PERMISSION = "run:install"
 
+# Measured 2026-10-14 from capability_ratings (14-day AVG(quality), n>=5).
+# This is the shared routing source for GitHub-write dispatch and independent
+# Local-pilot review selection; consumers must not duplicate this ranking.
+GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy")
+
 # Known baseline capabilities per agent CLI.
 # Roles: "architect" (design/docs), "builder" (implement), "verifier" (test/review),
 # "pm" (program management/deploy — Claude-only, per CLAUDE.md role split)
@@ -95,7 +101,12 @@ HARNESS_CAPABILITY_BASELINES = {
             ],
         },
         "roles": ["architect", "pm"],
-        "env_passthrough": [],
+        "env_passthrough": [
+            "ANTHROPIC_BASE_URL",
+            "ANTHROPIC_AUTH_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "CLAUDE_CONFIG_DIR",
+        ],
         "strengths": ["long context", "reasoning", "code review", "planning"],
     },
     "codex": {
@@ -146,7 +157,7 @@ HARNESS_CAPABILITY_BASELINES = {
             ],
         },
         "roles": ["builder", "verifier"],
-        "env_passthrough": [],
+        "env_passthrough": ["OPENAI_BASE_URL", "OPENAI_API_KEY"],
         "strengths": ["code completion", "inline edits", "fast iteration", "pr review", "code inspection"],
     },
     "agy": {
@@ -188,7 +199,7 @@ HARNESS_CAPABILITY_BASELINES = {
             ],
         },
         "roles": ["builder", "verifier"],
-        "env_passthrough": [],
+        "env_passthrough": ["GEMINI_BASE_URL", "GEMINI_API_KEY"],
         "strengths": ["multimodal", "large context", "search-augmented"],
     },
     "grok": {
@@ -205,7 +216,9 @@ HARNESS_CAPABILITY_BASELINES = {
                 "--permission-mode",
                 "--output-format",
                 "--model",
+                "--rules",
                 "--single",
+                "--sandbox",
             ],
             "invalid_flags": ["--yes", "--dangerously-skip-permissions", "--print", "--non-interactive"],
             # Not unconditionally required (gh:#1925 part 1) — added explicitly
@@ -297,7 +310,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "muse": {
         "cli": "muse",
-        "can_gh_write": True,
+        "can_gh_write": False,
         "non_interactive_flags": ["exec"],
         "prompt_via_arg": True,
         "dispatch_flags": {
@@ -332,7 +345,7 @@ HARNESS_CAPABILITY_BASELINES = {
                 "missing api key",
             ],
         },
-        "roles": ["builder", "verifier", "architect"],
+        "roles": ["builder"],
         "env_passthrough": ["MUSE_API_KEY", "META_API_KEY"],
         "strengths": ["surgical refactoring", "algorithmic synthesis", "automated unit testing", "high throughput"],
     },
@@ -341,7 +354,7 @@ HARNESS_CAPABILITY_BASELINES = {
 # Core fleet = product-supported interactive + dispatch agents.
 # local and muse remain dispatchable via experimental/next-gen paths.
 CORE_FLEET = frozenset({"claude", "agy", "codex", "grok"})
-EXPERIMENTAL_FLEET = frozenset({"local"})
+EXPERIMENTAL_FLEET = frozenset({"local", "muse"})
 NEXT_GEN_FLEET = frozenset({"muse"})
 EXTENDED_FLEET = frozenset({"local", "muse"})
 PROVEN_FRESHNESS_DAYS = 7
@@ -356,6 +369,7 @@ CORE_INSTRUCTION_FILES = {
 
 AGENT_PANEL_QUERY_TIMEOUT_SECONDS = {
     "codex": 300,
+    "grok": 300,
 }
 
 
@@ -367,3 +381,47 @@ def _role_dispatch_story_id(org_role: str) -> str:
     Never persisted to daemon_jobs.story_id or any other real-story-consuming field.
     """
     return f"__role_dispatch_{org_role}__"
+
+
+def augment_path_for_harnesses(existing_path: str | None = None) -> str:
+    """Ensure standard harness and runtime bin directories are on PATH.
+
+    Prevents 'command not found' (exit code 127) when synlynk daemon or dispatch
+    is run under minimal supervisor environments (such as launchd or systemd)
+    where interactive shell rc files (~/.zshrc, ~/.bashrc) are not loaded.
+    """
+    path_str = existing_path if existing_path is not None else os.environ.get("PATH", "")
+    parts = [p for p in path_str.split(os.pathsep) if p]
+    home = os.path.expanduser("~")
+
+    candidates = [
+        os.path.join(home, ".local", "bin"),
+        os.path.join(home, ".grok", "bin"),
+        os.path.join(home, ".synlynk", "bin"),
+        os.path.join(home, ".pyenv", "shims"),
+        "/opt/homebrew/bin",
+        "/opt/homebrew/sbin",
+        "/usr/local/bin",
+    ]
+
+    nvm_dir = os.environ.get("NVM_DIR", os.path.join(home, ".nvm"))
+    nvm_versions_dir = os.path.join(nvm_dir, "versions", "node")
+    if os.path.isdir(nvm_versions_dir):
+        try:
+            for v in sorted(os.listdir(nvm_versions_dir), reverse=True):
+                v_bin = os.path.join(nvm_versions_dir, v, "bin")
+                if os.path.isdir(v_bin) and v_bin not in candidates:
+                    candidates.append(v_bin)
+        except Exception:
+            pass
+
+    for candidate in candidates:
+        if candidate not in parts and os.path.isdir(candidate):
+            parts.append(candidate)
+
+    return os.pathsep.join(parts)
+
+
+# Graphify versions whose output schema the graph adapter has been verified against.
+SUPPORTED_GRAPHIFY_VERSIONS = ("0.9.67",)
+

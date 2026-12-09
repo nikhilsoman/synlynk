@@ -137,6 +137,16 @@ def test_review_estimate_includes_expected_repository_reads():
     assert two_file["input"] >= two_file["read_allowance"]
 
 
+def test_review_estimate_does_not_count_digit_attached_to_file_text():
+    from synlynk.status import estimate_dispatch_tokens
+
+    attached = estimate_dispatch_tokens("review the 2file marker", "", "codex")
+    separated = estimate_dispatch_tokens("review 2 files", "", "codex")
+
+    assert attached["target_diff_size"] == 1
+    assert separated["target_diff_size"] == 2
+
+
 def test_get_avg_tool_calls_default():
     from synlynk.status import _get_avg_tool_calls
 
@@ -196,6 +206,18 @@ def test_format_status_terminal_structure(db):
     assert "CAPACITY" in output
     assert "CYCLE CAPABILITY" in output
     assert "SENTINELS" in output
+
+
+def test_format_status_terminal_reports_unknown_muse_capacity():
+    from synlynk.status import _format_status_terminal
+
+    rows = [{"harness_name": "muse", "fleet_tier": "experimental", "installed_version": "1.4.12"}]
+    output = _format_status_terminal(rows, {}, 1.0, "daily-grind", 0)
+
+    assert "muse         experimental" in output
+    capacity_line = next(line for line in output.splitlines() if line.startswith("  muse") and "experimental" not in line)
+    assert capacity_line.count("unknown") == 4
+    assert "0K" not in capacity_line
 
 
 def test_format_status_terminal_shows_rates_updated_date():
@@ -335,7 +357,7 @@ def test_cmd_status_json_output_rates_null_when_no_file(tmp_path, monkeypatch, d
 
 
 def test_preflight_blocks_input_overflow(db, tmp_path, monkeypatch):
-    from synlynk.dispatch import _preflight_dispatch
+    from synlynk.dispatch import _dispatch_capacity_check
 
     monkeypatch.chdir(tmp_path)
     os.makedirs(".synlynk", exist_ok=True)
@@ -346,13 +368,27 @@ def test_preflight_blocks_input_overflow(db, tmp_path, monkeypatch):
         ("codex", 110_000, 16_000, 128),
     )
     db.commit()
-    result = _preflight_dispatch("codex", [], db_conn=db, _task_hint="implement a feature")
+    result = _dispatch_capacity_check("codex", "word " * 160_000, "implement a feature", db)
     assert result["passed"] is False
     assert result["sentinel"] == "CAPACITY_EXCEEDED_INPUT"
 
 
-def test_preflight_blocks_output_overflow(db, tmp_path, monkeypatch):
+def test_early_preflight_does_not_reject_stale_global_snapshot(db, tmp_path, monkeypatch):
     from synlynk.dispatch import _preflight_dispatch
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "context.md").write_text("word " * 160_000)
+    _seed_probe_row(db, "codex")
+    db.execute("INSERT OR REPLACE INTO harness_status (harness_name, read_budget_tokens, write_budget_tokens, tool_budget_count) VALUES (?,?,?,?)", ("codex", 110_000, 16_000, 128))
+    db.commit()
+    monkeypatch.setattr("synlynk.policy_gates.gate_mode", lambda *args: "observe")
+    result = _preflight_dispatch("codex", [], db_conn=db, _task_hint="implement a feature")
+    assert result["passed"] is True, result
+
+
+def test_preflight_blocks_output_overflow(db, tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
 
     monkeypatch.chdir(tmp_path)
     os.makedirs(".synlynk", exist_ok=True)
@@ -362,9 +398,102 @@ def test_preflight_blocks_output_overflow(db, tmp_path, monkeypatch):
         ("codex", 110_000, 7_999, 128),
     )
     db.commit()
-    result = _preflight_dispatch("codex", [], db_conn=db, _task_hint="implement a large complex system with many files")
+    result = _dispatch_capacity_check("codex", "implement a large complex system with many files", "implement a large complex system with many files", db)
     assert result["passed"] is False
     assert result["sentinel"] == "CAPACITY_EXCEEDED_OUTPUT"
+
+
+def test_capacity_gate_ignores_stale_snapshot_and_checks_assembled_prompt(db, tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "context.md").write_text("word " * 160_000)
+    db.execute("INSERT OR REPLACE INTO harness_status (harness_name, read_budget_tokens, write_budget_tokens, tool_budget_count) VALUES (?,?,?,?)", ("codex", 110_000, 16_000, 128))
+    db.commit()
+    assert _dispatch_capacity_check("codex", "small final prompt", "implement feature", db)["passed"]
+    result = _dispatch_capacity_check("codex", "pack " * 160_000, "implement feature", db)
+    assert result["sentinel"] == "CAPACITY_EXCEEDED_INPUT"
+    assert "prompt" in result["reason"] and "read allowance" in result["reason"]
+
+
+def test_capacity_gate_uses_default_budget_without_database(tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    result = _dispatch_capacity_check("codex", "word " * 160_000, "implement feature", None)
+    assert result["sentinel"] == "CAPACITY_EXCEEDED_INPUT"
+
+
+def test_capacity_gate_counts_final_prompt_once(db, tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    db.execute("INSERT OR REPLACE INTO harness_status (harness_name, read_budget_tokens, write_budget_tokens, tool_budget_count) VALUES (?,?,?,?)", ("codex", 110_000, 16_000, 128))
+    db.commit()
+    result = _dispatch_capacity_check("codex", "word " * 50_000, "implement feature", db)
+    assert result["passed"] is True
+
+
+def test_capacity_gate_honors_explicit_review_type(db, tmp_path, monkeypatch):
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    db.execute("INSERT OR REPLACE INTO harness_status (harness_name, read_budget_tokens, write_budget_tokens, tool_budget_count) VALUES (?,?,?,?)", ("codex", 60_000, 16_000, 128))
+    db.commit()
+    result = _dispatch_capacity_check("codex", "Inspect this change", "Inspect this change", db, task_type="review")
+    assert result["sentinel"] == "CAPACITY_EXCEEDED_INPUT"
+
+
+def test_rejected_dispatch_cleanup_preserves_dirty_worktree(tmp_path, monkeypatch):
+    import subprocess
+    from synlynk.dispatch import _cleanup_rejected_dispatch_worktree
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial"], check=True)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "worktrees" / "job-codex-job-test"
+    branch = "job/codex/job-test"
+    monkeypatch.setattr("synlynk.dispatch._job_worktree_details", lambda job, agent: (str(path), branch))
+    subprocess.run(["git", "worktree", "add", "-qb", branch, str(path)], check=True)
+    (path / "user-work.txt").write_text("keep")
+    _cleanup_rejected_dispatch_worktree({"path": str(path), "branch": branch}, "job-test", "codex")
+    assert (path / "user-work.txt").read_text() == "keep"
+
+
+def test_rejected_dispatch_cleanup_removes_clean_owned_worktree(tmp_path, monkeypatch):
+    import subprocess
+    from synlynk.dispatch import _cleanup_rejected_dispatch_worktree
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "initial"], check=True)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "worktrees" / "job-test"
+    branch = "dispatch/codex/job-test"
+    monkeypatch.setattr("synlynk.dispatch._job_worktree_details", lambda job, agent: (str(path), branch))
+    monkeypatch.setattr("synlynk.worktree_lease.release_worktree_lease", lambda *args, **kwargs: True)
+    subprocess.run(["git", "worktree", "add", "-qb", branch, str(path)], check=True)
+    _cleanup_rejected_dispatch_worktree({"path": str(path), "branch": branch}, "job-test", "codex")
+    assert not path.exists()
+    assert subprocess.run(["git", "show-ref", "--verify", "--quiet", f"refs/heads/{branch}"]).returncode != 0
+
+
+def test_rejected_dispatch_cleanup_preserves_ignored_user_file(tmp_path, monkeypatch):
+    import subprocess
+    from synlynk.dispatch import _cleanup_rejected_dispatch_worktree
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text("private.txt\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".gitignore"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"], check=True)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "worktrees" / "job-test"
+    branch = "dispatch/codex/job-test"
+    monkeypatch.setattr("synlynk.dispatch._job_worktree_details", lambda job, agent: (str(path), branch))
+    subprocess.run(["git", "worktree", "add", "-qb", branch, str(path)], check=True)
+    (path / "private.txt").write_text("keep")
+    _cleanup_rejected_dispatch_worktree({"path": str(path), "branch": branch}, "job-test", "codex")
+    assert (path / "private.txt").read_text() == "keep"
 
 
 def test_preflight_warns_tool_pressure(db, tmp_path, monkeypatch):

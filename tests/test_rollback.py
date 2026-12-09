@@ -249,6 +249,45 @@ def test_rollback_checkpoint_stash_excludes_gitignored_untracked_path(tmp_path, 
     assert tracked.read_text() == "uncommitted local edit\n"
 
 
+def test_rollback_checkpoint_restores_untracked_db_when_status_collapses_directory(tmp_path, monkeypatch):
+    """Regression for gh:#561.
+
+    ``git status`` reports an untracked ``.synlynk/`` as one directory. The
+    rollback stash must not include the database or the backup written inside
+    that directory, or ``git stash pop`` fails with "could not restore
+    untracked files from stash" and leaves the stash behind.
+    """
+    monkeypatch.chdir(tmp_path)
+    _init_git_repo(tmp_path)
+    tracked = tmp_path / "tracked.txt"
+    tracked.write_text("v1\n")
+    subprocess.run(["git", "add", "tracked.txt"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "initial", "-q"], cwd=tmp_path, check=True)
+
+    db = tmp_path / ".synlynk" / "state.db"
+    db.parent.mkdir()
+    db.write_text("original-db\n")
+    note = tmp_path / "notes.txt"
+    note.write_text("local untracked note\n")
+
+    with pytest.raises(RuntimeError, match="injected failure"):
+        with rollback.rollback_checkpoint(
+            "migrate",
+            untracked_paths=[".synlynk/state.db", ".synlynk/.synlynk_migrated"],
+        ):
+            db.write_text("partial-migrate-db\n")
+            (tmp_path / ".synlynk" / ".synlynk_migrated").write_text("sentinel\n")
+            raise RuntimeError("injected failure")
+
+    assert db.read_text() == "original-db\n"
+    assert note.read_text() == "local untracked note\n"
+    assert not (tmp_path / ".synlynk" / ".synlynk_migrated").exists()
+    stash = subprocess.run(
+        ["git", "stash", "list"], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert stash.stdout.strip() == ""
+
+
 def test_stash_paths_excludes_sqlite_sidecars(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / "project-docs").mkdir()
@@ -330,6 +369,48 @@ def test_rollback_checkpoint_retries_stash_after_path_disappears(tmp_path, monke
 
     assert len(stash_calls) == 2
     assert tracked.read_text() == "uncommitted local edit\n"
+
+
+def test_stash_waits_for_workspace_sentinel_writer(tmp_path, monkeypatch):
+    import threading
+    from synlynk.sentinel import _sentinel_file_lock
+
+    monkeypatch.chdir(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / "tracked.txt").write_text("baseline\n")
+    subprocess.run(["git", "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "initial", "-q"], check=True)
+    sentinel = tmp_path / ".synlynk" / "workspaces" / "sentinel.md"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("original alert\n")
+    started = threading.Event()
+    done = threading.Event()
+    errors = []
+
+    def stash():
+        started.set()
+        try:
+            rollback._stash_dirty_paths("test-sentinel-lock", [])
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    with _sentinel_file_lock(str(sentinel)):
+        worker = threading.Thread(target=stash)
+        worker.start()
+        assert started.wait(5)
+        assert not done.wait(0.5), "stash ran while the sentinel writer held its lock"
+        sentinel.write_text("updated alert\n")
+    worker.join(timeout=10)
+    assert done.is_set()
+    assert not errors
+    assert sentinel.with_name("sentinel.md.lock").exists(), "stash removed the active lock file"
+    stash = subprocess.run(["git", "stash", "show", "--include-untracked", "--name-only"],
+                           text=True, capture_output=True, check=True)
+    assert ".synlynk/workspaces/sentinel.md" in stash.stdout
+    rollback._pop_stash("test-sentinel-lock")
+    assert sentinel.read_text() == "updated alert\n"
 
 
 def test_rollback_checkpoint_leaves_manifest_on_success(tmp_path, monkeypatch):
@@ -462,3 +543,38 @@ def test_cmd_rollback_no_manifest_prints_message(tmp_path, monkeypatch, capsys):
     rollback.cmd_rollback(last=True)
     captured = capsys.readouterr()
     assert "no rollback checkpoint" in captured.out.lower()
+
+
+def test_stash_paths_expands_collapsed_harness_directory_and_excludes_temp_files(tmp_path, monkeypatch):
+    """Regression for gh:#5424 using real porcelain's collapsed directory form."""
+    monkeypatch.chdir(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / ".codex" / "settings.json").parent.mkdir()
+    (tmp_path / ".codex" / "settings.json").write_text("{\"model\": \"test\"}\n")
+    (tmp_path / ".codex" / "tmp" / "arg0-macos" / "abc123" / "apply_patch").parent.mkdir(parents=True)
+    (tmp_path / ".codex" / "tmp" / "arg0-macos" / "abc123" / "apply_patch").write_text("temp\n")
+    status = subprocess.run(
+        ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+    )
+    assert status.stdout == "?? .codex/\n"
+    assert rollback._stash_paths([]) == [".codex/settings.json"]
+
+
+def test_pop_stash_warns_without_raising_for_failed_init_restore(monkeypatch, capsys):
+    stash_ref = "synlynk-rollback-test"
+
+    def fake_run(args, **kwargs):
+        if args == ["git", "stash", "list"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout=f"stash@{{0}}: On main: {stash_ref}\n", stderr=""
+            )
+        assert args == ["git", "stash", "pop", "stash@{0}"]
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="restore conflict")
+
+    monkeypatch.setattr(rollback.subprocess, "run", fake_run)
+
+    rollback._pop_stash(stash_ref, op_type="init", fatal=False)
+
+    captured = capsys.readouterr()
+    assert "git stash pop failed for stash@{0}: restore conflict" in captured.out
+    assert "working tree state may be incomplete" in captured.out
