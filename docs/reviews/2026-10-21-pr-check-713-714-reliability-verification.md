@@ -2,7 +2,7 @@
 
 - **Date:** 2026-10-21
 - **Task Reference:** `story-a3cb163f`
-- **Related PRs & Issues:** #712, #713, #714, #929, #932, #1166, #1279, #1432
+- **Related PRs & Issues:** #712, #713, #714, #929, #932, #1166, #1279, #1432 (tracking issue), #1450 (implementing PR)
 - **Author:** Agy (Gemini)
 
 ---
@@ -13,7 +13,7 @@
 | :--- | :--- | :--- |
 | Did #713 resolve the review-dispatch reliability findings in #714? | **NO** | #713 and #714 are orthogonal issues. #713 was merged on 2026-08-04, while #714 occurred 9 days later on 2026-08-13. |
 | Status of #714 | **CLOSED** | Formally closed in v0.13.1 via RCA PR #929 (`docs/rca/2026-08-13-dispatched-pr-review-cancellation-714.md`). |
-| Underlying Failure Modes in #714 | **RESOLVED** | Resolved subsequently by PR #1279 (Grok headless permissions) and PR #1432 (HEAD-SHA commit-pulls fallback for dispatch branches). |
+| Underlying Failure Modes in #714 | **RESOLVED** | Resolved subsequently by PR #1279 (Grok headless permissions) and PR #1450, tracking issue #1432 (HEAD-SHA commit-pulls fallback for dispatch branches). |
 | Residual Gaps | **DOCUMENTED** | 2 residual gaps identified regarding positional argument intolerance and sandboxed PR resolution. |
 
 ---
@@ -50,7 +50,7 @@ The review-dispatch reliability issues discovered in #714 were resolved through 
 1. **Grok Compound Command Auto-Cancellation (PR #1279, 2026-08-30):**
    - Reverse-engineering the Grok binary (`crates/codegen/xai-grok-workspace/src/permission/manager/bash_grants.rs`, `exec_risk.rs`) proved that `--permission-mode dontAsk` caused Grok's internal bash AST classifier to auto-cancel compound shell commands without prompting the operator.
    - PR #1279 resolved this across #714, #880, #1038, and #1166 (LIVE-8) by emitting `--always-approve` whenever `run:shell` or `run:tests` is granted.
-2. **Dispatch Worktree PR Auto-Detection (#1432):**
+2. **Dispatch Worktree PR Auto-Detection (tracking issue #1432; implementing PR #1450):**
    - Implemented `_current_pr_number_from_head_sha()` in `synlynk/pr_multiplier.py` to query `repos/{owner}/{repo}/commits/{sha}/pulls` when `gh pr view` fails on `dispatch/...` branches.
    - Added explicit `--pr <number>` flag documentation for review dispatch job branches.
 3. **Failure Classification Hardening:**
@@ -75,5 +75,5 @@ While issue #714 is closed and its failure modes are resolved, two residual gaps
 ## 5. Conclusion & Closeout
 
 - PR #713 did **not** resolve the review-dispatch reliability findings in #714.
-- Issue #714 was closed by RCA PR #929 and definitively mitigated by PR #1279 and PR #1432.
+- Issue #714 was closed by RCA PR #929 and definitively mitigated by PR #1279 and implementing PR #1450, tracked by issue #1432.
 - No further code changes to `_PR_REVIEW_SOP` are required at this time; residual ergonomics are documented above.
