@@ -114,8 +114,8 @@ def test_insert_cost_row_no_alert_within_threshold(tmp_path, monkeypatch):
         input_tokens=10_500,
         output_tokens=2_000,
         cost_source="actual",
-        total_cost_usd=0.19,
-        actual_usd=0.19,
+        total_cost_usd=0.12,
+        actual_usd=0.12,
         job_id="job-drift-3",
     )
 

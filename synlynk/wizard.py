@@ -247,7 +247,7 @@ def cmd_launch_ftue(
 
     if workspace is None:
         try:
-            scan = _pkg("run_workspace_scan")(deep=False)
+            scan = _pkg("run_workspace_scan")(deep=True)
         except Exception:
             scan = {
                 "workspace_name": os.path.basename(os.getcwd()) or "workspace",
@@ -258,14 +258,29 @@ def cmd_launch_ftue(
                 "has_ci": False, "has_docs": False,
                 "has_type_hints": False, "has_orm": False,
             }
+        try:
+            from synlynk.scan import persist_scan_delta
+            persist_scan_delta(scan)
+        except (OSError, TypeError, ValueError):
+            pass
     else:
         scan = workspace
 
     tasks = _pkg("_select_launch_tasks")(scan)
 
+    summary_fn = _pkg("_returning_launch_summary")
+    summary = summary_fn(scan) if callable(summary_fn) else None
+    if summary:
+        scan = dict(scan)
+        scan["_welcome_back"] = summary
+
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
               f"{_DIM}workspace: {scan.get('workspace_name', 'unknown')}{_RESET}\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta(scan)
+        if scan_delta:
+            print(f"  {_CYAN}{scan_delta}{_RESET}\n")
         for i, t in enumerate(tasks, 1):
             est = t.get("est_hours", 1)
             est_str = f"~{int(est * 60)}m" if est < 1 else f"~{int(est)}h"
@@ -599,6 +614,8 @@ def _run_scan_tui(results: dict, threads: list, primary_root: str = ".") -> None
     scan_json = os.path.join(primary_root, ".synlynk", "scan-result.json")
     os.makedirs(os.path.dirname(scan_json), exist_ok=True)
     try:
+        from synlynk.scan import persist_scan_delta
+        persist_scan_delta(results, primary_root)
         with open(scan_json, "w", encoding="utf-8") as fh:
             _json.dump(results, fh, indent=2, default=str)
         print(f"  {_DIM}.synlynk/scan-result.json saved{_RESET}")
@@ -1102,6 +1119,15 @@ def _launch_screen_tasks(tasks: list, scan: dict):
     """Screen 1 — task selection TUI. Returns chosen template dict or None if user skips."""
     while True:
         _wiz_clear()
+        summary = scan.get("_welcome_back")
+        if summary:
+            last = summary["last_job"]
+            template = summary.get("next_template") or {}
+            print(f"\n  {_BOLD}{_CYAN}◆ Welcome back{_RESET}")
+            print(f"  {_DIM}Last job: {last['status']} · coverage {summary['coverage']}% ({summary['coverage_delta']:+d}%) · "
+                  f"typed {summary['typed']}% ({summary['typed_delta']:+d}%) vs last scan{_RESET}")
+            if template:
+                print(f"  {_GREEN}Next recommended template:{_RESET} {template.get('title', template.get('id', ''))}\n")
         ws_name = scan.get("workspace_name", "workspace")
         repos = scan.get("repos", [])
         primary = repos[0] if repos else {}
@@ -1163,7 +1189,8 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         if key.isdigit() and 1 <= int(key) <= len(tasks):
             return tasks[int(key) - 1]
 
-def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False) -> None:
+def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False,
+                issue_tracking: str = None) -> None:
     """Run the FTUE wizard. All state is held in memory until Screen 6.
 
     scan: pre-built ScanResult dict (used by tests and when called from init()).
@@ -1242,6 +1269,7 @@ def wizard_init(scan: dict = None, dry_run: bool = False, discover: bool = False
         guard_dirty_worktree()
         ws_name = workspace["workspace_name"]
         config_path = _pkg("write_workspace_config")(workspace, ws_name)
+        _pkg("persist_issue_tracking")(issue_tracking)
         _pkg("generate_structured_context")({**scan, **workspace})
         print(f"\n  {_GREEN}✓{_RESET} workspace config → {config_path}")
 

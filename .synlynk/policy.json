@@ -70,7 +70,8 @@
         "js",
         "infra",
         "refactor",
-        "cli-plumbing"
+        "cli-plumbing",
+        "calibration"
       ],
       "qa": [
         "review",
@@ -88,6 +89,10 @@
     },
     "dev_authority": {
       "task_allocation": {
+        "calibration": {
+          "harness": "codex",
+          "fallback": ["claude", "grok", "agy", "muse"]
+        },
         "implement": {
           "harness": "codex",
           "fallback": [

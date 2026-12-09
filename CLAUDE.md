@@ -355,6 +355,12 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 |:---|:---|:---|
 | TODO: fill domains for this agent | | |
 
+## Proposal Approval Execution Continuity
+Once an approved proposal authorizes continuous execution of its approved scope, carry that approval through the defined execution and verification steps.
+- Do not request the same approval again or pause for turn-taking approval after execution has started.
+- Preserve the approved scope, authority, budget, and gates across handoffs, compaction, retries, and harness changes.
+- Stop and escalate only for a changed scope, authority, budget, or gate; a reserved approval gate; or a blocking failure requiring human direction.
+
 ## Shared synlynk Protocol
 
 Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the session lifecycle, worktree policy, live-issues SOP, document discipline, GitHub Projects workflow, and harness SOPs.
