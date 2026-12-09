@@ -19,7 +19,7 @@ def resolve(request: DispatchRequest) -> DispatchRequest:
         request.agent,
         agent_id=request.agent_id,
         story_id=request.story_id,
-        force_agent=request.force_agent,
+        force_agent=request.force_agent or request.pin_harness,
         requires_gh_write=request.requires_gh_write,
         static_baseline=request.static_baseline,
         task_domain=request.task_domain,

@@ -20,11 +20,46 @@ MANDATORY_SPARSE_CONE_DIRS = (
     "tests",
     "synlynk",
     "scripts",
-    "docs",
     "bin",
     ".github",
     "githooks",
 )
+
+SHARED_GRAPH_CACHE_ARTIFACTS = (
+    "graphify-out",
+    "graph",
+    "docgraph.json",
+)
+
+
+def link_shared_graph_caches(repo_root: str, worktree_path: str) -> List[str]:
+    """Symlink heavy graph cache artifacts from ``repo_root/.synlynk`` into ``worktree_path/.synlynk``.
+
+    Avoids duplicating ~113 MB of graph caches per worktree. Existing paths in
+    ``worktree_path/.synlynk`` are preserved untouched.
+    """
+    src_synlynk = os.path.join(os.path.abspath(repo_root), ".synlynk")
+    dst_synlynk = os.path.join(os.path.abspath(worktree_path), ".synlynk")
+    if os.path.realpath(src_synlynk) == os.path.realpath(dst_synlynk):
+        return []
+
+    linked: List[str] = []
+    for artifact in SHARED_GRAPH_CACHE_ARTIFACTS:
+        source = os.path.join(src_synlynk, artifact)
+        target = os.path.join(dst_synlynk, artifact)
+        if not os.path.lexists(source) or os.path.lexists(target):
+            continue
+        resolved_source = os.path.realpath(source)
+        if not os.path.exists(resolved_source):
+            continue
+        os.makedirs(dst_synlynk, exist_ok=True)
+        os.symlink(
+            resolved_source,
+            target,
+            target_is_directory=os.path.isdir(resolved_source),
+        )
+        linked.append(artifact)
+    return linked
 
 
 def is_sparse_worktree(worktree_path: str) -> bool:
@@ -74,11 +109,11 @@ def derive_sparse_cone_paths_from_graph(
             from synlynk import _get_db
             conn = _get_db()
             row = conn.execute(
-                "SELECT title, description, criteria FROM stories WHERE story_id = ?",
+                "SELECT title FROM stories WHERE story_id = ?",
                 (story_id,),
             ).fetchone()
-            if row:
-                query_text += f" {row[0] or ''} {row[1] or ''} {row[2] or ''}"
+            if row and row[0]:
+                query_text += f" {row[0]}"
             conn.close()
         except Exception:
             pass
@@ -152,14 +187,20 @@ def create_sparse_cone_worktree(
     branch: str,
     base_ref: str,
     scoped_paths: Optional[Sequence[str]] = None,
+    no_cone: bool = True,
 ) -> bool:
-    """Creates an isolated git worktree configured with cone-mode sparse checkout.
+    """Creates an isolated git worktree configured with sparse checkout.
+
+    Uses ``--no-cone`` by default so targeted graph-traversed file paths
+    (such as a single file under ``docs/``) can be checked out without
+    materializing an entire top-level directory. Set ``no_cone=False`` for
+    legacy directory-cone mode.
 
     Lifecycle:
     1. git worktree add --no-checkout <path> -b <branch> <base_ref>
     2. git -C <path> config extensions.worktreeConfig true
-    3. git -C <path> sparse-checkout init --cone
-    4. git -C <path> sparse-checkout set <cone_dirs...>
+    3. git -C <path> sparse-checkout init (--no-cone | --cone)
+    4. git -C <path> sparse-checkout set ...
     5. git -C <path> checkout <branch>
     """
     repo_root = os.path.abspath(repo_root)
@@ -186,9 +227,10 @@ def create_sparse_cone_worktree(
     if res_cfg.returncode != 0:
         return False
 
-    # 3. Initialize sparse-checkout in cone mode
+    # 3. Initialize sparse-checkout
+    init_flag = "--no-cone" if no_cone else "--cone"
     res_init = subprocess.run(
-        ["git", "-C", worktree_path, "sparse-checkout", "init", "--cone"],
+        ["git", "-C", worktree_path, "sparse-checkout", "init", init_flag],
         capture_output=True,
         text=True,
         check=False,
@@ -196,21 +238,35 @@ def create_sparse_cone_worktree(
     if res_init.returncode != 0:
         return False
 
-    # 4. Resolve cone directories
-    cone_set = set(MANDATORY_SPARSE_CONE_DIRS)
-    for p in scoped_paths or []:
-        cleaned = p.strip().lstrip("./")
-        if not cleaned:
-            continue
-        first_segment = cleaned.split("/", 1)[0]
-        cone_set.add(first_segment)
+    # 4. Resolve sparse patterns or cone directories
+    if no_cone:
+        patterns: List[str] = ["/*", "!/*/"]
+        seen = set(patterns)
+        for d in sorted(MANDATORY_SPARSE_CONE_DIRS):
+            if d not in seen:
+                patterns.append(d)
+                seen.add(d)
+        for p in scoped_paths or []:
+            cleaned = p.strip().lstrip("./").rstrip("/")
+            if cleaned and cleaned not in seen:
+                patterns.append(cleaned)
+                seen.add(cleaned)
+        set_cmd = ["git", "-C", worktree_path, "sparse-checkout", "set", "--no-cone"] + patterns
+    else:
+        cone_set = set(MANDATORY_SPARSE_CONE_DIRS)
+        for p in scoped_paths or []:
+            cleaned = p.strip().lstrip("./")
+            if not cleaned:
+                continue
+            first_segment = cleaned.split("/", 1)[0]
+            cone_set.add(first_segment)
+        set_cmd = ["git", "-C", worktree_path, "sparse-checkout", "set"] + sorted(cone_set)
 
-    set_cmd = ["git", "-C", worktree_path, "sparse-checkout", "set"] + sorted(cone_set)
     res_set = subprocess.run(set_cmd, capture_output=True, text=True, check=False)
     if res_set.returncode != 0:
         return False
 
-    # 5. Checkout the branch to populate the cone
+    # 5. Checkout the branch to populate the sparse working tree
     res_co = subprocess.run(
         ["git", "-C", worktree_path, "checkout", branch],
         capture_output=True,

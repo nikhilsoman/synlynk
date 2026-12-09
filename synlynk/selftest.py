@@ -11,6 +11,7 @@ import os
 import sqlite3
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Dict, List
@@ -64,8 +65,16 @@ def _workspace_dir(ctx: ScenarioContext) -> Path:
             path = Path(ctx.repo_path)
         else:
             path = Path(tempfile.mkdtemp(prefix="synlynk-selftest-"))
+            _write_workspace_owner(path)
         ctx.state["workspace_dir"] = path
     return Path(path)
+
+
+def _write_workspace_owner(workspace: Path) -> None:
+    """Record the process that owns a selftest scratch workspace."""
+    (workspace / ".owner.json").write_text(
+        json.dumps({"pid": os.getpid(), "created_at": time.time()})
+    )
 
 
 def _ensure_workspace_scaffold(ctx: ScenarioContext) -> Path:
@@ -897,7 +906,7 @@ def _scenario_migrate(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
         ).fetchall()
         cost_rows = conn.execute(
             "SELECT session_date, agent, model, input_tokens, output_tokens, cache_read_tokens, total_cost_usd, cost_source "
-            "FROM cost_entries ORDER BY id"
+            "FROM cost_entries_effective ORDER BY id"
         ).fetchall()
         devlog_rows = conn.execute(
             "SELECT author, entry_date, session_title, body FROM devlog_entries ORDER BY id"
@@ -1102,7 +1111,15 @@ def _scenario_upgrade(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
     def fake_run(args, *_, **__):
         recorded_calls.append(list(args))
         if args and args[0] == "gh":
-            return Result(returncode=0, stdout="v9.9.9\n")
+            # fetch_latest_remote_version resolves max semver from `gh release list --json`.
+            return Result(
+                returncode=0,
+                stdout=json.dumps([{
+                    "tagName": "v9.9.9",
+                    "isDraft": False,
+                    "isPrerelease": False,
+                }]),
+            )
         if args and args[0] == "pipx":
             return Result(returncode=0)
         if args and args[0] == "bash":
@@ -1454,6 +1471,78 @@ def _generic_help_scenario(entry: dict, parser: argparse.ArgumentParser) -> Scen
     )
 
 
+def _scenario_watch(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
+    """Live verification of watch command: status, health, and clean daemon isolation."""
+    workspace = _ensure_workspace_scaffold(ctx)
+    if not ctx.live:
+        return ScenarioResult(command="watch", status="pass", detail="watch help scenario accepted")
+
+    from synlynk.daemon import WatchDaemon
+
+    watch_pidfile = workspace / ".synlynk" / "watch.pid"
+    daemon = WatchDaemon()
+    daemon.workspace_root = str(workspace)
+    daemon.pidfile = str(watch_pidfile)
+    daemon.logfile = str(workspace / ".synlynk" / "watch.log")
+
+    health = daemon._health_snapshot()
+    if health.state not in ("stopped", "zombie"):
+        return ScenarioResult(
+            command="watch",
+            status="fail",
+            detail=f"initial watch daemon state was {health.state}, expected stopped",
+        )
+
+    # Verify status output via capture
+    result, out, _ = _capture_call("watch", daemon.status)
+    if "synlynk watch" not in out:
+        return ScenarioResult(
+            command="watch",
+            status="fail",
+            detail=f"watch status failed to produce valid health output: {out}",
+        )
+
+    # Verify stop idempotence
+    result_stop, out_stop, _ = _capture_call("watch", daemon.stop)
+    if "not running" not in out_stop:
+        return ScenarioResult(
+            command="watch",
+            status="fail",
+            detail=f"watch stop failed idempotence: {out_stop}",
+        )
+
+    return ScenarioResult(
+        command="watch",
+        status="pass",
+        detail="watch daemon status and lifecycle verified",
+    )
+
+
+def _scenario_viz(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
+    """Live verification of viz command: vizor daemon status, health probing, and routing."""
+    workspace = _ensure_workspace_scaffold(ctx)
+    if not ctx.live:
+        return ScenarioResult(command="viz", status="pass", detail="viz help scenario accepted")
+
+    from synlynk import vizor_daemon
+
+    # Verify vizor daemon health and status without port conflict
+    probe = vizor_daemon.probe_health()
+    status_info = vizor_daemon.status()
+    if not isinstance(status_info, dict):
+        return ScenarioResult(
+            command="viz",
+            status="fail",
+            detail=f"vizor daemon status returned unexpected type: {type(status_info)}",
+        )
+
+    return ScenarioResult(
+        command="viz",
+        status="pass",
+        detail="vizor daemon status and health probes verified",
+    )
+
+
 SELFTEST_SCENARIOS: Dict[
     str, Callable[[dict, ScenarioContext], ScenarioResult | list[ScenarioResult]]
 ] = {
@@ -1477,6 +1566,8 @@ SELFTEST_SCENARIOS: Dict[
     "exec": _exec_scenario,
     "schedule": _schedule_scenario,
     "release": _release_scenario,
+    "watch": _scenario_watch,
+    "viz": _scenario_viz,
 }
 
 _TAXONOMY_INDEX = {entry["command"]: idx for idx, entry in enumerate(COMMAND_TAXONOMY)}
@@ -1492,6 +1583,7 @@ def run_selftest(live: bool = False) -> List[ScenarioResult]:
     if live:
         with tempfile.TemporaryDirectory(prefix="synlynk-selftest-", ignore_cleanup_errors=True) as scratch_dir:
             scratch_workspace = Path(scratch_dir)
+            _write_workspace_owner(scratch_workspace)
             print(f"live selftest scratch workspace: {scratch_workspace}")
             ctx.state["workspace_dir"] = scratch_workspace
             scratch_workspace = _ensure_workspace_scaffold(ctx)

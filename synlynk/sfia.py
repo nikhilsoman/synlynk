@@ -83,6 +83,36 @@ SFIA_TAXONOMY: dict[str, dict[str, str]] = {
         "domain": "Business Operations & Strategy",
         "description": "Roadmap planning, sprint backlog grooming, KPI setting, feature prioritization, and launch milestones.",
     },
+    "ARCH": {
+        "name": "Solution Architecture",
+        "domain": "Strategy & Architecture",
+        "description": "Designing solution topology, boundaries, interfaces, and cross-system technical decisions.",
+    },
+    "DTAN": {
+        "name": "Data Analysis",
+        "domain": "Development & Implementation",
+        "description": "Interpreting telemetry, operational data, trends, and evidence to support decisions.",
+    },
+    "DEPL": {
+        "name": "Software Deployment",
+        "domain": "Operations & Security",
+        "description": "Packaging, releasing, and deploying software into target environments.",
+    },
+    "SCTY": {
+        "name": "Information Security",
+        "domain": "Operations & Security",
+        "description": "Protecting systems, remediating vulnerabilities, and enforcing security controls.",
+    },
+    "ITOP": {
+        "name": "IT Infrastructure Operations",
+        "domain": "Operations & Security",
+        "description": "Operating infrastructure, services, daemons, monitoring, and production environments.",
+    },
+    "DESN": {
+        "name": "Systems Design",
+        "domain": "Strategy & Architecture",
+        "description": "Defining component behavior, interfaces, and detailed technical designs.",
+    },
     "UNAN": {
         "name": "Unclassified / General Operations",
         "domain": "General",
@@ -116,14 +146,23 @@ _CLASSIFICATION_RULES: list[tuple[re.Pattern, str, float]] = [
     (re.compile(r"\b(svg|vector|icon|icons|illustration|infographic|typography|font)\b", re.IGNORECASE), "GRAP", 0.85),
     (re.compile(r"\b(css|styling|theme|dark mode|glassmorphic|glassmorphism|layout|tailwind|html|ui\b|frontend|template|dialog|modal|website|landing page)\b", re.IGNORECASE), "VISU", 0.80),
 
-    # Requirements, Architecture & Specifications
-    (re.compile(r"\b(spec|specs|specification|architecture|architect|design doc|rfc\b|acceptance criteria|requirements?|system design|brainstorm|spike|poc\b|benchmark|benchmarks)\b", re.IGNORECASE), "REQM", 0.85),
-
     # Marketing & Positioning
     (re.compile(r"\b(marketing|press release|social media|pitch|positioning|gtm\b|campaign|outreach|launch post)\b", re.IGNORECASE), "MKTG", 0.85),
 
     # Communications & Docs
     (re.compile(r"\b(docs|documentation|readme|guide|runbook|retrospective|tutorial|handbook)\b", re.IGNORECASE), "COMM", 0.80),
+
+    # Open SFIA engineering, operations, and security disciplines. These
+    # precede broad requirements/programming rules so specific work wins.
+    (re.compile(r"\b(solution architecture|architectural|system topology|architecture boundaries|cross-system)\b", re.IGNORECASE), "ARCH", 0.95),
+    (re.compile(r"\b(data analysis|analy[sz](?:e|ing) telemetry|telemetry data|data trends|analytics|metrics analysis)\b", re.IGNORECASE), "DTAN", 0.90),
+    (re.compile(r"\b(deploy|deployment|release package|rollout|publish)\b", re.IGNORECASE), "DEPL", 0.90),
+    (re.compile(r"\b(security|secure|vulnerabilit(?:y|ies)|authentication|authorization|threat|sandbox)\b", re.IGNORECASE), "SCTY", 0.90),
+    (re.compile(r"\b(infrastructure operations|infra ops|daemon|monitor infrastructure|production operations|service health)\b", re.IGNORECASE), "ITOP", 0.90),
+    (re.compile(r"\b(system components|component design|interface design|detailed design|systems design)\b", re.IGNORECASE), "DESN", 0.90),
+
+    # Requirements, Architecture & Specifications
+    (re.compile(r"\b(spec|specs|specification|architecture|architect|design doc|rfc\b|acceptance criteria|requirements?|system design|brainstorm|spike|poc\b|benchmark|benchmarks)\b", re.IGNORECASE), "REQM", 0.85),
 
     # Product Management
     (re.compile(r"\b(product|roadmap|milestone|backlog|epic|kpi|okr|prioritiz|sprint goal|release|version|bump|changelog)\b", re.IGNORECASE), "PROD", 0.85),
