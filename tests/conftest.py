@@ -4,18 +4,20 @@ import sys
 import subprocess
 import shutil
 import tempfile
+import atexit
 import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 _collection_home = tempfile.mkdtemp(prefix="synlynk-test-home-")
+atexit.register(shutil.rmtree, _collection_home, ignore_errors=True)
 os.environ["HOME"] = _collection_home
 os.environ["USERPROFILE"] = _collection_home
 
 @pytest.fixture(autouse=True)
-def isolate_user_home(tmp_path, monkeypatch):
+def isolate_user_home(tmp_path_factory, monkeypatch):
     """Give every test a fresh home before other autouse fixtures run."""
-    home = tmp_path / "isolated-home"
+    home = tmp_path_factory.mktemp("home") / "isolated-home"
     home.mkdir()
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("USERPROFILE", str(home))

@@ -1066,8 +1066,10 @@ def test_preflight_allows_agy_dangerously_skip_permissions_flag(tmp_path, monkey
     import time
 
     import synlynk
+    import synlynk.dispatch as dispatch
     from synlynk import _preflight_dispatch
     monkeypatch.setattr(socket.socket, "connect", lambda self, addr: None)
+    monkeypatch.setattr(dispatch, "_preflight_auth_check", lambda *args, **kwargs: None)
 
     db = sqlite3.connect(str(tmp_path / "state.db"))
     synlynk._migrate_db(db)
@@ -8099,11 +8101,36 @@ def test_agent_discovery_defaults_includes_grok():
     import synlynk, os
     assert "grok" in synlynk.AGENT_DISCOVERY_DEFAULTS
     assert synlynk.AGENT_DISCOVERY_DEFAULTS["grok"] == os.path.expanduser("~/.grok")
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS)["grok"] == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == os.path.expanduser("~/.grok")
+    assert repr(synlynk.AGENT_DISCOVERY_DEFAULTS)[0] == "{"
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS == dict(synlynk.AGENT_DISCOVERY_DEFAULTS)
 
 
 def test_isolate_user_home_fixture_sets_both_home_variables():
+    from pathlib import Path
+
     assert os.environ["HOME"].endswith("isolated-home")
     assert os.environ["USERPROFILE"] == os.environ["HOME"]
+    assert Path.home() == Path(os.environ["HOME"])
+    assert os.path.expanduser("~") == os.environ["HOME"]
+
+
+def test_isolate_user_home_fixture_keeps_tmp_path_empty(tmp_path):
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_lazy_agent_discovery_defaults_follow_home_changes(monkeypatch, tmp_path):
+    import synlynk
+
+    first_home = tmp_path / "first"
+    second_home = tmp_path / "second"
+    monkeypatch.setenv("HOME", str(first_home))
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == str(first_home / ".grok")
+    monkeypatch.setenv("HOME", str(second_home))
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == str(second_home / ".grok")
+    assert {**synlynk.AGENT_DISCOVERY_DEFAULTS}["grok"] == str(second_home / ".grok")
 
 
 def test_probe_grok_version(tmp_path, monkeypatch):

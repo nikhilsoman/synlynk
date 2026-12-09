@@ -2,6 +2,7 @@
 import sys
 import os
 import re
+from collections.abc import Mapping
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
@@ -1002,20 +1003,26 @@ def _build_relay_event(event_type: str, payload: dict) -> dict:
 
 # Default paths scanned for agent CLI config directories.
 # Overridable in .synlynk/config.json under "agent_discovery_paths".
-class _LazyAgentDiscoveryDefaults(dict):
+class _LazyAgentDiscoveryDefaults(Mapping):
     """Resolve home-relative defaults when accessed, not at import time."""
     _names = ("claude", "codex", "agy", "grok")
-
-    def __init__(self):
-        super().__init__((name, None) for name in self._names)
 
     def __getitem__(self, key):
         if key in self._names:
             return os.path.expanduser(f"~/.{key}")
         raise KeyError(key)
 
+    def __iter__(self):
+        return iter(self._names)
+
+    def __len__(self):
+        return len(self._names)
+
     def copy(self):
         return {name: self[name] for name in self._names}
+
+    def __repr__(self):
+        return repr(self.copy())
 
 
 AGENT_DISCOVERY_DEFAULTS = _LazyAgentDiscoveryDefaults()
