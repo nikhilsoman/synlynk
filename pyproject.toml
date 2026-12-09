@@ -40,8 +40,8 @@ Repository = "https://github.com/nikhilsoman/synlynk"
 "Bug Tracker" = "https://github.com/nikhilsoman/synlynk/issues"
 Changelog = "https://github.com/nikhilsoman/synlynk/blob/main/CHANGELOG.md"
 
-[tool.setuptools]
-script-files = ["scripts/synlynk"]
+[project.scripts]
+synlynk = "synlynk:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
