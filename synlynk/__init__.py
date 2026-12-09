@@ -292,6 +292,10 @@ def _project_root() -> str:
     """
     import subprocess
 
+    configured_root = os.environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT")
+    if configured_root:
+        return os.path.abspath(configured_root)
+
     try:
         common = subprocess.check_output(
             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],

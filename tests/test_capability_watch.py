@@ -244,14 +244,15 @@ def test_daemon_capability_watch_tick_runs_due_checks(tmp_path):
     conn.close()
 
 
-def test_daemon_capability_watch_tick_does_not_recurse_when_failure_alert_fails(tmp_path):
+def test_daemon_capability_watch_tick_logs_watch_and_sentinel_failures(tmp_path, capsys):
     import synlynk.daemon as daemon_mod
     from synlynk.daemon import SynlynkDaemon
 
     db_path = tmp_path / "state.db"
     conn = sqlite3.connect(str(db_path))
     _migrate_db(conn)
-    daemon = SynlynkDaemon()
+    daemon = SynlynkDaemon.__new__(SynlynkDaemon)
+    daemon.sentinel_path = str(tmp_path / "sentinel.md")
     with patch.object(daemon_mod, "_pkg", side_effect=lambda name, default=None: {
         "_get_db": lambda: conn,
     }.get(name, default)), patch(
@@ -260,6 +261,9 @@ def test_daemon_capability_watch_tick_does_not_recurse_when_failure_alert_fails(
     ), patch.object(daemon_mod, "_write_sentinel_alert", side_effect=OSError("sentinel unavailable")):
         daemon._run_capability_watch_tick({"auto_smoke_test": False})
 
+    captured = capsys.readouterr().err
+    assert "boom" in captured
+    assert "sentinel unavailable" in captured
     conn.close()
 
 

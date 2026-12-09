@@ -1422,6 +1422,7 @@ class SynlynkDaemon(WatchDaemon):
             conn = _pkg("_get_db")()
             maybe_trigger_staleness_checks(conn, config)
         except Exception as exc:
+            _traceback.print_exc()
             try:
                 _write_sentinel_alert(
                     "ERROR",
@@ -1430,9 +1431,7 @@ class SynlynkDaemon(WatchDaemon):
                     self.sentinel_path,
                 )
             except Exception:
-                # A failed sentinel write must not turn an already-contained
-                # watch failure into an uncaught daemon-loop exception.
-                pass
+                _traceback.print_exc()
         finally:
             if conn is not None:
                 conn.close()
