@@ -267,6 +267,52 @@ def test_daemon_capability_watch_tick_logs_watch_and_sentinel_failures(tmp_path,
     conn.close()
 
 
+def test_daemon_capability_watch_tick_resolves_db_from_workspace_root(monkeypatch, tmp_path):
+    import synlynk.daemon as daemon_mod
+    from synlynk.daemon import SynlynkDaemon
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_path))
+    _migrate_db(conn)
+    conn.close()
+    monkeypatch.setenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", str(tmp_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.setattr("synlynk.capability_watch.maybe_trigger_staleness_checks", lambda conn, config: conn.execute("SELECT 1"))
+    daemon = SynlynkDaemon.__new__(SynlynkDaemon)
+    daemon.sentinel_path = str(tmp_path / "sentinel.md")
+
+    daemon._run_capability_watch_tick({"auto_smoke_test": False})
+
+
+def test_foreground_daemon_propagates_workspace_root(monkeypatch, tmp_path):
+    import synlynk.daemon as daemon_mod
+
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.chdir(tmp_path.parent)
+    monkeypatch.delenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", raising=False)
+    captured = {}
+
+    class _FakeDaemon:
+        def __init__(self, autonomous=False):
+            captured["root"] = __import__("os").environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT")
+            self.pidfile = str(tmp_path / ".synlynk" / "daemon.pid")
+
+        def _reconcile_orphans_on_startup(self):
+            pass
+
+        def _run_loop(self):
+            pass
+
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=False: str(tmp_path))
+    monkeypatch.setattr(daemon_mod, "SynlynkDaemon", _FakeDaemon)
+    monkeypatch.setattr(daemon_mod, "_try_acquire_daemon_lock", lambda *args, **kwargs: object())
+    monkeypatch.setattr(daemon_mod, "_release_daemon_lock", lambda handle: None)
+
+    daemon_mod._synlynk_daemon_child_main()
+
+    assert captured["root"] == str(tmp_path)
+
+
 def test_cli_main_does_not_crash_when_staleness_check_raises(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with patch(

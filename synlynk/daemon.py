@@ -1871,7 +1871,9 @@ Daemon = SynlynkDaemon
 
 
 def _synlynk_daemon_child_main(*, blocking_lock: bool = True) -> None:
-    os.chdir(_repo_common_dir(strict=True))
+    workspace_root = _repo_common_dir(strict=True)
+    os.environ.setdefault("SYNLYNK_DAEMON_WORKSPACE_ROOT", workspace_root)
+    os.chdir(workspace_root)
     d = SynlynkDaemon(autonomous=os.environ.get("SYNLYNK_AUTONOMOUS") == "1")
     # Acquire the lifetime lock before publishing the pidfile so a foreground
     # service cannot overwrite the identity of an already-running daemon.

@@ -292,8 +292,8 @@ def _project_root() -> str:
     """
     import subprocess
 
-    configured_root = os.environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT")
-    if configured_root:
+    configured_root = (os.environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT") or "").strip()
+    if configured_root and os.path.isdir(configured_root):
         return os.path.abspath(configured_root)
 
     try:
