@@ -61,6 +61,15 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_NET: True,
         CAP_REVIEW: True,
     },
+    # CAP_GH_WRITE and CAP_REVIEW narrowed 2026-10-23 under the Muse
+    # capability-readiness plan (gh:#2554), pending empirical calibration.
+    "muse": {
+        CAP_SHELL: True,
+        CAP_WORKSPACE_WRITE: True,
+        CAP_GH_WRITE: False,
+        CAP_NET: True,
+        CAP_REVIEW: False,
+    },
     "local": {
         CAP_SHELL: True,
         CAP_WORKSPACE_WRITE: True,
@@ -202,18 +211,77 @@ def evaluate_harness_capabilities(
     return CapabilityEvaluationResult(allowed=True, missing_capabilities=[], reason=None)
 
 
-# In-memory fast probe cache: (harness, capability) -> (timestamp, is_capable)
-_PROBE_CACHE: Dict[tuple[str, str], tuple[float, bool]] = {}
+def _runtime_capability_evaluation(
+    harness: str,
+    required_capabilities: Set[str],
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
+) -> CapabilityEvaluationResult:
+    """Apply the live capability gate after static profile evaluation."""
+    static_result = evaluate_harness_capabilities(
+        harness, required_capabilities, grants=grants, revokes=revokes
+    )
+    if not static_result.allowed:
+        return static_result
+
+    missing = [
+        normalize_capability_name(capability)
+        for capability in required_capabilities
+        if not probe_harness_runtime_capability(
+            harness, capability, grants=grants, revokes=revokes
+        )
+    ]
+    if missing:
+        return CapabilityEvaluationResult(
+            allowed=False,
+            missing_capabilities=sorted(set(missing)),
+            reason=(
+                f"Harness '{harness}' failed runtime capability probe: "
+                f"{', '.join(sorted(set(missing)))}"
+            ),
+        )
+    return static_result
+
+
+# In-memory fast probe cache includes overrides to avoid stale grant results.
+_PROBE_CACHE: Dict[
+    tuple[str, str, tuple[str, ...], tuple[str, ...], bool, bool, bool], tuple[float, bool]
+] = {}
 
 
 def probe_harness_runtime_capability(
     harness: str,
     capability: str,
     ttl_seconds: float = 300.0,
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
 ) -> bool:
     """Probe whether the harness runtime environment currently satisfies the capability."""
+    harness_key = harness.strip().lower()
     norm_cap = normalize_capability_name(capability)
-    cache_key = (harness, norm_cap)
+    grant_keys = tuple(sorted(normalize_capability_name(str(g)) for g in (grants or ()) if g))
+    revoke_keys = tuple(sorted(normalize_capability_name(str(r)) for r in (revokes or ()) if r))
+    grok_shell_disabled = (
+        harness_key == "grok"
+        and norm_cap == CAP_SHELL
+        and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1"
+    )
+    pytest_mode = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    cli_name = harness_key
+    if harness_key == "local":
+        cli_name = "aider"
+    elif harness_key == "agy":
+        cli_name = "agy"
+    has_binary = shutil.which(cli_name) is not None
+    cache_key = (
+        harness_key,
+        norm_cap,
+        grant_keys,
+        revoke_keys,
+        grok_shell_disabled,
+        pytest_mode,
+        has_binary,
+    )
     now = time.time()
 
     if cache_key in _PROBE_CACHE:
@@ -222,26 +290,20 @@ def probe_harness_runtime_capability(
             return cached_val
 
     # Check baseline static profile first
-    static_eval = evaluate_harness_capabilities(harness, {norm_cap})
+    static_eval = evaluate_harness_capabilities(
+        harness_key, {norm_cap}, grants=grant_keys, revokes=revoke_keys
+    )
     if not static_eval.allowed:
         _PROBE_CACHE[cache_key] = (now, False)
         return False
 
     # Check runtime overrides (e.g. environment or binary existence)
     if norm_cap == CAP_SHELL:
-        if harness == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
+        if harness_key == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
             allowed = False
             _PROBE_CACHE[cache_key] = (now, allowed)
             return allowed
 
-    # Check CLI binary existence in PATH
-    cli_name = harness
-    if harness == "local":
-        cli_name = "aider"
-    elif harness == "agy":
-        cli_name = "agy"
-
-    has_binary = shutil.which(cli_name) is not None
     # If binary is found or standard mock/test mode, accept True
     res = True if has_binary or os.environ.get("PYTEST_CURRENT_TEST") else False
     _PROBE_CACHE[cache_key] = (now, res)
@@ -281,7 +343,7 @@ def resolve_capable_dispatch_harness(
         )
 
     if candidate_eligible:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -290,7 +352,7 @@ def resolve_capable_dispatch_harness(
         if eval_result.allowed:
             return candidate_harness
     else:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -300,10 +362,10 @@ def resolve_capable_dispatch_harness(
     # Candidate does NOT satisfy requirements (or is excluded and force_agent is False)
     if force_agent:
         missing_str = ", ".join(eval_result.missing_capabilities)
-        raise IncompatibleHarnessCapabilityError(
-            f"Dispatch refused: forced harness '{candidate_harness}' lacks required capabilities: {missing_str}. "
-            f"Set explicit grants or choose a capable harness."
+        reason = eval_result.reason or (
+            f"Harness '{candidate_harness}' lacks required capabilities: {missing_str}"
         )
+        raise IncompatibleHarnessCapabilityError(f"Dispatch refused: {reason}")
 
     # Autonomous rerouting through fallback chain
     if fallback_chain is None:
@@ -313,7 +375,7 @@ def resolve_capable_dispatch_harness(
     for alt_harness in fallback_chain:
         if alt_harness == candidate_harness or alt_harness.lower() in excluded_set:
             continue
-        alt_eval = evaluate_harness_capabilities(
+        alt_eval = _runtime_capability_evaluation(
             alt_harness,
             required_capabilities,
             grants=grants,

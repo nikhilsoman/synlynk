@@ -39,7 +39,7 @@ def test_calculate_dispatch_impact_reads_graphify_reports(tmp_path):
                     {"id": "pkg.api:save", "label": "save", "file": "pkg/api.py"},
                     {"id": "pkg.view:post", "label": "post", "file": "pkg/view.py"},
                 ],
-                "edges": [{"source": "pkg.view:post", "target": "pkg.api:save"}],
+                "edges": [{"source": "pkg.view:post", "target": "pkg.api:save", "relation": "calls"}],
             }
         )
     )
@@ -62,6 +62,71 @@ def test_tripartite_resolution_keeps_role_and_harness_separate(tmp_path):
     assert routed["requested_model"] == routed["resolved_model"]
 
 
+def test_god_neighborhood_target_floors_fast_tier_at_pro(tmp_path):
+    cache_dir = tmp_path / ".synlynk" / "graph-cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "traversals.json").write_text(json.dumps({
+        "schema": 1,
+        "paths": [{"kind": "god_neighborhood", "nodes": [{"id": "core.god"}]}],
+    }))
+    assert resolve_model_tier(
+        "rename a local variable",
+        target_ids=["core.god"],
+        repo_root=str(tmp_path),
+    ) == MODEL_TIER_PRO
+    assert resolve_model_tier(
+        "write an architecture spec",
+        target_ids=["core.god"],
+        repo_root=str(tmp_path),
+    ) == MODEL_TIER_REASONING
+
+
+def test_explicit_model_bypasses_god_node_floor(tmp_path, monkeypatch):
+    cache_dir = tmp_path / ".synlynk" / "graph-cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "traversals.json").write_text(json.dumps({
+        "schema": 1,
+        "paths": [{"kind": "god_neighborhood", "nodes": [{"id": "core.god"}]}],
+    }))
+    monkeypatch.setattr(
+        "synlynk.dispatch.calculate_dispatch_impact",
+        lambda *args, **kwargs: {
+            "score": 0,
+            "reports": [{"target_nodes": [{"id": "core.god"}]}],
+        },
+    )
+    routed = resolve_dispatch_model(
+        "codex",
+        "rename a local variable",
+        model="gpt-explicit",
+        repo_root=str(tmp_path),
+    )
+    assert routed["model_tier"] == MODEL_TIER_FAST
+    assert routed["resolved_model"] == "gpt-explicit"
+
+
+def test_dispatch_floors_tier_when_impact_target_is_a_god_node(tmp_path, monkeypatch):
+    cache_dir = tmp_path / ".synlynk" / "graph-cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "traversals.json").write_text(json.dumps({
+        "schema": 1,
+        "paths": [{"kind": "god_neighborhood", "nodes": [{"id": "core.god"}]}],
+    }))
+    monkeypatch.setattr(
+        "synlynk.dispatch.calculate_dispatch_impact",
+        lambda *args, **kwargs: {
+            "score": 0,
+            "reports": [{"target_nodes": [{"id": "core.god"}]}],
+        },
+    )
+    routed = resolve_dispatch_model(
+        "codex",
+        "rename a local variable",
+        repo_root=str(tmp_path),
+    )
+    assert routed["model_tier"] == MODEL_TIER_PRO
+
+
 def test_explicit_model_and_tier_override_automatic_routing(tmp_path):
     routed = resolve_dispatch_model(
         "claude",
@@ -74,6 +139,64 @@ def test_explicit_model_and_tier_override_automatic_routing(tmp_path):
     assert routed["model_tier"] == MODEL_TIER_FAST
     assert routed["requested_model"] == "my-private-model"
     assert routed["resolved_model"] == "my-private-model"
+
+
+def test_local_resolution_uses_policy_model_not_legacy_catalog_tier(tmp_path):
+    policy_dir = tmp_path / ".agents"
+    policy_dir.mkdir()
+    (policy_dir / "local.json").write_text(
+        json.dumps(
+            {
+                "endpoint": "http://127.0.0.1:8000",
+                "pinned_model": "Ornith-1.0-9B-4bit",
+                "models": [
+                    {
+                        "id": "Ornith-1.0-9B-4bit",
+                        "pinned": True,
+                        "edit_format": "diff",
+                    }
+                ],
+            }
+        )
+    )
+    routed = resolve_dispatch_model("local", "summarize a test failure", repo_root=str(tmp_path))
+    assert routed["resolved_model"] == "Ornith-1.0-9B-4bit"
+    assert routed["local_resolution"]["effective_model"] == routed["resolved_model"]
+    assert routed["local_resolution"]["edit_format"] == "diff"
+
+
+def test_local_model_resolution_accepts_only_exact_policy_and_live_id(tmp_path):
+    policy_dir = tmp_path / ".agents"
+    policy_dir.mkdir()
+    (policy_dir / "local.json").write_text(json.dumps({
+        "endpoint": "http://127.0.0.1:8000",
+        "pinned_model": "ornith",
+        "models": [
+            {"id": "ornith", "pinned": True, "edit_format": "diff"},
+            {"id": "qwen", "dispatch_eligible": False, "edit_format": "whole"},
+        ],
+    }))
+
+    routed = resolve_dispatch_model(
+        "local",
+        "summarize a test failure",
+        model="ornith",
+        repo_root=str(tmp_path),
+        live_model_ids=["ornith", "qwen", "other"],
+    )
+
+    assert routed["requested_model"] == "ornith"
+    assert routed["resolved_model"] == "ornith"
+    assert routed["local_resolution"]["drift"]["live_but_unapproved"] == ["other", "qwen"]
+    with pytest.raises(ValueError, match="not dispatch-approved"):
+        resolve_dispatch_model(
+            "local", "summarize", model="qwen", repo_root=str(tmp_path),
+            live_model_ids=["ornith", "qwen"],
+        )
+    with pytest.raises(ValueError, match="not currently served"):
+        resolve_dispatch_model(
+            "local", "summarize", repo_root=str(tmp_path), live_model_ids=["other"]
+        )
 
 
 def test_unknown_model_tier_fails_closed(tmp_path):

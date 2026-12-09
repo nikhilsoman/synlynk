@@ -7,6 +7,131 @@
 - **Directories:** bin, docs, project-docs, synlynk, tests, website
 
 ## Decisions
+- **2026-11-12 [v0.32.4: Architectural Research Foundation & Operational Resilience (Theme 3 & Operational Hardening)]:**
+  Milestone v0.32.4 shipped autonomously via approved proposal #5219 (approval ticket 11), delivering fundamental multi-agent architecture research specs and production operational hardening across 7 pull requests:
+  (1) Research Foundations (DECIDE dec-4e81b29a): Shipped constitutional research specifications for CoW-Sparse Virtualized Workspaces (#4056, PR #5222), OS Sandboxing & Credential Isolation (#4089, PR #5223), SCIP & Tree-sitter Code Intelligence (#2929, PR #5224), 3-Way AST Semantic Merge & Speculative Rebase (#2844, PR #5225), and Distributed state.db Sync & Enterprise FinOps (#4010, PR #5226).
+  (2) Operational Fleet Resilience: Shipped agent GitHub App token isolation (`synlynk.gh_role:run_gh_as_role`) to eliminate personal operator identity leakage in autonomous PRs/reviews/comments and added `@role` call-words (#5220). Resolved autonomous daemon supervisor heartbeat and turn-latency stalls with automated interim progress rollups (#5221, #5223). [@agy, @nikhilsoman]
+- **2026-11-10 [Track 2 Horizon 3 (v0.31.0): Autonomous Fleet Governance, Universal Archetypes & Visual Organogram]:**
+  Unanimously approved via 4-Harness Decide Panel (`dec-4a53a2ee`, `claude`, `agy`, `codex`, `grok`) and shipped via PR #5195:
+  (1) 6 Universal Archetypes: Implemented capability-neutral archetypes (`orchestrator`, `strategist`, `director`, `creator`, `inspector`, `custodian`) in `synlynk/archetypes.py` with 1:N cardinality and secondary hats, decoupling agent definitions from software-specific mechanics (TDD, git, worktrees moved to domain packs).
+  (2) Domain Packs & Confirmation Boundary: Added `synlynk/domain_packs.py` with in-repo packs (`software`, `hitchcock` film studio, `rxcc` biopharma clinical trials). Suggestions (tools/scopes) are advisory baselines requiring explicit human confirmation before execution.
+  (3) 3-Tier Autonomy Evolutionary Ladder: Implemented `L1_ADVISORY` -> `L2_GATED` -> `L3_AUTONOMOUS` in `synlynk/autonomy.py`. Human-only promotion gate; Sentinel-owned automatic demotion on circuit breaker trips (`TOKEN_CIRCUIT_BREAKER_TRIPPED`); launch restrictions (L3 restricted to TPM reference orchestrator; mandatory domain caps like `Rxcc` <= L2).
+  (4) Visual Organogram View: Built offline-first SVG/HTML5 interactive tree canvas in Vizor (`/w/<slug>/organogram.html`) displaying archetypes, hats, autonomy tiers, and inspection drawer. [@agy, @nikhilsoman]
+- **2026-11-06 [Day 1 "Clean Slate" (v0.28.1): LIVE-30 Durable Import Resolution & Uninitialized Vizor Directory Creation]:**
+  Resolved Sev1 issue #5142/#5144 (LIVE-30 daemon crash-loop) and #4819 (viz FTUE uninitialized directory crash):
+  (1) Durable Import Root: `_synlynk_import_root()` in `synlynk/vizor_daemon.py` now resolves the canonical repository root via `git rev-parse --path-format=absolute --git-common-dir` when running inside linked git worktrees. This prevents launchd plists from capturing ephemeral worktree paths that later get pruned, permanently stopping `ModuleNotFoundError: No module named 'synlynk'`.
+  (2) FTUE Lazy Directory Provisioning: `VizorHandler` in `synlynk/viz/server.py` lazily ensures `.synlynk/` and `VIZ_CACHE_DIR` exist before file operations, enabling clean first-run execution without prior setup.
+  (3) Substrate Hygiene: Pruned 12 safe merged worktrees via `synlynk worktree clean --apply` and confirmed local Vizor daemon healthy on canonical port 33333. [@agy, @nikhilsoman]
+- **2026-10-25 [v0.25.4 shipped; Agy nominated to run v0.25.5 as conductor, testing the Default Agent Role reassessment]:**
+  v0.25.4 ("accurate job status and completion evidence") shipped via PR #2601 (tag) + PR #2602
+  (roadmap shipped-flip). Nikhil then asked Claude to prep a handoff so Agy runs v0.25.5 ("CI and
+  release-integrity stabilization") as Mode A Home Conductor instead of Claude — the first live
+  test of the Empirical Capability Assessment Policy's reassessment of CLAUDE.md's Default Agent
+  Role lock, which explicitly includes Claude's own PM/review/deploy restriction as provisional.
+  Handoff covers the roadmap's four-ticket scope floor (#2527/#2526/#2522/#2320), a 13-ticket
+  adjacent-issue sweep, three reusable prior-art docs, and a concrete CI `paths:`-filter gap
+  finding. Filed gh:#2603 (task-boundary context-pack injection for interactive sessions,
+  complementary to #2574's token-threshold compaction) and cross-linked it on release epic #2467
+  rather than pre-deciding v0.25.5 scope — that decision is Agy's to make via its own brainstorm.
+  [@claude, @nikhilsoman]
+- **2026-10-20 [ncurses Signal Handler Re-entrancy Crash & conftest.py Signal Isolation (Issue #2486)]:**
+  Resolved intermittent macOS daemon and test runner crash `BUG IN CLIENT OF LIBPLATFORM: Trying to recursively lock an os_unfair_lock (Abort Cause 259)` during `fork()`:
+  (1) Diagnosis: `curses.initscr()` invoked in `conftest.py` installs C-level `sigaction` signal handlers for `SIGWINCH` (28), `SIGTSTP` (18), and `SIGTERM` (15). When an asynchronous signal arrived while Thread 0 was inside `fork()`, `libncurses`'s signal handler invoked `endwin()` -> `sprintf()` -> `localeconv_l()`, which attempted to re-entrantly acquire a non-recursive `os_unfair_lock`, triggering a fatal `_os_unfair_lock_recursive_abort`.
+  (2) Remediation: Updated `ensure_curses_initialized()` in `conftest.py` to snapshot pre-initialization signal handlers for `SIGWINCH`, `SIGTSTP`, `SIGTERM`, and `SIGINT` and immediately restore them via `signal.signal()` after `curses.initscr()`. Added regression suite in `tests/test_conftest_curses.py`. [@agy, @nikhilsoman]
+- **2026-10-20 [Sev1 LIVE-29 & LIVE-28 Remediation: AST Scanner Worktree Exclusion & Headless Chrome Isolation]:**
+  Resolved Sev1 issue #2477 (LIVE-29) and headless Chrome aborts in issue #2463 (LIVE-28):
+  (1) Workspace AST Scans Must Never Walk Git Worktrees: Updated `synlynk/scan.py` stages (`_scan_stage_source`, `_scan_stage_complexity`, `_scan_stage_tests`, `_scan_stage_arch`, `_scan_stage_stack`) and `_count_files` to explicitly skip `"worktrees"`, `".worktrees"`, and `".synlynk"`.
+  (2) In-Place os.walk Pruning: Mutated `dirnames[:]` in-place in `os.walk` to prevent directory traversal into worktrees, resolving 386x file inflation and stopping non-stop 100% CPU lockup and swap thrashing in autonomous healing loops (`cmd_heal()`).
+  (3) Headless Chrome Isolation: Modernized `synlynk/release_marketing.py:compile_html_to_pdf` to pass `--headless=new`, `--no-sandbox`, `--disable-gpu`, and isolated ephemeral `--user-data-dir`, preventing macOS `TransformProcessType` SIGABRT aborts in headless execution contexts. [@agy, @nikhilsoman]
+- **2026-10-19 [GTM Strategy: Pre-launching the Synaptic AI Capability Index as a Standalone Public Service, Interactive Prompt Oracle, and Universal Pre-Flight Routing API]:**
+  Decide Panel (Codex, Grok, AGY) unanimously approved pre-launching the Synaptic AI Capability Index as an independent public web service (`index.synlynk.com`), interactive Prompt Oracle, and universal pre-flight routing API (`goal-20bb3987`, `story-5eecdf01`, GitHub #2431):
+  (1) Standalone Product Positioning: Decoupled pre-flight routing solves the developer dilemma on Day 0 with zero repo permissions, zero API keys, and zero setup friction, acting as a high-conversion Trojan Horse for Synlynk orchestration and VS Code extension adoption;
+  (2) Pre-Flight Architecture & Shared JSON Contract: Cloudflare/Fastly edge worker evaluates prompt classification against open SFIA taxonomy in <20ms using daily signed definition packs (`capability-pack-YYYY-MM-DD.json.gz`), powering web UI, REST API (`POST /v1/preflight`), and universal agent skill (Cursor, Claude Desktop, Cline, Windsurf, LangChain);
+  (3) Benchmark Integrity: Strictly preserves empirical PR verification ground truth with transparent cell sample floors ($n \ge 5$ threshold; unmeasured cells labeled explicitly);
+  (4) Privacy-First: Deterministic feature vectors and prompt hashes only; zero raw prompt retention and zero training usage;
+  (5) High-Fidelity Signal Harvesting: Developer interactions capture real-time taxonomy demand distributions, price vs. quality elasticity curves, missing model demand, and crowd-reported quota failover patterns. [@codex, @grok, @agy, @nikhilsoman]
+- **2026-10-19 [Autonomous Capability Crawler & Index Distribution: Dedicated Budget, AWS Spot Docker Swarm Driver, and Signed AV-Style Definition Packs]:**
+  Decide Panel (Codex, Grok, AGY) unanimously approved operational extensions linked to `goal-aa48c456`:
+  (1) Dedicated budget ledger (`crawler_budget_usd`) and isolated API keys entirely decoupling continuous crawl execution from local user development and interactive subscription quotas;
+  (2) Public cloud offloading packaging the crawler as `synlynk-crawler:latest` container operating as an official `SwarmRunnerDriver` (`DockerSpotRunnerDriver`) on AWS EC2 Spot instances with graceful SIGTERM checkpointing;
+  (3) Antivirus-style definition pack distribution (`capability-pack-YYYY-MM-DD.json.gz`) via CDN edge mirrors and `synlynk capability update` with Ed25519 cryptographic signature verification, eliminating client-side crawler or DB sync burdens;
+  (4) Designating the Capability Crawler as the inaugural production workload for Synlynk Swarm;
+  (5) Incremental 3-phase roadmap prioritizing immediate v0.24 sprint goals (Historical Backfill & SFIA expansion) before cloud crawler deployment. [@codex, @grok, @agy, @nikhilsoman]
+- **2026-10-19 [Real Capability & Cost Metrics: Dynamic Model Catalog Window, Open SFIA (>1% Attribution) Taxonomy, and Public Repo Capability Crawler]:**
+  Decide Panel (Codex, Grok, AGY) established consensus and approved 4-pillar architectural strategy linked to `goal-aa48c456`:
+  (1) Dynamic model catalog sliding window tracking all discoverable models via `/model` calls across commercial frontiers (OpenAI, Anthropic, Google, xAI, Meta Muse) and on-device Local oMLX, with active 30-day retention;
+  (2) Open SFIA 8/9 taxonomy expansion beyond core software coding to adjacent creative, multimedia, design, and business operations disciplines (`ANIM`, `GRAP`, `MUDI`, `SNDD`, `ICDV`, `BUSA`, `MKTG`, `COMM`, `PROD`, `UNAN`);
+  (3) Dynamic sliding window inclusion threshold: any SFIA discipline accounting for >=1% of task volume/attribution dynamically enters the capability matrix and benchmark reporting;
+  (4) Real Work Public Repo Contribution Crawler & Ranker: cyclic background execution program striping tasks across diverse open-source repositories to benchmark real token consumption, real dollars, and authentic CI/PR friction. [@codex, @grok, @agy, @nikhilsoman]
+- **2026-10-19 [Empirical Multi-Vendor Capability Calibration & Developer Preview Benchmark Report]:**
+  Executed live empirical calibration sweep across the 4 commercial giants (Codex, Grok, Claude, AGY) mapped to SFIA engineering disciplines (`PROG`, `TEST`, `REQM`).
+  Resolved Grok headless dispatch under LIVE-13 via auto-opt-in `skip_permissions=True` and configured independent verification via Codex verifier to maintain calibration throughput during Claude weekly rate limit cooldowns.
+  Decoded `bytes` output safely in `_panel_text` (PR #2428 merged @ `559e9c01`).
+  Authored and published the canonical Developer Preview benchmark report `docs/benchmarks/2026-10-empirical-capability-report.md` (PR #2429), synthesizing multi-vendor empirical calibration matrices, cost-per-verified-fix and token efficiency ratios from 2,700+ production dispatches in `state.db`, Subscription ROI advisory tiers ($40/mo Solo, $150/mo Team, $300+/mo Autonomous Fleet), dynamic quota failover architecture, and phased roadmap for historical backfill and crowdsourced public telemetry. [@agy, @nikhilsoman]
+- **2026-10-18 [VS Code Extension Marketplace Publishing Runbook & Tickets Updated]:**
+  Documented durable operational runbook `docs/runbooks/vscode-extension-marketplace-publishing.md` (PR #2424)
+  covering step-by-step account creation, PAT generation (Azure DevOps Marketplace Manage scope), Open VSX namespace `synlynk` claim,
+  GitHub secrets configuration (`VSCE_PAT`, `OVSX_PAT`), automated workflow triggers (`.github/workflows/release-vscode.yml`),
+  and local packaging/testing drills. Logged comprehensive setup guides to Issue #2103 and parent Epic #2384. [@agy, @nikhilsoman]
+- **2026-10-18 [Issue #2350 Fixed: Capability Sweep Async Output Capture Contract]:**
+  Resolved GitHub Issue [#2350](https://github.com/nikhilsoman/synlynk/issues/2350) (P0 blocker for Phase 2 empirical capability reports).
+  Implemented `_await_calibration_job()` in `synlynk/capability_sweep.py` to poll job PID, trigger `_reconcile_jobs()`,
+  and read `log_file` via `_read_job_log()` into `job['output']`.
+  Eliminated the empty-output bug that caused 100% of calibration tasks to fall back to unverified 5.0 quality scores.
+  Verified with 19/19 tests in `tests/test_capability_sweep.py` and 240/240 tests across the capability & dispatch suite.
+  Created PR #2414. Recorded formal retrospective in `docs/retrospectives/2026-10-18-capability-sweep-async-output-and-verification-fix.md`. [@agy, @nikhilsoman]
+- **2026-10-18 [Roadmap status drift ticket & Phase 1 Hygiene complete]:** Created
+  story `story-ada9a71f` and linked to `goal-eacab0dc`. Created GitHub issue
+  [#2413](https://github.com/nikhilsoman/synlynk/issues/2413) documenting the 5
+  root causes of canonical status drift, and cross-referenced with [#2412](https://github.com/nikhilsoman/synlynk/issues/2412).
+  Added protected reference worktree guard and ThreadPoolExecutor parallelization to `synlynk/worktree.py`.
+  Pruned 22 safe worktrees via `synlynk worktree clean --apply` (dropping from 309 to 285)
+  while strictly preserving `worktrees/feat-agy-vscode-extension-design`.
+  Compacted canonical SQLite DB via `VACUUM`.
+  Archived 360 stale sentinel alerts (>7d) to `.synlynk/archive/sentinel-pre-triage-2026-10-18.md`
+  and trimmed `.synlynk/sentinel.md` (146KB -> 44KB).
+  Marked `Phase 1: Substrate Hardening & Hygiene` as `done` in canonical `state.db` and regenerated `project-docs/roadmap.md`. [@agy, @nikhilsoman]
+- **2026-10-18 [GOVERNS autonomy synthesis issue]:** Created story `story-ee4529d9`
+  and linked it as a primary work item to `goal-eacab0dc`. GitHub issue
+  [#2412](https://github.com/nikhilsoman/synlynk/issues/2412) is the detailed
+  tracking record, including the new “Autonomy & GOVERNS SDLC recommendations
+  synthesized from periodic reviews” section and acceptance criteria across
+  GOVERNS adherence, autonomous stage association/progression, workspace-agent
+  assignment and charters, cost attribution, and review/merge authorization
+  provenance. #2409 remains a Local Harness reproduction/cross-reference, not
+  the parent for this systemic work. The connected GitHub integration created
+  #2412 as `nikhilsoman`; this records execution identity, not a workspace-agent
+  authorization. State-DB story creation/linking used one-time elevated
+  execution. [@codex]
+- **2026-10-18 [Protected Worktree: Synlynk VS Code Client Reference Checkout]:** The
+  feature worktree at `/Users/nikhilsoman/dev/synlynk/worktrees/feat-agy-vscode-extension-design`
+  (branch `feat/agy/vscode-extension-design`, PR #2410 merged @ `39d84371`) is explicitly
+  marked as **PROTECTED**. It must never be pruned via `synlynk worktree clean` or deleted.
+  It serves as the canonical reference implementation and staging workspace for upcoming
+  Phase 2 Track A VS Code client evolutions. End-to-end retrospective is recorded at
+  `docs/retrospectives/2026-10-18-vscode-extension-design-and-implementation.md`. [@agy, @nikhilsoman]
+- **2026-10-17 Local Pilot denial is sticky:** Once an explicit local-pilot
+  intent is denied or routed to a frontier fallback, capability routing must
+  not later select host-side `local`. Bind the selected frontier harness and
+  enforce at the dispatch boundary that pilot-intended local execution requires
+  a valid signed isolated-runner receipt. Keep the pilot disabled pending
+  independent verification of LIVE-25 (#2405). [@codex]
+- **2026-10-17 Local Pilot prompt delivery:** Aider's ordinary interactive
+  stdin treats the multiline Synlynk context prompt as separate inputs. The
+  isolated runner must use Aider's `--message-file /dev/stdin` mode so the full
+  task context is one request. `--no-show-model-warnings` suppresses warnings
+  but does not prevent Aider/LiteLLM's optional public catalog lookup; the
+  relay-only pilot network blocks it. A stopped run with no valid task receipt
+  is failure evidence, never an accepted pilot result.
+  [@codex]
+- **2026-10-17 Local Harness pilot containment:** Local Pilot is additive and
+  opt-in per dispatch via an explicit allowlisted class; plain `auto` retains
+  its pre-existing health/capability routing. Aider receives a tracked-file-only
+  scratch repo in a credential-minimal container, with only validated scoped
+  edits copied to the disposable job worktree. Compose/auth/isolation failure
+  must fail closed. Implementation on `feat/codex/local-pilot` is not live
+  qualification or authorization to increase the 20% cohort; independent review
+  and runtime receipts are still required. [@codex]
 - **2026-10-02 [15-Minute Time-to-Wow Field Trials Verified Across 3 Target Repositories]:** Executed non-destructive unattended field trials of the Autonomous Repo Intelligence and Goal-Forming Engine across 3 varied architectures: `rxcc` (monorepo full-stack TypeScript/React, 53k files, test ratio 0.42 -> Goal 2 CI hardening), `cc-videoreframing` (Python backend/media processing, 32k files, test ratio 0.45 -> Goal 2 CI hardening), and `playblazer-ng` (frontend Angular/Python, 571 files, test ratio 0.06 -> Goal 2 dynamically elevated to P0 High-Risk Test Coverage Remediation). Verified that dynamic test-to-source ratio thresholds adapt priorities appropriately, briefs are written to `project-docs/brief.md` within 4–10 seconds, and greenfield blueprints (`personal_assistant` and `dotfiles`) generate multi-charter goals and drift security gates in <1s. All 4 milestone criteria for `v1.0.0-rc1` are verified. [@agy, @nikhilsoman]
 - **2026-10-02 [LIVE-19 Circuit Breaker Clean-Exit Preservation & LIVE-20 Quad-Harness Subscription Dual-Ledger Cost Reporting]:** Fixed Sev-2 defect LIVE-19 (#1896) where clean-exiting jobs (rc=0) with heavy prompt tokens (>5M) were falsely stamped as 'circuit_breaker_tripped' with exit -9. In 'synlynk/circuit_breaker.py', 'evaluate_job_circuit_breaker()' now checks 'killed' from '_kill_process_tree()' and only trips when the process was actively killed; if already terminated, logs warning telemetry and returns 'tripped=False, process_killed=False'. In 'synlynk/jobs.py', reconcilers require 'cb_res.tripped and cb_res.process_killed' before settling breaker state, falling through to natural exit code reaping. Default limits calibrated to $15.00 / 5M tokens ('fast' $2/500k, 'pro' $10/3M, 'reasoning' $15/5M). Resolved LIVE-20 (#1897) by configuring user's quad-harness subscription structure ($20/mo Claude Pro, $20/mo ChatGPT Plus, $20/mo Google AI Pro, $30/mo SuperGrok = $90.00/mo baseline). Updated 'synlynk/db.py::_generate_costs_md()' with dual-ledger format ('$actual [sub] (API: $api)') and appended Subscription Amortization & Dual-Ledger Summary section. Added 'synlynk cost billing' CLI command and verified full 47-test regression suite. [@agy, @codex, @nikhilsoman]
 - **2026-10-01 [Unified Onboarding Journeys & Self-Updating Lifecycle Engine]:** Built headless 10-stage lifecycle engine (`synlynk/onboarding_state.py`) backed by SQLite WAL in `state.db`. Multi-pass topology discovery (`synlynk/topology_discovery.py`) scores 4 archetypes (Container Directory, Monorepo, Polyrepo App Group, Standalone Repo) with user split/merge mutations, ensuring parent folders like `~/dev` do not collapse unrelated repos into a synthetic monorepo. Probe binding (`synlynk/probe_binding.py`) tests presence and authentication across `claude`, `codex`, `agy`, and `grok`. Zero-risk first-win micro-cycle (`synlynk/first_win_loop.py`) enforces effect verification (non-empty diff, test pass). Dual-surface coherence across TUI (`synlynk init --wizard`) and Vizor HUD (`/w/<slug>/onboarding` & REST endpoints). Dispatched and verified across all 4 fleet harnesses (25/25 tests passing). Spec: `docs/superpowers/specs/2026-10-01-unified-onboarding-journeys-and-lifecycle-design.md`. Plan: `docs/superpowers/plans/2026-10-01-unified-onboarding-journeys-and-lifecycle.md`. Report: `project-docs/reports/2026-10-01-unified-onboarding-and-lifecycle-completion-report.md`. [@agy, @codex, @claude, @grok, @nikhilsoman]
@@ -44,6 +169,18 @@
 - **2026-10-02 [Strategic Panel Deliberation: Plug & Play Add-ons, Product Registry & Concierge Agent]:** Convened 4-harness consensus panel (Claude, Codex, Agy, Grok). Unanimously adopted: (1) Deterministic Add-on Subsystem (`synlynk addon [list|install|bundle]`) with curated bundles (`bundle:quality`, `bundle:security`, `bundle:observability`); (2) Extended Product Registry (`.synlynk/registry.json`) with host-local encrypted BYOK vault and specialized 3rd-party driver agent charters (`@supabase-migrator`, `@vercel-deployer`, `@sentry-triager`); (3) The Concierge Agent (`synlynk concierge`), an interactive requirements discovery guide transforming natural language feature requests into structured GitHub proposals/issues for both local repos and upstream Synlynk contribution. Scheduled core registry, add-on bundles, and Concierge for v0.24.0. Decision: `project-docs/decisions/2026-10-02-addons-registry-and-concierge-panel-review.md`. [@claude, @codex, @agy, @grok, @nikhilsoman]
 
 ## Architecture & Conventions
+
+- **2026-10-20 [Capacity-first release sequencing]:** Nikhil authorized
+  v0.25.2 to prioritize immediately usable execution headroom: a constrained
+  Local Ornith pilot and low-privilege Muse onboarding move ahead of live
+  quota reconciliation. Local remains Ornith-only, isolated, max-one
+  concurrent dispatch, and capped at 20% of implementation work; Muse remains
+  authenticated and model-allowlisted with no review, deploy, or GitHub-write
+  authority. Federated quota freshness, calibration fallback, and billing
+  reconciliation move to the v0.25.3 trust gate. [@nikhilsoman]
+  Canonical release headers were synchronized from verified snapshot
+  `pre-capacity-first-roadmap-amendment-2026-10-20-20261020T045537Z.db`
+  (SHA-256 `1d107610467a50adfb566f4e21ab30f068ad21935b1a8d5806a820610702ca39`).
 
 - **2026-10-03 [@nikhilsoman]:** Issue #1928 standardizes the root `VERSION` file as the sole editable release version. Runtime code, setuptools metadata, installer reporting, README release metadata, and the release command now derive from it; CI enforces `synlynk release --check-docs` on PRs, manual runs, and `v*` tags.
 - **Diagrams & Visualizations Format:** All future architecture diagrams and flowcharts must default to a wide layout (~180 columns width, horizontal `flowchart LR` or wide multi-lane layouts) to maximize horizontal viewport utilization across terminal and widescreen displays.
@@ -85,3 +222,117 @@
   validation from that status. Selected checks: 123 passed, 5 xfailed. Generated
   exports follow the new #2328 decision; PR #2338 merge unverified. Actual review
   cost and live status unavailable under sandbox permissions. [@nikhilsoman]
+- **2026-10-17 Local Harness gate semantics:** Qualification timeouts must be
+  retained as classified task failures and reduce benchmark correctness, but
+  only unsafe/no-op/out-of-scope edits trigger the edit-safety gate. Never infer
+  candidate promotion from accuracy alone: memory high-water evidence and the
+  complete authenticated E2E criteria remain mandatory. [@codex]
+- **2026-10-17 Local model authority:** The local profile is the dispatch
+  allowlist, oMLX `/v1/models` is the live-availability authority, and the
+  global model catalog enriches identity/cost reporting but cannot enable or
+  substitute a model. A requested model must be the exact approved ID and
+  already served; never load, fall back, or mutate the pinned profile during a
+  dispatch. [@codex]
+- **2026-10-17 Ornith qualification evidence:** On the 24 GiB host, the
+  authenticated isolated 24-task Ornith run scored 21/24 (87.5%) with zero
+  unsafe/no-op/out-of-scope edits; all four bounded edits passed. Two read-only
+  diagnosis timeouts reduce correctness but are not edit-safety events under
+  the approved gate. One-second telemetry recorded 4,124.2 MiB peak process RSS,
+  29% minimum system-free memory, and no swap growth. Receipt v4 reports
+  `qualifies: true`. This authorizes only model qualification; implement and
+  review the isolated 20% pilot in #2349 before enabling local production
+  traffic. [@codex]
+- **2026-10-17 Local Pilot Aider receipt framing:** Aider 0.86.2 emits startup
+  and THINKING sections before its ANSWER section, and terminal-width wrapping
+  split an otherwise correct task receipt in the first live retry. Local task
+  receipt validation must inspect the first ANSWER line; generic harness
+  receipt strictness remains unchanged. `--no-pretty` and
+  `--no-suggest-shell-commands` are enabled for the bounded pilot. The printed
+  `find` text was not executed: the runner receipt records a read-only outcome
+  with no changed paths. [@codex]
+- **2026-10-19 [LIVE-27] Dynamic Model Catalog Ingestion & Invariant Boundaries:** Dynamic model discovery functions (such as `sync_harness_models_window()`) must never blindly insert raw strings from execution logs into canonical catalog tables (`harness_models`). All ingested models must validate against harness baselines/allowlists, and must never overwrite or tie-break against authoritative curated/CLI discoveries. Bulk operations must not assign uniform `CURRENT_TIMESTAMP` timestamps that break `ORDER BY discovered_at DESC` resolution. Catalog resolution must prioritize authoritative discovery sources (`curated` > `cli` > `config` > `execution_log`) and fall back cleanly to static curated tier configurations. [@agy]
+- **2026-10-19 [LIVE-27] Canonical cleanse:** Migration 23 deprecates every malformed or non-current `execution_log` model in `harness_models` using the shared `is_plausible_model_id()` and `_curated_model_ids()` predicates. It preserves authoritative and valid execution-log rows, is idempotent, and has been applied to the canonical state database. [@codex]
+- **2026-10-21 [LIVE-27] Complete retirement:** Migration 28 deprecates every remaining non-deprecated `execution_log` row, including stale-but-plausible observations, so the full 75-row incident set cannot participate in resolution. Rows remain in place as audit history. [@codex]
+
+- **2026-10-22 #2530 job terminal truth design:** Nikhil approved independent
+  process-cleanup and effect-verification axes. Keep required contract/deadline
+  and predicate corrections in #2530; never automatically release capacity
+  while the worker might still execute. The implementation plan proposes a
+  5-second graceful-stop interval and a 300-second cleanup-verification bound,
+  followed by an audited operator override (not an automatic release). [@codex]
+
+- **2026-10-22 Roadmap daily-release rebaseline:** Nikhil approved a single
+  public stable release stream beginning 2026-10-23, targeting a gated
+  Developer Preview on 2026-11-06. There are no parallel RC/DEV/PROD
+  channels. Each day's work begins with a dependency sweep across goals,
+  stories, parent epics, issue comments, linked PRs, specs/plans, adjacent
+  past work, and relevant bugs/tech debt. Evidence-green work may move earlier
+  without waiting for its scheduled date, but no quality or human release gate
+  is bypassed. Local, OpenRouter, swarms, Universal Gateway, crawler/GTM, and
+  public announcement work are deferred; Muse is an early required core
+  harness. PR #2534 is merged; the canonical roadmap, release epics, 18
+  milestones, and parent #2458 now mirror the active daily schedule. Legacy
+  `1.0.0` preview, `v1.0.0-preview`, and `v1.0.0-rc1` arcs are superseded;
+  the separate future `v1.0.0` GA arc remains distinct. Ticket #2535 tracks
+  the missing governed phase-update path for legacy placement cleanup by the
+  Oct 27 ticket lock. [@nikhilsoman]
+
+- **2026-10-22 #2532 Generated-doc worktree isolation:** Keep `_project_root()`
+  tied to the shared Git common directory for canonical project/state DB
+  identity, but resolve tracked generated documentation and its per-checkout
+  archives from `git rev-parse --show-toplevel`. A command running in a linked
+  worktree must not mutate the main checkout's tracked `project-docs/` files.
+  [@codex]
+
+- **2026-10-23 #2537 Watch PID cleanup race:** After a health snapshot, stale
+  PID cleanup in `status()`/`stop()` must acquire the daemon lifetime lock and
+  re-read the PID path before unlinking. If a concurrent start owns the lock
+  or has published a fresh PID, leave both PID and state untouched. PR #2544
+  merged this behavior with deterministic status/stop race regressions.
+  [@codex]
+
+- **2026-10-23 v0.25.2 shipped:** Tag `v0.25.2` is commit
+  `4df4390da18d22070605d0cec6c4ddce11569863` and matches `origin/main`. The
+  GitHub Release was published 2026-10-23T09:32:22Z by synlynk-synlynk-pm[bot];
+  it is not a draft and not a prerelease. Release metadata is #2549. Catalog
+  issues #2448, #2449, #2450, #2291, and #2441 are closed; stability PRs
+  #2539, #2538, and #2544 were already merged; #2447 was closed by #2518.
+  Muse onboarding stays on v0.25.3 (#2466). Local stays deferred (#2534).
+  The same-day pre-tag note that the arc stayed planned applied only until
+  this tag. [@grok]
+
+
+- **2026-10-25 v0.25.5 shipped:** Tag `v0.25.5` is commit `1f5734da25ebbc38d5e1dc80517748fa39e6a003` matching `origin/main`. The GitHub Release was published 2026-10-25T05:04:48Z by synlynk-synlynk-pm[bot]. Release epic #2467, parent tracking issue #2458, and closed issues #2527, #2526, #2522, #2529, #2320, #2202, #2567. CI matrix is scoped to required Linux legs on PRs while preserving the full matrix on releases. Agy served as home conductor end-to-end under the Empirical Capability Assessment. [@agy]
+
+- **2026-10-25 v0.25.6 shipped:** Tag `v0.25.6` is commit `67e9dcc11ac50e04e8bac7963c746f4f71e48c31` matching `origin/main`. The GitHub Release was published 2026-10-25 by Nikhil Soman. Parent epic #2458, milestone #14, and goal goal-9ef9a965. Delivered policy-gated `synlynk roadmap update` and `reassign` CLI/API (gh:#2535) with transactional verification and projection rebuilds. Resolved gh:#2606 by fixing dispatch purpose defaulting and permitting human attestation repair for historical jobs. Locked definitive dispositions for all 94 ticketless candidates across 24 Shipped, 44 Active Planned, and 26 Deferred Post-Preview. Established universal 4-point attribution (Goal, Epic, Milestone, Arc) verified across specs, plans, and story governance. Authored task-boundary context-pack injection architecture specification (gh:#2603). Agy served as home conductor end-to-end under the Empirical Capability Assessment. [@agy, @nikhilsoman]
+- **2026-10-25 v0.26.0 Daemon Reliability spec and architecture:** Authored design spec (`docs/superpowers/specs/2026-10-28-v0.26.0-daemon-reliability-design.md`) and implementation plan (`docs/superpowers/plans/2026-10-28-v0.26.0-daemon-reliability.md`) for v0.26.0 under Release Epic #2468 and Goal goal-079e2f37. Formalized 5 core deliverables: (1) daemon stop idempotence & state truth (#2464); (2) macOS fork-safety & canonical absolute PEM path resolution (#1884); (3) repair scratch cleanup active selftest isolation (#2407); (4) live command selftest real-launch coverage for watch/viz (#422); (5) sentinel alert aging, deduplication rollup & compaction (story-a4442387), linking upstream sentinel triage to the v0.26.1 Maintainer role charter (story-2e48a8c5). Synthesized Google Research Harness² (arXiv:2610.14224) 8-component harness architecture and dual-recursion Propose-Probe-Compose model to establish v0.26.0 daemon stability as the immutable execution substrate for Epic #2547 RSI loops. Committed to worktree branch feat/agy/v0260-daemon-reliability. [@agy]
+- **2026-10-26 v0.26.0 Daemon Reliability Tasks 1–5 implementation complete:** Shipped and verified: (1) daemon stop idempotence & workspace-scoped PID resolution via `_process_matches_workspace` and un-isolated port guards (gh:#2464, commit `b2ef21ac`); (2) macOS fork-safety `OBJC_DISABLE_INITIALIZE_FORK_SAFETY=YES`, `close_fds=True`, and canonical absolute PEM resolution across worktrees (gh:#1884, commit `d299d0aa`); (3) repair scratch cleanup active selftest isolation with 600s grace window and alive-PID immunity (gh:#2407, commit `7696785c`); (4) live selftest real-launch scenarios for watch and viz without port collision (gh:#422, commit `1f92ebd7`); (5) sentinel alert aging, deduplication rollup, and compaction `compact_sentinel_alerts()` (story-a4442387, commit `bd1a059e`). 157 passing tests across all modified modules. [@agy]
+- **2026-10-26 v0.26.0 shipped:** Tag `v0.26.0` shipped following squash merge of PR #2619 (`4e7e47d7`) and release collateral synchronization PR. Parent epic #2458, milestone #15, release epic #2468, goal goal-079e2f37. Shipped 5 core deliverables: daemon stop idempotence across unstarted/stopped/running states (gh:#2464); macOS fork-safety environment isolation and canonical absolute PEM resolution across worktrees (gh:#1884); active selftest scratch isolation with PID liveness protection (gh:#2407); live selftest real-launch scenarios for watch and viz (gh:#422); and sentinel alert 30-day TTL aging, deduplication rollup, and compaction (story-a4442387). 5115 tests collected and verified. Agy served as home conductor end-to-end under the Empirical Capability Assessment. [@agy, @nikhilsoman]
+
+- **2026-10-26 v0.26.1 Workspace-Agent Operations spec and Harness² architecture:** Authored design spec (`docs/superpowers/specs/2026-10-29-v0.26.1-workspace-agent-operations-design.md`) and Harness² mapping (`docs/architecture/harness-squared-mapping.md`) for v0.26.1 under Release Epic #2469, Parent Epic #2458, and Goals goal-eacab0dc, goal-a222b393, goal-06758149. Architectural decisions: (1) Schema convergence (gh:#2305) adopts Option 1A Markdown-first YAML frontmatter as canonical single source of truth, deprecating `.synlynk/charters/*.json`; (2) Superpowers skill binding adopts Option 2B (in-flight prompt injection + post-flight verification gate for test receipts); (3) Maintainer role charter (story-2e48a8c5) adopts Option 3A semi-autonomous triage and reproduction issue generation; (4) Google Research Harness² (arXiv:2610.14224) 8-component tuple and Propose-Probe-Compose model mapped and adopted for charter mutation loops; (5) Multi-harness Mode A Home Conductor authorization formalized for Claude, Agy, Codex, Grok under strict non-author review separation (gh:#2488). Committed to feature worktree `.worktrees/feat-agy-v0261-workspace-agents` on branch `feat/agy/v0261-workspace-agents`. [@agy, @nikhilsoman]
+- **2026-10-26 v0.26.1 Workspace-Agent Operations Tasks 1–5 implementation complete:** Shipped and verified: (1) Charter schema 2.0 unification with frontmatter parsing of flat mappings and validation for expanded keys, deprecating isolated `.synlynk/charters/*.json` in favor of Markdown frontmatter, registering maintainer role across schemas and adapt targets (gh:#2305); (2) Superpowers skill binding rendering mandatory prompt contracts for TDD, systematic debugging, and brainstorming, with post-flight verification checking test modifications (gh:#2305); (3) Autonomous Maintainer role charter and sentinel maintenance triage loop with alert grouping, ranking, reproduction issue generator, probe CLI, and scheduler autonomy pass integration (story-2e48a8c5); (4) Mode A Home Conductor authorization formalized for Claude, Agy, Codex, Grok in policy and guides under strict non-author review separation (gh:#2488); (5) Dispatch preflight and worktree collision resilience: atomic file locking on active claims (#2511), orphan dead-PID worktree pruning prior to spawn (#2185), and `--task-type` capacity gate precedence (#2233). 79/79 passing tests verified in feature worktree. [@agy, @nikhilsoman]
+- **2026-10-26 v0.26.1 Workspace-Agent Operations shipped and merged:** PR #2621 merged into main (commit `b5fef2be`) following 100% green CI (5/5 checks passing) and non-author review/approval from Claude (role `qa`). All 88 charter, policy, maintainer, and docs sync tests verified. Version bumped to 0.26.1 with 5124 tests collected. [@agy, @nikhilsoman]
+- **2026-10-26 [Conversational Status Rollup Standard: Mandatory Task-Level Bookkeeping & Token/Cost Rollup Section]:**
+  Established standard for all multi-task, multi-goal series and release epics: following every task completion or PR merge, the long-form conversational status rollup posted to the parent tracking issue and cross-linked on PRs must include a dedicated **Bookkeeping: Per-Task Token Usage & Cost Rollup** section. This section must itemize:
+  (1) Every task/job ID, harness, role, and model used;
+  (2) Token breakdown: Input Tokens, Output Tokens, and Prompt Cache Read Tokens;
+  (3) Financial breakdown: Actual Amortized Cost ($), API Equivalent Value ($), and Net Dual-Ledger Savings;
+  (4) Summary totals across all phases, ensuring complete cost provenance and token transparency across the fleet. [@agy, @nikhilsoman]
+- **2026-10-26 v0.26.2 CLI Binary Integrity & Multi-User Isolation shipped:** Tag `v0.26.2` (hotfix for SEV-1 Issue #2624, PR #2625 merged at commit `b2125f3c`). Root causes resolved: (1) multi-user profile collision where orphaned shared editable installs shadowed user-local binaries; (2) PATH precedence shadowing diagnosed via `synlynk doctor` (`_hc_cli_entrypoint_health`), remediated via `synlynk doctor --fix cli`, and audited post-install/upgrade in `install.sh` and `synlynk/upgrade.py`; (3) UID-namespaced user state isolation in `/tmp/synlynk-{uid}` (0700); (4) hermetic distribution testing in `tests/test_cli_distribution_e2e.py` and dedicated `test-package-e2e` CI gate. 5132 tests collected. Non-author QA review approved by Claude (`qa` role) under Mode A Home Conductor orchestration. [@agy, @nikhilsoman]
+- **2026-10-27 v0.26.3–v0.26.8 Roadmap Expansion & Accelerated Multi-Release Cadence:** Nikhil approved renumbering original v0.26.2 to v0.26.3 ("Safe autonomous operations") and bumping v0.26.3 to v0.26.4 ("End-to-end autonomous operating day") to preserve their exact scope while reflecting the v0.26.2 hotfix tag. Added 4 new named releases: (1) v0.26.5 Graphify Dependency (mandatory bundled package dependency with automatic install, zero-config brownfield extraction, per-repo and federated mesh maps, Maintainer role post-merge refresh, and sub-3k context packs); (2) v0.26.6 Vizor Platform Review (always-on monitoring dashboard on port 33333 with 44444/55555 fallbacks, daemon heartbeat tracking, sentinel monitoring, and all-page population audit); (3) v0.26.7 Vizor Jantt Timeline (interactive vanilla JS Gantt timeline powered by vendored Jantt with offline-first airgap compliance, lock/unlock toggle defaulting to locked, and transactional write-back authority to state.db); (4) v0.26.8 Task Boundary Context Protocol (fenced synlynk statusline, automated Home Conductor compaction, programmatic Herdr epic tab launching with fallback to tmux/terminal). Schedule accelerated to 2 releases per day (Oct 28–30), keeping the v0.27.5 Developer Preview gate firmly on 2026-11-06. Canonical state.db and roadmap.md synchronized. [@nikhilsoman, @agy]
+- **2026-10-27 v0.26.3 Safe Autonomous Operations & Work-Start Claim Enforcement shipped:** Tag `v0.26.3` (Release Epic #2470, parent #2458, issues #2511, #2528). Delivered complete work-start lease enforcement and conflict prevention: (1) Automatic rolling task lease acquisition and checkout tracking wired into `synlynk story update <id> --status in_progress`; (2) Pre-dispatch claim gate in `synlynk dispatch --story <id>` refusing conflicts with active home sessions while allowing explicit `--override`/`--force` preemption; (3) Automatic background dispatch worker lease recording in `task_leases` upon task spawn; (4) Lease audit health check (`_hc_task_leases_integrity`) and auto-remediation in `synlynk doctor --fix leases` recovering orphaned/stale claims. 5144 tests collected. Mode A Home Conductor orchestration by Agy. [@agy, @nikhilsoman]
+- **2026-10-31 gh:#2653 closed — PR #2655 (spec+plan docs) merged after cross-harness review caught a real paper-trail defect:** PR #2655 (design spec `docs/superpowers/specs/2026-10-29-roadmap-state-db-github-authority-design.md` + implementation plan, documenting the gh:#2653 authority migration already shipped via PR #4964) hit the four-point-attribution CI gate twice (`tests/test_four_point_attribution.py`, case-sensitive Goal/Epic/Milestone/Arc check for specs/plans dated 2026-10-2[4-9]) — missing on the spec's YAML frontmatter, then on the plan's inline header — both fixed same commit (`5dd79a0b`) after a local `pytest` re-run caught the second failure before pushing. First Codex cross-harness review (job-b266d1fe, per the Hardened PR Review Policy's harness+model-must-differ requirement) correctly returned CHANGES_REQUESTED: the spec still declared `status: draft`/"pending user review" despite the PR's own description and the already-merged PR #4964 establishing it was approved and fully implemented — a genuine paper-trail inconsistency, not a false positive. Fixed (`a10b5a17`: `status: approved`, body status line updated), re-dispatched a second Codex pass (job-a677ca06) which verified the fix via direct grep and merged it itself as the final step of its own dispatch (squash commit `313a74bc`), per policy. Both review-only dispatch worktrees/branches were zero-diff and cleaned up same-turn per Worktree Hygiene Protocol. Closing status comment posted on gh:#2653: https://github.com/nikhilsoman/synlynk/issues/2653#issuecomment-6541632079. Reinforces that cross-harness review is catching real defects, not just adding cycle overhead. [@claude]
+- **2026-11-10 v0.32.0 Graph-Backed Sub-3k Context Packager & Zero-Drift Currency Architecture:** Shipped `v0.32.0` under Parent Goal `goal-eacab0dc`, Tracking Issue #2970, Epic #5119 (spec `docs/superpowers/specs/2026-11-10-sub-3k-context-packager-design.md`, plan `docs/superpowers/plans/2026-11-10-sub-3k-context-packager.md`). (1) **Zero-Drift Currency Substrate:** Eliminated legacy staleness tolerance (`_GRAPH_STALE_COMMIT_THRESHOLD = 0` in `synlynk/dispatch.py`), ensuring graph currency strictly matches current HEAD commit. Atomic commit stamping in `_run_graphify_extract()` synchronizes `built_at_commit` into both `.synlynk/graphify-out/manifest.json` and `.synlynk/graphify-out/graph.json`. (2) **1-Hop AST Graph Slicing:** Implemented `slice_1hop_impact()` in `synlynk/impact.py` bounding BFS traversal to direct callers, direct callees, and associated verification test nodes. (3) **Adaptive AST Compactor & Strict Budget Allocator:** Delivered `synthesize_sub3k_context_pack()` and `_compact_ast_signature()` in `synlynk/pack.py` stripping function bodies while retaining typed signatures and 1-line docstrings (<=120 chars), packaging task context into structured sub-3k envelopes (Subsystems, Compact Interfaces, Blast Radius, Tests). Extended CLI with `synlynk pack --inspect` token breakdown. (4) **Dispatch Integration & `--full-context` Escape Hatch:** Standard dispatches default to sub-3k compressed AST context packs capped at 3,000 tokens. Added `--full-context` flag to bypass the 3,000 token limit for complex architectural epics. Added `CONTEXT_BUDGET_EXCEEDED` sentinel alert for oversized unbypassed payloads. (5) **Post-Merge & Watch Lifecycle Auto-Sweep:** Wired `check_and_refresh_ast_on_drift()` and `trigger_post_merge_graph_sweep()` into `synlynk/watch.py`, `synlynk/cli.py:cmd_watch`, and `synlynk/pr_check.py:check_pr_impact_attestation`, guaranteeing continuous zero-drift currency without manual invocation. (6) **Sidecar Horizon Calibration (Goal goal-34c225e1):** Established architectural separation between core AST code knowledge graph (`graph.json` generated strictly with `--code-only` for latency) and future curated document sidecar graph (`doc_graph.json` indexing `docs/`, `project-docs/`, specs, and plans under `goal-34c225e1` / `story-a94646a3` / #4937, activated deterministically for architect/PM/documentation roles). [@agy, @nikhilsoman]
+- **2026-11-11 v0.32.1 Document Sidecar Knowledge Graph, Smart Auto-Updates & TPM L1_ADVISORY Release Proposals:** Shipped `v0.32.1` under Day 2 milestone (PRs #5205, #5206, #5207). (1) **Document Sidecar Knowledge Graph (`.synlynk/docgraph.json`):** Delivered `synlynk/docgraph.py` indexing 1,564 markdown documents and 20,211 edges in 1.37s without polluting core AST code graph; integrated with `synlynk scan` and watch loops. (2) **Smart Auto-Update & Background Notification Engine:** Implemented non-blocking remote version discovery with 24h cache TTL in `synlynk/upgrade.py`, non-intrusive interactive terminal banners in `synlynk/cli.py`, and hourly daemon checks in `synlynk/daemon.py`. (3) **TPM L1_ADVISORY Release Proposals:** Delivered `synlynk/tpm_sweep.py` structuring GitHub release proposal issues for human approval, with situational book-ends (MTD/WTD/Earlier Today), compact clickable issue formatting `[#Issue](url) (story_id)`, and slash comment commands (`/approve`, `/revise`, `/drop`, `/prioritize`, `/hold`). (4) **OpenAI-Compatible Local Endpoint Discovery:** Extended onboarding `probe_fleet()` and periodic capability sweeps to auto-discover local OpenAI-compatible runtimes (vLLM, Ollama, DGX Spark, LM Studio). 5,594 tests collected. [@agy, @nikhilsoman]
+- **2026-11-11 v0.32.2 TPM Autonomous Operations & Human-in-the-Loop Gate:** Shipped `v0.32.2` under Theme 4 milestone (PR #5209). (1) **Interactive Comment Commands:** Extended `synlynk/tpm_sweep.py:process_proposal_comments` with `/approve`, `/revise <instructions>`, `/drop <story_id>`, `/prioritize <story_id>`, and `/hold` commands, updating `stories` and `approval_tickets` tables. (2) **Asimov Invariants Verification:** Delivered `evaluate_asimov_invariants()` checking Laws 0, 1, 2, and 3 before dispatch. (3) **Superseded Story Archival:** Implemented `archive_superseded_stories()` auto-retiring obsolete stories (`story-bs7-interop`, `story-ab6a0586`, `story-e3a3170a`, `story-fda756fd`, `story-360c0d73`, `story-dda00e7b`) per DECIDE panel `dec-4e81b29a`. (4) **Daemon Autonomous Tick:** Connected `run_tpm_wake_cycle()` to `_autonomous_tick()` in `synlynk/daemon.py`. 5,597 tests collected. [@agy, @nikhilsoman]
+- **2026-11-12 v0.32.3 Constitutional Spec Linter & Zero-Drift Governance:** Shipped `v0.32.3` under Theme 1 milestone (Parent Issue #5212, PRs #5213, #5214, #5216, #5217). (1) **Constitutional Spec Linter CLI (`synlynk spec lint`):** Delivered `synlynk/spec_lint.py` validating YAML frontmatter, target release alignment, required sections, and Asimov invariant checks with `--strict` fail-closed verification. (2) **Fail-Closed Spec Gate:** Integrated `check_pr_spec_gate()` into `synlynk pr check`, enforcing that every feature PR accompanies an approved, lint-clean specification in `docs/superpowers/specs/`. (3) **Dual-Lock Document Guard for Projected 4-Docs:** Automated `0o444` read-only locking on generated workspace 4-docs post-migration and dual-write relaxation in `_write_generated_project_doc()` preventing out-of-band edit corruption. (4) **Automated Post-Merge Story Sync:** Implemented `_sync_merged_pr_stories()` in `synlynk/events.py` transitioning linked stories to `status='done'` upon PR merge. (5) **Autonomous Loop Latency RCA:** Root-caused turn-taking stalls in autonomous TPM cadence (Issue #5215) and proved pipelined execution velocity. 5,618 tests collected. [@agy, @nikhilsoman]
+
+
+
+- **2026-10-25 v0.25.5 Task 1 merged (#2527 / #2526 selftest isolation):**
+  PR #2605 merged into \`main\` at \`6af67949\`. Implemented by Codex (\`gpt-5.6-sol\`,
+  \`job-3985b444\`), reviewed and merged by Claude QA (\`claude-opus-5\`, \`job-74d3da99\`).
+  \`cleanup_selftest_workspaces()\` now reads \`.owner.json\` and verifies PID liveness
+  via \`os.kill(pid, 0)\` before pruning scratch workspaces, preventing concurrent
+  selftest runs from deleting each other's workspaces under parallel/CI matrices.
+  [@agy]

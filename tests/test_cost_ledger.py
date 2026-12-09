@@ -3,6 +3,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
@@ -313,6 +314,8 @@ def test_support_engineer_investigate_passes_agent_to_extract_tokens():
 def test_dispatch_agent_codex_flags_include_json(project_dir, monkeypatch):
     import synlynk
     from synlynk import dispatch as dispatch_mod
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
 
     captured_flags = {}
 
@@ -344,6 +347,8 @@ def test_dispatch_agent_codex_flags_include_json(project_dir, monkeypatch):
 def test_dispatch_agent_claude_flags_include_structured_json(project_dir, monkeypatch):
     import synlynk
     from synlynk import dispatch as dispatch_mod
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
 
     captured_flags = {}
 
@@ -377,6 +382,8 @@ def test_dispatch_agent_claude_flags_include_structured_json(project_dir, monkey
 def test_dispatch_agent_agy_flags_include_output_format_json(project_dir, monkeypatch):
     import synlynk
     from synlynk import dispatch as dispatch_mod
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
 
     captured_flags = {}
 
@@ -1195,8 +1202,9 @@ def test_load_model_rates_valid_file(project_dir):
     assert rates["billing_mode"]["default"] == "subscription"
 
 
-def test_load_model_rates_missing_unit_falls_back(project_dir, capsys):
+def test_load_model_rates_missing_unit_falls_back(project_dir, capsys, monkeypatch):
     from synlynk.costs import _load_model_rates
+    from synlynk import pricing
 
     os.makedirs(os.path.join(project_dir, ".synlynk"), exist_ok=True)
     rates_path = os.path.join(project_dir, ".synlynk", "model_rates.json")
@@ -1206,8 +1214,9 @@ def test_load_model_rates_missing_unit_falls_back(project_dir, capsys):
             f,
         )
     os.chdir(project_dir)
+    monkeypatch.setattr(pricing, "_override_path", lambda: Path(rates_path))
     rates = _load_model_rates()
-    assert rates["default"] == {"input": 0.003, "output": 0.015, "cache_read": 0.0000003}
+    assert rates["default"] == {"input": 0.003, "output": 0.015, "cache_read": 0.0003}
     captured = capsys.readouterr()
     assert "unit" in captured.out.lower() or "unit" in captured.err.lower()
 
@@ -1222,8 +1231,8 @@ def test_init_writes_model_rates_json(tmp_path, monkeypatch):
     rates_path = tmp_path / ".synlynk" / "model_rates.json"
     assert rates_path.exists()
     data = json.loads(rates_path.read_text())
-    assert data["unit"] == "usd_per_1k_tokens"
-    assert data["billing_mode"]["local"] == "actual"
+    assert data["unit"] == "usd_per_mtok"
+    assert data["models"] == {}
 
 
 from synlynk.costs import _resolve_cost_tier, update_costs
@@ -1357,6 +1366,21 @@ def test_cmd_cost_log_records_native_reviewer_role(project_dir, monkeypatch):
     assert row == ("claude", "claude-sonnet-4-6", 2113, "qa", None)
 
 
+def test_cmd_cost_log_records_task_type(project_dir, monkeypatch):
+    import synlynk
+
+    monkeypatch.setattr(synlynk, "DB_PATH", os.path.join(project_dir, "state.db"))
+    monkeypatch.setattr(synlynk, "_is_migrated", lambda: True)
+    monkeypatch.setattr(synlynk, "get_username", lambda: "nikhil")
+    cmd_cost_log(
+        agent="claude", tokens_in=10, tokens_out=5, task_type="review",
+    )
+    conn = synlynk._get_db()
+    row = conn.execute("SELECT type_id FROM cost_entries").fetchone()
+    conn.close()
+    assert row[0] == "review"
+
+
 def test_cmd_cost_log_rejects_invalid_role(project_dir, monkeypatch):
     import synlynk
 
@@ -1461,6 +1485,8 @@ def test_run_investigation_writes_one_cost_row(project_dir, monkeypatch):
 
     import synlynk
     import synlynk.support_engineer as se_mod
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
 
     monkeypatch.setattr(synlynk, "DB_PATH", os.path.join(project_dir, "state.db"))
     monkeypatch.setattr(synlynk, "_is_migrated", lambda: True)
@@ -1504,6 +1530,8 @@ def test_run_investigation_writes_one_cost_row(project_dir, monkeypatch):
 
 def test_cmd_launch_writes_estimated_tshirt_not_bare_zero(project_dir, monkeypatch):
     import synlynk
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
 
     monkeypatch.setattr(synlynk, "DB_PATH", os.path.join(project_dir, "state.db"))
     monkeypatch.setattr(synlynk, "_is_migrated", lambda: True)
@@ -1626,6 +1654,8 @@ def test_reconcile_daemon_jobs_trips_inflight_circuit_breaker(project_dir, monke
 def test_dispatch_writes_cost_row_even_on_zero_token_extraction(project_dir, monkeypatch, daemon_workspace_root):
     import synlynk
     import synlynk.dispatch as dispatch_mod
+    from synlynk import costs
+    monkeypatch.setattr(costs, "_repo_root_path", lambda: project_dir)
     from synlynk.costs import _TokenCounts
 
     class _FakeStdout:
@@ -1982,6 +2012,8 @@ def test_only_insert_cost_row_writes_to_cost_entries():
 
     allowed_files_with_direct_sql = {
         "synlynk/db.py",
+        "synlynk/native_capture.py",
+        "synlynk/native_backfill.py",
     }
     repo_root = os.path.join(os.path.dirname(__file__), "..")
     violations = []

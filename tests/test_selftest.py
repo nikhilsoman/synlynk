@@ -23,6 +23,8 @@ EXPECTED_LIVE_SCENARIOS = [
     "status",
     "instructions status",
     "upgrade",
+    "watch",
+    "viz",
 ]
 
 
@@ -614,12 +616,16 @@ def test_all_paid_commands_have_registered_scenarios():
         assert cmd in SELFTEST_SCENARIOS, f"missing scenario for {cmd!r}"
 
 
-def test_scenario_migrate_failure_injection_triggers_rollback():
+def test_scenario_migrate_failure_injection_triggers_rollback(tmp_path):
     from synlynk.selftest import (
         ScenarioContext, _scenario_migrate_failure_injection,
     )
 
     ctx = ScenarioContext(repo_path="", live=True)
+    # Keep this active fixture outside the prefix swept by `synlynk repair`'s
+    # orphan cleanup. Under xdist, that cleanup must not remove another test's
+    # currently executing workspace.
+    ctx.state["workspace_dir"] = tmp_path / "migrate-failure-workspace"
     result = _scenario_migrate_failure_injection({"command": "migrate"}, ctx)
     assert result.status == "pass", result.detail
 
@@ -660,3 +666,23 @@ def test_synlynk_rollback_last_via_cli(tmp_path, monkeypatch):
 
     rollback.cmd_rollback(last=True)
     assert tracked.read_text() == "v1\n"
+
+
+def test_live_selftest_watch_scenario_passes(tmp_path):
+    from synlynk import selftest as selftest_mod
+
+    ctx = selftest_mod.ScenarioContext(repo_path=str(tmp_path), live=True)
+    entry = {"command": "watch"}
+    result = selftest_mod.SELFTEST_SCENARIOS["watch"](entry, ctx)
+    assert result.status == "pass"
+    assert "watch daemon status" in result.detail
+
+
+def test_live_selftest_viz_scenario_passes(tmp_path):
+    from synlynk import selftest as selftest_mod
+
+    ctx = selftest_mod.ScenarioContext(repo_path=str(tmp_path), live=True)
+    entry = {"command": "viz"}
+    result = selftest_mod.SELFTEST_SCENARIOS["viz"](entry, ctx)
+    assert result.status == "pass"
+    assert "vizor daemon status" in result.detail

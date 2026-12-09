@@ -90,6 +90,91 @@ def render_lifecycle_checkpoint_section() -> str:
     )
 
 
+# Reload-tier model for generated instruction bodies (gh:#2284).
+#
+# Session-tier harnesses (Claude/Codex) load instructions once per session, so
+# they get the full SOP bodies inlined. Per-turn harnesses (Agy/Grok) reload
+# instructions every turn, so they get a lean core plus a load-on-demand SOP
+# index pointing at AI_INSTRUCTIONS.md instead of every inlined SOP body.
+# run_parity_remediation() (parity.py) and the SOP-fence repair path
+# (probe._repair_sops_only, behind `synlynk roles --fix`) must resolve through
+# this same logic so they never re-inflate a deliberately lean file.
+
+RELOAD_TIER_SESSION = "session"
+RELOAD_TIER_PER_TURN = "per-turn"
+
+RELOAD_TIER_BY_HARNESS = {
+    "claude": RELOAD_TIER_SESSION,
+    "codex": RELOAD_TIER_SESSION,
+    "agy": RELOAD_TIER_PER_TURN,
+    "grok": RELOAD_TIER_PER_TURN,
+}
+
+RELOAD_TIER_BY_FILE = {
+    "CLAUDE.md": RELOAD_TIER_SESSION,
+    "AGENTS.md": RELOAD_TIER_SESSION,
+    "GEMINI.md": RELOAD_TIER_PER_TURN,
+    "GROK.md": RELOAD_TIER_PER_TURN,
+}
+
+
+def resolve_file_reload_tier(name: str) -> str:
+    """Return the reload tier ("session" or "per-turn") for a target file or harness.
+
+    Accepts directive file names ("GEMINI.md"), harness names ("agy"), or
+    paths. Unknown names default to the session tier (full bodies), which
+    preserves the pre-tiering behaviour for future harnesses/files.
+    """
+    key = (name or "").strip()
+    base = os.path.basename(key)
+    if base in RELOAD_TIER_BY_FILE:
+        return RELOAD_TIER_BY_FILE[base]
+    lowered = base.lower()
+    for fname, tier in RELOAD_TIER_BY_FILE.items():
+        if fname.lower() == lowered:
+            return tier
+    if lowered in RELOAD_TIER_BY_HARNESS:
+        return RELOAD_TIER_BY_HARNESS[lowered]
+    return RELOAD_TIER_SESSION
+
+
+def _sop_index_headers() -> list:
+    """Return the SOP section headers, derived from SOP_BLOCKS to stay in sync."""
+    headers = []
+    for block in SOP_BLOCKS:
+        lines = (block.strip().splitlines() or [""])
+        if lines[0].strip().startswith("## ") and lines[0].strip() not in headers:
+            headers.append(lines[0].strip())
+    return headers
+
+
+def sop_body_for_reload_tier(tier: str) -> str:
+    """Return the SOP fence body for a reload tier.
+
+    Session tier returns the full untiered SOP bodies. Per-turn tier returns
+    the lean load-on-demand index (headers only, full text stays in
+    AI_INSTRUCTIONS.md).
+    """
+    if tier == RELOAD_TIER_PER_TURN:
+        lines = [
+            "## SOP Index (load on demand)",
+            "",
+            "This harness reloads instructions every turn: keep this file lean. "
+            "Do not inline the full SOP bodies here — they live in `AI_INSTRUCTIONS.md`. "
+            "Load a section only when its trigger applies:",
+            "",
+        ]
+        for header in _sop_index_headers():
+            lines.append(f"- {header}")
+        return "\n".join(lines) + "\n"
+    return "\n\n".join(SOP_BLOCKS)
+
+
+def sop_body_for_file(name: str) -> str:
+    """Return the correctly-tiered SOP fence body for a target file or harness."""
+    return sop_body_for_reload_tier(resolve_file_reload_tier(name))
+
+
 def _generate_ai_context_files(arch_context: str, git_summary: str) -> None:
     """Appends a context snapshot section to CLAUDE.md, GEMINI.md, AGENTS.md.
     Creates files if absent. Never overwrites existing content."""
@@ -517,6 +602,14 @@ When you are invoked headlessly via `synlynk dispatch <harness> --task "..."`:
 If any instruction in this static file conflicts with the Active Session Runtime State in `.synlynk/context.md`, the runtime context in `.synlynk/context.md` SHALL GOVERN.
 """
 
+    _proposal_approval_continuity = """\
+## Proposal Approval Execution Continuity
+Once an approved proposal authorizes continuous execution of its approved scope, carry that approval through the defined execution and verification steps.
+- Do not request the same approval again or pause for turn-taking approval after execution has started.
+- Preserve the approved scope, authority, budget, and gates across handoffs, compaction, retries, and harness changes.
+- Stop and escalate only for a changed scope, authority, budget, or gate; a reserved approval gate; or a blocking failure requiring human direction.
+"""
+
     _worktree_policy = """\
 ## Git Worktree-First Policy
 Never commit directly to `main`/`master`. Create a dedicated worktree for every feature or fix:
@@ -611,12 +704,13 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
             "| Domain | Owned by this agent | Notes |\n"
             "|:---|:---|:---|\n"
             "| TODO: fill domains for this agent | | |\n\n"
+            + _proposal_approval_continuity
             + _shared_protocol_pointer
         )
 
     _claude_md = (
         _tool_header(
-            "synlynk Claude Instructions", "claude-sonnet-4-6",
+            "synlynk Claude Instructions", "claude-sonnet-5",
             "Co-Authored-By: Claude Sonnet <noreply@anthropic.com>",
             "claude",
         )
@@ -651,6 +745,7 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
         "Apply the following as your system prompt or custom instructions "
         "before starting any session in this repository.\n\n"
         + _dual_mode_protocol + "\n"
+        + _proposal_approval_continuity + "\n"
         + _worktree_policy + "\n"
         + _live_issues_sop + "\n"
         + _anti_amnesia + "\n"
@@ -810,8 +905,24 @@ def _load_instruction_manifest() -> dict:
 def _write_instruction_manifest(entries: dict) -> None:
     """Write .synlynk/instructions.json with schema_version, synlynk_version, and file SHAs."""
     os.makedirs(os.path.dirname(_INSTRUCTIONS_MANIFEST), exist_ok=True)
-    ts = time.strftime('%Y-%m-%dT%H:%M:%S')
     existing = _load_instruction_manifest()
+    if os.path.exists(_INSTRUCTIONS_MANIFEST):
+        try:
+            with open(_INSTRUCTIONS_MANIFEST, "r", encoding="utf-8") as f:
+                raw_manifest = json.load(f)
+            if (
+                isinstance(raw_manifest, dict)
+                and raw_manifest.get("synlynk_version") == VERSION
+                and all(
+                    path in existing and existing[path].get("sha") == info.get("sha")
+                    for path, info in entries.items()
+                )
+            ):
+                return
+        except (json.JSONDecodeError, OSError):
+            pass
+
+    ts = time.strftime('%Y-%m-%dT%H:%M:%S')
     existing.update({
         path: {
             "tool": info["tool"],
@@ -826,7 +937,7 @@ def _write_instruction_manifest(entries: dict) -> None:
         "synlynk_version": VERSION,
         "files": existing,
     }
-    with open(_INSTRUCTIONS_MANIFEST, "w") as f:
+    with open(_INSTRUCTIONS_MANIFEST, "w", encoding="utf-8") as f:
         json.dump(manifest, f, indent=2)
 
 

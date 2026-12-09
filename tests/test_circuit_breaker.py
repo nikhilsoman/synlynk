@@ -2,21 +2,13 @@
 
 import os
 import time
-import signal
 import sys
-import tempfile
-import time
 import subprocess
-import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from synlynk.jobs import STATUS_CIRCUIT_BREAKER_TRIPPED
-from synlynk.circuit_breaker import (
-    CircuitBreakerResult,
-    _resolve_circuit_breaker_limits,
-    evaluate_job_circuit_breaker,
-)
+from synlynk.circuit_breaker import evaluate_job_circuit_breaker
 from synlynk.dispatch import _start_dispatch_circuit_breaker_watchdog
 from synlynk.sentinel import _read_active_sentinel_alerts
 
@@ -52,20 +44,25 @@ def test_zero_file_checkout_states_use_real_git(tmp_path, monkeypatch):
     branch_switch_time = time.time()
     monkeypatch.setattr("synlynk.circuit_breaker.time.time", lambda: branch_switch_time + 61)
     assert _worktree_branch_is_stable(str(worktree), "dispatch") is True
+    monkeypatch.undo()
     subprocess.run(["git", "-C", str(worktree), "switch", "-q", "--detach"], check=True)
     assert _worktree_branch_is_stable(str(worktree), "dispatch") is False
+    detach_time = time.time()
+    monkeypatch.setattr("synlynk.circuit_breaker.time.time", lambda: detach_time + 61)
+    assert _worktree_branch_is_stable(str(worktree), "dispatch") is True
 
 
-def test_codex_tool_loop_cache_sum_does_not_trip_fast_tier_or_zero_file(tmp_path, monkeypatch):
+def test_codex_tool_loop_cache_sum_does_not_trip_fast_tier_when_files_touched(tmp_path, monkeypatch):
     """job-fccc76c4 / job-fda2e4ef: one Codex turn summed ~1.2M input tokens,
-    of which ~1.18M were cache reads of a ~50k prompt. The live prompt never
-    approached the 500k zero-file or fast-tier limits. Those jobs were killed
-    anyway because the sum was priced and compared as fresh input.
+    of which ~1.18M were cache reads of a ~50k prompt. When files are touched,
+    the live prompt never approached the fast-tier limit (500k billed tokens),
+    so the circuit breaker must not trip.
     """
     log_file = tmp_path / "job.log"
     log_file.write_text(_codex_turn_log(1_248_424, 1_181_440, 6_645, 2_141))
     killed = []
     monkeypatch.setattr(os, "kill", lambda pid, sig: killed.append((pid, sig)))
+    monkeypatch.setattr("synlynk.dispatch._worktree_files_touched", lambda p, b=None: ["synlynk/core.py"])
 
     job = {
         "id": "job-fccc76c4",
@@ -97,6 +94,43 @@ def test_codex_tool_loop_cache_sum_does_not_trip_fast_tier_or_zero_file(tmp_path
     assert job["status"] == "running"
     assert res.total_tokens < 500_000
     assert res.cost_usd < 2.00
+
+
+def test_codex_cached_cumulative_input_trips_zero_file(tmp_path, monkeypatch):
+    """Simulates gh:#1937 / P0-8: A Codex job in a runaway tool loop accumulates
+    1.2M raw input tokens (mostly cached). With 0 files touched, evaluating raw
+    tokens against zero_file_token_threshold trips the breaker immediately, preventing
+    unbounded context replay loops."""
+    log_file = tmp_path / "job.log"
+    log_file.write_text(_codex_turn_log(1_248_424, 1_181_440, 6_645, 2_141))
+    monkeypatch.setattr(os, "kill", lambda pid, sig: None)
+    monkeypatch.setattr("synlynk.dispatch._worktree_files_touched", lambda p, b=None: [])
+
+    job = {
+        "id": "job-cache-loop-zero-file",
+        "agent": "codex",
+        "model_tier": "fast",
+        "pid": 4242,
+        "log_file": str(log_file),
+        "worktree_path": str(tmp_path),
+        "status": "running",
+    }
+    config = {
+        "circuit_breaker": {
+            "max_job_tokens": 5_000_000,
+            "max_job_cost_usd": 15.00,
+            "zero_file_token_threshold": 500_000,
+        }
+    }
+    res = evaluate_job_circuit_breaker(
+        job,
+        config=config,
+        sentinel_path=str(tmp_path / "sentinel.md"),
+        skip_identity_check_for_test=True,
+    )
+    assert res.tripped is True
+    assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
+    assert "zero-file runaway" in res.reason.lower()
 
 
 def test_codex_uncached_cumulative_input_still_trips_zero_file(tmp_path, monkeypatch):
@@ -181,7 +215,8 @@ def test_circuit_breaker_trips_on_token_limit_breach(tmp_path, monkeypatch):
     )
 
     assert res.tripped is True
-    assert res.process_killed is True
+    assert res.process_killed is False
+    assert job["process_state"] == "cleanup_unverified"
     assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
     assert "token" in res.reason.lower() or "runaway" in res.reason.lower()
     assert len(killed_pids) >= 1
@@ -227,7 +262,8 @@ def test_circuit_breaker_trips_on_cost_limit_breach(tmp_path, monkeypatch):
     )
 
     assert res.tripped is True
-    assert res.process_killed is True
+    assert res.process_killed is False
+    assert job["process_state"] == "cleanup_unverified"
     assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
     assert "cost" in res.reason.lower()
 
@@ -267,6 +303,25 @@ def test_dispatch_watchdog_kills_inflight_cost_runaway_without_daemon(tmp_path, 
         "circuit_breaker": {"max_job_tokens": 1_000_000, "max_job_cost_usd": 1.50},
     }
 
+    from synlynk.process_lifecycle import TerminationResult
+    monkeypatch.setattr(
+        "synlynk.circuit_breaker.capture_termination_domain",
+        lambda proc: {
+            "version": 1, "kind": "host_process_group", "leader_pid": proc.pid,
+            "pgid": proc.pid, "leader_identity": {"start_time": "launch"},
+            "dispatcher_pgid": 99,
+        },
+    )
+    monkeypatch.setattr(
+        "synlynk.circuit_breaker.terminate_job_domain",
+        lambda domain, **kwargs: (
+            setattr(process, "terminated", True)
+            or TerminationResult(
+                "stopped_verified", True, "host_process_group", "forced_stop_verified"
+            )
+        ),
+    )
+
     _start_dispatch_circuit_breaker_watchdog(process, job, config)
     time.sleep(0.02)
     log_file.write_text("Input tokens: 400000\nOutput tokens: 100000\n")
@@ -278,6 +333,39 @@ def test_dispatch_watchdog_kills_inflight_cost_runaway_without_daemon(tmp_path, 
     assert process.terminated is True
     assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
     assert job["exit_code"] == -9
+
+
+def test_kill_process_tree_popen_path_uses_verified_domain(monkeypatch):
+    import synlynk.circuit_breaker as circuit_breaker
+    from synlynk.process_lifecycle import TerminationResult
+
+    class Process:
+        pid = 24680
+
+    domain = {
+        "version": 1, "kind": "host_process_group", "leader_pid": 24680,
+        "pgid": 24680, "leader_identity": {"start_time": "launch"},
+        "dispatcher_pgid": 99,
+    }
+    seen = []
+    monkeypatch.setattr(
+        circuit_breaker,
+        "capture_termination_domain",
+        lambda process: domain,
+    )
+    monkeypatch.setattr(
+        circuit_breaker,
+        "terminate_job_domain",
+        lambda value, **kwargs: seen.append(value) or TerminationResult(
+            "cleanup_unverified", False, "host_process_group", "leader_identity_mismatch"
+        ),
+    )
+
+    killed, method = circuit_breaker._kill_process_tree(24680, process=Process())
+
+    assert seen == [domain]
+    assert killed is False
+    assert "leader_identity_mismatch" in method
 
 
 def test_circuit_breaker_respects_tier_overrides(tmp_path, monkeypatch):
@@ -385,7 +473,8 @@ def test_log_size_runaway_trips_with_zero_extracted_tokens(tmp_path, monkeypatch
     )
 
     assert res.tripped is True
-    assert res.process_killed is True
+    assert res.process_killed is False
+    assert job["process_state"] == "cleanup_unverified"
     assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
     assert "log size runaway" in res.reason.lower()
     assert "extracted tokens" in res.reason.lower()

@@ -11,6 +11,7 @@
 !.synlynk/social_drafts.json
 !.synlynk/models.json
 !.synlynk/charters/
+!.synlynk/capability_registry/
 __pycache__/
 *.pyc
 .DS_Store
@@ -22,12 +23,27 @@ test_context_output/
 worktrees/
 .antigravitycli/
 .claude/
+.grok/sandbox.toml
 bin/statusline.py
 project-docs/handoff-note.md
 .aider*
 node_modules/
+**/node_modules/
 state.db*
+**/state.db*
+*.db
+*.db-wal
+*.db-shm
+*.db*bak
+*.bak
+.env.local*
 /build/
 /dist/
 graphify-out/
 tests/soak/reports/
+
+# Generated from state.db — rendered on demand via `synlynk roadmap`/`synlynk cost log`
+# commands or `synlynk gh sync-roadmap`; state.db is sole authority (gh:#2653)
+project-docs/roadmap.md
+project-docs/todo.md
+project-docs/costs.md

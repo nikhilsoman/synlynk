@@ -3,6 +3,7 @@ import html
 import json
 from typing import Tuple
 from synlynk.viz.chrome import _live_js
+from synlynk.viz.format import EFFICIENCY_EMBED_KEYS, view_embed
 def generate_efficiency_html(data: dict, port: int) -> str:
     import html
     import json
@@ -80,7 +81,7 @@ def generate_efficiency_html(data: dict, port: int) -> str:
     telemetry = data.get("telemetry") or {}
     sentinel_alerts = telemetry.get("sentinel_alerts") or []
     recent_runs = telemetry.get("recent") or []
-    json_data = json.dumps(data, ensure_ascii=False)
+    json_data = json.dumps(view_embed(data, EFFICIENCY_EMBED_KEYS), ensure_ascii=False)
 
     try:
         from synlynk.status import TIER1_CAPACITY
@@ -699,9 +700,9 @@ def generate_efficiency_html(data: dict, port: int) -> str:
         if not baseline_cap:
             baseline_cap = {"read_budget_tokens": 1, "write_budget_tokens": 1, "tool_budget_count": 1}
 
-        read_budget = agent_cap.get("read_budget_tokens", 0)
-        write_budget = agent_cap.get("write_budget_tokens", 0)
-        tool_budget = agent_cap.get("tool_budget_count", 0)
+        read_budget = agent_cap.get("read_budget_tokens") or 0
+        write_budget = agent_cap.get("write_budget_tokens") or 0
+        tool_budget = agent_cap.get("tool_budget_count") or 0
 
         base_read = baseline_cap.get("read_budget_tokens", 1) or 1
         base_write = baseline_cap.get("write_budget_tokens", 1) or 1
