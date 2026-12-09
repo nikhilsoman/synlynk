@@ -11,7 +11,8 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional
+import traceback as _traceback
+from typing import NamedTuple, Optional
 
 from synlynk._lazy import pkg as _pkg
 from synlynk.context import generate_context
@@ -158,6 +159,25 @@ def _daemon_lock_owner_pid(lock_path: str) -> Optional[int]:
         return None
 
 
+def _daemon_lock_is_held(lock_path: str) -> bool:
+    """Check whether an existing daemon lock is held without changing it."""
+    try:
+        with open(lock_path, "rb") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            except OSError:
+                return False
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+            return False
+    except OSError:
+        return False
+
+
 def _pid_is_alive(pid: Optional[int]) -> bool:
     if not pid or pid <= 0:
         return False
@@ -182,6 +202,12 @@ def _release_daemon_lock(lock_fh) -> None:
         pass
 
 
+class _WatchHealth(NamedTuple):
+    state: str
+    pid: Optional[int]
+    pidfile_state: str
+
+
 def _find_pid_listening_on_port(port: int) -> Optional[int]:
     """Return the PID listening on 127.0.0.1:*port*, or None if not found."""
     try:
@@ -198,6 +224,39 @@ def _find_pid_listening_on_port(port: int) -> Optional[int]:
     except Exception:
         pass
     return None
+
+
+def _process_matches_workspace(pid: int, workspace_root: str) -> bool:
+    """Verify that a given PID belongs to workspace_root."""
+    if not pid or pid <= 0:
+        return False
+    proc_cwd = f"/proc/{pid}/cwd"
+    if os.path.exists(proc_cwd):
+        try:
+            target = os.path.realpath(proc_cwd)
+            ws_real = os.path.realpath(workspace_root)
+            if target == ws_real or target.startswith(ws_real + os.sep):
+                return True
+        except (OSError, ValueError):
+            pass
+    try:
+        res = subprocess.run(
+            ["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=2.0,
+        )
+        if res.returncode == 0:
+            for line in res.stdout.splitlines():
+                if line.startswith("n/"):
+                    target = os.path.realpath(line[1:])
+                    ws_real = os.path.realpath(workspace_root)
+                    if target == ws_real or target.startswith(ws_real + os.sep):
+                        return True
+    except Exception:
+        pass
+    return False
 
 
 def _daemonize_via_reexec(entry_point: str, logfile: str, cwd: Optional[str] = None) -> None:
@@ -361,60 +420,134 @@ class WatchDaemon:
             time.sleep(min(delay, remaining))
             delay = min(delay * 1.5, 0.5)
 
+    def _cleanup_stale_pidfile(self) -> bool:
+        """Remove stale PID metadata only while excluding a concurrent start.
+
+        Health is a snapshot; a new daemon can acquire the lifetime lock and
+        publish its PID file after that snapshot. Acquiring the same lifetime
+        lock before re-reading and cleaning the file closes that check/unlink
+        race. False means another owner won the race, so callers leave state
+        untouched.
+        """
+        lock_fh = _try_acquire_daemon_lock(
+            _daemon_lock_path(self.pidfile), blocking=False
+        )
+        if lock_fh is None:
+            return False
+        try:
+            try:
+                with open(self.pidfile) as f:
+                    contents = f.read().strip()
+            except FileNotFoundError:
+                return True
+            except OSError:
+                return False
+
+            try:
+                pid = int(contents)
+                if pid > 0 and _pid_is_alive(pid):
+                    return False
+            except (TypeError, ValueError):
+                pass
+
+            try:
+                os.remove(self.pidfile)
+            except FileNotFoundError:
+                pass
+            except OSError:
+                return False
+            return True
+        finally:
+            _release_daemon_lock(lock_fh)
+
     def stop(self) -> None:
-        if not os.path.exists(self.pidfile):
-            print("  synlynk watch is not running.")
+        health = self._health_snapshot()
+        if health.state not in ("running", "degraded") or health.pid is None:
+            if not self._cleanup_stale_pidfile():
+                print("  synlynk watch changed state; left pidfile untouched.")
+                return
             _pkg("set_state")("stopped")
+            if health.pidfile_state == "absent":
+                print("  synlynk watch is not running.")
+            else:
+                print("  synlynk watch was not running (cleaned stale pidfile).")
             return
         try:
-            with open(self.pidfile) as f:
-                pid = int(f.read().strip())
-            os.kill(pid, 15)  # SIGTERM
-            os.remove(self.pidfile)
+            os.kill(health.pid, 15)  # SIGTERM
+            try:
+                os.remove(self.pidfile)
+            except FileNotFoundError:
+                pass
             _pkg("set_state")("stopped")
             print("  ✓ synlynk watch stopped.")
-        except (ProcessLookupError, ValueError):
-            if os.path.exists(self.pidfile):
+        except ProcessLookupError:
+            try:
                 os.remove(self.pidfile)
+            except FileNotFoundError:
+                pass
             _pkg("set_state")("stopped")
             print("  synlynk watch was not running (cleaned stale pidfile).")
         except OSError as e:
             print(f"  Error stopping watch daemon: {e}")
 
     def status(self) -> None:
-        if self._is_running():
-            with open(self.pidfile) as f:
-                pid = f.read().strip()
-            print(f"  ● synlynk watch running (PID {pid})")
+        health = self._health_snapshot()
+        if health.state in ("running", "degraded"):
+            print(f"  ● synlynk watch {health.state} (PID {health.pid})")
             if os.path.exists(self.logfile):
-                with open(self.logfile) as f:
-                    lines = f.readlines()
-                if lines:
-                    print(f"    Last log: {lines[-1].strip()}")
+                try:
+                    with open(self.logfile) as f:
+                        lines = f.readlines()
+                    if lines:
+                        print(f"    Last log: {lines[-1].strip()}")
+                except OSError:
+                    pass
         else:
-            if os.path.exists(self.pidfile):
-                os.remove(self.pidfile)
-            print("  ○ synlynk watch stopped")
+            if self._cleanup_stale_pidfile():
+                print("  ○ synlynk watch stopped")
+            else:
+                print("  ○ synlynk watch changed state; left pidfile untouched")
 
     def _health(self) -> str:
         """Returns 'running', 'stopped', or 'zombie' (pidfile exists but process dead)."""
-        lock_path = _daemon_lock_path(self.pidfile)
-        owner_pid = _daemon_lock_owner_pid(lock_path)
-        if owner_pid == os.getpid():
-            owner_pid = None
-        if not os.path.exists(self.pidfile):
-            if _pid_is_alive(owner_pid):
-                return "running"
-            return "stopped"
+        health = self._health_snapshot()
+        return "running" if health.state == "degraded" else health.state
+
+    def _health_snapshot(self) -> _WatchHealth:
+        """Return process health and PID-file condition without trusting lock text alone."""
+        pid = None
+        pidfile_state = "absent"
         try:
             with open(self.pidfile) as f:
-                pid = int(f.read().strip())
-            os.kill(pid, 0)
-            return "running"
-        except (ProcessLookupError, ValueError, OSError):
-            if _pid_is_alive(owner_pid):
-                return "running"
-            return "zombie"
+                contents = f.read().strip()
+        except FileNotFoundError:
+            contents = None
+        except OSError:
+            contents = None
+            pidfile_state = "unreadable"
+
+        if contents is not None:
+            try:
+                pid = int(contents)
+                if pid <= 0:
+                    raise ValueError("PID must be positive")
+            except (TypeError, ValueError):
+                pid = None
+                pidfile_state = "malformed"
+            else:
+                if _pid_is_alive(pid):
+                    return _WatchHealth("running", pid, "valid")
+                pidfile_state = "stale"
+
+        lock_path = _daemon_lock_path(self.pidfile)
+        lock_held = _daemon_lock_is_held(lock_path)
+        owner_pid = _daemon_lock_owner_pid(lock_path) if lock_held else None
+        if owner_pid == os.getpid():
+            owner_pid = None
+        if lock_held and _pid_is_alive(owner_pid):
+            return _WatchHealth("degraded", owner_pid, pidfile_state)
+        state = "zombie" if pidfile_state in ("stale", "malformed", "unreadable") else "stopped"
+        return _WatchHealth(state, None, pidfile_state)
 
     def _is_running(self) -> bool:
         return self._health() == "running"
@@ -493,14 +626,20 @@ class WatchDaemon:
         need_refresh = False
         if not os.path.exists(graph_path):
             need_refresh = True
-        elif os.path.exists(manifest_path):
-            try:
-                with open(manifest_path) as fh:
-                    man = json.load(fh)
-                if man.get("head_commit") != current_head:
-                    need_refresh = True
-            except Exception:
-                pass
+        else:
+            stamp = ""
+            if os.path.exists(manifest_path):
+                try:
+                    with open(manifest_path) as fh:
+                        man = json.load(fh)
+                    if isinstance(man, dict):
+                        stamp = str(man.get("built_at_commit") or man.get("head_commit") or "")
+                except Exception as exc:
+                    from synlynk.dispatch import _warn_context_build_failure
+                    _warn_context_build_failure("graph daemon manifest", str(exc), repo_root)
+                    stamp = ""
+            if stamp != current_head:
+                need_refresh = True
 
         if need_refresh:
             threading.Thread(
@@ -512,8 +651,34 @@ class WatchDaemon:
 
     def _run_background_graph_refresh(self, repo_root: str) -> None:
         try:
-            from synlynk.scan import _run_graphify_extract
-            _run_graphify_extract(repo_root)
+            from synlynk.scan import ensure_graph_for_head
+            ensure_graph_for_head(repo_root)
+        except Exception as exc:
+            from synlynk.dispatch import _warn_context_build_failure
+            _warn_context_build_failure("graph daemon refresh", str(exc), repo_root)
+
+    def _check_auto_update_and_upgrade(self) -> None:
+        """Periodic background update check & optional auto-upgrade."""
+        now = time.time()
+        if now - getattr(self, "_last_update_check_attempt", 0.0) < 3600.0:
+            return  # 1 hour cooldown
+
+        self._last_update_check_attempt = now
+        try:
+            from synlynk.upgrade import check_for_updates_cached, maybe_auto_upgrade
+
+            cfg_path = os.path.join(self.workspace_root, ".synlynk", "config.json")
+            cfg = {}
+            if os.path.isfile(cfg_path):
+                try:
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        cfg = json.load(f)
+                except Exception:
+                    pass
+
+            check_for_updates_cached()
+            if cfg.get("auto_upgrade", False):
+                maybe_auto_upgrade(config=cfg)
         except Exception:
             pass
 
@@ -526,6 +691,7 @@ class WatchDaemon:
         # in the same post-daemonization execution path as periodic refreshes.
         self._refresh_github_tokens()
         self._check_graph_staleness_and_refresh()
+        self._check_auto_update_and_upgrade()
         last_token_refresh = time.time()
         while True:
             time.sleep(interval)
@@ -539,6 +705,7 @@ class WatchDaemon:
                 _pkg("set_state")("watching")
                 last_mtimes = self._get_mtimes("project-docs")
             self._check_graph_staleness_and_refresh()
+            self._check_auto_update_and_upgrade()
             if time.time() - last_token_refresh >= self.token_refresh_interval_seconds:
                 self._refresh_github_tokens()
                 last_token_refresh = time.time()
@@ -847,6 +1014,10 @@ def _daemon_install_service(daemon_instance) -> None:
         return result
 
     try:
+        from synlynk._constants import augment_path_for_harnesses
+
+        service_path = augment_path_for_harnesses(os.environ.get("PATH"))
+
         if sys.platform == "darwin":
             launchagents_dir = os.path.join(home, "Library", "LaunchAgents")
             os.makedirs(launchagents_dir, exist_ok=True)
@@ -877,6 +1048,8 @@ def _daemon_install_service(daemon_instance) -> None:
                       <string>{workspace_root}</string>
                       <key>SYNLYNK_AUTONOMOUS</key>
                       <string>1</string>
+                      <key>PATH</key>
+                      <string>{service_path}</string>
                     </dict>
                     <key>RunAtLoad</key>
                     <true/>
@@ -923,6 +1096,7 @@ def _daemon_install_service(daemon_instance) -> None:
                 ExecStart={python_path} -m synlynk daemon run
                 Environment=SYNLYNK_DAEMON_WORKSPACE_ROOT={workspace_root}
                 Environment=SYNLYNK_AUTONOMOUS=1
+                Environment=PATH={service_path}
                 Restart=on-failure
                 RestartSec=30
 
@@ -1188,16 +1362,52 @@ class SynlynkDaemon(WatchDaemon):
             except OSError:
                 pass
 
+    def _health(self) -> str:
+        """Retain daemon health semantics; issue #2537 hardens the watch CLI."""
+        lock_path = _daemon_lock_path(self.pidfile)
+        owner_pid = _daemon_lock_owner_pid(lock_path)
+        if owner_pid == os.getpid():
+            owner_pid = None
+        if not os.path.exists(self.pidfile):
+            return "running" if _pid_is_alive(owner_pid) else "stopped"
+        try:
+            with open(self.pidfile) as f:
+                pid = int(f.read().strip())
+            os.kill(pid, 0)
+            return "running"
+        except (ProcessLookupError, ValueError, OSError):
+            return "running" if _pid_is_alive(owner_pid) else "zombie"
+
     def _autonomous_tick(self) -> None:
         """Run one bounded heal/TPM pass and leave an SRE heartbeat."""
+        errors = []
         try:
             from synlynk.heal import cmd_heal
-            from synlynk.tpm_sweep import run_sweep_pass
             cmd_heal(batch_size=1, auto_merge=False)
-            run_sweep_pass()
-            log_telemetry_event({"event": "sre_heartbeat", "status": "ok", "component": "autonomous_loop"})
         except Exception as exc:
-            log_telemetry_event({"event": "sre_heartbeat", "status": "degraded", "component": "autonomous_loop", "error": str(exc)})
+            errors.append(f"cmd_heal: {exc}")
+            _traceback.print_exc()
+
+        try:
+            from synlynk.tpm_sweep import run_tpm_wake_cycle
+            run_tpm_wake_cycle()
+        except Exception as exc:
+            errors.append(f"tpm_wake: {exc}")
+            _traceback.print_exc()
+
+        if errors:
+            log_telemetry_event({
+                "event": "sre_heartbeat",
+                "status": "degraded",
+                "component": "autonomous_loop",
+                "error": "; ".join(errors),
+            })
+        else:
+            log_telemetry_event({
+                "event": "sre_heartbeat",
+                "status": "ok",
+                "component": "autonomous_loop",
+            })
 
     def _run_capability_watch_tick(self, config: dict) -> None:
         """Run due capability checks from the daemon cadence.
@@ -1216,6 +1426,33 @@ class SynlynkDaemon(WatchDaemon):
                 "ERROR",
                 "CAPABILITY_WATCH_FAILED",
                 f"Daemon capability watch tick failed: {exc}. Check daemon.log and state.db.",
+                self.sentinel_path,
+            )
+        finally:
+            if conn is not None:
+                conn.close()
+
+    def _run_quota_calibration_tick(self, config: dict) -> None:
+        """Runs automatic quota calibration from the daemon cadence.
+
+        calibrate_and_update_quota previously had no scheduled caller (only
+        the manual `synlynk quota calibrate` CLI command) and so silently
+        never ran unless a human remembered to invoke it (v0.26.9). This
+        mirrors _run_capability_watch_tick's structure: staleness gating
+        lives in the called function/module, not here.
+        """
+        conn = None
+        try:
+            from synlynk.quota import is_quota_calibration_stale, maybe_calibrate_quota
+
+            conn = _pkg("_get_db")()
+            if is_quota_calibration_stale(conn, threshold_hours=24):
+                maybe_calibrate_quota(conn=conn)
+        except Exception as exc:
+            _write_sentinel_alert(
+                "ERROR",
+                "QUOTA_CALIBRATION_TICK_FAILED",
+                f"Daemon quota calibration tick failed: {exc}. Check daemon.log and state.db.",
                 self.sentinel_path,
             )
         finally:
@@ -1301,7 +1538,17 @@ class SynlynkDaemon(WatchDaemon):
             import traceback as _traceback
             _traceback.print_exc()
 
-    def stop(self) -> None:
+    def _resolve_live_pid(self) -> Optional[int]:
+        """Resolve a live PID for this daemon: pidfile, then lock owner, then
+        whatever process is listening on the daemon's HTTP port.
+
+        Pidfile is the primary source of truth; the lock-owner and port-listener
+        fallbacks exist because SynlynkDaemon._health() can already consider the
+        daemon "running" via those signals alone when the pidfile is absent or
+        stale. Shared between stop() (unchanged behavior) and status() (gh:#2553,
+        which previously opened the pidfile unconditionally once _is_running()
+        passed, raising FileNotFoundError on exactly this fallback path).
+        """
         lock_path = _daemon_lock_path(self.pidfile)
         owner_pid = _daemon_lock_owner_pid(lock_path)
         pid = None
@@ -1316,9 +1563,21 @@ class SynlynkDaemon(WatchDaemon):
             owner_pid = None
         target_pid = pid if (pid and _pid_is_alive(pid)) else (owner_pid if _pid_is_alive(owner_pid) else None)
         if not target_pid:
-            port_pid = _find_pid_listening_on_port(self.HTTP_PORT)
-            if port_pid and _pid_is_alive(port_pid) and port_pid != os.getpid():
-                target_pid = port_pid
+            # Guard against probing or reclaiming unrelated processes on the default port:
+            # Under test environments or when using default HTTP_PORT, verify workspace match.
+            if not (os.environ.get("SYNLYNK_TEST_PROJECT_DIR") == "1" and self.HTTP_PORT == SynlynkDaemon.HTTP_PORT):
+                port_pid = _find_pid_listening_on_port(self.HTTP_PORT)
+                if port_pid and _pid_is_alive(port_pid) and port_pid != os.getpid():
+                    if self.HTTP_PORT == SynlynkDaemon.HTTP_PORT:
+                        if _process_matches_workspace(port_pid, self.workspace_root):
+                            target_pid = port_pid
+                    else:
+                        target_pid = port_pid
+        return target_pid
+
+    def stop(self) -> None:
+        target_pid = self._resolve_live_pid()
+        lock_path = _daemon_lock_path(self.pidfile)
         start_file = self.pidfile.replace(".pid", ".start")
 
         if not target_pid:
@@ -1376,37 +1635,74 @@ class SynlynkDaemon(WatchDaemon):
             print("  ✓ synlynk daemon stopped.")
         except (ProcessLookupError, ValueError):
             if os.path.exists(self.pidfile):
-                os.remove(self.pidfile)
+                try:
+                    os.remove(self.pidfile)
+                except OSError:
+                    pass
             if os.path.exists(start_file):
-                os.remove(start_file)
+                try:
+                    os.remove(start_file)
+                except OSError:
+                    pass
+            if os.path.exists(lock_path):
+                lock_fh = _try_acquire_daemon_lock(lock_path, blocking=False)
+                if lock_fh is not None:
+                    _release_daemon_lock(lock_fh)
+                    try:
+                        os.remove(lock_path)
+                    except OSError:
+                        pass
             print("  ✦ daemon not running (cleaned stale pidfile).")
         except OSError as e:
             print(f"  Error stopping daemon: {e}")
 
+    def _print_not_running(self) -> None:
+        stale_pidfile = os.path.exists(self.pidfile)
+        if stale_pidfile:
+            os.remove(self.pidfile)
+        print("  ✦ synlynk daemon not running")
+        if stale_pidfile:
+            print("    stale pidfile cleaned")
+        if _daemon_service_installed():
+            registration = _daemon_service_registration()
+            registration_text = (
+                "registered" if registration is True
+                else "not registered" if registration is False
+                else "registration unknown"
+            )
+            print(
+                f"    service: installed ({registration_text}) but process is not healthy"
+            )
+        else:
+            print("    service: not installed")
+        print("    Tip: run 'synlynk daemon --install-service' to supervise and auto-start across reboots.")
+
     def status(self) -> None:
-        if not self._is_running():
-            stale_pidfile = os.path.exists(self.pidfile)
-            if os.path.exists(self.pidfile):
-                os.remove(self.pidfile)
-            print("  ✦ synlynk daemon not running")
-            if stale_pidfile:
-                print("    stale pidfile cleaned")
-            if _daemon_service_installed():
-                registration = _daemon_service_registration()
-                registration_text = (
-                    "registered" if registration is True
-                    else "not registered" if registration is False
-                    else "registration unknown"
-                )
-                print(
-                    f"    service: installed ({registration_text}) but process is not healthy"
-                )
-            else:
-                print("    service: not installed")
-            print("    Tip: run 'synlynk daemon --install-service' to supervise and auto-start across reboots.")
+        # _health() treats a missing pidfile as running only for a live lock
+        # owner. A live HTTP-port listener is still daemon evidence (same
+        # fallback stop() already uses). Consult it before the not-running
+        # branch so gh:#2553's port-only case reports degraded running
+        # instead of "not running".
+        if not self._is_running() and self._resolve_live_pid() is None:
+            self._print_not_running()
             return
-        with open(self.pidfile) as f:
-            pid = int(f.read().strip())
+        pidfile_pid = None
+        if os.path.exists(self.pidfile):
+            try:
+                with open(self.pidfile) as f:
+                    pidfile_pid = int(f.read().strip())
+            except (OSError, ValueError):
+                pidfile_pid = None
+
+        degraded = pidfile_pid is None
+        pid = pidfile_pid if pidfile_pid is not None else self._resolve_live_pid()
+
+        if pid is None:
+            # _is_running() and _resolve_live_pid() disagree (e.g. the lock
+            # owner died between the two checks): no safe PID to report.
+            self._print_not_running()
+            return
+
         start_file = self.pidfile.replace(".pid", ".start")
         try:
             with open(start_file) as f:
@@ -1428,6 +1724,27 @@ class SynlynkDaemon(WatchDaemon):
         print(f"    jobs: {counts['queued']} queued · {counts['running']} running "
               f"· {counts['done']} done · {counts['failed']} failed · {counts['permission_denied']} permission_denied")
         print(f"    http: http://localhost:{self.HTTP_PORT}")
+        if degraded:
+            print("    (pidfile missing — reporting degraded evidence)")
+
+    def _record_heartbeat(self) -> None:
+        """Write current timestamp to heartbeat file for dead-man's switch."""
+        hb_path = self.pidfile.replace(".pid", ".heartbeat") if self.pidfile else None
+        if hb_path:
+            try:
+                with open(hb_path, "w", encoding="utf-8") as f:
+                    f.write(str(time.time()))
+            except Exception:
+                pass
+
+    def _safe_autonomous_tick(self) -> bool:
+        """Run autonomous tick inside robust exception boundary."""
+        try:
+            self._autonomous_tick()
+            return True
+        except Exception:
+            _traceback.print_exc()
+            return False
 
     def _run_loop(self) -> None:
         import threading as _threading
@@ -1475,55 +1792,78 @@ class SynlynkDaemon(WatchDaemon):
         # Defer the initial refresh until the detached daemon has completed
         # its setup. The caller of daemon start must not wait for
         # openssl signing or a GitHub API request.
-        self._refresh_github_tokens()
+        try:
+            self._refresh_github_tokens()
+        except Exception:
+            _traceback.print_exc()
         last_token_refresh = time.time()
         last_quota_poll = 0.0
         while True:
-            time.sleep(interval)
-            current_mtimes = self._get_mtimes("project-docs")
-            changed = [f for f in current_mtimes
-                       if current_mtimes[f] != last_mtimes.get(f)]
-            if changed:
-                time.sleep(self.settle_seconds)
+            try:
+                time.sleep(interval)
+                self._record_heartbeat()
+                current_mtimes = self._get_mtimes("project-docs")
+                changed = [f for f in current_mtimes
+                           if current_mtimes[f] != last_mtimes.get(f)]
+                if changed:
+                    time.sleep(self.settle_seconds)
+                    try:
+                        with self._context_lock:
+                            self.on_change(changed[0])
+                    except Exception:
+                        _traceback.print_exc()
+                    last_mtimes = self._get_mtimes("project-docs")
+                if self.autonomous and time.time() - self._last_autonomous_run >= max(interval, 60):
+                    self._safe_autonomous_tick()
+                    self._last_autonomous_run = time.time()
                 try:
-                    with self._context_lock:
-                        self.on_change(changed[0])
+                    self._run_capability_watch_tick(config)
                 except Exception:
                     _traceback.print_exc()
-                last_mtimes = self._get_mtimes("project-docs")
-            if self.autonomous and time.time() - self._last_autonomous_run >= max(interval, 60):
-                self._autonomous_tick()
-                self._last_autonomous_run = time.time()
-            self._run_capability_watch_tick(config)
-            try:
-                _reconcile_daemon_jobs()
-                launched = _dispatch_ready_jobs(max_parallel=max_parallel)
+                try:
+                    self._run_quota_calibration_tick(config)
+                except Exception:
+                    _traceback.print_exc()
+                try:
+                    _reconcile_daemon_jobs()
+                    launched = _dispatch_ready_jobs(max_parallel=max_parallel)
+                except Exception:
+                    _traceback.print_exc()
+                    launched = 0
+                try:
+                    self._maybe_run_autonomy_pass(launched)
+                except Exception:
+                    _traceback.print_exc()
+                current_rev = _current_repo_revision(self.workspace_root)
+                if self.start_revision and current_rev and current_rev != self.start_revision:
+                    try:
+                        _write_sentinel_alert(
+                            "WARN",
+                            "RUNTIME_REVISION_DRIFT",
+                            f"Daemon was started at commit {self.start_revision[:8]}, but repo HEAD is at {current_rev[:8]}. "
+                            "Restart daemon (synlynk watch restart) to load latest code.",
+                            self.sentinel_path,
+                        )
+                    except Exception:
+                        pass
+                if time.time() - last_token_refresh >= self.token_refresh_interval_seconds:
+                    try:
+                        self._refresh_github_tokens()
+                    except Exception:
+                        _traceback.print_exc()
+                    last_token_refresh = time.time()
+                if time.time() - last_quota_poll >= 900:
+                    try:
+                        from synlynk.quota_capture import poll_once
+                        poll_once()
+                    except Exception:
+                        _traceback.print_exc()
+                    last_quota_poll = time.time()
             except Exception:
                 _traceback.print_exc()
-                launched = 0
-            self._maybe_run_autonomy_pass(launched)
-            current_rev = _current_repo_revision(self.workspace_root)
-            if self.start_revision and current_rev and current_rev != self.start_revision:
-                try:
-                    _write_sentinel_alert(
-                        "WARN",
-                        "RUNTIME_REVISION_DRIFT",
-                        f"Daemon was started at commit {self.start_revision[:8]}, but repo HEAD is at {current_rev[:8]}. "
-                        "Restart daemon (synlynk watch restart) to load latest code.",
-                        self.sentinel_path,
-                    )
-                except Exception:
-                    pass
-            if time.time() - last_token_refresh >= self.token_refresh_interval_seconds:
-                self._refresh_github_tokens()
-                last_token_refresh = time.time()
-            if time.time() - last_quota_poll >= 900:
-                try:
-                    from synlynk.quota_capture import poll_once
-                    poll_once()
-                except Exception:
-                    _traceback.print_exc()
-                last_quota_poll = time.time()
+
+
+Daemon = SynlynkDaemon
 
 
 def _synlynk_daemon_child_main(*, blocking_lock: bool = True) -> None:
@@ -1604,6 +1944,23 @@ def check_daemon_health(sentinel_path: Optional[str] = None) -> None:
 
     synlynk_pidfile = _daemon_state_path("daemon.pid")
     synlynk_health = _probe_pidfile_health(synlynk_pidfile)
+    hb_file = synlynk_pidfile.replace(".pid", ".heartbeat") if synlynk_pidfile else None
+    if hb_file and os.path.exists(hb_file) and synlynk_health == "running":
+        try:
+            with open(hb_file, encoding="utf-8") as f:
+                last_hb = float(f.read().strip())
+            age = time.time() - last_hb
+            if age > 120:
+                _write_sentinel_alert(
+                    "CRITICAL", "DAEMON_FLATLINE",
+                    f"Synlynk daemon is running but heartbeat flatlined ({age:.0f}s > 120s threshold). "
+                    "Process may be hung. Run: synlynk daemon restart",
+                    sentinel_path=sentinel_path,
+                )
+                print(f"  🚨 [DAEMON_FLATLINE] Synlynk daemon heartbeat flatlined ({age:.0f}s) — run: synlynk daemon restart")
+        except Exception:
+            pass
+
     if synlynk_health == "zombie":
         _write_sentinel_alert(
             "CRITICAL", "ZOMBIE_SYNLYNK_DAEMON",

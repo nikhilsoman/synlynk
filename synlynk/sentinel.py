@@ -8,12 +8,13 @@ import tempfile
 import time
 import traceback
 from contextlib import contextmanager
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Optional
 
-_REAL_POPEN_TYPE = subprocess.Popen
-
 from synlynk._constants import QUOTA_PATTERNS
+from synlynk.process_lifecycle import capture_termination_domain, terminate_job_domain
+
+_REAL_POPEN_TYPE = subprocess.Popen
 
 _SENTINEL_ALERT_RE = re.compile(
     r"^- \[(?P<severity>[A-Z]+)\] \[(?P<timestamp>[^\]]+)\] "
@@ -41,8 +42,22 @@ DEFAULT_SENTINEL_ACTIVE_TTL_SECONDS = {
 
 _ALERT_METADATA_RE = re.compile(
     r"\s+\[occurrences: (?P<count>\d+); first seen: (?P<first>[^;]+); "
-    r"last seen: (?P<last>[^\]]+)\]$"
+    r"last seen: (?P<last>[^;\]]+)(?:;\s*constitution_law:\s*(?P<law>[^\]]+))?\]$"
 )
+
+CODE_TO_CONSTITUTION_LAW = {
+    "TOKEN_BLOAT": "law-3",
+    "CIRCUIT_BREAKER": "law-3",
+    "COST_INFLATION": "law-3",
+    "VERIFY_SKIP": "law-2",
+    "FAILED_NOOP_DENIED": "law-2",
+    "SECRET_EXPOSURE": "law-0",
+    "SANDBOX_DENIAL": "law-0",
+    "UNAUTHORIZED_TOKEN": "law-1",
+    "ATTRIBUTION_MISSING": "law-1",
+    "UNLINKED_GOAL": "intent-invariant",
+    "ROADMAP_DRIFT": "intent-invariant",
+}
 
 
 def _sentinel_policy() -> dict:
@@ -121,11 +136,14 @@ def _parse_sentinel_alert(line: str) -> Optional[dict]:
     count = 1
     first_seen = groups.get("timestamp")
     last_seen = groups.get("timestamp")
+    constitution_law = CODE_TO_CONSTITUTION_LAW.get(groups.get("code"))
     if metadata:
         message = message[:metadata.start()].rstrip()
         count = int(metadata.group("count"))
         first_seen = metadata.group("first").strip()
         last_seen = metadata.group("last").strip()
+        if metadata.group("law"):
+            constitution_law = metadata.group("law").strip()
     return {
         "raw_line": raw,
         "line": raw,
@@ -142,6 +160,7 @@ def _parse_sentinel_alert(line: str) -> Optional[dict]:
         "code": groups["code"],
         "message": message,
         "legacy": legacy,
+        "constitution_law": constitution_law,
     }
 
 
@@ -282,6 +301,7 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
     candidate = {"severity": severity, "code": code, "message": message}
     identity = _alert_identity(candidate)
     now = datetime.now(timezone.utc)
+    policy = _sentinel_policy()
     with _sentinel_file_lock(sentinel_file):
         existing = ""
         if os.path.exists(sentinel_file):
@@ -289,19 +309,36 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
                 existing = f.read()
         existing = _migrate_sentinel_content(existing, now)
         alerts = _iter_sentinel_alerts(sentinel_file, active_only=False)
-        matching = [alert for alert in alerts if _alert_identity(alert) == identity]
+        match_code = code if code == "RUNTIME_REVISION_DRIFT" else None
+        if match_code:
+            matching = [alert for alert in alerts if alert.get("code") == match_code]
+        else:
+            matching = [alert for alert in alerts if _alert_identity(alert) == identity]
         if matching:
-            first = min(
-                (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
-                default=now,
+            latest = max(
+                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
+                default=None,
             )
-            occurrences = sum(int(a.get("occurrences", 1)) for a in matching) + 1
+            within_window = (
+                latest is not None
+                and (now - latest).total_seconds() <= policy["dedup_window_seconds"]
+            )
+            if within_window:
+                first = min(
+                    (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
+                    default=now,
+                )
+                occurrences = sum(int(a.get("occurrences", 1)) for a in matching) + 1
+            else:
+                # Keep one compact row per subject, but begin a fresh incident
+                # window after a sufficiently long quiet period.
+                first = now
+                occurrences = 1
             replacement = _format_sentinel_alert(
                 severity, code, message, occurrences, first, now,
             )
-            output = _rewrite_sentinel_alerts(existing, alerts, identity, replacement)
+            output = _rewrite_sentinel_alerts(existing, alerts, identity, replacement, match_code=match_code)
         else:
-            ts = now.strftime('%Y-%m-%d %H:%M:%S UTC')
             output = existing
             if "# Sentinel Alerts" not in output:
                 output = "# Sentinel Alerts\n" + output
@@ -331,22 +368,31 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
             "occurrences": occurrences if matching else 1}
 
 
-def _format_sentinel_alert(severity, code, message, occurrences, first_seen, last_seen):
+def _format_sentinel_alert(severity, code, message, occurrences, first_seen, last_seen, constitution_law=None):
     """Render the durable counted representation used for new and migrated rows."""
     def stamp(value):
         return value.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-    metadata = f"[occurrences: {occurrences}; first seen: {stamp(first_seen)}; last seen: {stamp(last_seen)}]"
+    if not constitution_law:
+        constitution_law = CODE_TO_CONSTITUTION_LAW.get(code)
+    law_part = f"; constitution_law: {constitution_law}" if constitution_law else ""
+    metadata = f"[occurrences: {occurrences}; first seen: {stamp(first_seen)}; last seen: {stamp(last_seen)}{law_part}]"
     return f"- [{severity}] [{stamp(last_seen)}] {code}: {message} {metadata}\n"
 
 
-def _rewrite_sentinel_alerts(existing, alerts, identity, replacement):
+def _rewrite_sentinel_alerts(existing, alerts, identity, replacement, match_code: Optional[str] = None):
     """Replace all matching legacy/canonical rows, retaining unrelated history."""
     lines = existing.splitlines(keepends=True)
     inserted = False
     output = []
     for line in lines:
         parsed = _parse_sentinel_alert(line.strip())
-        if parsed is not None and _alert_identity(parsed) == identity:
+        matches = False
+        if parsed is not None:
+            if match_code and parsed.get("code") == match_code:
+                matches = True
+            elif _alert_identity(parsed) == identity:
+                matches = True
+        if matches:
             if not inserted:
                 output.append(replacement)
                 inserted = True
@@ -406,6 +452,108 @@ def _migrate_sentinel_content(existing, now):
     if not any(line.strip() == "# Sentinel Alerts" for line in output):
         output.insert(0, "# Sentinel Alerts\n")
     return "".join(output)
+
+
+def compact_sentinel_alerts(
+    sentinel_path: Optional[str] = None,
+    max_age_days: int = 30,
+    now: Optional[datetime] = None,
+) -> dict:
+    """Prune alerts older than *max_age_days*, consolidate duplicates, and strip malformed lines."""
+    sentinel_file = sentinel_path or ".synlynk/sentinel.md"
+    if not os.path.exists(sentinel_file):
+        return {"pruned": 0, "consolidated": 0, "sanitized": 0, "remaining": 0}
+
+    now_dt = now or datetime.now(timezone.utc)
+    if now_dt.tzinfo is None:
+        now_dt = now_dt.replace(tzinfo=timezone.utc)
+
+    max_age_seconds = max_age_days * 86400
+
+    pruned = 0
+    sanitized = 0
+    consolidated = 0
+
+    with _sentinel_file_lock(sentinel_file):
+        with open(sentinel_file, "r", encoding="utf-8", errors="replace") as f:
+            lines = f.readlines()
+
+        valid_alerts = []
+        for line in lines:
+            stripped = line.strip()
+            if not stripped or stripped == "# Sentinel Alerts":
+                continue
+            parsed = _parse_sentinel_alert(stripped)
+            if parsed is None:
+                # Malformed / garbage lines (e.g. usage snippets, traces, corrupt text)
+                sanitized += 1
+                continue
+
+            last_dt = parsed.get("last_seen_dt") or parsed.get("timestamp_dt")
+            if last_dt is not None:
+                if last_dt.tzinfo is None:
+                    last_dt = last_dt.replace(tzinfo=timezone.utc)
+                age_seconds = (now_dt - last_dt).total_seconds()
+                if age_seconds > max_age_seconds:
+                    pruned += 1
+                    continue
+
+            valid_alerts.append(parsed)
+
+        # Group by identity to consolidate duplicates
+        from collections import OrderedDict
+        grouped = OrderedDict()
+        for alert in valid_alerts:
+            ident = _alert_identity(alert)
+            grouped.setdefault(ident, []).append(alert)
+
+        compacted_lines = ["# Sentinel Alerts\n"]
+        remaining = 0
+        for ident, group in grouped.items():
+            if len(group) > 1:
+                consolidated += len(group) - 1
+
+            severity = group[0]["severity"]
+            code = group[0]["code"]
+            message = group[0]["message"]
+            total_occurrences = sum(a.get("occurrences", 1) for a in group)
+
+            first_dt = min(
+                (a.get("first_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("first_seen_dt") or a.get("timestamp_dt"))),
+                default=now_dt,
+            )
+            last_dt = max(
+                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("last_seen_dt") or a.get("timestamp_dt"))),
+                default=now_dt,
+            )
+            compacted_lines.append(
+                _format_sentinel_alert(severity, code, message, total_occurrences, first_dt, last_dt)
+            )
+            remaining += 1
+
+        output = "".join(compacted_lines)
+        parent = os.path.dirname(os.path.abspath(sentinel_file))
+        os.makedirs(parent, exist_ok=True)
+        fd, tmp_file = tempfile.mkstemp(prefix=".sentinel-compact-", dir=parent, text=True)
+        try:
+            with os.fdopen(fd, "w") as f:
+                f.write(output)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp_file, sentinel_file)
+        except Exception:
+            try:
+                os.unlink(tmp_file)
+            except OSError:
+                pass
+            raise
+
+    return {
+        "pruned": pruned,
+        "consolidated": consolidated,
+        "sanitized": sanitized,
+        "remaining": remaining,
+    }
 
 
 def capture_process_identity(pid: int, process=None) -> Optional[dict]:
@@ -835,39 +983,67 @@ def enforce_job_circuit_breaker(job: dict, process=None, *, sentinel_path: Optio
         reason = f"${cost:.2f} cost"
     if reason is None:
         return False
-    proc = process
-    kill_skipped = False
-    if proc is None and job.get("pid"):
-        pid = int(job["pid"])
+    domain = job.get("termination_domain")
+    if not isinstance(domain, dict) and process is not None:
+        domain = capture_termination_domain(process)
+    if not isinstance(domain, dict):
+        pid = job.get("pid")
+        identity_verified = False
         try:
-            if process_identity_check(pid, job.get("pid_identity")) == "safe to kill":
-                os.kill(pid, 15)
-            else:
-                kill_skipped = True
-        except (ProcessLookupError, PermissionError, TypeError, ValueError, OSError):
+            identity_verified = (
+                int(pid) > 1
+                and process_identity_check(int(pid), job.get("pid_identity")) == "safe to kill"
+            )
+        except (TypeError, ValueError):
             pass
-    elif proc is not None:
-        pid = getattr(proc, "pid", None)
-        try:
-            if pid is not None and process_identity_check(pid, job.get("pid_identity")) == "safe to kill":
-                proc.terminate()
-            else:
-                kill_skipped = True
-        except (AttributeError, OSError):
-            try:
-                if process_identity_check(int(proc.pid), job.get("pid_identity")) == "safe to kill":
-                    os.kill(int(proc.pid), 15)
-                else:
-                    kill_skipped = True
-            except (AttributeError, OSError, TypeError, ValueError):
-                pass
-    if kill_skipped:
-        reason = f"{reason}; PID recycled, skipped kill"
+        domain = {
+            "version": 1,
+            "kind": "legacy_process",
+            "leader_pid": pid,
+            "leader_identity": job.get("pid_identity"),
+            "identity_verified": identity_verified,
+        }
+    job["process_state"] = "stop_requested"
+    job.setdefault("lifecycle_evidence", []).append({
+        "kind": "cleanup", "process_state": "stop_requested",
+    })
+    cleanup = terminate_job_domain(domain)
+    job["process_state"] = cleanup.process_state
+    job["cleanup_result"] = {
+        "process_state": cleanup.process_state,
+        "attempted": cleanup.attempted,
+        "method": cleanup.method,
+        "reason_code": cleanup.reason_code,
+        "evidence": list(cleanup.evidence),
+    }
+    job["lifecycle_evidence"].append({
+        "kind": "cleanup",
+        "process_state": cleanup.process_state,
+        "reason_code": cleanup.reason_code,
+    })
+    if cleanup.process_state != "stopped_verified":
+        legacy_identity_warning = (
+            "; PID recycled, skipped kill"
+            if cleanup.reason_code == "leader_identity_unverified"
+            else ""
+        )
+        reason = (
+            f"{reason}{legacy_identity_warning}; cleanup unverified "
+            f"({cleanup.reason_code})"
+        )
     job["status"] = "stalled_aborted"
     job["exit_code"] = -15
     job["circuit_breaker_reason"] = reason
     job["stack_trace"] = "".join(traceback.format_stack(limit=20))
     _write_sentinel_alert("CRITICAL", "CIRCUIT_BREAKER", f"Job {job.get('id', '')}: {reason}.", sentinel_path)
+    if cleanup.process_state != "stopped_verified":
+        _write_sentinel_alert(
+            "CRITICAL",
+            "CLEANUP_UNVERIFIED",
+            f"Job {job.get('id', '')} may still be executing after Sentinel cleanup "
+            f"({cleanup.reason_code}); operator follow-up is required.",
+            sentinel_path,
+        )
     log_telemetry_event({"type": "circuit_breaker", "job_id": job.get("id"),
                          "reason": reason, "stack_trace": job["stack_trace"]})
     return True

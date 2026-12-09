@@ -520,7 +520,7 @@ def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -717,8 +717,9 @@ def test_dispatch_agent_gh_write_resolves_explicit_role_flag(tmp_path, isolated_
 
     captured = {}
 
-    def fake_build_env(agent, overrides, requires_gh_write, story_id, agent_role=None):
+    def fake_build_env(agent, overrides, requires_gh_write, story_id, agent_role=None, worktree_path=None):
         captured["agent_role"] = agent_role
+        captured["worktree_path"] = worktree_path
         return {}, None
 
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", fake_build_env)
@@ -1259,7 +1260,7 @@ def test_doctor_wizard_offers_fix_menu_on_tc2_failure(tmp_path, isolated_db, mon
     monkeypatch.setattr("synlynk.doctor.HARNESS_CAPABILITY_BASELINES", patched_baselines)
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True, "requires_pty": False})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": False, "failed_flags": ["--bad-flag"]})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": False, "failed_flags": ["--bad-flag"]})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(synlynk, "_run_tc5", lambda files: {"passed": True, "missing": {}})
@@ -1307,7 +1308,7 @@ def test_doctor_tc5_fix_uses_targeted_repair(monkeypatch, tmp_path, isolated_db)
     )
     monkeypatch.setattr(synlynk, "_run_tc0", lambda agent, baseline=None: {"passed": True, "schema_issues": []})
     monkeypatch.setattr(synlynk, "_run_tc1", lambda agent: {"passed": True})
-    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec: {"passed": True, "failed_flags": []})
+    monkeypatch.setattr(synlynk, "_run_tc2", lambda agent, flags_spec, *a, **k: {"passed": True, "failed_flags": []})
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(
@@ -1351,6 +1352,33 @@ def test_cli_roadmap_add_dispatches_without_nameerror(monkeypatch):
 
     assert captured["version"] == "v0.13.0"
     assert captured["kwargs"]["title"] == "State Engine Tier 1"
+
+
+def test_cli_version_flags_reach_release_facing_subcommands(monkeypatch):
+    import synlynk.cli as cli_mod
+
+    roadmap = {}
+    release = {}
+
+    monkeypatch.setattr(
+        synlynk,
+        "cmd_roadmap_add",
+        lambda version, **kwargs: roadmap.update(version=version, **kwargs),
+    )
+    monkeypatch.setattr(
+        synlynk,
+        "cmd_release",
+        lambda **kwargs: release.update(kwargs),
+    )
+
+    cli_mod.main([
+        "roadmap", "add", "--version", "v0.25.2", "--title", "Model recovery"
+    ])
+    cli_mod.main(["release", "--version", "0.25.2", "--dry-run"])
+
+    assert roadmap["version"] == "v0.25.2"
+    assert release == {"dry_run": True, "version": "0.25.2", "minor": False,
+                       "role": "dev", "check_docs": False, "waive": [], "pr_mode": False}
 
 
 def test_cli_configure_agent_accepts_bare_flag(monkeypatch):
@@ -2139,8 +2167,13 @@ def test_identity_init_command_prints_key_path(project_dir, monkeypatch, capsys)
 
 def test_upgrade_reports_up_to_date(monkeypatch, capsys):
     fake_gh = type('R', (), {
-        'stdout': f"v{synlynk.VERSION}\n",
+        'stdout': json.dumps([{
+            "tagName": f"v{synlynk.VERSION}",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
         'returncode': 0,
+        'stderr': '',
     })()
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: fake_gh)
     synlynk.upgrade()
@@ -2154,7 +2187,15 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
 
-    fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
+    fake_gh_result = types.SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps([{
+            "tagName": "v99.0.0",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
+        stderr="",
+    )
 
     def fake_run(cmd, **kwargs):
         call_log.append(cmd)
@@ -2176,7 +2217,10 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     assert "upgrading" in captured.out
     assert "script install is retired" in captured.out
     assert call_log[0][0] == "gh"
-    assert call_log == [["gh", "api", "repos/nikhilsoman/synlynk/releases/latest", "--jq", ".tag_name"]]
+    assert call_log == [[
+        "gh", "release", "list", "--limit", "100",
+        "--json", "tagName,isDraft,isPrerelease",
+    ]]
 
 def test_upgrade_handles_network_error(monkeypatch, capsys):
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: (_ for _ in ()).throw(Exception("no gh")))
@@ -2296,6 +2340,96 @@ def test_init_writes_synlynk_config_solo_by_default(tmp_path, monkeypatch):
     data = json.loads(config_path.read_text())
     assert data["mode"] == "solo"
     assert data["version"] == synlynk.VERSION
+
+
+def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert workspace["issue_tracking"] == "both"
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(
+        json.dumps({"schema_version": 1, "issue_tracking": "state_db_only"})
+    )
+
+    assert synlynk.persist_issue_tracking("github") == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert not (tmp_path / ".synlynk" / "config.json").exists()
+
+
+def test_persist_issue_tracking_auto_detects_when_workspace_omits_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+
+    assert synlynk.persist_issue_tracking() == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+
+
+def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    synlynk.init()
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_resolve_issue_tracking_rejects_invalid_value():
+    with pytest.raises(ValueError, match="issue_tracking must be one of"):
+        synlynk.resolve_issue_tracking("invalid")
+
+
+def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_force_init_keeps_issue_tracking_consistent_across_config_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+
+    synlynk.init(force=True, non_interactive=True, agents=[], quiet=True)
+
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert workspace["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: (None, None))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "state_db_only"
 
 
 def test_init_writes_synlynk_config_team_mode(tmp_path, monkeypatch):
@@ -5115,25 +5249,8 @@ def test_cmd_story_create_generates_todo_md(project_dir):
     assert "Auto-sync check" in todo
 
 
-def test_generate_todo_md_does_not_write_to_dispatch_worktree(project_dir, tmp_path, monkeypatch):
-    """Generated docs resolve to the shared project root, not the caller cwd."""
-    import synlynk as sl
-
-    job_worktree = tmp_path / "job-worktree"
-    (job_worktree / "project-docs").mkdir(parents=True)
-    job_todo = job_worktree / "project-docs" / "todo.md"
-    job_todo.write_text("job worktree content\n")
-    monkeypatch.setattr(sl, "_project_root", lambda: str(project_dir))
-    monkeypatch.chdir(job_worktree)
-
-    sl.cmd_story_create("Shared-root generated doc")
-
-    assert job_todo.read_text() == "job worktree content\n"
-    assert "Shared-root generated doc" in (project_dir / "project-docs" / "todo.md").read_text()
-
-
-def test_generate_todo_md_real_worktree_does_not_rewrite_job_copy(git_worktree_repo, tmp_path, monkeypatch):
-    """#2237: a linked dispatch worktree keeps its own project-docs/todo.md."""
+def test_generate_todo_md_writes_only_to_current_worktree(git_worktree_repo, tmp_path, monkeypatch):
+    """Generated docs update the calling worktree, not its shared main checkout."""
     import subprocess
     import synlynk as sl
 
@@ -5144,17 +5261,18 @@ def test_generate_todo_md_real_worktree_does_not_rewrite_job_copy(git_worktree_r
         cwd=repo, capture_output=True, check=True,
     )
     job_todo = job / "project-docs" / "todo.md"
-    original = job_todo.read_text()
-    monkeypatch.chdir(job)
+    main_todo = repo / "project-docs" / "todo.md"
+    original = main_todo.read_text()
+    monkeypatch.chdir(job / "project-docs")
 
-    sl.cmd_story_create("Must not land in the job worktree")
+    sl.cmd_story_create("Generated docs stay in the calling worktree")
 
-    assert job_todo.read_text() == original
-    assert "Must not land in the job worktree" in (repo / "project-docs" / "todo.md").read_text()
+    assert "Generated docs stay in the calling worktree" in job_todo.read_text()
+    assert main_todo.read_text() == original
 
 
-def test_rotate_project_doc_does_not_archive_into_job_worktree(git_worktree_repo, tmp_path, monkeypatch):
-    """#2237: roadmap/costs/memory rotation must not write via the cwd-relative docs dir."""
+def test_rotate_project_doc_archives_in_current_worktree(git_worktree_repo, tmp_path, monkeypatch):
+    """Archived generated docs stay with the worktree that triggered rotation."""
     import subprocess
     import synlynk.db as db
 
@@ -5168,8 +5286,153 @@ def test_rotate_project_doc_does_not_archive_into_job_worktree(git_worktree_repo
 
     db._rotate_project_doc("costs", [{"n": 1}, {"n": 2}], keep_n=1)
 
-    assert not (job / "project-docs" / "archive").exists()
-    assert (repo / "project-docs" / "archive").is_dir()
+    assert (job / "project-docs" / "archive").is_dir()
+    assert not (repo / "project-docs" / "archive").exists()
+
+
+def test_working_tree_root_resolves_nested_linked_checkout(
+    git_worktree_repo, tmp_path, monkeypatch
+):
+    import synlynk as sl
+
+    repo = git_worktree_repo
+    linked = tmp_path / "nested-job"
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(linked), "HEAD"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    nested = linked / "project-docs" / "devlogs"
+    nested.mkdir(parents=True, exist_ok=True)
+    monkeypatch.chdir(nested)
+
+    assert sl._working_tree_root() == str(linked)
+    assert sl._working_tree_root() != sl._project_root()
+
+
+def test_resolved_docs_dir_rejects_relative_path_traversal(
+    git_worktree_repo, monkeypatch
+):
+    import synlynk as sl
+    import synlynk.db as db
+
+    (git_worktree_repo / ".synlynk" / "config.json").write_text(
+        json.dumps({"project_docs_dir": "../outside"})
+    )
+
+    with pytest.raises(RuntimeError, match="escapes the current checkout"):
+        db._resolved_docs_dir()
+
+
+def test_resolved_docs_dir_fails_closed_when_git_root_unavailable(
+    git_worktree_repo, monkeypatch
+):
+    import synlynk as sl
+    import synlynk.db as db
+
+    (git_worktree_repo / ".synlynk" / "config.json").write_text(
+        json.dumps({"project_docs_dir": str(git_worktree_repo / "project-docs")})
+    )
+    monkeypatch.setattr(
+        sl, "_working_tree_root",
+        lambda: (_ for _ in ()).throw(RuntimeError("no root")),
+    )
+
+    with pytest.raises(RuntimeError, match="no root"):
+        db._resolved_docs_dir()
+
+
+def test_resolved_docs_dir_preserves_explicit_absolute_path(
+    git_worktree_repo, monkeypatch
+):
+    import synlynk.db as db
+
+    configured = str(git_worktree_repo.parent / "explicit-docs")
+    (git_worktree_repo / ".synlynk" / "config.json").write_text(
+        json.dumps({"project_docs_dir": configured})
+    )
+
+    assert db._resolved_docs_dir() == configured
+
+
+def test_dispatched_story_create_persists_without_generated_doc_side_effects(
+    git_worktree_repo, tmp_path, monkeypatch
+):
+    import synlynk as sl
+
+    repo = git_worktree_repo
+    (repo / ".synlynk" / ".synlynk_migrated").write_text("migrated\n")
+    cache_dir = repo / ".synlynk" / "project-docs"
+    cache_dir.mkdir()
+    cache_todo = cache_dir / "todo.md"
+    cache_todo.write_text("shared cache\n")
+    dr_sync = tmp_path / "dr-sync"
+    dr_sync.mkdir()
+    config_path = repo / ".synlynk" / "config.json"
+    config_path.write_text(json.dumps({
+        "project_docs_dir": "project-docs",
+        "dr_sync_path": str(dr_sync),
+    }))
+    live_todo = repo / "project-docs" / "todo.md"
+    before_live = live_todo.read_bytes()
+    before_cache = cache_todo.read_bytes()
+    before_index = (repo / ".git" / "index").read_bytes()
+    monkeypatch.setenv("SYNLYNK_TEST_PROJECT_DIR", "1")
+    monkeypatch.setenv("SYNLYNK_JOB_ID", "job-test-generated-doc-suppression")
+
+    story_id = sl.cmd_story_create("DB change survives dispatch suppression")
+
+    conn = sl._get_db()
+    assert conn.execute(
+        "SELECT title FROM stories WHERE story_id=?", (story_id,)
+    ).fetchone() == ("DB change survives dispatch suppression",)
+    conn.close()
+    assert live_todo.read_bytes() == before_live
+    assert cache_todo.read_bytes() == before_cache
+    assert (repo / ".git" / "index").read_bytes() == before_index
+    assert not (dr_sync / "project-docs" / "todo.md").exists()
+
+
+def test_dispatched_rotation_writes_no_archive_or_index(
+    git_worktree_repo, monkeypatch
+):
+    import synlynk.db as db
+
+    repo = git_worktree_repo
+    monkeypatch.setenv("SYNLYNK_JOB_ID", "job-test-rotation-suppression")
+    rows = [{"n": 1}, {"n": 2}]
+
+    assert db._rotate_project_doc("costs", rows, keep_n=1) == rows
+    assert not (repo / "project-docs" / "archive").exists()
+    assert not (repo / ".synlynk" / "project-docs" / "archive").exists()
+
+
+def test_migrated_rotation_archives_in_calling_linked_worktree(
+    git_worktree_repo, tmp_path, monkeypatch
+):
+    import synlynk.db as db
+
+    repo = git_worktree_repo
+    (repo / ".synlynk" / ".synlynk_migrated").write_text("migrated\n")
+    subprocess.run(
+        ["git", "add", "-f", ".synlynk/.synlynk_migrated"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    subprocess.run(
+        ["git", "commit", "-m", "mark fixture migrated"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    job = tmp_path / "migrated-job"
+    subprocess.run(
+        ["git", "worktree", "add", "--detach", str(job), "HEAD"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    monkeypatch.chdir(job)
+
+    db._rotate_project_doc("costs", [{"n": 1}, {"n": 2}], keep_n=1)
+
+    assert (job / "project-docs" / "archive" / "INDEX.md").is_file()
+    assert not (repo / "project-docs" / "archive").exists()
+    assert not (repo / ".synlynk" / "project-docs" / "archive").exists()
 
 
 def test_import_todo_to_stories_imports_unchecked_lines(project_dir):
@@ -5689,6 +5952,7 @@ def test_preflight_blocks_invalid_flag():
 
 
 def test_preflight_blocks_unreachable_endpoint(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
     import socket
     import sqlite3
     import synlynk as sl
@@ -6687,6 +6951,29 @@ def test_decide_record_uses_unique_stem_for_slug_collision(project_dir, monkeypa
         f"{prefix} 1", f"{prefix} 2"
     }
 
+
+def test_decide_record_regeneration_reuses_existing_stem(project_dir, monkeypatch):
+    """Regenerating one decision updates its files instead of allocating another stem."""
+    import synlynk
+
+    monkeypatch.setattr(
+        synlynk,
+        "_run_agent_sync",
+        lambda agent, prompt, timeout=120: "Analysis. Decision: proceed.",
+    )
+    synlynk.cmd_decide("Architecture choice", panel=["claude"], record=True)
+    conn = synlynk._get_db()
+    decision_id = conn.execute(
+        "SELECT decision_id FROM decisions WHERE topic=?", ("Architecture choice",)
+    ).fetchone()[0]
+    conn.close()
+
+    synlynk._write_decision_record_md(decision_id)
+
+    decisions_dir = project_dir / "project-docs" / "decisions"
+    assert len(list(decisions_dir.glob("*.md"))) == 1
+    assert len(list(decisions_dir.glob("*.json"))) == 1
+
 def test_decide_json_has_decision_id(project_dir, monkeypatch):
     import synlynk, json as _json
     monkeypatch.setattr(synlynk, "_run_agent_sync",
@@ -7117,7 +7404,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):
@@ -7180,6 +7467,10 @@ def test_dispatch_ready_jobs_launches_queued_job(project_dir, monkeypatch):
         "INSERT INTO goals (goal_id, outcome, criterion) VALUES (?, ?, ?)",
         ("goal-dispatch-queued", "Launch queued dispatch jobs", "Queued jobs launch"),
     )
+    conn.execute("INSERT INTO roadmap_arcs (version, title) VALUES ('v-test-queued', 'Queued')")
+    conn.execute("INSERT INTO roadmap_phases (arc_version, phase_title) VALUES ('v-test-queued', 'Queued phase')")
+    queued_phase = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("UPDATE goals SET phase_id=?, placement_status='placed' WHERE goal_id='goal-dispatch-queued'", (queued_phase,))
     conn.execute(
         "INSERT INTO stories (story_id, title, goal_id) VALUES (?, ?, ?)",
         ("story-dispatch-queued", "Launch queued dispatch job", "goal-dispatch-queued"),
@@ -7347,6 +7638,10 @@ def test_dispatch_ready_jobs_commits_per_job(project_dir, monkeypatch):
         def close(self):
             self._real.close()
 
+        @property
+        def in_transaction(self):
+            return self._real.in_transaction
+
     conn = synlynk._get_db()
     baseline = synlynk.HARNESS_CAPABILITY_BASELINES["claude"]
     conn.execute(
@@ -7369,6 +7664,10 @@ def test_dispatch_ready_jobs_commits_per_job(project_dir, monkeypatch):
         "INSERT INTO goals (goal_id, outcome, criterion) VALUES (?, ?, ?)",
         ("goal-dispatch-commits", "Commit queued dispatch jobs", "Jobs commit"),
     )
+    conn.execute("INSERT INTO roadmap_arcs (version, title) VALUES ('v-test-commits', 'Commits')")
+    conn.execute("INSERT INTO roadmap_phases (arc_version, phase_title) VALUES ('v-test-commits', 'Commit phase')")
+    commit_phase = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("UPDATE goals SET phase_id=?, placement_status='placed' WHERE goal_id='goal-dispatch-commits'", (commit_phase,))
     for i in range(2):
         conn.execute(
             "INSERT INTO stories (story_id, title, goal_id) VALUES (?, ?, ?)",
@@ -7516,10 +7815,49 @@ def test_synlynk_daemon_is_not_running_without_pidfile(project_dir):
 
 
 def test_synlynk_daemon_stop_idempotent(project_dir, capsys):
+    import subprocess
+    import sys
+    import time
+
     d = synlynk.SynlynkDaemon()
+
+    # Turn 1: Stop on unstarted daemon reports not running
     d.stop()
     captured = capsys.readouterr()
     assert "not running" in captured.out
+
+    # Turn 2: Repeat stop on already-stopped daemon is strictly idempotent
+    d.stop()
+    captured = capsys.readouterr()
+    assert "not running" in captured.out
+
+    # Turn 3: Start a mock daemon process, verify stop terminates it and reports stopped
+    proc = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+    try:
+        with open(d.pidfile, "w") as f:
+            f.write(f"{proc.pid}\n")
+        assert os.path.exists(d.pidfile)
+
+        d.stop()
+        captured = capsys.readouterr()
+        assert "synlynk daemon stopped" in captured.out
+        assert not os.path.exists(d.pidfile)
+
+        # Ensure target process exited cleanly
+        for _ in range(20):
+            if proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert proc.poll() is not None
+
+        # Turn 4: Calling stop again immediately after termination reports not running
+        d.stop()
+        captured = capsys.readouterr()
+        assert "not running" in captured.out
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
 
 
 # ── HTTP handler tests ───────────────────────────────────────────────────────
@@ -7893,6 +8231,7 @@ def test_install_service_macos(project_dir, monkeypatch):
     assert plistlib.loads(plist.encode())["KeepAlive"] is True
     assert plistlib.loads(plist.encode())["ThrottleInterval"] == 30
     assert plistlib.loads(plist.encode())["EnvironmentVariables"]["SYNLYNK_AUTONOMOUS"] == "1"
+    assert "PATH" in plistlib.loads(plist.encode())["EnvironmentVariables"]
     assert calls == [
         (["launchctl", "unload", str(plist_path)], {"check": False, "capture_output": True}),
         (["launchctl", "load", "-w", str(plist_path)], {"check": False}),
@@ -7938,6 +8277,7 @@ def test_install_service_linux(project_dir, monkeypatch):
     assert "ExecStart=/usr/bin/python3 -m synlynk daemon run" in unit
     assert "SYNLYNK_DAEMON_WORKSPACE_ROOT=" in unit
     assert "Environment=SYNLYNK_AUTONOMOUS=1" in unit
+    assert "Environment=PATH=" in unit
     assert "Restart=on-failure" in unit
     assert "RestartSec=30" in unit
     assert calls[0][0] == ["systemctl", "--user", "enable", "--now", "synlynk-daemon"]
@@ -8307,32 +8647,20 @@ def test_hc_instruction_files_warn(tmp_path, monkeypatch):
 
 
 def test_hc_version_current_up_to_date(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": f"v{synlynk.VERSION}"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: synlynk.VERSION)
     result = synlynk._hc_version_current()
     assert result.status == "ok"
     assert "up to date" in result.message
 
 
 def test_hc_version_current_update_available(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": "v99.0.0"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "99.0.0")
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "99.0.0" in result.message
@@ -8340,8 +8668,10 @@ def test_hc_version_current_update_available(monkeypatch):
 
 
 def test_hc_version_current_offline(monkeypatch):
-    import synlynk, urllib.error, urllib.request as _req
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: None)
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "offline" in result.message.lower() or "timeout" in result.message.lower()

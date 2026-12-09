@@ -1,8 +1,19 @@
 import os
 import sys
 import json
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ""))
+
+
+def test_sweep_cli_requires_story():
+    from synlynk.cli import build_parser
+
+    parser = build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["capability", "sweep"])
+    args = parser.parse_args(["capability", "sweep", "--story", "story-1"])
+    assert args.story == "story-1"
 
 
 def test_estimate_sweep_cost_multiplies_agents_models_skills(monkeypatch, tmp_path):
@@ -30,6 +41,43 @@ def test_estimate_sweep_cost_scales_with_more_models():
     assert large > small
 
 
+def test_fallback_models_for_muse_uses_tracked_rate_table():
+    from synlynk.capability_sweep import _fallback_models_for_harness
+
+    models = _fallback_models_for_harness("muse")
+
+    assert models
+    assert all(model.startswith("muse-") for model in models)
+
+
+def test_model_prefixes_cover_muse_and_grok():
+    from synlynk.capability_sweep import _model_prefixes_for_harness
+
+    assert _model_prefixes_for_harness("muse") == ("muse-",)
+    assert _model_prefixes_for_harness("grok") == ("grok-",)
+
+
+def test_discover_models_selects_muse_catalog_models(monkeypatch):
+    from synlynk import capability_sweep
+    from synlynk import db
+
+    monkeypatch.setattr(
+        capability_sweep,
+        "HARNESS_CAPABILITY_BASELINES",
+        {"muse": {"cli": "muse"}},
+    )
+    monkeypatch.setattr(
+        db,
+        "get_active_harness_models",
+        lambda conn, harness: [
+            {"model_id": "other-model"},
+            {"model_id": "muse-spark-1.3"},
+        ],
+    )
+
+    assert capability_sweep._discover_models(conn=object()) == {"muse": ["muse-spark-1.3"]}
+
+
 def test_sweep_aborts_when_estimate_exceeds_cap(monkeypatch, tmp_path, capsys):
     monkeypatch.chdir(tmp_path)
     os.makedirs(".synlynk", exist_ok=True)
@@ -47,6 +95,54 @@ def test_sweep_aborts_when_estimate_exceeds_cap(monkeypatch, tmp_path, capsys):
     assert exc_info.value.code == 1
     captured = capsys.readouterr()
     assert "exceeds cap" in captured.out.lower() or "exceeds cap" in captured.err.lower()
+
+
+def test_sweep_exits_nonzero_when_running_cap_stops_it(monkeypatch, capsys):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_discover_models", lambda: {"codex": ["model"]})
+    monkeypatch.setattr(capability_sweep, "_estimate_sweep_cost", lambda *_: 0.1)
+    monkeypatch.setattr(capability_sweep, "_run_sweep", lambda *a, **kw: False)
+    with pytest.raises(SystemExit) as exc:
+        capability_sweep.cmd_capability_sweep(cost_cap_override=1.0, story_id="story-1")
+    assert exc.value.code != 0
+    assert "incomplete" in capsys.readouterr().err.lower()
+
+
+def test_await_uses_reconciled_failure_instead_of_dispatch_snapshot(monkeypatch):
+    from synlynk import capability_sweep, jobs
+
+    monkeypatch.setattr(jobs, "_reconcile_jobs", lambda: None)
+    monkeypatch.setattr(jobs, "_load_jobs", lambda: [{
+        "id": "job-1", "status": "task_delivery_failed", "exit_code": 0,
+    }])
+    result = capability_sweep._await_calibration_job({
+        "job_id": "job-1", "status": "running", "output": "some output", "cost_usd": 0.1,
+    })
+    assert result["status"] == "task_delivery_failed"
+
+
+@pytest.mark.parametrize("status", ["task_delivery_failed", "failed_noop_denied", "running", "timeout"])
+def test_sweep_does_not_score_failed_or_unsettled_executor(monkeypatch, tmp_path, status):
+    from synlynk import capability_sweep
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-1", "status": status, "exit_code": 0, "output": "code"
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("scored failed job"))
+    with pytest.raises(RuntimeError, match="job-1"):
+        capability_sweep._run_sweep({"codex": ["model"]}, ["PROG"], story_id="story-1")
+
+
+def test_sweep_does_not_dispatch_verifier_after_executor_exhausts_cap(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-1", "status": "completed", "exit_code": 0, "cost_usd": 1.0,
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("over-cap verifier dispatched"))
+    assert capability_sweep._run_sweep({"codex": ["model"]}, ["PROG"], cost_cap=1.0, story_id="story-1") is False
 
 
 def test_seed_from_baseline_only_when_ledger_empty(tmp_path, monkeypatch):
@@ -116,18 +212,20 @@ def test_run_sweep_writes_baseline_seed_rows_with_independent_verifier(tmp_path,
     calls = []
 
     def fake_dispatch(agent, task, **kwargs):
+        assert kwargs["story_id"] == "story-1"
         calls.append((agent, task))
         return {"exit_code": 0, "output": "task complete", "agent": agent}
 
-    def fake_verify(verifier_agent, executor_agent, model, skill, executor_output):
+    def fake_verify(verifier_agent, executor_agent, model, skill, executor_output, story_id=None):
         assert verifier_agent != executor_agent
+        assert story_id == "story-1"
         return {"quality": 8.0, "correct": True, "quality_verified": True}
 
     monkeypatch.setattr("synlynk.capability_sweep._dispatch_calibration_task", fake_dispatch)
     monkeypatch.setattr("synlynk.capability_sweep._verify_calibration_result", fake_verify)
 
     discovered = {"codex": ["gpt-5-codex"], "agy": ["gemini-2.5-pro"]}
-    _run_sweep(discovered, ["PROG"])
+    _run_sweep(discovered, ["PROG"], story_id="story-1")
 
     conn = sl._get_db()
     rows = conn.execute(
@@ -185,7 +283,7 @@ def test_verify_calibration_result_marks_verified_on_valid_meta(monkeypatch):
         "codex", "agy", "gemini-2.5-pro", "PROG", {"output": "some code"}
     )
 
-    assert verdict == {"quality": 7.0, "correct": True, "quality_verified": True}
+    assert verdict == {"quality": 7.0, "correct": True, "quality_verified": True, "cost_usd": 0.0}
 
 
 def test_verify_calibration_result_falls_back_and_warns_on_unparseable_output(monkeypatch, capsys):
@@ -200,7 +298,7 @@ def test_verify_calibration_result_falls_back_and_warns_on_unparseable_output(mo
         "codex", "agy", "gemini-2.5-pro", "PROG", {"output": "some code"}
     )
 
-    assert verdict == {"quality": 5.0, "correct": True, "quality_verified": False}
+    assert verdict == {"quality": 5.0, "correct": True, "quality_verified": False, "cost_usd": 0.0}
     captured = capsys.readouterr()
     assert "WARNING" in captured.err
     assert "codex" in captured.err
@@ -343,18 +441,83 @@ def test_dispatch_calibration_task_passes_model_to_dispatch_agent(monkeypatch):
         return {"output": "ok"}
 
     monkeypatch.setattr("synlynk.dispatch.dispatch_agent", fake_dispatch)
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
 
     capability_sweep._dispatch_calibration_task(
-        "agy", "calibrate", model="gemini-specific"
+        "agy", "calibrate", model="gemini-specific", story_id="story-1"
     )
 
     assert calls == [
         (
             "agy",
             "calibrate",
-            {"model": "gemini-specific", "force_agent": True, "skip_preflight": True},
+            {"model": "gemini-specific", "story_id": "story-1", "pin_harness": True, "_startup_failover": False},
         )
     ]
+
+
+def test_calibration_dispatch_rejects_missing_story_without_dispatch(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="GOVERNS story"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate")
+
+
+def test_calibration_dispatch_keeps_preflight_and_permissions(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    calls = []
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: calls.append(kw) or {"output": "ok"})
+    capability_sweep._dispatch_calibration_task("grok", "calibrate", story_id="story-1")
+    assert calls[0]["story_id"] == "story-1"
+    assert not calls[0].get("skip_preflight", False)
+    assert not calls[0].get("skip_permissions", False)
+
+
+def test_calibration_dispatch_rejects_unlinked_story(monkeypatch):
+    import sqlite3
+    from synlynk import capability_sweep
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("create table stories (story_id text, goal_id text)")
+    conn.execute("insert into stories values ('story-1', NULL)")
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="GOVERNS story"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1", db_conn=conn)
+
+
+@pytest.mark.parametrize("flag", ["force_agent", "skip_preflight", "skip_permissions"])
+def test_calibration_dispatch_rejects_preflight_bypasses(monkeypatch, flag):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: pytest.fail("dispatched"))
+    with pytest.raises(RuntimeError, match="cannot bypass"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1", **{flag: True})
+
+
+def test_calibration_verifier_receives_story(monkeypatch):
+    from synlynk import capability_sweep
+
+    calls = []
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **kw: calls.append(kw) or {"output": ""})
+    capability_sweep._verify_calibration_result("agy", "codex", "model", "PROG", {"output": "ok"}, story_id="story-1")
+    assert calls[0]["story_id"] == "story-1"
+
+
+def test_calibration_rejects_rerouted_output(monkeypatch):
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
+    monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: {"agent": "agy", "output": "ok"})
+    with pytest.raises(RuntimeError, match="not requested harness"):
+        capability_sweep._dispatch_calibration_task("codex", "calibrate", story_id="story-1")
 
 
 def test_dispatch_calibration_task_awaits_async_job_and_captures_output(tmp_path, monkeypatch):
@@ -376,13 +539,15 @@ def test_dispatch_calibration_task_awaits_async_job_and_captures_output(tmp_path
     }
 
     monkeypatch.setattr("synlynk.dispatch.dispatch_agent", lambda *a, **kw: dict(raw_job))
+    monkeypatch.setattr("synlynk.governs_gate.story_governs_linkage", lambda conn, story_id: {"linked": True})
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: object())
     # Mock PID check so process appears immediately finished
     monkeypatch.setattr("os.kill", lambda pid, sig: None if sig != 0 else (_ for _ in ()).throw(ProcessLookupError()))
 
     reconciled = []
     monkeypatch.setattr("synlynk.jobs._reconcile_jobs", lambda: reconciled.append(True))
 
-    result = capability_sweep._dispatch_calibration_task("codex", "write a hello function")
+    result = capability_sweep._dispatch_calibration_task("codex", "write a hello function", story_id="story-1")
 
     assert "output" in result, "dispatch_calibration_task must populate 'output' key"
     assert "def hello():" in result["output"]
@@ -413,6 +578,7 @@ def test_verify_calibration_result_captures_real_verifier_meta_from_log(tmp_path
                 "job_id": "job-verifier",
                 "output": verifier_log.read_text(encoding="utf-8"),
                 "status": "completed",
+                "exit_code": 0,
             }
         return {
             "job_id": "job-executor",
@@ -476,6 +642,68 @@ def test_await_calibration_job_handles_timeout(tmp_path, monkeypatch):
     assert any(sig == signal.SIGTERM for _, sig in killed_signals)
 
 
+def test_await_calibration_job_uses_recorded_base_sha_not_live_merge_base(tmp_path):
+    """gh:#2567 — dispatching a calibration job from a feature branch ahead of
+    origin/main must not leak that branch's own prior commits into the job's
+    reconstructed output. The job's own recorded base_sha (its real fork point)
+    must be used as the diff base, not a live merge-base recompute against
+    origin/main/main, which resolves to the wrong (earlier) commit in this case.
+    """
+    import subprocess
+
+    from synlynk import capability_sweep
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-b", "main"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "test@test.com"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True, capture_output=True)
+    (repo / "base.txt").write_text("base\n")
+    subprocess.run(["git", "add", "base.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "base commit"], cwd=repo, check=True, capture_output=True)
+
+    # Simulate the dispatching process's own feature branch, ahead of main with
+    # its own unrelated, already-committed work (e.g. the #2553 work in the real
+    # incident).
+    subprocess.run(["git", "checkout", "-b", "parent-feature"], cwd=repo, check=True, capture_output=True)
+    (repo / "parent_change.txt").write_text("parent feature work\n")
+    subprocess.run(["git", "add", "parent_change.txt"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "parent feature change"], cwd=repo, check=True, capture_output=True)
+    parent_sha = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True
+    ).stdout.strip()
+
+    # The calibration job's own worktree, forked from the parent feature branch
+    # (not from main) — mirrors how a nested dispatch worktree is actually created.
+    job_dir = tmp_path / "job-worktree"
+    subprocess.run(
+        ["git", "worktree", "add", str(job_dir), "-b", "dispatch/job-xyz", "parent-feature"],
+        cwd=repo,
+        check=True,
+        capture_output=True,
+    )
+    (job_dir / "job_change.txt").write_text("the job's own work\n")
+    subprocess.run(["git", "add", "job_change.txt"], cwd=job_dir, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "job's own change"], cwd=job_dir, check=True, capture_output=True)
+
+    job = {
+        "job_id": "job-xyz",
+        "status": "completed",
+        "pid": None,
+        "log_file": None,
+        "worktree_path": str(job_dir),
+        "base_sha": parent_sha,
+    }
+
+    result = capability_sweep._await_calibration_job(job, timeout_s=10)
+
+    assert "job_change.txt" in result["output"]
+    assert "parent_change.txt" not in result["output"], (
+        "reconstructed output must not leak the dispatching branch's own prior "
+        "commits (gh:#2567)"
+    )
+
+
 def test_run_sweep_passes_model_to_dispatch_calibration_task(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     os.makedirs(".synlynk", exist_ok=True)
@@ -501,6 +729,115 @@ def test_run_sweep_passes_model_to_dispatch_calibration_task(tmp_path, monkeypat
     assert dispatched_calls[1][2].get("model") == "gpt-5.4-mini"
 
 
+def test_run_sweep_enforces_running_cost_cap_across_combinations(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk.capability_sweep import _run_sweep
+
+    dispatched_calls = []
+
+    def fake_dispatch(harness, task, **kwargs):
+        dispatched_calls.append((harness, kwargs["model"]))
+        return {"output": "ok", "cost_usd": 0.60, "status": "completed"}
+
+    monkeypatch.setattr("synlynk.capability_sweep._dispatch_calibration_task", fake_dispatch)
+    monkeypatch.setattr(
+        "synlynk.capability_sweep._verify_calibration_result",
+        lambda *args, **kwargs: {"quality": 9.0, "correct": True, "quality_verified": True},
+    )
+
+    _run_sweep(
+        {"grok": ["grok-build"], "muse": ["muse-spark-1.3"]},
+        ["PROG", "TEST"],
+        cost_cap=1.0,
+    )
+
+    assert len(dispatched_calls) == 2
+
+
+def test_run_sweep_checks_cap_before_dispatch_and_includes_verifier_cost(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk import capability_sweep
+
+    calls = []
+
+    def fake_dispatch(harness, task, **kwargs):
+        calls.append(harness)
+        return {"output": "ok", "cost_usd": 0.40}
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", fake_dispatch)
+    monkeypatch.setattr(
+        capability_sweep,
+        "_verify_calibration_result",
+        lambda *args: {"quality": 8.0, "correct": True, "quality_verified": True, "cost_usd": 0.40},
+    )
+
+    capability_sweep._run_sweep({"grok": ["grok-build"]}, ["PROG", "TEST"], cost_cap=0.80)
+
+    assert calls == ["grok"]
+
+
+def test_run_sweep_zero_cap_dispatches_nothing(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    from synlynk import capability_sweep
+
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: pytest.fail("dispatched"))
+    capability_sweep._run_sweep({"grok": ["grok-build"]}, ["PROG"], cost_cap=0.0)
+
+
+def test_extract_task_cost_reads_reconciled_cost_entry(tmp_path, monkeypatch):
+    from synlynk import capability_sweep
+
+    class Conn:
+        def execute(self, query, params):
+            assert "cost_entries_effective" in query
+            assert params == ("job-1",)
+            return self
+
+        def fetchone(self):
+            return (1.25,)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: Conn())
+    monkeypatch.setattr("synlynk.jobs._reconcile_jobs", lambda: None)
+    monkeypatch.setattr("synlynk.jobs._read_job_log", lambda path: "result")
+
+    result = capability_sweep._await_calibration_job({"job_id": "job-1"})
+
+    assert result["cost_usd"] == 1.25
+
+
+def test_harness_model_sweep_treats_none_cap_as_unlimited(tmp_path, monkeypatch):
+    from synlynk import db, capability_sweep
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
+    conn = db._get_db()
+    monkeypatch.setattr(capability_sweep, "_get_db", lambda: conn)
+    monkeypatch.setattr("synlynk.load_config", lambda: {"capability_sweep": {"cost_cap_usd": None}})
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {"output": "ok", "cost_usd": 0.1})
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a: {"quality": 8.0, "quality_verified": True, "cost_usd": 0.1})
+    monkeypatch.setattr(capability_sweep, "_pick_verifier_agent", lambda *a: "codex")
+
+    capability_sweep.cmd_capability_sweep_for_harness_model("agy", "gemini-specific", conn=conn)
+
+
+def test_harness_model_sweep_does_not_score_failed_executor(tmp_path, monkeypatch):
+    from synlynk import db, capability_sweep
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
+    conn = db._get_db()
+    monkeypatch.setattr(capability_sweep, "_dispatch_calibration_task", lambda *a, **k: {
+        "job_id": "job-failed", "status": "task_delivery_failed", "exit_code": 0,
+    })
+    monkeypatch.setattr(capability_sweep, "_verify_calibration_result", lambda *a, **k: pytest.fail("scored failed job"))
+    with pytest.raises(RuntimeError, match="job-failed"):
+        capability_sweep.cmd_capability_sweep_for_harness_model("agy", "model", conn=conn)
+
+
 def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     from synlynk import capability_sweep
 
@@ -511,7 +848,7 @@ def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(
         capability_sweep, "_run_sweep",
-        lambda discovered, skills: swept.append(discovered),
+        lambda discovered, skills, **kwargs: swept.append((discovered, kwargs["cost_cap"])),
     )
     monkeypatch.setattr(
         "synlynk.capability_watch.mark_capability_sweep_run",
@@ -521,7 +858,8 @@ def test_cmd_capability_sweep_filters_by_harness(tmp_path, monkeypatch):
     capability_sweep.cmd_capability_sweep(harness="codex")
 
     assert len(swept) == 1
-    assert list(swept[0].keys()) == ["codex"]
+    assert list(swept[0][0].keys()) == ["codex"]
+    assert swept[0][1] == 10.0
 
 
 def test_discover_models_prefers_active_db_models_over_fallback(tmp_path, monkeypatch):
