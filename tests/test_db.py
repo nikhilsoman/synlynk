@@ -13,6 +13,36 @@ from synlynk.db import (
 )
 
 
+def test_schema_refresh_migration_retry_is_narrow(monkeypatch):
+    import synlynk
+
+    calls = []
+
+    def migrate(_conn):
+        calls.append("migrate")
+        if len(calls) == 1:
+            raise sqlite3.OperationalError("database schema has changed")
+
+    class Connection:
+        def rollback(self):
+            calls.append("rollback")
+
+    monkeypatch.setattr("synlynk.db._migrate_db", migrate)
+    synlynk._migrate_db_with_schema_retry(Connection())
+    assert calls == ["migrate", "rollback", "migrate"]
+
+
+def test_schema_refresh_migration_retry_reraises_other_errors(monkeypatch):
+    import synlynk
+
+    monkeypatch.setattr(
+        "synlynk.db._migrate_db",
+        lambda _conn: (_ for _ in ()).throw(sqlite3.OperationalError("database is locked")),
+    )
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        synlynk._migrate_db_with_schema_retry(object())
+
+
 def test_subscriptions_harness_rename_migration_preserves_data_and_constraint():
     from synlynk.db import _run_harness_rename_migration
 
@@ -200,6 +230,97 @@ def _seed_arc(conn, version="v0.13.0", title="State Engine", status="planned"):
         (version, title, status),
     )
     conn.commit()
+
+
+def test_try_sync_arc_by_version_passes_arc_uid(tmp_path, monkeypatch):
+    import synlynk
+    from synlynk import db, gh_sync, github_repo
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT UNIQUE, arc_uid TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO roadmap_arcs (id, version, arc_uid) VALUES (?, ?, ?)",
+        (42, "v1.2.3", "arc-known-uid"),
+    )
+    conn.commit()
+    conn.close()
+
+    sync_calls = []
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(db_path))
+    monkeypatch.setattr(
+        github_repo, "resolve_owner_repo", lambda: ("example-owner", "example-repo")
+    )
+    monkeypatch.setattr(
+        gh_sync,
+        "sync_arc",
+        lambda _conn, **kwargs: sync_calls.append(kwargs),
+    )
+
+    db._try_sync_arc_by_version("v1.2.3")
+
+    assert sync_calls == [
+        {
+            "arc_uid": "arc-known-uid",
+            "owner": "example-owner",
+            "repo": "example-repo",
+        }
+    ]
+
+
+def test_try_sync_story_resolves_milestone_by_arc_uid(tmp_path, monkeypatch):
+    import synlynk
+    from synlynk import db, gh_sync, github_repo
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT UNIQUE, arc_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE roadmap_phases (story_id TEXT, arc_version TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE github_sync_map (entity_type TEXT, entity_id TEXT, github_number INTEGER)"
+    )
+    conn.execute(
+        "INSERT INTO roadmap_arcs (id, version, arc_uid) VALUES (?, ?, ?)",
+        (42, "v1.2.3", "arc-known-uid"),
+    )
+    conn.execute(
+        "INSERT INTO roadmap_phases (story_id, arc_version) VALUES (?, ?)",
+        ("story-known", "v1.2.3"),
+    )
+    conn.execute(
+        "INSERT INTO github_sync_map (entity_type, entity_id, github_number) VALUES (?, ?, ?)",
+        ("roadmap_arc", "arc-known-uid", 314),
+    )
+    conn.commit()
+    conn.close()
+
+    sync_calls = []
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(db_path))
+    monkeypatch.setattr(
+        github_repo, "resolve_owner_repo", lambda: ("example-owner", "example-repo")
+    )
+    monkeypatch.setattr(
+        gh_sync,
+        "sync_story",
+        lambda _conn, **kwargs: sync_calls.append(kwargs),
+    )
+
+    db._try_sync_story("story-known")
+
+    assert sync_calls == [
+        {
+            "story_id": "story-known",
+            "owner": "example-owner",
+            "repo": "example-repo",
+            "milestone_number": 314,
+        }
+    ]
 
 
 def test_generate_roadmap_md_creates_file_pre_migration(project_dir):
@@ -478,7 +599,7 @@ def test_rotate_moves_old_cost_entries_to_archive(tmp_path, monkeypatch):
     assert "row3" in live
     assert "row0" not in live
 
-    archive_dir = os.path.join(".synlynk", "project-docs", "archive")
+    archive_dir = os.path.join("project-docs", "archive")
     archive_files = os.listdir(archive_dir)
     assert any(f.startswith("costs-") for f in archive_files)
     archived_content = open(
@@ -602,7 +723,7 @@ def test_regeneration_does_not_duplicate_archive_rows(tmp_path, monkeypatch):
     from synlynk import _insert_cost_row
     from synlynk.db import _generate_costs_md
 
-    backup = _setup_migrated(tmp_path, monkeypatch)
+    _setup_migrated(tmp_path, monkeypatch)
     monkeypatch.setattr("synlynk.db._PROJECT_DOC_KEEP_N", 1)
     for i in range(3):
         _insert_cost_row(
@@ -623,24 +744,21 @@ def test_regeneration_does_not_duplicate_archive_rows(tmp_path, monkeypatch):
         )
 
     _generate_costs_md()
-    archive_path = next((backup / "archive").glob("costs-*.md"))
+    archive_path = next((tmp_path / "project-docs" / "archive").glob("costs-*.md"))
     first = archive_path.read_text()
     _generate_costs_md()
     assert archive_path.read_text() == first
 
 
 def test_rotate_auto_stages_archive_file_for_git_commit(tmp_path, monkeypatch):
-    """gh:#1995: a dispatched job's ephemeral worktree silently drops the
-    archive file _rotate_project_doc() writes, because nothing commits it.
-    The fix best-effort `git add`s the archive path the moment it's created,
-    so it's already staged if the calling job goes on to `git commit`."""
+    """Interactive rotation stages the archive beside the tracked docs."""
     import subprocess
 
     from tests.test_migrate import _setup_migrated
     from synlynk import _insert_cost_row
     from synlynk.db import _generate_costs_md
 
-    backup = _setup_migrated(tmp_path, monkeypatch)
+    _setup_migrated(tmp_path, monkeypatch)
     monkeypatch.setattr("synlynk.db._PROJECT_DOC_KEEP_N", 1)
 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
@@ -672,7 +790,7 @@ def test_rotate_auto_stages_archive_file_for_git_commit(tmp_path, monkeypatch):
         cwd=tmp_path, check=True, capture_output=True, text=True,
     ).stdout
 
-    archive_dir = backup / "archive"
+    archive_dir = tmp_path / "project-docs" / "archive"
     archive_files = [f for f in os.listdir(archive_dir) if f.startswith("costs-")]
     assert archive_files, "rotation did not create an archive file"
     archive_rel = os.path.relpath(archive_dir / archive_files[0], tmp_path)
@@ -839,3 +957,44 @@ def test_quality_verified_column_added_idempotently(tmp_path, monkeypatch):
 
     assert "quality_verified" in rating_cols
     assert "quality_verified" in result_cols
+
+
+def test_quality_verified_repair_tolerates_concurrent_schema_winner():
+    """A second startup may lose the additive-column race after its PRAGMA."""
+    from synlynk.db import _add_column_if_missing
+
+    class ConcurrentWinnerConnection:
+        def execute(self, sql):
+            if sql.startswith("PRAGMA table_info"):
+                return [(0, "id")]
+            if sql.startswith("ALTER TABLE capability_ratings"):
+                raise sqlite3.OperationalError("duplicate column name: quality_verified")
+            raise AssertionError(f"unexpected SQL: {sql}")
+
+        def commit(self):
+            raise AssertionError("the losing connection must not commit")
+
+    _add_column_if_missing(
+        ConcurrentWinnerConnection(),
+        table="capability_ratings",
+        column="quality_verified",
+        definition="INTEGER",
+    )
+
+
+def test_add_column_if_missing_reraises_unrelated_sqlite_error():
+    from synlynk.db import _add_column_if_missing
+
+    class FailingConnection:
+        def execute(self, sql):
+            if sql.startswith("PRAGMA table_info"):
+                return [(0, "id")]
+            raise sqlite3.OperationalError("database is locked")
+
+    with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+        _add_column_if_missing(
+            FailingConnection(),
+            table="capability_ratings",
+            column="quality_verified",
+            definition="INTEGER",
+        )

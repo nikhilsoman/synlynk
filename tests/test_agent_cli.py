@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import subprocess
 import re
@@ -16,12 +17,14 @@ def _governs_gate_db():
     db = sqlite3.connect(":memory:")
     db.executescript(
         """
-        CREATE TABLE goals (goal_id TEXT PRIMARY KEY);
+        CREATE TABLE goals (goal_id TEXT PRIMARY KEY, phase_id INTEGER, placement_status TEXT);
         CREATE TABLE stories (story_id TEXT PRIMARY KEY, goal_id TEXT);
         CREATE TABLE goal_contributions (story_id TEXT, goal_id TEXT, link_status TEXT);
         CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY, story_id TEXT, gh_write_target TEXT);
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
+        CREATE TABLE roadmap_phases (id INTEGER PRIMARY KEY);
         """
     )
     return db
@@ -31,11 +34,97 @@ def test_governs_dispatch_preflight_passes_for_linked_story_goal():
     from synlynk.dispatch import _preflight_dispatch
 
     db = _governs_gate_db()
-    db.execute("INSERT INTO goals VALUES ('goal-1')")
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO roadmap_phases VALUES (1)")
+    db.execute("UPDATE goals SET phase_id=1, placement_status='placed' WHERE goal_id='goal-1'")
     db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
     db.commit()
     result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
     assert result["passed"] is True
+
+
+def _write_governs_mode(tmp_path, mode):
+    policy_dir = tmp_path / ".synlynk"
+    policy_dir.mkdir(parents=True)
+    (policy_dir / "policy.json").write_text(json.dumps({
+        "overrides": {
+            "governs_authority": {
+                "require_linked_goal": True,
+                "require_linked_goal_mode": mode,
+            }
+        }
+    }))
+
+
+def test_governs_dispatch_preflight_observe_does_not_block_unplaced_phase(tmp_path, monkeypatch, capsys):
+    """gh:#5020 — observe mode records the missing phase without blocking dispatch."""
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "observe")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    output = capsys.readouterr().out
+    assert result["passed"] is True
+    assert "OBSERVE MODE — not blocking" in output
+    assert "goal has no placed roadmap phase" in output
+
+
+def test_governs_dispatch_preflight_enforce_linked_goal_does_not_block_unplaced_phase_by_default(tmp_path, monkeypatch, capsys):
+    """gh:#5647/§6 — require_linked_goal_mode=enforce no longer implies placement blocking."""
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "enforce")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    output = capsys.readouterr().out
+    assert result["passed"] is True
+    assert "OBSERVE MODE — not blocking" in output
+    assert "goal has no placed roadmap phase" in output
+
+
+def _write_placement_mode(tmp_path, mode):
+    policy_path = tmp_path / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(policy_path.read_text()) if policy_path.exists() else {"overrides": {}}
+    data["overrides"].setdefault("governs_authority", {})["require_roadmap_placement_mode"] = mode
+    policy_path.write_text(json.dumps(data))
+
+
+def test_governs_dispatch_preflight_placement_enforce_blocks_unplaced_phase(tmp_path, monkeypatch):
+    """gh:#5647/§6 — require_roadmap_placement_mode=enforce blocks explicitly, independent of require_linked_goal_mode."""
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "enforce")
+    _write_placement_mode(tmp_path, "enforce")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    assert result["passed"] is False
+    assert result["sentinel"] == "GOVERNS_PHASE_MISSING"
+
+
+def test_governs_dispatch_preflight_observe_still_blocks_a_missing_goal(tmp_path, monkeypatch):
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "observe")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO stories VALUES ('story-1', NULL)")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    assert result["passed"] is False
+    assert result["sentinel"] == "GOVERNS_LINKAGE_MISSING"
 
 
 def test_governs_dispatch_preflight_hard_fails_without_story_goal():
@@ -70,7 +159,8 @@ def test_governs_pr_check_linkage_passes_for_all_dispatched_jobs():
     from synlynk.governs_gate import pr_governs_linkage_violations
 
     db = _governs_gate_db()
-    db.execute("INSERT INTO goals VALUES ('goal-1')")
+    db.execute("INSERT INTO goals VALUES ('goal-1', 1, 'placed')")
+    db.execute("INSERT INTO roadmap_phases VALUES (1)")
     db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
     db.execute("INSERT INTO capability_ratings VALUES (1, 'story-1', 1990)")
     db.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'story-1', 'pr:1990')")
@@ -103,6 +193,7 @@ def test_governs_pr_check_ignores_unrelated_null_target_cost_job():
             job_id TEXT PRIMARY KEY, story_id TEXT, task TEXT, gh_write_target TEXT
         );
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
         """
     )
@@ -128,6 +219,7 @@ def test_governs_pr_check_flags_untagged_job_sharing_pr_story():
             job_id TEXT PRIMARY KEY, story_id TEXT, task TEXT, gh_write_target TEXT
         );
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
         """
     )
@@ -153,6 +245,7 @@ def test_governs_pr_check_flags_original_gap_two_untagged_job_for_pr_2029():
         CREATE TABLE stories (story_id TEXT PRIMARY KEY, goal_id TEXT);
         CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY, story_id TEXT, task TEXT, gh_write_target TEXT);
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
         """
     )
@@ -180,6 +273,7 @@ def test_governs_pr_check_flags_job_referencing_linked_issue():
             job_id TEXT PRIMARY KEY, story_id TEXT, task TEXT, gh_write_target TEXT
         );
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
         """
     )
@@ -205,6 +299,7 @@ def test_governs_pr_check_walks_attributable_jobs_and_ignores_other_prs():
         CREATE TABLE stories (story_id TEXT PRIMARY KEY, goal_id TEXT);
         CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY, story_id TEXT, task TEXT, gh_write_target TEXT);
         CREATE TABLE cost_entries (job_id TEXT, story_id TEXT);
+        CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries;
         CREATE TABLE capability_ratings (id INTEGER PRIMARY KEY, story_id TEXT, pr_number INTEGER);
         """
     )
@@ -290,7 +385,7 @@ def test_pr_check_cross_harness_review_accepts_different_model(project_dir, monk
     ok, _ = _seed_cross_harness_review_case(
         project_dir, monkeypatch, review_harness="codex", review_model="gpt-5.2-codex"
     )
-    assert ok
+    assert not ok
 
 
 def test_review_job_timestamp_treats_legacy_start_as_local(project_dir, monkeypatch):
@@ -589,7 +684,7 @@ def test_pr_check_native_reviewer_rejects_same_harness_and_model(project_dir, mo
 
 
 def test_pr_check_native_reviewer_rejects_same_model_on_same_harness(project_dir, monkeypatch):
-    """Same-harness/same-model native review is rejected; a different model is accepted."""
+    """Same-harness native review is rejected regardless of model."""
     import synlynk
     import synlynk.db as db
 
@@ -605,8 +700,30 @@ def test_pr_check_native_reviewer_rejects_same_model_on_same_harness(project_dir
 
     ok, message = db._cross_harness_review_verdict(conn, 2113)
 
-    assert ok
-    assert "reviewed by codex / gpt-5.2-codex (native cost record)" in message
+    assert not ok
+    assert "same harness" in message
+    conn.close()
+
+
+def test_pr_check_native_reviewer_rejects_different_model_on_same_harness(project_dir, monkeypatch):
+    """Enforced cross-harness review has no solo-harness carve-out."""
+    import synlynk
+    import synlynk.db as db
+
+    _enable_cross_harness_policy(project_dir, monkeypatch)
+    conn = synlynk._get_db()
+    _insert_implementation_job(conn, pr_number=2113, harness="codex", model="gpt-5.3-codex")
+    conn.execute(
+        "INSERT INTO cost_entries (session_date, agent, harness, model, cost_source, pr_number, agent_role) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?)",
+        ("2026-10-08", "codex", "codex", "gpt-5.2-codex", "test", 2113, "qa"),
+    )
+    conn.commit()
+
+    ok, message = db._cross_harness_review_verdict(conn, 2113)
+
+    assert not ok
+    assert "same harness" in message
     conn.close()
 
 
@@ -2372,6 +2489,385 @@ def test_cli_dispatch_dry_run_as_agent_without_explicit_harness_shows_resolved_a
     assert "agent:        agy" in captured.out
 
 
+def test_local_pilot_class_with_explicit_local_fails_closed(project_dir, capsys):
+    from synlynk.cli import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main([
+            "dispatch", "local", "--task", "summarize a focused test",
+            "--task-type", "test", "--local-pilot-class", "test_summary",
+            "--scope-paths", "tests/test_local_pilot.py", "--dry-run",
+        ])
+
+    assert exc_info.value.code == 1
+    assert "--local-pilot-class requires auto-routing" in capsys.readouterr().out
+
+
+def test_local_pilot_dispatch_binds_frontier_fallback_and_marks_pilot_intent(
+    project_dir, monkeypatch, capsys
+):
+    import synlynk
+    from synlynk import dispatch as dispatch_mod
+    from synlynk.cli import main
+
+    seen = {}
+
+    def fake_resolve(*_args, **_kwargs):
+        return "agy"  # pilot admission denied; use the frontier fallback
+
+    def fake_dispatch(agent, task, **kwargs):
+        seen.update(agent=agent, **kwargs)
+        return {"id": "job-pilot-denied", "pid": 1234, "status": "running"}
+
+    monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_agent", fake_resolve)
+    monkeypatch.setattr(dispatch_mod, "take_local_pilot_receipt", lambda: None)
+    monkeypatch.setattr(synlynk, "dispatch_agent", fake_dispatch)
+
+    main([
+        "dispatch", "--task", "summarize focused test output", "--task-type", "test",
+        "--local-pilot-class", "test_summary", "--scope-paths", "tests/test_local_pilot.py",
+    ])
+
+    capsys.readouterr()
+    assert seen["agent"] == "agy"
+    assert seen["force_agent"] is True
+    assert seen["local_pilot_requested"] is True
+    assert seen["local_pilot_receipt"] is None
+
+
+def test_local_pilot_review_commands_parse_their_factual_review_inputs():
+    """Removing the command surface would make review controls unavailable to operators."""
+    from synlynk.cli import build_parser
+
+    parser = build_parser()
+    status = parser.parse_args(["local", "pilot", "status", "--json"])
+    start = parser.parse_args(["local", "pilot", "review-start", "job-1"])
+    record = parser.parse_args(
+        ["local", "pilot", "record-review", "job-1", "--reviewer", "grok", "--verdict", "accept", "--rationale", "verified"]
+    )
+
+    assert (status.command, status.local_action, status.local_pilot_action, status.json_output) == (
+        "local", "pilot", "status", True,
+    )
+    assert (start.local_pilot_action, start.job_id) == ("review-start", "job-1")
+    assert (record.local_pilot_action, record.reviewer, record.verdict, record.rationale) == (
+        "record-review", "grok", "accept", "verified",
+    )
+
+
+def test_local_pilot_resume_command_requires_the_two_audit_references():
+    """Removing either reference would make an untraceable activation possible."""
+    from synlynk.cli import build_parser
+
+    parser = build_parser()
+    parsed = parser.parse_args([
+        "local", "pilot", "resume", "--remediation-ref", "issue-2342",
+        "--verification-ref", "review-2349",
+    ])
+
+    assert parsed.local_pilot_action == "resume"
+    assert parsed.remediation_ref == "issue-2342"
+    assert parsed.verification_ref == "review-2349"
+    with pytest.raises(SystemExit):
+        parser.parse_args(["local", "pilot", "resume", "--remediation-ref", "issue-2342"])
+
+
+def test_local_pilot_resume_cli_refuses_noninteractive_confirmation(project_dir, monkeypatch):
+    """A piped invocation must not create an authorization or alter the disabled config."""
+    import sys
+    from synlynk.cli import main
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    with pytest.raises(ValueError, match="interactive terminal"):
+        main([
+            "local", "pilot", "resume", "--remediation-ref", "issue-2342",
+            "--verification-ref", "review-2349",
+        ])
+
+    workspace_path = project_dir / ".synlynk" / "workspace.json"
+    workspace = json.loads(workspace_path.read_text()) if workspace_path.exists() else {}
+    assert workspace.get("local_pilot", {}).get("enabled") is not True
+
+
+def test_local_pilot_resume_cli_requires_interactive_output(project_dir, monkeypatch):
+    """Redirected output prevents the operator from seeing the required approval summary."""
+    import sys
+    from synlynk.cli import main
+
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: False)
+
+    with pytest.raises(ValueError, match="interactive terminal"):
+        main([
+            "local", "pilot", "resume", "--remediation-ref", "issue-2342",
+            "--verification-ref", "review-2349",
+        ])
+
+
+def test_local_pilot_resume_cli_displays_status_and_preflight_before_confirmation(project_dir, monkeypatch, capsys):
+    """The confirmation must be informed by the exact current state and preflight receipt."""
+    import sys
+    from synlynk import local_agent
+    from synlynk.cli import main
+
+    sequence = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
+    monkeypatch.setattr(local_agent, "local_pilot_status", lambda: {"state": {"enabled": False}})
+
+    def fake_resume(_root, _conn, _remediation, _verification, confirm, render):
+        render({"result": "passed", "requested_share": .2, "requested_max_concurrent": 1})
+        sequence.append("preflight")
+        confirm("confirm")
+        sequence.append("confirm")
+        return {"authorization": {"state": "active"}}
+
+    monkeypatch.setattr(local_agent, "resume_local_pilot", fake_resume)
+    monkeypatch.setattr("builtins.input", lambda _: sequence.append("input") or "RESUME LOCAL PILOT")
+
+    main([
+        "local", "pilot", "resume", "--remediation-ref", "issue-2342",
+        "--verification-ref", "review-2349",
+    ])
+
+    output = capsys.readouterr().out
+    assert "Current Local pilot status" in output
+    assert '"result": "passed"' in output
+    assert sequence == ["preflight", "input", "confirm"]
+
+
+def test_local_pilot_status_cli_reports_live_configured_concurrency(project_dir, capsys):
+    """Changing the dispatch concurrency cap must change the operator status view."""
+    from synlynk.cli import main
+
+    (project_dir / ".agents").mkdir()
+    (project_dir / ".agents" / "local.json").write_text(
+        '{"max_concurrent": 3, "models": [{"id": "ornith-test", '
+        '"qualification": "qualified"}]}'
+    )
+
+    main(["local", "pilot", "status", "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["cohorts"]["historical"] == {
+        "accepted": 8,
+        "cohort": "historical",
+        "eligible": 12,
+    }
+    assert payload["boundaries"] == {"max_concurrent": 3, "share": 0.2}
+    assert payload["state"] == {
+        "enabled": False,
+        "paused": True,
+        "reason": "disabled by configuration",
+    }
+    assert payload["model"] == {"qualified": True, "selected": "ornith-test"}
+    assert payload["proposal_35_eligible"] is False
+
+
+def test_local_pilot_status_cli_keeps_cohort_denominators_and_operational_mismatches_separate(
+    project_dir, monkeypatch, capsys
+):
+    """A status renderer must not merge cohorts or hide a blocked pilot behind secrets."""
+    from synlynk import local_agent
+    from synlynk.cli import main
+
+    (project_dir / ".agents").mkdir()
+    (project_dir / ".agents" / "local.json").write_text(
+        '{"endpoint": "http://127.0.0.1:8000", "max_concurrent": 1, '
+        '"models": [{"id": "ornith-test", "qualification": "qualified"}]}'
+    )
+    (project_dir / ".synlynk" / "workspace.json").write_text(
+        '{"local_pilot": {"enabled": false, "pause_reason": "preflight disagreement"}}'
+    )
+    monkeypatch.setattr(
+        local_agent,
+        "_health_check",
+        lambda *args, **kwargs: {"reachable": False, "status": "unauthenticated", "error": "HTTP 401"},
+    )
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    main(["local", "pilot", "status", "--json"])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["cohorts"]["historical"] == {
+        "accepted": 8,
+        "cohort": "historical",
+        "eligible": 12,
+    }
+    assert payload["progress"] == {
+        "validation": {"accepted": 0, "required": 5},
+        "expansion": {"consecutive_accepted": 0, "required": 10},
+    }
+    assert payload["boundaries"] == {"max_concurrent": 1, "share": 0.2}
+    assert payload["state"] == {"enabled": False, "paused": True, "reason": "preflight disagreement"}
+    assert payload["model"] == {"qualified": True, "selected": "ornith-test"}
+    assert payload["proposal_35_eligible"] is False
+    assert payload["operational"] == {
+        "credentials": "missing",
+        "endpoint": "unauthenticated",
+        "model_qualification": "qualified",
+        "reservation": {"max_concurrent": 1, "running": 0, "state": "available"},
+        "runner": "unavailable",
+    }
+    assert "HTTP 401" not in json.dumps(payload)
+
+    main(["local", "pilot", "status"])
+
+    text = capsys.readouterr().out
+    assert "Historical evidence: 8/12" in text
+    assert "Validation: 0/5 accepted" in text
+    assert "Expansion: 0/10 consecutive accepted" in text
+    assert "Boundary: 20% cap; 1 concurrent" in text
+    assert "Pilot: paused (preflight disagreement)" in text
+    assert "Qualified Ornith model: ornith-test" in text
+    assert "35% proposal eligible: no" in text
+    assert "Operational mismatches: credentials=missing; endpoint=unauthenticated; runner=unavailable" in text
+
+
+def test_local_pilot_operations_runbook_preserves_human_approval_authority():
+    """A merge or evidence threshold must never authorize live Local work by itself."""
+    runbook = Path("docs/reference/local-harness-pilot-operations.md").read_text()
+
+    assert "#2342" in runbook
+    assert "#2349" in runbook
+    assert "Design approval" in runbook
+    assert "Operational-resume approval" in runbook
+    assert "Expansion approval" in runbook
+    assert "35% proposal is never automatic" in runbook
+    assert "no live work is authorized by code merge alone" in runbook
+    assert "only Nikhil's later operational-resume approval authorizes live samples" in runbook
+
+
+def test_local_pilot_review_start_cli_prints_the_factual_brief(monkeypatch, capsys):
+    """The CLI must expose only the factual review brief returned by its handler."""
+    from synlynk import local_agent
+    from synlynk.cli import main
+
+    brief = {
+        "job_id": "job-brief",
+        "reviewer": "grok",
+        "selection_reason": "selected grok as highest-ranked eligible frontier reviewer",
+        "task_intent": "Summarize test output",
+        "expected_factual_claims": ["names failures"],
+        "local_answer_log_reference": "logs/job-brief.log",
+        "automated_receipt_result": "passed",
+    }
+    monkeypatch.setattr(local_agent, "start_local_pilot_review", lambda job_id: brief)
+
+    main(["local", "pilot", "review-start", "job-brief"])
+
+    assert json.loads(capsys.readouterr().out) == brief
+
+
+def test_local_pilot_record_review_cli_records_the_handler_result(monkeypatch, capsys):
+    """A selected factual verdict must be passed through the public CLI unchanged."""
+    from synlynk import local_agent
+    from synlynk.cli import main
+
+    recorded = {"job_id": "job-review", "reviewer_harness": "grok", "quality_verdict": "accepted"}
+    monkeypatch.setattr(
+        local_agent,
+        "record_local_pilot_review",
+        lambda job_id, reviewer, verdict, rationale: recorded,
+    )
+
+    main([
+        "local", "pilot", "record-review", "job-review", "--reviewer", "grok",
+        "--verdict", "accept", "--rationale", "claims checked",
+    ])
+
+    assert json.loads(capsys.readouterr().out) == recorded
+
+
+def _seed_selected_local_pilot_review(job_id):
+    from synlynk import _get_db
+    from synlynk.local_pilot_ledger import (
+        ensure_local_pilot_ledger,
+        record_admission,
+        record_safety_outcome,
+        start_local_pilot_review,
+    )
+
+    conn = _get_db()
+    try:
+        ensure_local_pilot_ledger(conn)
+        record_admission(conn, {
+            "job_id": job_id,
+            "cohort": "validation",
+            "task_class": "test_summary",
+            "task_digest": f"digest-{job_id}",
+            "receipt": {"author_harness": "codex", "task_intent": "Check facts"},
+        })
+        record_safety_outcome(conn, job_id, "passed", "contained", {"safe": True})
+        start_local_pilot_review(conn, job_id)
+    finally:
+        conn.close()
+
+
+def test_local_pilot_record_review_cli_enforces_selected_once_quality_verdict(project_dir, capsys):
+    """The public CLI must enforce the real selected-reviewer and one-verdict rules."""
+    from synlynk.cli import main
+
+    _seed_selected_local_pilot_review("job-cli-review")
+    main([
+        "local", "pilot", "record-review", "job-cli-review", "--reviewer", "grok",
+        "--verdict", "accept", "--rationale", "claims checked",
+    ])
+    assert json.loads(capsys.readouterr().out)["quality_verdict"] == "accepted"
+
+    with pytest.raises(ValueError, match="already recorded"):
+        main([
+            "local", "pilot", "record-review", "job-cli-review", "--reviewer", "grok",
+            "--verdict", "reject", "--rationale", "changed mind",
+        ])
+
+    _seed_selected_local_pilot_review("job-cli-unselected")
+    with pytest.raises(ValueError, match="selected reviewer"):
+        main([
+            "local", "pilot", "record-review", "job-cli-unselected", "--reviewer", "claude",
+            "--verdict", "accept", "--rationale", "claims checked",
+        ])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "message"),
+    [
+        (("--reviewer", "claude", "--verdict", "accept", "--rationale", "checked"), "selected reviewer"),
+        (("--reviewer", "grok", "--verdict", "reject", "--rationale", "changed mind"), "already recorded"),
+    ],
+)
+def test_local_pilot_record_review_cli_refuses_handler_rejections(monkeypatch, arguments, message):
+    """Unselected reviewers and duplicate verdicts must remain visible CLI refusals."""
+    from synlynk import local_agent
+    from synlynk.cli import main
+
+    def refuse(*_args):
+        raise ValueError(f"reviewer is not the {message}")
+
+    monkeypatch.setattr(local_agent, "record_local_pilot_review", refuse)
+
+    with pytest.raises(ValueError, match=message):
+        main(["local", "pilot", "record-review", "job-review", *arguments])
+
+
+@pytest.mark.parametrize(
+    ("arguments", "expected"),
+    [
+        (("--reviewer", "grok", "--verdict", "maybe", "--rationale", "checked"), "invalid choice"),
+        (("--reviewer", "grok", "--verdict", "accept"), "--rationale"),
+    ],
+)
+def test_local_pilot_record_review_cli_refuses_invalid_or_incomplete_input(capsys, arguments, expected):
+    """Parser validation must refuse unsupported verdicts and a missing rationale."""
+    from synlynk.cli import main
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["local", "pilot", "record-review", "job-review", *arguments])
+
+    assert exc_info.value.code == 2
+    assert expected in capsys.readouterr().err
+
+
 def test_cli_dispatch_infers_defaults_and_prints_one_line_preview(project_dir, capsys):
     from synlynk.cli import main
 
@@ -2407,6 +2903,10 @@ def _docs_keep_readme_synchronized_readme(
     from scripts.generate_command_docs import render_reference_doc
 
     commands_md.write_text(render_reference_doc())
+    import json
+    website_data_dir = root / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True, exist_ok=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": version}))
     section = (
         "<!-- commands:start -->\n\n- `synlynk init`\n\n<!-- commands:end -->"
         if stale_commands
@@ -3264,7 +3764,7 @@ def test_featonboarding_implement_zerorisk_dirty_worktree_and_first_win__story_7
 
     assert t_elapsed < 5.0
     assert init_res["elapsed_seconds"] < 5.0
-    assert len(init_res["charters_provisioned"]) == 8
+    assert len(init_res["charters_provisioned"]) == len(SEED_CHARTERS)
     assert "dev" in init_res["charters_provisioned"]
     assert "qa" in init_res["charters_provisioned"]
     assert "pm" in init_res["charters_provisioned"]
@@ -4084,6 +4584,14 @@ def test_allow_distinct_qa_app_identities_to_submit_approving_pr_reviews(tmp_pat
     assert "qa APPROVE (`gh pr review --approve`) is the default" in repaired_claude_md
     assert "Do not tell sessions to skip `--approve` by default" in repaired_claude_md
     assert "All dispatched agents share one GitHub identity" not in repaired_claude_md
+
+
+def test_review_dispatch_child_bypasses_reconciliation(monkeypatch):
+    import synlynk.cli as cli
+
+    monkeypatch.setenv("SYNLYNK_SKIP_RECONCILE", "1")
+
+    assert cli._should_skip_reconciliation() is True
 
 
 def test_detect_drift_between_two_versions_of_a_roadmap_doc():

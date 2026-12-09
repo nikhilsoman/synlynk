@@ -5,6 +5,7 @@ import json
 from synlynk.models import (
     ModelSpec,
     _parse_agy_models_listing,
+    _pick_unclassified_tier_model,
     discover_models,
     probe_cli_harness,
     resolve_tier_model,
@@ -129,3 +130,197 @@ def test_resolve_tier_model_keeps_live_catalog_id(tmp_path, monkeypatch):
     _DISCOVERY_CACHE.clear()
 
     assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-low"
+
+
+def test_resolve_tier_model_replaces_stale_active_agy_row(tmp_path, monkeypatch):
+    """Live Agy discovery must validate persisted rows before returning them (gh:#2291)."""
+    from synlynk import _get_db
+    from synlynk.db import upsert_harness_model
+
+    path = tmp_path / ".synlynk"
+    path.mkdir()
+    (path / "models.json").write_text(json.dumps({
+        "tiers": {"fast": {"agy": "retired-agy-model"}},
+    }))
+
+    monkeypatch.setenv("SYNLYNK_FORCE_MODEL_DISCOVERY", "1")
+    monkeypatch.setattr(
+        "synlynk.models.probe_cli_harness",
+        lambda harness, executable=None, timeout=5.0: [
+            ModelSpec("gemini-3.8-flash-low", "discovered", "agy", discovered=True),
+        ] if harness == "agy" else [],
+    )
+    from synlynk.models import _DISCOVERY_CACHE
+    _DISCOVERY_CACHE.clear()
+
+    conn = _get_db()
+    upsert_harness_model(
+        conn, "agy", "retired-agy-model", complexity_tier="fast",
+        discovered_at="2026-10-14T00:00:00+00:00",
+    )
+    conn.commit()
+    conn.close()
+
+    assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-low"
+
+
+def test_resolve_tier_model_applies_requested_tier_to_unclassified_agy_rows(
+    tmp_path, monkeypatch,
+):
+    """Unclassified discovery rows must not collapse every tier to the static default."""
+    from synlynk import _get_db
+    from synlynk.db import upsert_harness_model
+
+    path = tmp_path / ".synlynk"
+    path.mkdir()
+    (path / "models.json").write_text(json.dumps({
+        "tiers": {
+            "fast": {"agy": "gemini-3.8-flash-medium"},
+            "pro": {"agy": "gemini-3.8-flash-medium"},
+            "reasoning": {"agy": "gemini-3.8-flash-medium"},
+        },
+        "models": [
+            {"model_id": model_id, "harness": "agy"}
+            for model_id in (
+                "gemini-3.8-flash-medium",
+                "gemini-3.8-flash-high",
+                "claude-opus-4-6-thinking",
+            )
+        ],
+    }))
+    monkeypatch.setattr("synlynk.models.discovered_model_ids", lambda _harness: [])
+
+    conn = _get_db()
+    for model_id in (
+        "gemini-3.8-flash-medium",
+        "gemini-3.8-flash-high",
+        "claude-opus-4-6-thinking",
+    ):
+        upsert_harness_model(
+            conn, "agy", model_id, complexity_tier=None,
+            discovered_at="2026-11-30T00:00:00+00:00",
+        )
+    conn.commit()
+    conn.close()
+
+    assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-medium"
+    assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-high"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "claude-opus-4-6-thinking"
+
+
+def test_resolve_tier_model_uses_effort_tagged_rows_for_unclassified_fallback(
+    tmp_path, monkeypatch,
+):
+    from synlynk import _get_db
+    from synlynk.db import upsert_harness_model
+
+    path = tmp_path / ".synlynk"
+    path.mkdir()
+    (path / "models.json").write_text(json.dumps({
+        "tiers": {
+            "fast": {"agy": "fast-static"},
+            "pro": {"agy": "pro-static"},
+            "reasoning": {"agy": "reasoning-static"},
+        },
+        "models": [
+            {"model_id": model_id, "harness": "agy"}
+            for model_id in (
+                "gemini-3.8-flash-low",
+                "gemini-3.8-flash-high",
+                "claude-opus-4-6-thinking",
+            )
+        ],
+    }))
+    monkeypatch.setattr("synlynk.models.discovered_model_ids", lambda _harness: [])
+
+    conn = _get_db()
+    for model_id, complexity_tier in (
+        ("gemini-3.8-flash-low", "low"),
+        ("gemini-3.8-flash-high", "high"),
+        ("claude-opus-4-6-thinking", None),
+    ):
+        upsert_harness_model(conn, "agy", model_id, complexity_tier=complexity_tier)
+    conn.commit()
+    conn.close()
+
+    assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-low"
+    assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-high"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "claude-opus-4-6-thinking"
+
+
+def test_resolve_tier_model_does_not_collapse_partial_unclassified_rows(
+    tmp_path, monkeypatch,
+):
+    from synlynk import _get_db
+    from synlynk.db import upsert_harness_model
+
+    path = tmp_path / ".synlynk"
+    path.mkdir()
+    (path / "models.json").write_text(json.dumps({
+        "tiers": {
+            "fast": {"agy": "fast-static"},
+            "pro": {"agy": "pro-static"},
+            "reasoning": {"agy": "reasoning-static"},
+        },
+        "models": [{"model_id": "gemini-3.8-flash-low", "harness": "agy"}],
+    }))
+    monkeypatch.setattr("synlynk.models.discovered_model_ids", lambda _harness: [])
+
+    conn = _get_db()
+    upsert_harness_model(conn, "agy", "gemini-3.8-flash-low", complexity_tier=None)
+    conn.commit()
+    conn.close()
+
+    assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-low"
+    assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "pro-static"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "reasoning-static"
+
+
+def test_unclassified_fallback_uses_codex_preferences_and_heuristics():
+    assert _pick_unclassified_tier_model(
+        "codex", "fast", "fast-static", ["gpt-5.6-luna", "gpt-5.6-terra"]
+    ) == "gpt-5.6-luna"
+    assert _pick_unclassified_tier_model(
+        "codex", "reasoning", "reasoning-static", ["gpt-5.6-sol", "gpt-5.6-terra"]
+    ) == "gpt-5.6-sol"
+
+
+def test_unclassified_fallback_does_not_use_overlapping_single_row():
+    assert _pick_unclassified_tier_model(
+        "grok", "pro", "pro-static", ["grok-4.6"]
+    ) == "pro-static"
+
+
+def test_unclassified_fallback_keeps_configured_candidate():
+    assert _pick_unclassified_tier_model(
+        "agy", "fast", "gemini-3.8-flash-low", ["gemini-3.8-flash-low", "gemini-3.8-flash-high"]
+    ) == "gemini-3.8-flash-low"
+
+
+def test_resolve_tier_model_live_roster_rejects_stale_unclassified_rows(
+    tmp_path, monkeypatch,
+):
+    from synlynk import _get_db
+    from synlynk.db import upsert_harness_model
+
+    path = tmp_path / ".synlynk"
+    path.mkdir()
+    (path / "models.json").write_text(json.dumps({
+        "tiers": {"fast": {"agy": "gemini-3.8-flash-medium"}},
+        "models": [
+            {"model_id": model_id, "harness": "agy"}
+            for model_id in ("stale-agy-model", "gemini-3.8-flash-low")
+        ],
+    }))
+    monkeypatch.setattr(
+        "synlynk.models.discovered_model_ids",
+        lambda _harness: ["gemini-3.8-flash-medium"],
+    )
+
+    conn = _get_db()
+    upsert_harness_model(conn, "agy", "stale-agy-model", complexity_tier=None)
+    upsert_harness_model(conn, "agy", "gemini-3.8-flash-low", complexity_tier=None)
+    conn.commit()
+    conn.close()
+
+    assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-medium"

@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from typing import Any, Dict
 
-from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+from synlynk._constants import HARNESS_CAPABILITY_BASELINES, augment_path_for_harnesses
 
 SYSTEM_DEPENDENCIES = {
     "git": {"min_version": "2.38", "install_hint": "brew install git"},
@@ -24,6 +24,11 @@ _ENV_KEYS = {
     "codex": ["OPENAI_API_KEY"],
     "agy": ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     "grok": ["XAI_API_KEY"],
+}
+
+_PROXY_BASE_URL_KEYS = {
+    "codex": "OPENAI_BASE_URL",
+    "agy": "GEMINI_BASE_URL",
 }
 
 
@@ -89,8 +94,21 @@ def _output_says_authenticated(harness_name: str, output: str, returncode: int) 
 
 def _auth_config_path(harness_name: str) -> Path | None:
     home = Path.home()
+    claude_cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    claude_path = home / ".claude.json"
+    if claude_cfg:
+        expanded = Path(os.path.expanduser(claude_cfg))
+        if (expanded / ".claude.json").exists():
+            claude_path = expanded / ".claude.json"
+        elif (expanded / "config.json").exists():
+            claude_path = expanded / "config.json"
+        elif expanded.is_file():
+            claude_path = expanded
+        else:
+            claude_path = expanded / ".claude.json"
+
     auth_paths = {
-        "claude": home / ".claude.json",
+        "claude": claude_path,
         "codex": home / ".codex" / "config.json",
         "agy": home / ".gemini" / "antigravity-cli",
         "grok": home / ".grok" / "config.json",
@@ -99,7 +117,8 @@ def _auth_config_path(harness_name: str) -> Path | None:
 
 
 def probe_harness_live(harness_name: str) -> Dict[str, Any]:
-    path = shutil.which(harness_name)
+    augmented_path = augment_path_for_harnesses()
+    path = shutil.which(harness_name) or shutil.which(harness_name, path=augmented_path)
     if not path:
         return {
             "harness": harness_name,
@@ -111,7 +130,13 @@ def probe_harness_live(harness_name: str) -> Dict[str, Any]:
 
     version = None
     try:
-        proc = subprocess.run([harness_name, "--version"], capture_output=True, text=True, timeout=5)
+        proc = subprocess.run(
+            [path, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            env={**os.environ, "PATH": augmented_path},
+        )
         if proc.returncode == 0:
             lines = (proc.stdout or proc.stderr or "").strip().splitlines()
             if lines:
@@ -157,7 +182,7 @@ def probe_harness_live(harness_name: str) -> Dict[str, Any]:
                 status = "verified"
                 message = "Authentication verified via session configuration"
 
-    return {
+    result = {
         "harness": harness_name,
         "installed": True,
         "path": path,
@@ -166,6 +191,10 @@ def probe_harness_live(harness_name: str) -> Dict[str, Any]:
         "status": status,
         "message": message,
     }
+    proxy_env = _PROXY_BASE_URL_KEYS.get(harness_name)
+    if proxy_env and os.environ.get(proxy_env):
+        result["proxy_base_url"] = os.environ[proxy_env]
+    return result
 
 
 def probe_all_harnesses() -> Dict[str, Dict[str, Any]]:

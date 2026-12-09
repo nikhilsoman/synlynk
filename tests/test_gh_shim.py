@@ -2,6 +2,7 @@ import os
 import stat
 import subprocess
 import sys
+import pytest
 
 
 def _fake_gh(tmp_path):
@@ -124,6 +125,9 @@ def test_internal_gh_runner_refuses_host_auth_in_harness(monkeypatch):
     monkeypatch.setenv("SYNLYNK_HARNESS", "1")
     monkeypatch.delenv("GH_TOKEN", raising=False)
     monkeypatch.delenv("GITHUB_TOKEN", raising=False)
+    # A dispatched job exports SYNLYNK_GH_ROLE. This test asserts the
+    # no-token, no-role refusal, so the parent role must not leak in.
+    monkeypatch.delenv("SYNLYNK_GH_ROLE", raising=False)
     result = gh_shim.run_gh(["pr", "view", "1"], capture_output=True, text=True)
     assert result.returncode == 1
     assert gh_shim.REFUSAL in result.stderr
@@ -136,3 +140,281 @@ def test_gh_shim_cli_prints_installable_environment(tmp_path, monkeypatch, capsy
     assert gh_shim.install_shim() == str(tmp_path / ".synlynk" / "gh-shim")
     assert (tmp_path / ".synlynk" / "gh-shim" / "gh").exists()
     assert gh_shim.shim_env() == f'export PATH="{tmp_path / ".synlynk" / "gh-shim"}:$PATH"'
+
+
+def test_shim_env_without_role_omits_synlynk_gh_role(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    text = gh_shim.shim_env()
+    assert text == f'export PATH="{tmp_path / ".synlynk" / "gh-shim"}:$PATH"'
+    assert "SYNLYNK_GH_ROLE" not in text
+
+
+def test_shim_env_with_role_exports_synlynk_gh_role(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    text = gh_shim.shim_env(role="dev")
+    shim_dir = tmp_path / ".synlynk" / "gh-shim"
+    assert f'export PATH="{shim_dir}:$PATH"' in text
+    assert "export SYNLYNK_GH_ROLE=dev" in text
+    assert "SYNLYNK_GH_ROLE=''" not in text
+
+
+def test_shim_env_quotes_role_for_shell(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    text = gh_shim.shim_env(role="dev;rm")
+    assert "export SYNLYNK_GH_ROLE='dev;rm'" in text
+
+
+def test_gh_cli_shim_env_prints_role_only_when_given(tmp_path, monkeypatch, capsys):
+    import pytest
+    from synlynk.cli import main
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    with pytest.raises(SystemExit) as without_role:
+        main(["gh", "--shim-env"])
+    assert without_role.value.code == 0
+    bare = capsys.readouterr().out
+    assert "export PATH=" in bare
+    assert "SYNLYNK_GH_ROLE" not in bare
+
+    with pytest.raises(SystemExit) as with_role:
+        main(["gh", "--role", "dev", "--shim-env"])
+    assert with_role.value.code == 0
+    exported = capsys.readouterr().out
+    assert "export PATH=" in exported
+    assert "export SYNLYNK_GH_ROLE=dev" in exported
+
+
+def test_gh_shim_picks_up_refreshed_daemon_token(monkeypatch):
+    calls = []
+
+    def fake_exec(binary, args, env):
+        calls.append((binary, args, env))
+        raise RuntimeError("exec captured")
+
+    from synlynk import gh_shim
+    monkeypatch.setattr(gh_shim.os, "execvpe", fake_exec)
+    monkeypatch.setattr(
+        "synlynk.dispatch._resolve_dispatch_gh_token",
+        lambda role: "refreshed-daemon-token" if role == "qa" else None,
+    )
+    monkeypatch.setattr(
+        "synlynk.gh_shim._real_gh_path",
+        lambda env, shim_dir: "/usr/bin/gh",
+    )
+    env = {
+        "PATH": "/usr/bin",
+        "SYNLYNK_HARNESS": "1",
+        "SYNLYNK_GH_ROLE": "qa",
+        "GH_TOKEN": "initial-stale-token",
+    }
+    try:
+        gh_shim.run_shim(["pr", "merge", "123"], env=env, shim_dir="/tmp/shim")
+    except RuntimeError as exc:
+        assert str(exc) == "exec captured"
+    assert len(calls) == 1
+    assert calls[0][0] == "/usr/bin/gh"
+    assert calls[0][2]["GH_TOKEN"] == "refreshed-daemon-token"
+
+
+def _receipt_env(tmp_path, log_text, **extra):
+    log = tmp_path / "job.log"
+    log.write_text(log_text)
+    env = {
+        "PATH": "/usr/bin",
+        "SYNLYNK_HARNESS": "1",
+        "GH_TOKEN": "app-token",
+        "SYNLYNK_EXPECTED_INSTRUCTION_VERSION": "0.23.0-dev",
+        "SYNLYNK_JOB_LOG": str(log),
+        "SYNLYNK_JOB_ID": "job-abc45907",
+    }
+    env.update(extra)
+    return env
+
+
+def _capture_exec(monkeypatch):
+    from synlynk import gh_shim
+
+    calls = []
+
+    def fake_exec(binary, args, env):
+        calls.append((binary, args, env))
+        raise RuntimeError("exec captured")
+
+    monkeypatch.setattr(gh_shim.os, "execvpe", fake_exec)
+    monkeypatch.setattr(gh_shim, "_real_gh_path", lambda env, shim_dir: "/usr/bin/gh")
+    return gh_shim, calls
+
+
+def test_shim_blocks_pr_merge_when_instruction_receipt_is_none(tmp_path, monkeypatch, capsys):
+    """gh:#5236: status=none must stop gh pr merge, not only warn after the job."""
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(
+        tmp_path,
+        "SYNLYNK_TASK_RECEIVED: abc\nSYNLYNK_INSTRUCTION_VERSION: none\n",
+    )
+    rc = gh_shim.run_shim(
+        ["pr", "merge", "5232", "--squash"],
+        env=env,
+        shim_dir="/tmp/shim",
+    )
+    assert rc == 1
+    assert calls == []
+    err = capsys.readouterr().err
+    assert "unattended completion/merge blocked" in err
+    assert "status='none'" in err
+    assert "0.23.0-dev" in err
+
+
+def test_shim_blocks_pr_review_approve_when_instruction_receipt_is_none(tmp_path, monkeypatch, capsys):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(tmp_path, "SYNLYNK_INSTRUCTION_VERSION: none\n")
+    rc = gh_shim.run_shim(
+        ["pr", "review", "5232", "--approve"],
+        env=env,
+        shim_dir="/tmp/shim",
+    )
+    assert rc == 1
+    assert calls == []
+    assert "unattended completion/merge blocked" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("approve_flag", ["-a", "-ab"])
+def test_shim_blocks_short_pr_review_approve_flags_when_instruction_receipt_is_none(
+    tmp_path, monkeypatch, capsys, approve_flag
+):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(tmp_path, "SYNLYNK_INSTRUCTION_VERSION: none\n")
+    rc = gh_shim.run_shim(
+        ["pr", "review", "5232", approve_flag],
+        env=env,
+        shim_dir="/tmp/shim",
+    )
+    assert rc == 1
+    assert calls == []
+    assert "unattended completion/merge blocked" in capsys.readouterr().err
+
+
+def test_shim_blocks_pr_merge_when_instruction_receipt_log_is_empty(tmp_path, monkeypatch, capsys):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(tmp_path, "")
+    rc = gh_shim.run_shim(["pr", "merge", "5232"], env=env, shim_dir="/tmp/shim")
+    assert rc == 1
+    assert calls == []
+    assert "unattended completion/merge blocked" in capsys.readouterr().err
+
+
+def test_shim_allows_pr_merge_when_instruction_receipt_matches(tmp_path, monkeypatch):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(
+        tmp_path,
+        "SYNLYNK_TASK_RECEIVED: abc\nSYNLYNK_INSTRUCTION_VERSION: 0.23.0-dev\n",
+    )
+    try:
+        gh_shim.run_shim(["pr", "merge", "5232", "--squash"], env=env, shim_dir="/tmp/shim")
+    except RuntimeError as exc:
+        assert str(exc) == "exec captured"
+    assert len(calls) == 1
+    assert calls[0][1][1:] == ["pr", "merge", "5232", "--squash"]
+
+
+def test_shim_allows_non_merge_gh_when_instruction_receipt_is_none(tmp_path, monkeypatch):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(tmp_path, "SYNLYNK_INSTRUCTION_VERSION: none\n")
+    try:
+        gh_shim.run_shim(["pr", "comment", "5232", "--body", "note"], env=env, shim_dir="/tmp/shim")
+    except RuntimeError as exc:
+        assert str(exc) == "exec captured"
+    assert len(calls) == 1
+
+
+def test_shim_waiver_does_not_allow_status_none_merge(tmp_path, monkeypatch, capsys):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    env = _receipt_env(
+        tmp_path,
+        "SYNLYNK_INSTRUCTION_VERSION: none\n",
+        SYNLYNK_INSTRUCTION_RECEIPT_WAIVER="operator verified legacy harness",
+    )
+    rc = gh_shim.run_shim(["pr", "merge", "5232"], env=env, shim_dir="/tmp/shim")
+    assert rc == 1
+    assert calls == []
+    assert "unattended completion/merge blocked" in capsys.readouterr().err
+
+
+def test_shim_reads_receipt_file_ahead_of_buffered_log(tmp_path, monkeypatch):
+    gh_shim, calls = _capture_exec(monkeypatch)
+    receipt = tmp_path / "receipt.txt"
+    receipt.write_text("SYNLYNK_INSTRUCTION_VERSION: 0.23.0-dev\n")
+    env = _receipt_env(tmp_path, "", SYNLYNK_INSTRUCTION_RECEIPT_FILE=str(receipt))
+    try:
+        gh_shim.run_shim(["pr", "merge", "5232"], env=env, shim_dir="/tmp/shim")
+    except RuntimeError as exc:
+        assert str(exc) == "exec captured"
+    assert len(calls) == 1
+
+
+def test_internal_runner_blocks_pr_merge_when_instruction_receipt_is_none(tmp_path, monkeypatch, capsys):
+    from synlynk import gh_shim
+
+    def boom(*_args, **_kwargs):
+        raise AssertionError("real gh must not run")
+
+    monkeypatch.setattr(gh_shim.subprocess, "run", boom)
+    log = tmp_path / "job.log"
+    log.write_text("SYNLYNK_INSTRUCTION_VERSION: none\n")
+    env = {
+        "SYNLYNK_HARNESS": "1",
+        "GH_TOKEN": "app-token",
+        "SYNLYNK_EXPECTED_INSTRUCTION_VERSION": "0.23.0-dev",
+        "SYNLYNK_JOB_LOG": str(log),
+    }
+    result = gh_shim.run_gh(["pr", "merge", "5232", "--squash"], env=env, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "unattended completion/merge blocked" in result.stderr
+
+
+def test_gh_shim_engages_under_login_shell(tmp_path):
+    import shutil
+    import pytest
+
+    zsh = shutil.which("zsh")
+    if not zsh:
+        pytest.skip("zsh not installed")
+    _fake_gh(tmp_path)
+    from synlynk.dispatch import _setup_shim_zdotdir
+    from synlynk.gh_shim import write_shim
+
+    shim_dir = tmp_path / "shim"
+    shim_dir.mkdir()
+    shim_path = shim_dir / "gh"
+    write_shim(str(shim_path))
+    zdot_dir = _setup_shim_zdotdir(str(shim_dir))
+
+    env = {
+        "PATH": f"{tmp_path}{os.pathsep}/usr/bin:/bin",
+        "PYTHONPATH": os.getcwd(),
+        "SYNLYNK_ALLOW_CWD_FALLBACK": "1",
+        "SYNLYNK_SHIM_DIR": str(shim_dir),
+        "ZDOTDIR": zdot_dir,
+        "SYNLYNK_HARNESS": "1",
+        "GH_TOKEN": "my-login-token",
+        "HOME": str(tmp_path / "home"),
+    }
+    (tmp_path / "home").mkdir()
+    (tmp_path / "home" / ".zprofile").write_text(f'export PATH="{tmp_path}:$PATH"\n')
+
+    res = subprocess.run(
+        [zsh, "-lc", "gh --version"],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert res.returncode == 0
+    assert res.stdout == "gh-ran:my-login-token"
+
+

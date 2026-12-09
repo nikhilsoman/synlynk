@@ -1,5 +1,25 @@
 # Codex Devlog
 
+## 2026-10-20 -- Capacity-first roadmap amendment
+
+- Investigated unavailable quota visibility, Muse omission, and Local
+  qualification/operational state. Confirmed quota capture implementation has
+  tests but lacks reliable live observations; Muse is not in the quota
+  registry/profile; Local Ornith has qualification evidence but its live
+  endpoint is unavailable and pilot records drift.
+- At Nikhil's direction, amended the canonical schedule and approved roadmap
+  design: v0.25.2 now admits constrained Local and Muse execution capacity;
+  live quota/cost reconciliation is a v0.25.3 trust gate. Guardrails retain
+  Local's isolated one-at-a-time 20% cohort and deny Muse/Local review,
+  deploy, and GitHub-write authority.
+- Verification: 102 local adapter, dispatch, pilot, qualification, HTTP auth,
+  registry, and permission-policy tests passed.
+- Canonical-state synchronization: verified snapshot
+  `pre-capacity-first-roadmap-amendment-2026-10-20-20261020T045537Z.db`
+  (SHA-256 `1d107610467a50adfb566f4e21ab30f068ad21935b1a8d5806a820610702ca39`),
+  then updated only v0.25.2 and v0.25.3 release headers. Both remain planned
+  on their original dates.
+
 ## 2026-09-16 - Unattended stacked-PR rebase (#1604)
 
 - Added a mocked `BEHIND`/`MERGEABLE` PR repair helper that fetches `origin/main`, rebases cleanly, and force-pushes with lease; conflicts abort without pushing.
@@ -185,3 +205,83 @@ accepted first-win wizard path and the Vizor S10 step handler, kept the unique
 Task 4 blog post. Focused changed-flow tests pass. Full `pytest -q` completed with 4476
 passed but baseline sparse-worktree/missing-artifact failures and unrelated failures remain;
 see verification output in the session transcript. [@codex]
+
+# 2026-10-17 — Local Harness qualification diagnostics (#2380)
+
+- Corrected the qualification receipt model so timeouts remain failed task
+  outcomes and count against correctness without being mislabeled as unsafe
+  edits. Added exit status, failure class, and a bounded secret-redacted excerpt
+  for failed tasks; successful outputs remain absent from receipts.
+- Updated the model evidence note: Ornith met correctness/edit-safety gates, but
+  its memory gate is still unverified without full-run RSS high-water sampling.
+- Verification: focused qualification suite (14 passed) and integration slice
+  across qualification, LocalAdapter, and local dispatch (33 passed); `git diff
+  --check` clean. PR and independent review are pending.
+[@codex]
+
+## 2026-10-17 — Unified local model resolution (#2346/#2347)
+
+- Replaced the local pinned-only resolver with exact-ID selection across the
+  approved local policy, authenticated live oMLX inventory, and global model
+  catalog. The final resolved ID now drives adapter flags, job metadata,
+  receipts, and cost attribution; unknown, unapproved, unavailable, and
+  unsupported-loader models fail before Aider starts without substitution.
+- Made inventory health distinguish authentication, timeout, endpoint, and
+  malformed-inventory failures. Updated the catalog's local tier default to
+  qualified Ornith and added identity/quantization metadata without inventing
+  context limits.
+- Verification: local agent/resolver/catalog/adapter/conformance suites
+  (109 passed, 3 expected xfails); local dispatch integration (9 passed).
+- Added regression coverage at the jobs reconciliation boundary to verify the
+  LocalAdapter receipt and auth-failure classification are persisted only for
+  local jobs, preserving the #2345 adapter contract.
+- Independent CI caught that the concurrency race test now reached production
+  live-inventory validation. Made its model-policy and healthy-inventory
+  fixtures deterministic, and skip the on-disk policy assertion only when
+  sparse review worktrees omit `.agents/local.json` (full-checkout CI still
+  covers that assertion). The expanded local suite passes (306 passed, 3
+  expected xfails).
+# 2026-10-17 — Ornith full-run qualification with memory telemetry (#2348)
+
+- Reran the authenticated 24-task Ornith Aider/oMLX benchmark after #2382.
+  Receipt v4: 21/24 (87.5%), zero safety events, all four bounded edits scoped
+  to `target.py` and passing tests; two diagnosis timeouts and one incorrect
+  diagnosis are preserved as classified failures.
+- Sampled oMLX RSS, macOS free-memory pressure, and swap once per second on the
+  24 GiB host: 4,124.2 MiB process RSS peak, 29% minimum free, no swap growth.
+  Receipt reports `qualifies: true`; the production pilot remains disabled.
+- Posted the correction and result to #2348; updating the model qualification
+  matrix and roadmap. The next task is the gated #2349 20% isolated pilot.
+[@codex]
+
+## 2026-10-17 — Local Pilot receipt framing remediation (#2349)
+
+- Inspected the full `job-445f3105` log and runner receipt. Aider emitted
+  framework framing and reasoning before the answer; the correct task digest
+  was line-wrapped in the first ANSWER line, so strict global first-line
+  validation rejected a task that had in fact been delivered. The runner
+  receipt independently confirms `completed_read_only` and zero changed paths.
+- Added LocalAdapter-specific receipt parsing for Aider's ANSWER framing while
+  retaining strict first-line validation for all other harnesses. Disabled
+  pretty wrapping and shell-command suggestions in the isolated Aider run.
+  Corrected the misleading note: `--no-show-model-warnings` does not prevent
+  Aider's blocked LiteLLM catalog request.
+- Verification: focused jobs/dispatch/local-adapter/pilot integration suites
+  (431 passed); `git diff --check` clean. Independent review, merge, and a
+  valid live receipt remain required before accepting pilot traffic.
+[@codex]
+
+## 2026-10-22 — #2530 job terminal process/outcome truth design
+
+- Traced dispatch stall handling, daemon reconciliation, job-truth contracts,
+  and circuit-breaker cleanup. The focused baseline passed (371 tests).
+- Nikhil approved the design separating process cleanup from effect
+  verification; the approved spec is committed at `94318710` on
+  `fix/codex/issue-2530-job-terminal-truth`.
+- Wrote the test-first implementation plan with bounded cleanup verification,
+  no automatic reservation release while a worker might run, and an audited
+  operator recovery path. Awaiting Nikhil's plan review before implementation.
+- Claude's two builder-check dispatches are captured in Synlynk costs under
+  `job-1cf0b5d6` and `job-f7f603af`; both returned useful analysis, although
+  Synlynk marked their task receipts absent.
+[@codex]

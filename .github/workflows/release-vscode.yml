@@ -1,0 +1,85 @@
+name: Publish VS Code Extension (Marketplace & Open VSX)
+
+on:
+  release:
+    types: [published]
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  publication-hold:
+    name: Hold release publication (gh:#5706)
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail closed while release publication is disabled
+        run: |
+          echo "Release publication disabled pending gh:#5706" >&2
+          exit 1
+
+  publish:
+    name: Package and publish extension
+    needs: publication-hold
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install dependencies
+        # clients/vscode has devDependencies and no lockfile. npm ci exits
+        # EUSAGE in that case (gh:#2648). npm install is the committed path.
+        run: npm install
+        working-directory: clients/vscode
+
+      - name: Run test suite
+        run: node clients/vscode/test/runTest.js
+
+      - name: Verify zero production dependencies
+        run: |
+          dependency_count=$(node -e "const pkg = require('./package.json'); console.log(Object.keys(pkg.dependencies || {}).length)")
+          if [ "$dependency_count" -ne 0 ]; then
+            echo "ERROR: Production dependencies must be 0, found $dependency_count"
+            exit 1
+          fi
+        working-directory: clients/vscode
+
+      - name: Package VSIX bundle
+        run: npx @vscode/vsce package --no-dependencies --skip-license
+        working-directory: clients/vscode
+
+      - name: Publish to Visual Studio Marketplace
+        if: env.VSCE_PAT != ''
+        continue-on-error: true
+        run: |
+          vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
+          echo "Publishing $vsix_file to Visual Studio Marketplace..."
+          npx @vscode/vsce publish --packagePath "$vsix_file" --skip-license
+        working-directory: clients/vscode
+        env:
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+
+      - name: Publish to Open VSX Registry
+        if: env.OVSX_PAT != ''
+        continue-on-error: true
+        run: |
+          vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
+          echo "Publishing $vsix_file to Open VSX Registry..."
+          npx ovsx publish "$vsix_file"
+        working-directory: clients/vscode
+        env:
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      - name: Upload VSIX release artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: synlynk-vscode-release-vsix
+          path: clients/vscode/*.vsix

@@ -18,6 +18,7 @@ import os
 import subprocess
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -91,6 +92,10 @@ def _seed_governs_story(project_dir: Path, story_id: str) -> None:
         "INSERT INTO goals (goal_id, outcome, criterion) VALUES (?, ?, ?)",
         ("goal-dispatch-e2e", "Exercise dispatch", "Dispatch creates a job"),
     )
+    conn.execute("INSERT INTO roadmap_arcs (version, title) VALUES ('v-test-e2e', 'E2E')")
+    conn.execute("INSERT INTO roadmap_phases (arc_version, phase_title) VALUES ('v-test-e2e', 'E2E phase')")
+    e2e_phase = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute("UPDATE goals SET phase_id=?, placement_status='placed' WHERE goal_id='goal-dispatch-e2e'", (e2e_phase,))
     conn.execute(
         "INSERT INTO stories (story_id, title, goal_id) VALUES (?, ?, ?)",
         (story_id, "Dispatch creates a job", "goal-dispatch-e2e"),
@@ -150,12 +155,12 @@ class Cli:
 @pytest.fixture
 def cli(tmp_path) -> Cli:
     """Provides a Cli helper with a fresh initialized synlynk project."""
-    instance = Cli(tmp_path)
-    result = instance.run("init")
-    assert result.returncode == 0, f"init failed:\n{result.stdout}\n{result.stderr}"
     subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
     subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=tmp_path, capture_output=True, check=True)
     subprocess.run(["git", "config", "user.name", "Codex"], cwd=tmp_path, capture_output=True, check=True)
+    instance = Cli(tmp_path)
+    result = instance.run("init")
+    assert result.returncode == 0, f"init failed:\n{result.stdout}\n{result.stderr}"
     subprocess.run(["git", "add", "."], cwd=tmp_path, capture_output=True, check=True)
     subprocess.run(["git", "commit", "--no-verify", "-m", "init"], cwd=tmp_path, capture_output=True, check=True)
     return instance
@@ -164,6 +169,9 @@ def cli(tmp_path) -> Cli:
 @pytest.fixture
 def uninit_cli(tmp_path) -> Cli:
     """Provides a Cli helper for a bare directory with no synlynk project."""
+    subprocess.run(["git", "init"], cwd=tmp_path, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.email", "codex@example.com"], cwd=tmp_path, capture_output=True, check=True)
+    subprocess.run(["git", "config", "user.name", "Codex"], cwd=tmp_path, capture_output=True, check=True)
     return Cli.from_dir(tmp_path)
 
 
@@ -180,7 +188,7 @@ def test_version_shows_synlynk(uninit_cli):
 def test_help_exits_zero_and_lists_commands(uninit_cli):
     result = uninit_cli.run("--help")
     assert result.returncode == 0
-    for cmd in ("exec", "status", "init", "sentinel"):
+    for cmd in ("init", "status", "dispatch", "jobs"):
         assert cmd in result.stdout, f"'{cmd}' missing from --help output"
 
 
@@ -233,6 +241,11 @@ def test_exec_writes_telemetry_event(cli):
 # Feature: sentinel
 # ---------------------------------------------------------------------------
 
+def _recent_sentinel_ts(minutes_ago: int = 0) -> str:
+    """Return a UTC timestamp within the active sentinel TTL window."""
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M")
+
+
 def test_sentinel_list_empty_on_fresh_project(cli):
     result = cli.run("sentinel", "list")
     assert result.returncode == 0
@@ -243,7 +256,7 @@ def test_sentinel_list_shows_alert_after_write(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("sentinel", "list")
     assert result.returncode == 0
@@ -254,8 +267,8 @@ def test_sentinel_clear_removes_all_alerts(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     clear_result = cli.run("sentinel", "clear")
     assert clear_result.returncode == 0
@@ -267,8 +280,8 @@ def test_sentinel_clear_severity_removes_only_matching(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     cli.run("sentinel", "clear", "--severity", "WARN")
     result = cli.run("sentinel", "list")
@@ -280,8 +293,8 @@ def test_sentinel_clear_code_removes_only_matching(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     cli.run("sentinel", "clear", "--code", "STALL")
     result = cli.run("sentinel", "list")
@@ -297,7 +310,7 @@ def test_exec_blocked_by_critical_alert(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("exec", "echo", "hello")
     assert result.returncode != 0
@@ -309,7 +322,7 @@ def test_exec_force_bypasses_critical_alert(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("exec", "--force", "echo", "hello")
     assert result.returncode == 0
@@ -361,7 +374,7 @@ def test_dispatch_creates_job(cli):
     _seed_governs_story(cli.dir, story_id)
     r = cli.run(
         "dispatch", "claude", "--task", "test task", "--story", story_id,
-        "--force-agent", env=env,
+        "--force-harness", env=env,
     )
     assert r.returncode == 0, r.stderr
     jobs_file = cli.dir / ".synlynk" / "jobs.json"

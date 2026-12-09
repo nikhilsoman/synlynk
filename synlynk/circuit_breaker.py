@@ -7,14 +7,13 @@ Tripped <=> Tokens(Job) >= T_max or Cost(Job) >= C_max
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import time
-import traceback
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
 from synlynk.jobs import STATUS_CIRCUIT_BREAKER_TRIPPED
+from synlynk.process_lifecycle import capture_termination_domain, terminate_job_domain
 from synlynk.sentinel import (
     _write_sentinel_alert,
     log_telemetry_event,
@@ -90,47 +89,34 @@ def _kill_process_tree(
     process=None,
     skip_identity_check: bool = False,
     grace_period_seconds: float = 0.5,
+    termination_domain: Optional[dict] = None,
 ) -> Tuple[bool, str]:
-    """Safely terminate runaway process tree with SIGTERM escalated to SIGKILL."""
-    if process is not None:
+    """Compatibility adapter around verified termination-domain cleanup."""
+    domain = termination_domain
+    if domain is None and process is not None:
+        domain = capture_termination_domain(process)
+    if domain is None:
+        if not pid:
+            return False, "no_pid"
         try:
-            process.terminate()
-            time.sleep(min(0.2, grace_period_seconds))
-            if getattr(process, "poll", lambda: None)() is None:
-                process.kill()
-            return True, "SIGTERM+SIGKILL"
-        except Exception:
-            pass
-
-    if not pid:
-        return False, "no_pid"
-
-    try:
-        pid = int(pid)
-    except (TypeError, ValueError):
-        return False, "invalid_pid"
-
-    if not skip_identity_check:
-        check = process_identity_check(pid, expected_identity)
-        if check != "safe to kill":
-            return False, f"PID recycled, skipped kill ({check})"
-
-    try:
-        # Step 1: Send SIGTERM
-        os.kill(pid, signal.SIGTERM)
-        time.sleep(grace_period_seconds)
-        
-        # Step 2: If still alive, escalate to SIGKILL
-        try:
-            os.kill(pid, 0)
-            os.kill(pid, signal.SIGKILL)
-            return True, "SIGKILL"
-        except (ProcessLookupError, OSError):
-            return True, "SIGTERM"
-    except (ProcessLookupError, OSError):
-        return True, "SIGTERM"
-    except Exception as exc:
-        return False, f"kill_failed: {exc}"
+            pid = int(pid)
+        except (TypeError, ValueError):
+            return False, "invalid_pid"
+        identity_verified = skip_identity_check or (
+            process_identity_check(pid, expected_identity) == "safe to kill"
+        )
+        domain = {
+            "version": 1,
+            "kind": "legacy_process",
+            "leader_pid": pid,
+            "leader_identity": expected_identity,
+            "identity_verified": identity_verified,
+        }
+    result = terminate_job_domain(domain, grace_seconds=grace_period_seconds)
+    return (
+        result.process_state == "stopped_verified",
+        f"{result.process_state}:{result.method}:{result.reason_code}",
+    )
 
 
 def _worktree_branch_is_stable(worktree_path: Optional[str], expected_branch: Optional[str]) -> bool:
@@ -149,9 +135,7 @@ def _worktree_branch_is_stable(worktree_path: Optional[str], expected_branch: Op
         )
     except Exception:
         return True
-    if result.returncode != 0:
-        return False
-    if (result.stdout or "").strip() == expected_branch:
+    if result.returncode == 0 and (result.stdout or "").strip() == expected_branch:
         return True
     try:
         reflog = subprocess.run(
@@ -192,7 +176,9 @@ def evaluate_job_circuit_breaker(
     # Codex turn.completed input_tokens sums every tool-loop request, and
     # cached_input_tokens is already inside that sum. Limits compare the
     # uncached remainder so a ~50k prompt replayed from cache is not treated
-    # as a million-token prompt.
+    # as a million-token prompt for cost/token ceilings, but runaway loop
+    # detection (zero-file threshold) tracks cumulative raw tokens to prevent
+    # prompt-cache blindspot loops (gh:#1937).
     from synlynk.costs import extract_tokens, split_billed_tokens
     from synlynk.jobs import _job_cost_usd
     from synlynk.dispatch import _worktree_files_touched
@@ -203,6 +189,7 @@ def evaluate_job_circuit_breaker(
     cache_read_tokens = int(getattr(token_counts, "cache_read_tokens", 0) or 0)
     in_tokens, _cache = split_billed_tokens(agent, raw_in, cache_read_tokens)
     total_tokens = in_tokens + out_tokens
+    raw_total_tokens = raw_in + out_tokens
 
     model_version = job.get("model_version") or job.get("model_at_dispatch")
     cost_usd = _job_cost_usd(
@@ -237,13 +224,13 @@ def evaluate_job_circuit_breaker(
             f"Log size runaway: {log_size_bytes:,} bytes >= {max_log_size_bytes:,} bytes "
             f"(extracted tokens: {total_tokens:,} — likely mid-turn token-extraction blind spot)"
         )
-    elif total_tokens >= zero_file_threshold:
+    elif total_tokens >= zero_file_threshold or raw_total_tokens >= zero_file_threshold:
         files_touched_list = _worktree_files_touched(worktree_path) if worktree_path else []
         files_touched = len(files_touched_list)
         if files_touched == 0 and _worktree_branch_is_stable(
             worktree_path, job.get("worktree_branch")
         ):
-            reason = f"Zero-file runaway: {total_tokens:,} tokens with 0 files touched (limit: {zero_file_threshold:,})"
+            reason = f"Zero-file runaway: {raw_total_tokens:,} tokens with 0 files touched (limit: {zero_file_threshold:,})"
 
     if not reason:
         return CircuitBreakerResult(
@@ -260,9 +247,21 @@ def evaluate_job_circuit_breaker(
         job.get("pid_identity"),
         process=process,
         skip_identity_check=skip_identity_check_for_test,
+        termination_domain=job.get("termination_domain"),
     )
 
-    if not killed:
+    cleanup_unverified = kill_method.startswith("cleanup_unverified:")
+    job["process_state"] = "stopped_verified" if killed else "cleanup_unverified"
+    job.setdefault("lifecycle_evidence", []).extend([
+        {"kind": "cleanup", "process_state": "stop_requested"},
+        {
+            "kind": "cleanup",
+            "process_state": job["process_state"],
+            "reason_code": kill_method,
+        },
+    ])
+
+    if not killed and not cleanup_unverified:
         log_telemetry_event({
             "type": "circuit_breaker_post_exit_warning",
             "job_id": job.get("id"),
@@ -292,13 +291,39 @@ def evaluate_job_circuit_breaker(
     job["cost_usd"] = cost_usd
 
     # 7. Write critical Sentinel Alert
+    from synlynk.report_cmd import report_hint
+
     sentinel_file = sentinel_path or ".synlynk/sentinel.md"
     _write_sentinel_alert(
         "CRITICAL",
         "TOKEN_CIRCUIT_BREAKER_TRIPPED",
-        f"Job {job.get('id')} on agent '{job.get('agent')}' terminated by in-flight circuit breaker ({reason}).",
+        f"Job {job.get('id')} on agent '{job.get('agent')}' tripped the in-flight "
+        f"circuit breaker ({reason}); process cleanup "
+        f"{'verified' if killed else 'remains unverified'}. "
+        f"{report_hint(job.get('id'))}",
         sentinel_file,
     )
+    if not killed:
+        _write_sentinel_alert(
+            "CRITICAL",
+            "CLEANUP_UNVERIFIED",
+            f"Job {job.get('id')} circuit-breaker cleanup remains unverified "
+            f"({kill_method}); operator follow-up is required.",
+            sentinel_file,
+        )
+
+    # Automatic Sentinel-owned demotion (Binding Amendment 3)
+    agent_id = job.get("agent")
+    if agent_id:
+        try:
+            from synlynk.autonomy import demote_agent_autonomy
+            demote_agent_autonomy(
+                agent_id,
+                reason=f"TOKEN_CIRCUIT_BREAKER_TRIPPED: {reason}",
+                tripped_by="sentinel",
+            )
+        except Exception:
+            pass
 
     # 8. Structured Telemetry
     log_telemetry_event({

@@ -7,12 +7,18 @@ import pytest
 import synlynk
 
 
+@pytest.fixture(autouse=True)
+def _interactive_migration_side_effects(monkeypatch):
+    """Run migration write-through tests outside dispatch-job suppression."""
+    monkeypatch.delenv("SYNLYNK_JOB_ID", raising=False)
+
+
 def test_migrate_db_creates_new_tables(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".synlynk").mkdir()
     conn = synlynk._get_db()
     tables = {row[0] for row in conn.execute(
-        "SELECT name FROM sqlite_master WHERE type='table'"
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')"
     ).fetchall()}
     conn.close()
     assert "memory_entries" in tables
@@ -149,13 +155,17 @@ def test_dr_sync_copies_file(tmp_path, monkeypatch):
     (tmp_path / ".synlynk").mkdir()
     backup = tmp_path / ".synlynk" / "project-docs"
     backup.mkdir(parents=True)
-    (backup / "todo.md").write_text("# Tasks\n")
+    (backup / "todo.md").write_text("# Hidden cache copy\n")
+    tracked_docs = tmp_path / "project-docs"
+    tracked_docs.mkdir()
+    (tracked_docs / "todo.md").write_text("# Current checkout tasks\n")
     dr_path = tmp_path / "dr-mirror"
     dr_path.mkdir()
     cfg = tmp_path / ".synlynk" / "config.json"
     cfg.write_text(json.dumps({"dr_sync_path": str(dr_path)}))
     synlynk._dr_sync("todo.md")
-    assert (dr_path / "project-docs" / "todo.md").exists()
+    mirrored = dr_path / "project-docs" / "todo.md"
+    assert mirrored.read_text() == "# Current checkout tasks\n"
 
 
 def test_dr_sync_silent_skip_if_path_missing(tmp_path, monkeypatch):
@@ -485,6 +495,27 @@ def test_import_todo_to_stories_preserves_slug_story_id(tmp_path, monkeypatch):
     assert row[0] == "story-jlgv-128"
     assert row[1] == "Single slug story"
     assert row[2] == "done"
+
+
+def test_import_todo_to_stories_persists_checkbox_tags(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    docs = tmp_path / "project-docs"
+    docs.mkdir()
+    (docs / "todo.md").write_text(
+        "- [ ] Tagged story [platform, urgent] <!-- id:story-tagged -->\n"
+    )
+
+    synlynk._migrate_import(str(docs))
+
+    conn = synlynk._get_db()
+    row = conn.execute(
+        "SELECT title, org_domain_tags FROM stories WHERE story_id=?",
+        ("story-tagged",),
+    ).fetchone()
+    conn.close()
+    assert row[0] == "Tagged story"
+    assert json.loads(row[1]) == ["platform", "urgent"]
 
 
 def test_migrate_rolls_back_on_mid_operation_failure(tmp_path, monkeypatch):
@@ -1035,6 +1066,7 @@ def test_migrate_repairs_turn_usage_json_on_bootstrapped_schema(tmp_path):
         "CREATE TABLE cost_entries_legacy AS "
         f"SELECT {quoted_columns} FROM cost_entries"
     )
+    conn.execute("DROP VIEW IF EXISTS cost_entries_effective")
     conn.execute("DROP TABLE cost_entries")
     conn.execute("ALTER TABLE cost_entries_legacy RENAME TO cost_entries")
     conn.execute(f"PRAGMA user_version = {_DB_MIGRATION_VERSION}")
@@ -1079,3 +1111,73 @@ def test_migrate_repairs_quality_verified_on_bootstrapped_schema(tmp_path):
     rating_cols = {row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)")}
     assert "quality_verified" in rating_cols
     conn.close()
+
+
+def test_migrate_repairs_calibration_results_quality_verified_on_bootstrapped_schema(tmp_path):
+    """A current-version DB missing the column on capability_calibration_results
+    is repaired on the next open, mirroring the capability_ratings repair above.
+    This is the gh:#2569 regression: the column was only ever added inside the
+    version-gated legacy block, so an already-migrated DB (user_version >=
+    _DB_MIGRATION_VERSION) never got it and crashed on INSERT."""
+    import sqlite3
+    from synlynk.db import _DB_MIGRATION_VERSION, _migrate_db
+
+    conn = sqlite3.connect(str(tmp_path / "state.db"))
+    _migrate_db(conn)
+
+    # Rebuild only capability_calibration_results from the bootstrapped schema,
+    # simulating an older snapshot that predates quality_verified while
+    # retaining every other table and the current user_version.
+    columns = [
+        row[1]
+        for row in conn.execute("PRAGMA table_info(capability_calibration_results)")
+        if row[1] != "quality_verified"
+    ]
+    quoted_columns = ", ".join('"' + column.replace('"', '""') + '"' for column in columns)
+    conn.execute(
+        "CREATE TABLE capability_calibration_results_legacy AS "
+        f"SELECT {quoted_columns} FROM capability_calibration_results"
+    )
+    conn.execute("DROP TABLE capability_calibration_results")
+    conn.execute(
+        "ALTER TABLE capability_calibration_results_legacy "
+        "RENAME TO capability_calibration_results"
+    )
+    conn.execute(f"PRAGMA user_version = {_DB_MIGRATION_VERSION}")
+    conn.commit()
+
+    _migrate_db(conn)
+
+    result_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(capability_calibration_results)")
+    }
+    assert "quality_verified" in result_cols
+    conn.close()
+
+def test_migrate_succeeds_with_untracked_project_docs(tmp_path, monkeypatch):
+    """Verify synlynk migrate succeeds when project-docs is untracked in git (gh:#5167)."""
+    import subprocess as sp
+    from synlynk import db as db_mod
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    sp.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    sp.run(["git", "config", "user.name", "test"], cwd=tmp_path, check=True)
+    sp.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+
+    # Initial commit without project-docs
+    (tmp_path / "README.md").write_text("# Test Repo\n")
+    sp.run(["git", "add", "README.md"], cwd=tmp_path, check=True)
+    sp.run(["git", "commit", "-m", "initial", "-q"], cwd=tmp_path, check=True)
+
+    # project-docs exists on disk but is untracked
+    _make_project_docs(tmp_path)
+    _seed_stories("story-bs12a-roles")
+
+    # Running cmd_migrate must not raise CalledProcessError
+    db_mod.cmd_migrate()
+
+    assert (tmp_path / ".synlynk" / ".synlynk_migrated").exists()
+    assert (tmp_path / ".synlynk" / "project-docs").exists()
+    assert (tmp_path / ".gitignore").exists()
+    assert "project-docs/" in (tmp_path / ".gitignore").read_text()
