@@ -1492,6 +1492,32 @@ def test_qa_nested_container_depth_instruction_evidence(
     assert VERSION not in json.dumps(obs)
 
 
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        f"> ```\n- ```\n{MARKER} {GOOD}\n",
+        f"> - ```\n> > ```\n{MARKER} {GOOD}\n> - ```\n",
+    ],
+)
+def test_equal_depth_different_container_prefixes_hide_task_marker(result_text):
+    """Different equal-depth containers must not close one another's fences."""
+    obs = observe(envelope(result_text))
+    assert obs["task_classification"] == "absent"
+
+
+@pytest.mark.parametrize(
+    "result_text",
+    [
+        f"> ```\n- ```\n{IMARKER} {VERSION}\n",
+        f"> - ```\n> > ```\n{IMARKER} {VERSION}\n> - ```\n",
+    ],
+)
+def test_equal_depth_different_container_prefixes_hide_instruction_marker(result_text):
+    """Instruction evidence follows the same conservative fence boundary."""
+    obs = observe(envelope(result_text), expected_instruction=VERSION)
+    assert obs["instruction_observation"] == "absent"
+
+
 # --- QA finding 2: duplicate keys in the terminal JSON --------------------
 
 

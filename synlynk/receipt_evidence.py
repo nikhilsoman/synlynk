@@ -213,10 +213,15 @@ def _split_container_prefixes(raw_line: str) -> tuple:
     """
     line = raw_line
     depth = 0
+    path = []
     while True:
-        stripped = _CONTAINER_PREFIX_RE.sub("", line, count=1)
+        match = _CONTAINER_PREFIX_RE.match(line)
+        if not match:
+            return line, depth, tuple(path)
+        stripped = line[match.end():]
+        path.append(match.group(0))
         if stripped == line:
-            return line, depth
+            return line, depth, tuple(path)
         line = stripped
         depth += 1
 
@@ -256,7 +261,8 @@ def _receipt_lines(text: str):
     not closed by any container-prefixed closer: that pairing is ambiguous, and
     ambiguity stays hidden rather than being promoted to a match.
     """
-    # None, or (delimiter_char, delimiter_count, opener_container_depth).
+    # None, or (delimiter_char, delimiter_count, opener_container_depth,
+    # opener_container_path).
     active_fence = None
     for raw_line in _physical_lines(text):
         # Check for indented code blocks BEFORE checking for fences.
@@ -271,10 +277,10 @@ def _receipt_lines(text: str):
         # ``depth`` is the line's nesting level, which decides fence pairing.
         in_container = bool(_CONTAINER_MARKER_RE.match(raw_line))
         if in_container:
-            stripped_content, depth = _split_container_prefixes(raw_line)
+            stripped_content, depth, path = _split_container_prefixes(raw_line)
             content = stripped_content.strip()
         else:
-            content, depth = line, 0
+            content, depth, path = line, 0, ()
 
         fence_match = _FENCE_DELIM_RE.match(content)
         if fence_match:
@@ -295,6 +301,7 @@ def _receipt_lines(text: str):
                     and delim_count >= active_fence[1]
                     and info_string is None
                     and depth <= active_fence[2]
+                    and (depth < active_fence[2] or path == active_fence[3])
                 )
                 if closes:
                     active_fence = None
@@ -303,7 +310,7 @@ def _receipt_lines(text: str):
             else:
                 # Opens a new fence.  Remember the container depth it was
                 # opened at, because that decides which closers apply.
-                active_fence = (delim_char, delim_count, depth)
+                active_fence = (delim_char, delim_count, depth, path)
             continue
 
         # If we're inside a fence, skip this line
