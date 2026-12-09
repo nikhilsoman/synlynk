@@ -2167,8 +2167,13 @@ def test_identity_init_command_prints_key_path(project_dir, monkeypatch, capsys)
 
 def test_upgrade_reports_up_to_date(monkeypatch, capsys):
     fake_gh = type('R', (), {
-        'stdout': f"v{synlynk.VERSION}\n",
+        'stdout': json.dumps([{
+            "tagName": f"v{synlynk.VERSION}",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
         'returncode': 0,
+        'stderr': '',
     })()
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: fake_gh)
     synlynk.upgrade()
@@ -2182,7 +2187,15 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
 
-    fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
+    fake_gh_result = types.SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps([{
+            "tagName": "v99.0.0",
+            "isDraft": False,
+            "isPrerelease": False,
+        }]),
+        stderr="",
+    )
 
     def fake_run(cmd, **kwargs):
         call_log.append(cmd)
@@ -2204,7 +2217,10 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     assert "upgrading" in captured.out
     assert "script install is retired" in captured.out
     assert call_log[0][0] == "gh"
-    assert call_log == [["gh", "api", "repos/nikhilsoman/synlynk/releases/latest", "--jq", ".tag_name"]]
+    assert call_log == [[
+        "gh", "release", "list", "--limit", "100",
+        "--json", "tagName,isDraft,isPrerelease",
+    ]]
 
 def test_upgrade_handles_network_error(monkeypatch, capsys):
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: (_ for _ in ()).throw(Exception("no gh")))
@@ -2324,6 +2340,96 @@ def test_init_writes_synlynk_config_solo_by_default(tmp_path, monkeypatch):
     data = json.loads(config_path.read_text())
     assert data["mode"] == "solo"
     assert data["version"] == synlynk.VERSION
+
+
+def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert workspace["issue_tracking"] == "both"
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(
+        json.dumps({"schema_version": 1, "issue_tracking": "state_db_only"})
+    )
+
+    assert synlynk.persist_issue_tracking("github") == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert not (tmp_path / ".synlynk" / "config.json").exists()
+
+
+def test_persist_issue_tracking_auto_detects_when_workspace_omits_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+
+    assert synlynk.persist_issue_tracking() == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+
+
+def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    synlynk.init()
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_resolve_issue_tracking_rejects_invalid_value():
+    with pytest.raises(ValueError, match="issue_tracking must be one of"):
+        synlynk.resolve_issue_tracking("invalid")
+
+
+def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_force_init_keeps_issue_tracking_consistent_across_config_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+
+    synlynk.init(force=True, non_interactive=True, agents=[], quiet=True)
+
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert workspace["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: (None, None))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "state_db_only"
 
 
 def test_init_writes_synlynk_config_team_mode(tmp_path, monkeypatch):
@@ -6845,6 +6951,29 @@ def test_decide_record_uses_unique_stem_for_slug_collision(project_dir, monkeypa
         f"{prefix} 1", f"{prefix} 2"
     }
 
+
+def test_decide_record_regeneration_reuses_existing_stem(project_dir, monkeypatch):
+    """Regenerating one decision updates its files instead of allocating another stem."""
+    import synlynk
+
+    monkeypatch.setattr(
+        synlynk,
+        "_run_agent_sync",
+        lambda agent, prompt, timeout=120: "Analysis. Decision: proceed.",
+    )
+    synlynk.cmd_decide("Architecture choice", panel=["claude"], record=True)
+    conn = synlynk._get_db()
+    decision_id = conn.execute(
+        "SELECT decision_id FROM decisions WHERE topic=?", ("Architecture choice",)
+    ).fetchone()[0]
+    conn.close()
+
+    synlynk._write_decision_record_md(decision_id)
+
+    decisions_dir = project_dir / "project-docs" / "decisions"
+    assert len(list(decisions_dir.glob("*.md"))) == 1
+    assert len(list(decisions_dir.glob("*.json"))) == 1
+
 def test_decide_json_has_decision_id(project_dir, monkeypatch):
     import synlynk, json as _json
     monkeypatch.setattr(synlynk, "_run_agent_sync",
@@ -7275,7 +7404,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):
@@ -8518,32 +8647,20 @@ def test_hc_instruction_files_warn(tmp_path, monkeypatch):
 
 
 def test_hc_version_current_up_to_date(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": f"v{synlynk.VERSION}"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: synlynk.VERSION)
     result = synlynk._hc_version_current()
     assert result.status == "ok"
     assert "up to date" in result.message
 
 
 def test_hc_version_current_update_available(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": "v99.0.0"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "99.0.0")
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "99.0.0" in result.message
@@ -8551,8 +8668,10 @@ def test_hc_version_current_update_available(monkeypatch):
 
 
 def test_hc_version_current_offline(monkeypatch):
-    import synlynk, urllib.error, urllib.request as _req
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: None)
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "offline" in result.message.lower() or "timeout" in result.message.lower()

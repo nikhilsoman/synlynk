@@ -7,6 +7,18 @@ import pytest
 
 os.environ.setdefault("SYNLYNK_REGISTRY_PATH", f"/tmp/synlynk-test-reg-{os.getpid()}.json")
 
+
+@pytest.fixture(autouse=True)
+def isolate_instruction_receipt_environment(monkeypatch):
+    """Keep dispatched-job receipt state from affecting unrelated tests."""
+    for key in (
+        "SYNLYNK_EXPECTED_INSTRUCTION_VERSION",
+        "SYNLYNK_JOB_LOG",
+        "SYNLYNK_INSTRUCTION_RECEIPT_FILE",
+        "SYNLYNK_INSTRUCTION_RECEIPT_WAIVER",
+    ):
+        monkeypatch.delenv(key, raising=False)
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 
 @pytest.fixture(autouse=True)
@@ -127,6 +139,19 @@ def stub_dispatch_worktree(monkeypatch, request):
         raising=False,
     )
     monkeypatch.setattr(dispatch_mod, "_worktree_files_touched", lambda worktree_path, base_sha=None: [])
+
+    import synlynk.dispatch_circuit_breaker as dcb_mod
+
+    real_cb = dcb_mod.check_dispatch_worktree_circuit_breaker
+
+    def _isolated_cb(repo_root, min_free_gb=20.0, max_worktrees=150, **kwargs):
+        if kwargs.get("free_gb_override") is None:
+            kwargs["free_gb_override"] = max(min_free_gb + 1.0, 100.0)
+        if kwargs.get("worktree_count_override") is None:
+            kwargs["worktree_count_override"] = 0
+        return real_cb(repo_root, min_free_gb=min_free_gb, max_worktrees=max_worktrees, **kwargs)
+
+    monkeypatch.setattr(dcb_mod, "check_dispatch_worktree_circuit_breaker", _isolated_cb)
 
 
 @pytest.fixture

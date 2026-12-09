@@ -41,6 +41,19 @@ def test_cost_log_parser_accepts_role_and_pr():
     assert args.model == "claude-sonnet-4-6"
 
 
+def test_cost_log_parser_accepts_task_type():
+    parser = cli_mod.build_parser()
+    args = parser.parse_args([
+        "cost", "log",
+        "--harness", "claude",
+        "--tokens-in", "10",
+        "--tokens-out", "5",
+        "--task-type", "review",
+    ])
+
+    assert args.task_type == "review"
+
+
 def test_dispatch_parser_accepts_issue_flag():
     from synlynk.cli import build_parser
 
@@ -95,6 +108,25 @@ def test_start_command_parses():
     args = parser.parse_args(["start"])
 
     assert args.command == "start"
+
+
+def test_init_parser_accepts_issue_tracking():
+    parser = cli_mod.build_parser()
+    args = parser.parse_args(["init", "--issue-tracking", "both"])
+    assert args.issue_tracking == "both"
+
+
+def test_init_dispatch_forwards_issue_tracking(monkeypatch, tmp_path):
+    import synlynk
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".git").mkdir()
+    captured = {}
+    monkeypatch.setattr(synlynk, "init", lambda **kwargs: captured.update(kwargs))
+
+    cli_mod._dispatch_command(["init", "--issue-tracking", "both", "--non-interactive"])
+
+    assert captured["issue_tracking"] == "both"
 
 
 def test_registry_prune_parser_accepts_dry_run():

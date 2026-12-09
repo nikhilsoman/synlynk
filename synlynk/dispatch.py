@@ -66,6 +66,117 @@ _ORG_ROLE_TO_BASELINE_ROLE = {
 
 _STARTUP_FAILOVER_ORDER = ("codex", "agy", "claude")
 _CODEX_REVIEW_WRITABLE_ROOTS = "sandbox_workspace_write.writable_roots=[]"
+DISPATCH_GROK_SANDBOX_PROFILE = "synlynk-dispatch"
+_GROK_SANDBOX_MARK_START = "# synlynk-dispatch-sandbox:start"
+_GROK_SANDBOX_MARK_END = "# synlynk-dispatch-sandbox:end"
+
+
+def default_sandbox_writable_paths() -> list[str]:
+    """Extra directories a dispatch sandbox may write outside the worktree.
+
+    ``~/.synlynk/gh-shim`` is where ``install_shim()`` / ``write_shim()`` place
+    the durable ``gh`` guard. Without this grant, a job that self-installs the
+    shim hits ``PermissionError: [Errno 1] Operation not permitted`` (gh:#5242).
+    """
+    return [os.path.expanduser("~/.synlynk/gh-shim")]
+
+
+def sandbox_writable_allows(path: str, roots: Optional[Sequence[str]] = None) -> bool:
+    """Return whether ``path`` is the same as or under a sandbox writable root."""
+    candidate = os.path.normcase(os.path.realpath(os.path.expanduser(path)))
+    allowed = list(roots) if roots is not None else default_sandbox_writable_paths()
+    for root in allowed:
+        base = os.path.normcase(os.path.realpath(os.path.expanduser(root)))
+        if candidate == base or candidate.startswith(base + os.sep):
+            return True
+    return False
+
+
+def render_grok_dispatch_sandbox_profile(paths: Optional[Sequence[str]] = None) -> str:
+    """Render a Grok sandbox profile that extends workspace with the allowlist."""
+    roots = list(paths) if paths is not None else default_sandbox_writable_paths()
+    rendered = ", ".join(json.dumps(path) for path in roots)
+    return (
+        f"{_GROK_SANDBOX_MARK_START}\n"
+        f"[profiles.{DISPATCH_GROK_SANDBOX_PROFILE}]\n"
+        'extends = "workspace"\n'
+        f"read_write = [{rendered}]\n"
+        f"{_GROK_SANDBOX_MARK_END}\n"
+    )
+
+
+def ensure_grok_dispatch_sandbox(worktree_path: str) -> str:
+    """Write the dispatch sandbox profile into the job worktree and return its name."""
+    grok_dir = os.path.join(worktree_path, ".grok")
+    os.makedirs(grok_dir, mode=0o755, exist_ok=True)
+    path = os.path.join(grok_dir, "sandbox.toml")
+    block = render_grok_dispatch_sandbox_profile()
+    existing = ""
+    if os.path.isfile(path):
+        with open(path, encoding="utf-8") as handle:
+            existing = handle.read()
+    start = existing.find(_GROK_SANDBOX_MARK_START)
+    end = existing.find(_GROK_SANDBOX_MARK_END)
+    if start != -1 and end != -1 and end >= start:
+        end = end + len(_GROK_SANDBOX_MARK_END)
+        if end < len(existing) and existing[end] == "\n":
+            end += 1
+        updated = existing[:start] + block + existing[end:]
+    else:
+        prefix = existing.rstrip() + "\n\n" if existing.strip() else ""
+        updated = prefix + block
+    with open(path, "w", encoding="utf-8") as handle:
+        handle.write(updated)
+    try:
+        result = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "--git-path", "info/exclude"],
+            capture_output=True, text=True, check=False,
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            exclude_path = result.stdout.strip()
+            if not os.path.isabs(exclude_path):
+                exclude_path = os.path.join(worktree_path, exclude_path)
+            with open(exclude_path, "a+", encoding="utf-8") as handle:
+                handle.seek(0)
+                existing_excludes = handle.read().splitlines()
+                if "/.grok/sandbox.toml" not in existing_excludes:
+                    handle.write(("\n" if existing_excludes else "") + "/.grok/sandbox.toml\n")
+    except (OSError, subprocess.SubprocessError, TypeError, AttributeError):
+        pass
+    return DISPATCH_GROK_SANDBOX_PROFILE
+
+
+def codex_sandbox_writable_root_flags(
+    read_only: bool = False, existing_flags: Optional[Sequence[str]] = None
+) -> list[str]:
+    """Codex ``-c`` overrides that add the default writable-path allowlist.
+
+    Review dispatches keep ``writable_roots=[]`` so this returns nothing when
+    ``read_only`` is set.
+    """
+    if read_only or any(
+        "sandbox_workspace_write.writable_roots=" in flag for flag in (existing_flags or [])
+    ):
+        return []
+    roots = default_sandbox_writable_paths()
+    if not roots:
+        return []
+    rendered = "[" + ",".join(json.dumps(path) for path in roots) + "]"
+    return ["-c", f"sandbox_workspace_write.writable_roots={rendered}"]
+
+
+def _install_durable_gh_shim() -> Optional[str]:
+    """Install ``~/.synlynk/gh-shim`` from the dispatcher, before the job sandbox applies.
+
+    The parent is outside the job sandbox, so this is the path that does not
+    need a one-off grant. A sandboxed parent that cannot write the directory
+    leaves installation to the job, which holds the writable-path grant.
+    """
+    try:
+        from synlynk.gh_shim import install_shim
+        return install_shim()
+    except OSError:
+        return None
 _LOCAL_PILOT_RECEIPT_KEY = secrets.token_bytes(32)
 
 
@@ -177,15 +288,15 @@ def _job_purpose(role: str | None, task_type: str | None, *, explicit: bool = Tr
 _DEFAULT_MODELS_BY_TIER = {
     MODEL_TIER_FAST: {
         "claude": "claude-haiku-4-5-20251001",
-        "agy": "gemini-3.8-flash-medium",
+        "agy": "gemini-4-hydrogen-medium",
         "codex": "gpt-5.6-luna",
         "grok": "grok-4.6",
         "local": "qwen2.5",
     },
     MODEL_TIER_PRO: {
         "claude": "claude-sonnet-5",
-        "agy": "gemini-3.8-flash-high",
-        "codex": "gpt-5.6-luna",
+        "agy": "gemini-4-hydrogen-high",
+        "codex": "gpt-6.1-terra",
         "grok": "grok-4.7",
         "local": "qwen2.5",
     },
@@ -278,6 +389,92 @@ def _eligible_harnesses_for_task_type(task_type: str, config_path: str = ".synly
         return []
 
 
+def _filter_review_collision_harnesses(
+    eligible_harnesses: Sequence[str],
+    *,
+    task_type: Optional[str],
+    task: str,
+    db_conn,
+    role: Optional[str] = None,
+) -> list[str]:
+    """Remove the PR implementer from a review router candidate pool.
+
+    Cross-harness review is a pre-routing constraint: the implementer's
+    harness must never reach ``LiveQueryRouter`` as a review candidate. The
+    implementation identity is resolved from the same dispatch provenance
+    used by the merge gate, with a native-session cost row as a fallback.
+    Missing or ambiguous provenance is deliberately non-blocking here; the
+    existing merge gate remains authoritative when the review is submitted.
+    """
+    if task_type not in {"review", "pr_review"} and role != "pm":
+        return list(eligible_harnesses)
+
+    excluded = set()
+    try:
+        from synlynk.db import (
+            _implementation_identity_from_native_cost_entry,
+            _implementation_job_from_branch,
+            _job_execution_identity,
+        )
+
+        for pr_number in _explicit_pr_numbers(task):
+            job_id = _implementation_job_from_branch(db_conn, pr_number)
+            identity = _job_execution_identity(db_conn, job_id) if job_id else (None, None)
+            if not any(identity):
+                identity = _implementation_identity_from_native_cost_entry(db_conn, pr_number)
+            harness = identity[0]
+            if harness:
+                excluded.add(harness.strip().lower())
+    except (OSError, sqlite3.Error, TypeError, ValueError):
+        return list(eligible_harnesses)
+
+    return [harness for harness in eligible_harnesses if harness.strip().lower() not in excluded]
+
+
+def _filter_dispatch_harnesses(
+    harnesses: list[str],
+    *,
+    task: str = "",
+    task_type: Optional[str] = None,
+    requires: Optional[list] = None,
+    grants: Optional[list] = None,
+    revokes: Optional[list] = None,
+    requires_gh_write: bool = False,
+) -> list[str]:
+    """Remove candidates that cannot physically satisfy this dispatch.
+
+    Policy eligibility is a learned/routing pool, not a capability grant. Do
+    this static capability gate before the pool reaches ``LiveQueryRouter`` so
+    an incapable harness cannot win round-robin selection and fail later.
+    """
+    from synlynk.capability_probe import (
+        CAP_GH_WRITE,
+        evaluate_harness_capabilities,
+        infer_task_required_capabilities,
+    )
+
+    required = infer_task_required_capabilities(
+        task=task,
+        task_type=task_type,
+        requires=requires,
+        requires_gh_write=requires_gh_write,
+    )
+    baselines_map = _pkg("HARNESS_CAPABILITY_BASELINES", HARNESS_CAPABILITY_BASELINES)
+    filtered = []
+    for harness in harnesses:
+        baseline = baselines_map.get(harness, {})
+        # GitHub-write capability is a hard baseline fact; grants may widen
+        # tool permissions but cannot make an unavailable harness available.
+        if CAP_GH_WRITE in required and not baseline.get("can_gh_write", False):
+            continue
+        evaluation = evaluate_harness_capabilities(
+            harness, required, grants=grants, revokes=revokes
+        )
+        if evaluation.allowed:
+            filtered.append(harness)
+    return filtered
+
+
 # Last auto-routing fallback, consumed by the CLI when it records the job.
 # Overwritten on the next fallback. Never changes the harness that was chosen.
 _pending_routing_fallback: Optional[dict] = None
@@ -358,9 +555,41 @@ def _resolve_dispatch_agent(
         return requested_agent
 
     eligible = _eligible_harnesses_for_task_type(task_type)
+    eligible = _filter_review_collision_harnesses(
+        eligible,
+        task_type=task_type,
+        task=task,
+        db_conn=db,
+        role=role,
+    )
+    policy_eligible = list(eligible)
+    eligible = _filter_dispatch_harnesses(
+        eligible,
+        task=task,
+        task_type=task_type,
+        requires_gh_write=requires_gh_write,
+    )
+    if not eligible and policy_eligible:
+        from synlynk.capability_probe import NoCapableHarnessError
+
+        raise NoCapableHarnessError(
+            f"Dispatch failed: no eligible harness can satisfy task {task!r}"
+        )
     if len(eligible) > 1:
-        from synlynk.routing import LiveQueryRouter
-        fallback = LiveQueryRouter().select(eligible, task_type, db)
+        from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
+        router = LiveQueryRouter()
+        fallback = router.select(eligible, task_type, db)
+        if (
+            router.last_selection.get("sub_floor")
+            and (requires_gh_write or task_type in SUB_FLOOR_GUARDED_TASK_TYPES)
+        ):
+            from synlynk.routing import sub_floor_exploration_mode
+
+            if sub_floor_exploration_mode() == "enforce":
+                raise RuntimeError(
+                    "sub-floor exploration requires human approval before dispatch "
+                    f"of {task_type!r} via {fallback!r}"
+                )
     elif eligible:
         fallback = eligible[0]
     else:
@@ -1086,7 +1315,7 @@ def _infer_dispatch_defaults(
     if inferred_agent is None:
         inferred_agent = "codex"
 
-    if agent is None and inferred_agent:
+    if agent is None and inferred_agent and role is None and story_role is None:
         pool = []
         for name in [default_harness, *list(fallback_list), inferred_agent]:
             if name and name not in pool:
@@ -1592,6 +1821,7 @@ def _build_subprocess_env(
                 "Or set SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH=1 to opt into host `gh` auth "
                 "(uses personal keyring — not recommended; see #569)."
             )
+    _install_durable_gh_shim()
     shim_dir, shim_env_vars = _create_dispatch_shims()
     proc_env["SYNLYNK_HARNESS"] = "1"
     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
@@ -1678,6 +1908,31 @@ def _dispatch_context() -> str:
         # stdin may be closed or replaced with an object without a usable fd
         # when dispatch is invoked from a daemon, CI, or another process.
         return "headless"
+
+
+def _grok_dispatch_rules_flags(*roots: Optional[str]) -> list:
+    """Return ``--rules <GROK.md>`` from the first root that has the file.
+
+    ``synlynk exec grok`` already appends this flag. Headless ``dispatch``
+    did not, so a Grok job's initial context omitted GROK.md and the model
+    correctly printed ``SYNLYNK_INSTRUCTION_VERSION: none`` (gh:#5236).
+    Prefer the job worktree, then the dispatcher checkout, so a sparse
+    worktree that left GROK.md behind still injects the file.
+    """
+    for root in roots:
+        if not root:
+            continue
+        path = os.path.join(root, "GROK.md")
+        if os.path.isfile(path):
+            return ["--rules", os.path.abspath(path)]
+    return []
+
+
+def _append_grok_dispatch_rules(flags: list, *roots: Optional[str]) -> list:
+    """Append Grok's rules flag unless the caller supplied one already."""
+    if "--rules" in flags:
+        return flags
+    return flags + _grok_dispatch_rules_flags(*roots)
 
 
 def _inject_grok_rules(cmd_args: list) -> list:
@@ -2212,6 +2467,7 @@ _GOVERNS_LINKAGE_WARNING = (
     "GOVERNS linkage missing — dispatch proceeding, but this will hard-fail once #1990 ships"
 )
 _UNSUPPLIED = object()
+_FTUE_FIRST_WIN_STORY_ID = "story-ftue-firstwin"
 
 
 def _governs_linkage_resolvable(
@@ -2627,6 +2883,9 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         if more_count > 0:
             rendered_files += f"          +{more_count} more\n"
         files_line += rendered_files
+    from synlynk.report_cmd import report_hint
+
+    report_line = f"{report_hint(job_id)}\n"
     load_config_fn = _pkg("load_config")
     config = load_config_fn() if load_config_fn else {}
     if is_fenced_command("jobs", config):
@@ -2653,6 +2912,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
             f"{files_line}"
             f"{task_line}"
             f"{task_sha_line}"
+            f"{report_line}"
             f"---------------------------------\n"
         )
     return (
@@ -2668,6 +2928,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         f"{files_line}"
         f"{task_line}"
         f"{task_sha_line}"
+        f"{report_line}"
         f"---------------------------------\n"
     )
 
@@ -2759,7 +3020,12 @@ def _render_instruction_receipt_instruction(instruction_file: Optional[str]) -> 
         "SYNLYNK_INSTRUCTION_VERSION: <version>\n"
         "where <version> is the version string from your instruction file (e.g. from `synlynk:start version=\"...\"` or `synlynk:harness ...`).\n"
         "If no instruction file is loaded, print:\n"
-        "SYNLYNK_INSTRUCTION_VERSION: none\n\n"
+        "SYNLYNK_INSTRUCTION_VERSION: none\n"
+        "Before any `gh pr review --approve` or `gh pr merge`, write that same "
+        "SYNLYNK_INSTRUCTION_VERSION line and nothing else to "
+        "`$SYNLYNK_INSTRUCTION_RECEIPT_FILE` when that variable is set. "
+        "Those GitHub commands are refused while the receipt is missing, `none`, "
+        "or a version other than the instruction file's version.\n\n"
     )
 
 
@@ -3031,14 +3297,23 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
                               instruction_file: Optional[str] = None,
                               role: Optional[str] = None,
                               *, requires_gh_write: bool = False,
-                              full_context: bool = False) -> str:
+                              full_context: bool = False,
+                              instruction_body: Optional[str] = None) -> str:
     """Returns a prompt formatted for the agent's preferred input style."""
     requires_gh_write = bool(
         requires_gh_write or _task_requires_gh_write(task)
     )
     receipt_instruction = _render_task_receipt_instruction(task_sha256)
     instruction_receipt = _render_instruction_receipt_instruction(instruction_file)
-    headers = f"{receipt_instruction}{instruction_receipt}"
+    instruction_section = ""
+    if instruction_body and instruction_file:
+        instruction_section = (
+            f"## Project Instruction File ({instruction_file})\n"
+            "This file is loaded as part of your initial dispatch context. "
+            "Take SYNLYNK_INSTRUCTION_VERSION from its synlynk:start version.\n\n"
+            f"{instruction_body.strip()}\n\n"
+        )
+    headers = f"{receipt_instruction}{instruction_receipt}{instruction_section}"
 
     repo_root = cwd_hint or os.getcwd()
     graph_file = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
@@ -3063,9 +3338,9 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             from synlynk.pack import synthesize_context_pack
             pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id)
         else:
-            from synlynk.pack import synthesize_sub3k_context_pack
+            from synlynk.pack import pack_body, synthesize_sub3k_context_pack
             pack_text = synthesize_sub3k_context_pack(repo_root, task_text=task, story_id=story_id, max_tokens=3000)
-            if not pack_text:
+            if not pack_body(pack_text):
                 from synlynk.pack import synthesize_context_pack
                 pack_text = synthesize_context_pack(repo_root, task_text=task, story_id=story_id, token_budget=3000)
         if pack_text:
@@ -3623,6 +3898,12 @@ def _create_job_worktree(
 
     Returns {"path": str, "branch": str, "base_branch": str, "base_sha": str}
     """
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
+    if not breaker["allowed"]:
+        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
 
@@ -3664,6 +3945,7 @@ def _create_job_worktree(
                 )
             if sparse_ok:
                 _provision_job_github_apps(worktree_path)
+                _provision_shared_graph_caches(worktree_path)
                 _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
                 try:
                     from synlynk.worktree_lease import acquire_worktree_lease
@@ -3720,6 +4002,7 @@ def _create_job_worktree(
             + (f" {details}" if details else "")
         )
     _provision_job_github_apps(worktree_path)
+    _provision_shared_graph_caches(worktree_path)
     _assert_dispatch_worktree_base_is_fresh(worktree_path, base_ref)
     try:
         from synlynk.worktree_lease import acquire_worktree_lease
@@ -3734,17 +4017,42 @@ def _create_job_worktree(
     }
 
 
-def _provision_job_github_apps(worktree_path: str) -> None:
-    """Expose the main checkout's role-token directory inside a job worktree."""
+def _resolve_main_repo_root(cwd: Optional[str] = None) -> Optional[str]:
+    """Return the main repository root via ``--git-common-dir``, or None."""
+    target_cwd = cwd or os.getcwd()
     try:
         common = subprocess.run(
-            ["git", "-C", os.getcwd(), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            ["git", "-C", target_cwd, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True, text=True, check=False,
         )
         if common.returncode != 0 or not common.stdout.strip():
-            return
+            return None
         git_dir = os.path.realpath(common.stdout.strip())
-        main_repo = os.path.dirname(git_dir) if os.path.basename(git_dir) == ".git" else os.path.dirname(git_dir)
+        return os.path.dirname(git_dir)
+    except OSError:
+        return None
+
+
+def _provision_shared_graph_caches(worktree_path: str) -> None:
+    """Symlink heavy graph cache artifacts from the active or main repo into a job worktree."""
+    try:
+        from synlynk.worktree_sparse import link_shared_graph_caches
+
+        cwd = os.getcwd()
+        link_shared_graph_caches(cwd, worktree_path)
+        main_repo = _resolve_main_repo_root(cwd)
+        if main_repo and os.path.realpath(main_repo) != os.path.realpath(cwd):
+            link_shared_graph_caches(main_repo, worktree_path)
+    except (OSError, ValueError):
+        logger.debug("Shared graph cache provisioning advisory failure", exc_info=True)
+
+
+def _provision_job_github_apps(worktree_path: str) -> None:
+    """Expose the main checkout's role-token directory inside a job worktree."""
+    try:
+        main_repo = _resolve_main_repo_root()
+        if not main_repo:
+            return
         source = os.path.join(main_repo, ".synlynk", "github_apps")
         target = os.path.join(worktree_path, ".synlynk", "github_apps")
         if os.path.lexists(target):
@@ -4023,6 +4331,98 @@ def _dispatch_capability_preflight(
     }
 
 
+def _cleanup_rejected_dispatch_worktree(info: dict, job_id: str, agent: str) -> None:
+    """Remove only the clean worktree allocated for this rejected job."""
+    path, branch = _job_worktree_details(job_id, agent)
+    if (os.path.abspath(info.get("path", "")) != os.path.abspath(path)
+            or info.get("branch") != branch):
+        return
+    ignored = subprocess.run(
+        ["git", "-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
+        capture_output=True,
+    )
+    if ignored.returncode or ignored.stdout:
+        print(f"  warning: rejected dispatch worktree retained at {path}: ignored files may contain user work", file=sys.stderr)
+        return
+    result = subprocess.run(["git", "worktree", "remove", path], capture_output=True, text=True)
+    if result.returncode:
+        print(f"  warning: rejected dispatch worktree retained at {path}: {result.stderr.strip()}", file=sys.stderr)
+        return
+    deleted = subprocess.run(["git", "branch", "-d", branch], capture_output=True, text=True)
+    if deleted.returncode:
+        print(f"  warning: rejected dispatch branch retained: {branch}", file=sys.stderr)
+    try:
+        from synlynk.worktree_lease import release_worktree_lease
+        release_worktree_lease(path, leased_by=agent)
+    except Exception as exc:
+        print(f"  warning: could not release rejected worktree lease: {exc}", file=sys.stderr)
+
+
+def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
+                             task_type: Optional[str] = None) -> dict:
+    """Check the assembled prompt and the expected repository-read allowance."""
+    from synlynk.status import (
+        TIER1_CAPACITY, _classify_task_type, _estimate_target_diff_size,
+        estimate_dispatch_tokens,
+    )
+
+    task_type = task_type or _infer_task_type(task) or _classify_task_type(task)
+    diff_size = _estimate_target_diff_size(task) if task_type == "review" else 0
+    est = estimate_dispatch_tokens(prompt, "", harness_name, task_type=task_type,
+                                   target_diff_size=diff_size)
+    try:
+        row = db_conn.execute(
+            "SELECT read_budget_tokens, write_budget_tokens, tool_budget_count "
+            "FROM harness_status WHERE harness_name=?", (harness_name,),
+        ).fetchone()
+    except (sqlite3.Error, AttributeError):
+        row = None
+    if row and any(value is not None for value in row):
+        read_budget, write_budget, tool_budget = row
+    else:
+        tier = TIER1_CAPACITY.get(harness_name, {})
+        read_budget = tier.get("read_budget_tokens", 999_999)
+        write_budget = tier.get("write_budget_tokens", 32_000)
+        tool_budget = tier.get("tool_budget_count", 200)
+    if est["input"] >= (read_budget or 0):
+        prompt_tokens = int(len((prompt or "").split()) * 1.3)
+        return {"passed": False, "sentinel": "CAPACITY_EXCEEDED_INPUT", "reason": (
+            f"task needs ~{est['input']:,} input tokens (prompt ~{prompt_tokens:,}; "
+            f"read allowance {est['read_allowance']:,}, plus overhead); "
+            f"{harness_name} budget is {(read_budget or 0):,}."
+        )}
+    if est["output"] >= (write_budget or 0):
+        return {"passed": False, "sentinel": "CAPACITY_EXCEEDED_OUTPUT", "reason": (
+            f"task needs ~{est['output']:,} output tokens; "
+            f"{harness_name} write budget is {(write_budget or 0):,}."
+        )}
+    if tool_budget and est["tools"] > tool_budget * 0.7:
+        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+        try:
+            write_alert("WARNING", "TOOL_PRESSURE",
+                        f"{harness_name} tool budget ~{tool_budget}; estimated usage {est['tools']}")
+        except Exception:
+            pass
+    return {"passed": True, "sentinel": None, "reason": None}
+
+
+def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
+    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    import inspect
+
+    try:
+        params = inspect.signature(preflight_fn).parameters
+    except (TypeError, ValueError):
+        return preflight_fn(**preflight_kwargs)
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return preflight_fn(**preflight_kwargs)
+    candidate_kwargs = dict(preflight_kwargs)
+    if "agent_name" in params and "harness_name" not in params:
+        candidate_kwargs["agent_name"] = agent
+    accepted = {k: v for k, v in candidate_kwargs.items() if k in params}
+    return preflight_fn(**accepted)
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4282,68 +4682,6 @@ def _preflight_dispatch(
     if headless_failure:
         return headless_failure
 
-    if db_conn and _task_hint:
-        try:
-            from synlynk.status import TIER1_CAPACITY, estimate_dispatch_tokens
-
-            ctx_path = os.path.join(".synlynk", "context.md")
-            context_md = ""
-            if os.path.exists(ctx_path):
-                with open(ctx_path) as f:
-                    context_md = f.read()
-
-            est = estimate_dispatch_tokens(
-                _task_hint, context_md, harness_name,
-                task_type=_infer_task_type(_task_hint),
-            )
-            cap_row = None
-            try:
-                cap_row = db_conn.execute(
-                    "SELECT read_budget_tokens, write_budget_tokens, tool_budget_count "
-                    "FROM harness_status WHERE harness_name=?",
-                    (harness_name,),
-                ).fetchone()
-            except Exception:
-                cap_row = None
-
-            if cap_row and any(v is not None for v in cap_row):
-                read_budget, write_budget, tool_budget = cap_row
-            else:
-                tier1 = TIER1_CAPACITY.get(harness_name, {})
-                read_budget = tier1.get("read_budget_tokens", 999_999)
-                write_budget = tier1.get("write_budget_tokens", 32_000)
-                tool_budget = tier1.get("tool_budget_count", 200)
-
-            if est["input"] >= (read_budget or 0):
-                return {
-                    "passed": False,
-                    "sentinel": "CAPACITY_EXCEEDED_INPUT",
-                    "reason": (
-                        f"task needs ~{est['input']:,} input tokens; "
-                        f"{harness_name} budget is {(read_budget or 0):,}."
-                    ),
-                }
-
-            if est["output"] >= (write_budget or 0):
-                return {
-                    "passed": False,
-                    "sentinel": "CAPACITY_EXCEEDED_OUTPUT",
-                    "reason": (
-                        f"task needs ~{est['output']:,} output tokens; "
-                        f"{harness_name} write budget is {(write_budget or 0):,}."
-                    ),
-                }
-
-            if tool_budget and est["tools"] > tool_budget * 0.7:
-                write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-                write_alert(
-                    "WARNING",
-                    "TOOL_PRESSURE",
-                    f"{harness_name} tool budget ~{tool_budget}; estimated usage {est['tools']}",
-                )
-        except Exception:
-            pass
-
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
     # continue. #1990's hard-fail is still unbuilt. An explicitly supplied
@@ -4359,6 +4697,12 @@ def _preflight_dispatch(
     from synlynk.policy_gates import gate_mode
 
     governs_mode = gate_mode("governs_authority", "require_linked_goal_mode")
+
+    # The FTUE launch supplies a synthetic story marker for the first win, which
+    # is deliberately not persisted or validated as a governed story.
+    if caller_story_id == _FTUE_FIRST_WIN_STORY_ID:
+        return {"passed": True, "sentinel": None, "reason": None}
+
     if _task_hint and not linkage_resolvable:
         if governs_mode == "enforce":
             _reason = (
@@ -4380,21 +4724,35 @@ def _preflight_dispatch(
         _emit_missing_governs_linkage_warning()
     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
         from synlynk.governs_gate import dispatch_governs_linkage
+        from synlynk.policy_gates import gate_mode_default_observe
 
         governs_gate = dispatch_governs_linkage(db_conn, story_id)
         if not governs_gate["passed"]:
-            # gh:#5020 — an unplaced phase follows require_linked_goal_mode.
-            # A missing story or goal still fails closed.
-            if (
-                governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING"
-                and governs_mode == "observe"
-            ):
+            # gh:#5647/§6 — placement blocking is its own opt-in gate,
+            # independent of require_linked_goal_mode. A missing story or
+            # goal (GOVERNS_LINKAGE_MISSING) still fails closed unconditionally.
+            if governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING":
+                placement_mode = gate_mode_default_observe(
+                    "governs_authority", "require_roadmap_placement_mode"
+                )
+                if placement_mode == "enforce":
+                    return governs_gate
                 print(
                     "  ⚠ [OBSERVE MODE — not blocking] "
                     f"{governs_gate.get('reason')}"
                 )
             else:
                 return governs_gate
+
+    from synlynk.dispatch_circuit_breaker import check_dispatch_worktree_circuit_breaker
+
+    breaker = check_dispatch_worktree_circuit_breaker(check_root)
+    if not breaker["allowed"]:
+        return {
+            "passed": False,
+            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "reason": breaker["reason"],
+        }
 
     return {"passed": True, "sentinel": None, "reason": None}
 
@@ -4676,7 +5034,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_receipt: Optional[dict] = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
-                   full_context: bool = False) -> dict:
+                   full_context: bool = False,
+                   pin_harness: bool = False) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -4820,7 +5179,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     request = DispatchRequest(
         agent=agent, task=task, story_id=story_id, agent_id=agent_id,
-        force_agent=force_agent, context_mode=context_mode, cycle=cycle,
+        force_agent=force_agent, pin_harness=pin_harness, context_mode=context_mode, cycle=cycle,
         skip_preflight=skip_preflight, requires_gh_write=requires_gh_write,
         static_baseline=static_baseline, task_type=task_type,
         requires=requires or [], grants=grants or [], revokes=revokes or [],
@@ -5099,6 +5458,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     pass
             return result
 
+    capacity_reservation_id = None
     if dconn is not None:
         resolve_story_fn = _pkg("resolve_or_create_story_id")
         _est_tokens = None
@@ -5194,7 +5554,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             ).fetchone()
             if not existing_reservation:
                 try:
-                    open_reservation_fn(
+                    capacity_reservation_id = open_reservation_fn(
                         dconn,
                         agent,
                         _weighted_est_tokens,
@@ -5204,7 +5564,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                         track=qstatus.get("track"),
                     )
                 except TypeError:
-                    open_reservation_fn(
+                    capacity_reservation_id = open_reservation_fn(
                         dconn,
                         agent,
                         _weighted_est_tokens,
@@ -5319,6 +5679,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "agy" and permissions:
         perm_lines = "\n".join(f"- {p}" for p in permissions)
         task = f"## Permissions\n{perm_lines}\n\n{task}"
+    if agent == "grok" and not any(
+        flag == "--sandbox" or flag.startswith("--sandbox=") for flag in flags
+    ):
+        flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
@@ -5362,35 +5726,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
     if not skip_preflight:
         preflight_fn = _pkg("_preflight_dispatch", _preflight_dispatch)
-        try:
-            preflight = preflight_fn(
-                harness_name=agent,
-                dispatch_flags=flags,
-                db_conn=dconn,
-                _task_hint=task,
-                permissions=permissions,
-                force_agent=force_agent,
-                declared_requires=declared_requires,
-                story_id=story_id,
-                issue=issue,
-                pr=pr,
-                governs_story_id=caller_story_id,
-            )
-        except TypeError:
-            try:
-                preflight = preflight_fn(
-                    harness_name=agent,
-                    dispatch_flags=flags,
-                    db_conn=dconn,
-                    _task_hint=task,
-                )
-            except TypeError:
-                try:
-                    preflight = preflight_fn(
-                        agent_name=agent, dispatch_flags=flags, db_conn=dconn
-                    )
-                except TypeError:
-                    raise
+        preflight_kwargs = {
+            "harness_name": agent,
+            "dispatch_flags": flags,
+            "db_conn": dconn,
+            "_task_hint": task,
+            "permissions": permissions,
+            "force_agent": force_agent,
+            "declared_requires": declared_requires,
+            "story_id": story_id,
+            "issue": issue,
+            "pr": pr,
+            "governs_story_id": caller_story_id,
+        }
+        if preflight_fn is _preflight_dispatch:
+            preflight = preflight_fn(**preflight_kwargs)
+        else:
+            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
         if isinstance(preflight, dict):
             if not preflight.get("passed", False):
                 sentinel_path = os.path.join(".synlynk", "sentinel.md")
@@ -5438,6 +5790,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     flags = flags + ["--add-dir", git_common_dir]
         except Exception:
             pass
+        write_capable = any((permission or "").startswith("write:") for permission in permissions)
+        if write_capable and task_type != "review":
+            flags = flags + codex_sandbox_writable_root_flags(
+                read_only=False, existing_flags=flags
+            )
     if agent == "muse":
         if "--json" not in flags:
             flags = flags + ["--json"]
@@ -5486,6 +5843,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     base_sha = worktree_info["base_sha"]
     if agent == "grok" and worktree_path and "--cwd" not in flags:
         flags = flags + ["--cwd", worktree_path]
+    if agent == "grok" and worktree_path:
+        ensure_grok_dispatch_sandbox(worktree_path)
+    if agent == "grok":
+        flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
     if agent == "muse" and worktree_path and "--workspace" not in flags:
@@ -5568,6 +5929,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     instruction_file = get_instruction_file_for_agent(agent)
     expected_instruction_version = None
+    instruction_body = None
     if instruction_file:
         instr_path = os.path.join(worktree_path or os.getcwd(), instruction_file)
         if not os.path.exists(instr_path):
@@ -5575,7 +5937,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         if os.path.exists(instr_path):
             try:
                 with open(instr_path, "r", encoding="utf-8") as _f:
-                    expected_instruction_version = extract_instruction_version(_f.read())
+                    instruction_text = _f.read()
+                expected_instruction_version = extract_instruction_version(instruction_text)
+                # Grok does not auto-load GROK.md. Put the file in the prompt
+                # so the receipt has a real version to echo (gh:#5236).
+                if agent == "grok":
+                    instruction_body = instruction_text
             except Exception:
                 pass
 
@@ -5599,9 +5966,33 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             role=resolved_agent_role,
             requires_gh_write=requires_gh_write,
             full_context=full_context,
+            instruction_body=instruction_body,
         )
     except TypeError:
         prompt = format_prompt(agent, context_text, story_id or "", task, file_section, verify_section)
+    if not skip_preflight:
+        capacity = _dispatch_capacity_check(agent, prompt, task, dconn, task_type=task_type)
+        if not capacity["passed"]:
+            sentinel_path = os.path.join(".synlynk", "sentinel.md")
+            write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+            try:
+                write_alert("CRITICAL", capacity["sentinel"], capacity["reason"], sentinel_path)
+            except Exception as exc:
+                print(f"  warning: could not record capacity alert: {exc}", file=sys.stderr)
+            try:
+                _cleanup_rejected_dispatch_worktree(worktree_info, job_id, agent)
+            except Exception as exc:
+                print(f"  warning: could not clean rejected worktree: {exc}", file=sys.stderr)
+            try:
+                if capacity_reservation_id is not None:
+                    from synlynk.quota import _release_reservation
+                    _release_reservation(dconn, capacity_reservation_id)
+            except Exception as exc:
+                print(f"  warning: could not release dispatch reservation: {exc}", file=sys.stderr)
+            finally:
+                if owns_dconn:
+                    dconn.close()
+            raise RuntimeError(f"Dispatch blocked — preflight failed: {capacity['reason']}")
     with open(prompt_file, "w") as f:
         f.write(prompt)
 
@@ -5640,13 +6031,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                             discipline, phase = row[0], row[1]
                         if discipline and phase:
                             rows = conn.execute(
-                                """SELECT cost_entries.input_tokens, cost_entries.output_tokens
-                                   FROM cost_entries
-                                   JOIN stories ON cost_entries.story_id = stories.story_id
+                                """SELECT cost_entries_effective.input_tokens, cost_entries_effective.output_tokens
+                                   FROM cost_entries_effective
+                                   JOIN stories ON cost_entries_effective.story_id = stories.story_id
                                    WHERE stories.discipline = ?
                                      AND stories.phase = ?
-                                     AND cost_entries.cost_source IN ('actual', 'estimated_token_rate')
-                                   ORDER BY cost_entries.id DESC
+                                     AND cost_entries_effective.cost_source IN ('actual', 'estimated_token_rate')
+                                   ORDER BY cost_entries_effective.id DESC
                                    LIMIT ?""",
                                 (discipline, phase, 20),
                             ).fetchall()
@@ -5705,12 +6096,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
     )
+    if task_type == "review":
+        # Review children run in a read-only sandbox.  Their own synlynk CLI
+        # must not attempt the flat-file reconciliation lock, which is an
+        # unconditional ``a+`` write even for read-only commands.
+        proc_env["SYNLYNK_SKIP_RECONCILE"] = "1"
     parent_job_id = (
         os.environ.get("SYNLYNK_JOB_ID")
         or os.environ.get("SYNLYNK_PARENT_JOB_ID")
         or None
     )
     proc_env["SYNLYNK_JOB_ID"] = job_id
+    if expected_instruction_version:
+        proc_env["SYNLYNK_EXPECTED_INSTRUCTION_VERSION"] = expected_instruction_version
+    proc_env["SYNLYNK_JOB_LOG"] = log_file
+    proc_env["SYNLYNK_INSTRUCTION_RECEIPT_FILE"] = os.path.join(
+        os.path.dirname(log_file), f"{job_id}.instruction-receipt"
+    )
     if parent_job_id:
         proc_env["SYNLYNK_PARENT_JOB_ID"] = parent_job_id
     else:

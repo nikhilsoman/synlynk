@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from synlynk.capability import capability_score
+from synlynk.charter_core.yaml_subset import parse_yaml
 from synlynk.charter_schema import get_sfia_skill, get_sfia_taxonomy
 
 
@@ -32,6 +33,11 @@ class AgentCharter:
     sfia_mapping: Optional[dict] = None
     boundaries: List[str] = field(default_factory=list)
     evidence_contracts: List[str] = field(default_factory=list)
+    schema_version: Optional[str] = None
+    identity: Optional[dict] = None
+    coordination: Optional[dict] = None
+    constitution_binding: Optional[dict] = None
+    requirements: Optional[dict] = None
 
 
 DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
@@ -86,7 +92,15 @@ DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
         "role": "maintainer",
         "harness_bindings": ["claude"],
         "mandate": "Maintain repository and workspace substrate hygiene: prune merged worktrees, reconcile policy drift, triage sentinel alerts, and monitor database integrity.",
-        "autonomous_authorities": ["worktree_cleanup", "policy_sync", "sentinel_triage", "release_cut"],
+        "autonomous_authorities": [
+            "worktree_cleanup",
+            "policy_sync",
+            "sentinel_triage",
+            "release_cut",
+            "nightly_worktree_hygiene",
+            "cycle_sla_enforcement",
+            "node_disk_health",
+        ],
         "escalation_triggers": ["invariant_violation_detected", "budget_exceeded", "irreversible_action_required", "database_corruption_detected"],
         "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
         "durability": "durable",
@@ -94,7 +108,10 @@ DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
             "1. Worktree Cleanup: Execute synlynk worktree clean --apply to remove merged/stale worktrees and prune stale tracking branches.",
             "2. Sentinel Triage: Parse .synlynk/sentinel.md via synlynk maintainer triage, archive stale alerts (>7d) to .synlynk/archive/, and clear resolved faults.",
             "3. State Integrity: Verify canonical state.db WAL checkpointing, foreign key integrity, and connection health.",
-            "4. Policy Sync: Check .synlynk/policy.json and agent role charters for schema drift and notify PM if discrepancies exist."
+            "4. Policy Sync: Check .synlynk/policy.json and agent role charters for schema drift and notify PM if discrepancies exist.",
+            "5. Nightly Worktree Hygiene: Run L1/L2/L3 tiered worktree cleanup under AutonomyLevel governance, emitting a needs-review digest (L1), discarding bookkeeping-only noise on merged worktrees (L2), and creating recoverable quarantine bundles before pruning stale unmerged worktrees (L3).",
+            "6. Cycle SLA Enforcement: Evaluate per-stage cycle SLAs (goal, spec, plan, implement, review, merge) with quota-exhaustion pause intervals and emit CYCLE_SLA_BREACHED alerts or L2/L3 nudges and reroutes.",
+            "7. Node Disk Health: Check pytest tmp_path retention policy, enforce disk-free thresholds (<20% warn, <15% L2/L3 log/backup/pytest-tmp cleanup, <10% L3 cache cleanup), and never prune active pytest temp directories.",
         ],
     },
     "marketing": {
@@ -193,6 +210,30 @@ def validate_charter(charter: AgentCharter) -> bool:
 
 
 def load_charter(role: str) -> AgentCharter:
+    v3_path = os.path.join(_charters_dir(), f"{role}.yaml")
+    if os.path.isfile(v3_path):
+        with open(v3_path) as f:
+            data = parse_yaml(f.read())
+        core = data.get("core", {})
+        return AgentCharter(
+            role=core.get("charter_id", role),
+            harness_bindings=[],
+            mandate=core.get("mandate", ""),
+            autonomous_authorities=list(core.get("authorities", [])),
+            escalation_triggers=list(core.get("escalation", [])),
+            behavioral_weights={},
+            wake_cycle_sop=list(core.get("sop", [])),
+            tools=list(data.get("governance", {}).get("tools", [])),
+            credentials=list(data.get("governance", {}).get("credentials", [])),
+            verification_contracts=list(data.get("governance", {}).get("evidence_contracts", [])),
+            sfia_mapping=data.get("sfia_mapping"),
+            boundaries=list(data.get("boundaries", [])),
+            schema_version=data.get("schema_version"),
+            identity=data.get("identity"),
+            coordination=data.get("coordination"),
+            constitution_binding=data.get("constitution_binding"),
+            requirements=data.get("requirements"),
+        )
     # 1. Load legacy JSON data or canonical built-in data if present as baseline fallback
     path = os.path.join(_charters_dir(), f"{role}.json")
     json_data: dict = {}

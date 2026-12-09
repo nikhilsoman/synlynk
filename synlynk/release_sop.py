@@ -18,7 +18,18 @@ from typing import Any, Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 
-def get_current_repo_version(repo_root: str = ".") -> str:
+class ReleasePublicationBlocked(RuntimeError):
+    """Raised when release publication is held closed pending gh:#5706."""
+
+
+def assert_release_publication_enabled() -> None:
+    """Fail closed while release publication is disabled pending an authorized release coordinator."""
+    raise ReleasePublicationBlocked(
+        "Release publication is disabled pending an authorized release coordinator (gh:#5706)."
+    )
+
+
+def get_current_repo_version(repo_root: str = ".") -> Optional[str]:
     """Read the version string from the VERSION file in the repo root."""
     vfile = os.path.join(repo_root, "VERSION")
     if os.path.isfile(vfile):
@@ -27,7 +38,7 @@ def get_current_repo_version(repo_root: str = ".") -> str:
                 return f.read().strip()
         except Exception as exc:
             logger.warning("Failed to read VERSION file: %s", exc)
-    return "0.32.5"
+    return None
 
 
 def extract_release_notes(version: str, repo_root: str = ".") -> str:
@@ -67,12 +78,34 @@ def create_and_push_git_tag(
     dry_run: bool = False,
     push: bool = True,
 ) -> tuple[bool, str]:
-    """Create annotated git tag v<version> and optionally push to remote."""
+    """Create annotated git tag v<version> and optionally push to remote.
+
+    Refuses to create a tag at a commit that already carries a different
+    v*-tag (gh:#5618 — one release per commit) and embeds a synlynk-release
+    provenance marker (the tagged commit's sha) in the tag annotation so
+    CI can re-verify it without trusting the local working tree.
+    """
     tag_name = f"v{version.lstrip('v')}"
     if dry_run:
         return True, f"[DRY-RUN] Would create and push tag {tag_name}"
+    assert_release_publication_enabled()
 
     try:
+        points_at_head = subprocess.run(
+            ["git", "tag", "--points-at", "HEAD"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+        )
+        existing_tags_at_head = [
+            t for t in points_at_head.stdout.split() if t.startswith("v") and t != tag_name
+        ]
+        if existing_tags_at_head:
+            return False, (
+                f"refusing to tag {tag_name}: HEAD already carries "
+                f"{existing_tags_at_head} (gh:#5618 — one release per commit)"
+            )
+
         # Check if tag exists locally
         res = subprocess.run(
             ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag_name}"],
@@ -81,9 +114,19 @@ def create_and_push_git_tag(
             text=True,
         )
         if res.returncode != 0:
+            head_sha_res = subprocess.run(
+                ["git", "rev-parse", "HEAD"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+            )
+            head_sha = head_sha_res.stdout.strip()
             # Tag does not exist; create it
             create_res = subprocess.run(
-                ["git", "tag", "-a", tag_name, "-m", f"Release {tag_name}"],
+                [
+                    "git", "tag", "-a", tag_name, "-m",
+                    f"Release {tag_name}\n\nsynlynk-release: {head_sha}",
+                ],
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
@@ -119,6 +162,7 @@ def publish_github_release(
     tag_name = f"v{version.lstrip('v')}"
     if dry_run:
         return True, f"[DRY-RUN] Would publish GitHub release {tag_name}"
+    assert_release_publication_enabled()
 
     # Try publishing via synlynk gh_role
     try:
@@ -136,6 +180,7 @@ def publish_github_release(
         )
         if res.returncode == 0:
             rel_url = res.stdout.strip()
+            reconcile_latest_release(repo_root=repo_root)
             return True, rel_url or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
         else:
             err = res.stderr.strip() if hasattr(res, "stderr") else ""
@@ -153,10 +198,59 @@ def publish_github_release(
             timeout=30,
         )
         if res.returncode == 0:
+            reconcile_latest_release(repo_root=repo_root)
             return True, res.stdout.strip() or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
         return False, f"gh release create failed: {res.stderr.strip()}"
     except Exception as exc:
         return False, f"GitHub release creation exception: {exc}"
+
+
+def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
+    """Ensure GitHub's 'latest' release is the highest non-prerelease semver tag.
+
+    GitHub's /releases/latest returns the most-recently-published release,
+    not the highest-semver one — a stale or out-of-order publish can hijack
+    "latest" (gh:#5618). Call this after every publish to self-heal.
+    """
+    import json as _json
+
+    from synlynk.upgrade import _ver_tuple
+
+    try:
+        res = subprocess.run(
+            [
+                "gh", "release", "list", "--limit", "100",
+                "--json", "tagName,isLatest,isDraft,isPrerelease",
+            ],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        if res.returncode != 0:
+            return False, f"gh release list failed: {res.stderr.strip()}"
+        releases = _json.loads(res.stdout)
+    except Exception as exc:
+        return False, f"reconcile_latest_release exception: {exc}"
+
+    eligible = [r for r in releases if not r.get("isDraft") and not r.get("isPrerelease")]
+    if not eligible:
+        return True, "no eligible releases to reconcile"
+
+    max_release = max(eligible, key=lambda r: _ver_tuple(r["tagName"].lstrip("v")))
+    if max_release.get("isLatest"):
+        return True, f"{max_release['tagName']} is already latest"
+
+    edit_res = subprocess.run(
+        ["gh", "release", "edit", max_release["tagName"], "--latest"],
+        cwd=repo_root,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    if edit_res.returncode != 0:
+        return False, f"gh release edit --latest failed: {edit_res.stderr.strip()}"
+    return True, f"promoted {max_release['tagName']} to latest"
 
 
 def mark_milestone_shipped_in_db(
@@ -219,8 +313,14 @@ def execute_post_release_sop(
     skip_marketing: bool = False,
 ) -> Dict[str, Any]:
     """Execute the end-to-end Autonomous Post-Release SOP."""
+    if not dry_run:
+        assert_release_publication_enabled()
+
     if not version:
         version = get_current_repo_version(repo_root)
+
+    if not version or not version.strip():
+        raise ValueError("release version is required")
 
     clean_ver = version.lstrip("v")
     results: Dict[str, Any] = {

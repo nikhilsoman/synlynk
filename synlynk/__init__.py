@@ -5,6 +5,7 @@ import re
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
+from contextlib import contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -133,6 +134,10 @@ def __getattr__(name):
     if name in {"LAUNCH_TASK_TEMPLATES", "_DB_SCHEMA", "_DB_SCORES_VIEW"}:
         module_name = "synlynk.launch_templates" if name == "LAUNCH_TASK_TEMPLATES" else "synlynk.db_schema"
         value = getattr(_importlib.import_module(module_name), name)
+        globals()[name] = value
+        return value
+    if name == "_returning_launch_summary":
+        value = getattr(_importlib.import_module("synlynk.launch"), name)
         globals()[name] = value
         return value
     raise AttributeError(name)
@@ -466,6 +471,29 @@ def _migrate_db_with_schema_retry(conn: _sqlite3.Connection) -> None:
                 pass
 
 
+@contextmanager
+def _database_bootstrap_lock(db_path: str):
+    """Serialize WAL setup and schema bootstrap for one database file."""
+    lock_path = f"{db_path}.bootstrap.lock"
+    handle = open(lock_path, "a+")
+    try:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        except (ImportError, OSError):
+            pass
+        yield
+    finally:
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+        except (ImportError, OSError):
+            pass
+        handle.close()
+
+
 def migrate_cost_entries_for_compaction(db_path: str) -> None:
     conn = _sqlite3.connect(db_path)
     try:
@@ -635,9 +663,10 @@ def _get_db(
             conn.execute("BEGIN IMMEDIATE")
             conn.execute("ROLLBACK")
             from synlynk.wal_ledger import ensure_wal_pragmas
-            ensure_wal_pragmas(conn)
-            if migrate:
-                _migrate_db_with_schema_retry(conn)
+            with _database_bootstrap_lock(path):
+                ensure_wal_pragmas(conn)
+                if migrate:
+                    _migrate_db_with_schema_retry(conn)
             if migrate and not _IS_TESTING and os.path.abspath(path) == os.path.abspath(DB_PATH):
                 from synlynk.product_store import identity_slug_from_config
                 from synlynk.state_registry import ensure_registered_product, identity_metadata, product_identity
@@ -1200,7 +1229,7 @@ _WORKSPACE_KEYS = [
     "dispatch_mode", "fenced_commands", "nudges", "exec_timeout_minutes",
     "stall_timeout_minutes", "review_stall_timeout_minutes", "swarm_runners",
     "last_housekeeping_date", "features", "repo_id", "dr_sync_path", "mode",
-    "termination_grace_seconds", "cleanup_verification_timeout_seconds",
+    "termination_grace_seconds", "cleanup_verification_timeout_seconds", "issue_tracking",
 ]
 _BILLING_KEYS = ["budget", "harness_billing", "payment_models", "capability_sweep"]
 _POLICY_MIGRATED_KEYS = ["qa_gate_mode", "roles", "story_classification", "sentinel"]
@@ -1241,6 +1270,7 @@ def _apply_workspace_defaults(config: dict) -> dict:
         "repo_id": None,
         "dr_sync_path": None,
         "mode": "solo",
+        "issue_tracking": "state_db_only",
     }
     if not isinstance(config, dict):
         config = {}
@@ -1253,6 +1283,25 @@ def _apply_workspace_defaults(config: dict) -> dict:
     for key, val in defaults["nudges"].items():
         if key not in config.get("nudges", {}):
             config.setdefault("nudges", {})[key] = val
+    swarm_defaults = {
+        "default": "local",
+        "enabled": ["local"],
+        "timeout_seconds": 900,
+        "hetzner": {
+            "location": "nbg1",
+            "image": "ubuntu-24.04",
+            "default_server_type": "cpx31",
+        },
+    }
+    if not isinstance(config.get("swarm_runners"), dict):
+        config["swarm_runners"] = {}
+    for key, val in swarm_defaults.items():
+        if key not in config["swarm_runners"]:
+            config["swarm_runners"][key] = val.copy() if isinstance(val, dict) else val
+    if not isinstance(config["swarm_runners"].get("hetzner"), dict):
+        config["swarm_runners"]["hetzner"] = {}
+    for key, val in swarm_defaults["hetzner"].items():
+        config["swarm_runners"]["hetzner"].setdefault(key, val)
     return config
 
 
@@ -2472,6 +2521,38 @@ def detect_remote_owner_repo() -> tuple:
         return None, None
 
 
+def resolve_issue_tracking(value: str = None) -> str:
+    """Resolve the issue tracker policy, defaulting to GitHub when origin is GitHub."""
+    valid = {"github", "state_db_only", "both"}
+    if value is not None:
+        if value not in valid:
+            raise ValueError(f"issue_tracking must be one of: {', '.join(sorted(valid))}")
+        return value
+    owner, repo = detect_remote_owner_repo()
+    return "github" if owner and repo else "state_db_only"
+
+
+def persist_issue_tracking(value: str = None, *, force: bool = False) -> str:
+    """Persist the resolved issue tracking policy in the init config."""
+    workspace_path = ".synlynk/workspace.json"
+    if value is None and os.path.exists(workspace_path) and not force:
+        try:
+            with open(workspace_path) as f:
+                raw_workspace = json.load(f)
+        except (json.JSONDecodeError, IOError):
+            raw_workspace = {}
+        if isinstance(raw_workspace, dict) and "issue_tracking" in raw_workspace:
+            resolved = raw_workspace["issue_tracking"]
+        else:
+            resolved = resolve_issue_tracking(value)
+    else:
+        resolved = resolve_issue_tracking(value)
+    workspace = load_workspace()
+    workspace["issue_tracking"] = resolved
+    _write_json_atomic(workspace_path, workspace)
+    return resolved
+
+
 def _update_config(updates: dict) -> None:
     """Merges updates into the owning split config file(s) (workspace.json / billing.json / policy.json)."""
     if not os.path.exists(".synlynk"):
@@ -2943,6 +3024,11 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
 
+    if auto_publish and not dry_run and not check_docs:
+        from synlynk.release_sop import assert_release_publication_enabled
+
+        assert_release_publication_enabled()
+
     # Resolve project root:
     # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
     if os.path.exists(os.path.join(os.getcwd(), "VERSION")):
@@ -2992,7 +3078,11 @@ def cmd_release(
         expected_readme_version = next_version
 
     findings = validate_readme_for_release(
-        root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+        root,
+        expected_readme_version,
+        waivers=waivers,
+        pr_mode=pr_mode,
+        check_docs=check_docs,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
@@ -3000,7 +3090,11 @@ def cmd_release(
         collected = collect_pytest_test_count(root)
         sync_readme_for_release(root, expected_readme_version, collected_count=collected)
         findings = validate_readme_for_release(
-            root, expected_readme_version, waivers=waivers, pr_mode=pr_mode
+            root,
+            expected_readme_version,
+            waivers=waivers,
+            pr_mode=pr_mode,
+            check_docs=check_docs,
         )
 
     report = format_readme_check_report(
@@ -3439,8 +3533,13 @@ def init(force: bool = False, agents: list = None,
          org: str = None, repo: str = None, project_id: str = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
          replace_generated_docs: bool = False,
-         non_interactive: bool = False) -> None:
+         non_interactive: bool = False,
+         require_git: bool = False, issue_tracking: str = None) -> None:
     """Progressive wizard: semantic scan → harness discovery → doc bootstrap → nudge."""
+
+    from synlynk.wizard import ensure_safe_init_cwd
+
+    ensure_safe_init_cwd(require_git=require_git)
 
     # An explicit non-interactive flag always uses defaults.  Otherwise keep
     # prompting even when stdin is not a TTY: callers and tests may provide a
@@ -3590,6 +3689,8 @@ def init(force: bool = False, agents: list = None,
 
         install_pre_commit_hook(repo_root=Path.cwd())
 
+        resolved_issue_tracking = persist_issue_tracking(issue_tracking, force=force)
+
         # Write config.json if needed.
         config_json_content = templates.get("config.json", "")
         if config_json_content:
@@ -3601,13 +3702,12 @@ def init(force: bool = False, agents: list = None,
                 if isinstance(config_payload, dict):
                     config_payload.setdefault("local_auto_threshold", 0.5)
                     config_payload.setdefault("local_fallback", "agy")
+                    config_payload["issue_tracking"] = resolved_issue_tracking
                     config_json_content = json.dumps(config_payload, indent=2) + "\n"
                 with open(config_path, "w") as f:
                     f.write(config_json_content)
-
         if not os.path.exists(rates_path):
-            from synlynk.costs import _HARDCODED_FALLBACK_RATES
-            rates_seed = dict(_HARDCODED_FALLBACK_RATES)
+            rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")
             with open(rates_path, "w") as f:
                 json.dump(rates_seed, f, indent=2)
@@ -3703,6 +3803,8 @@ def init(force: bool = False, agents: list = None,
                   f"← runs {agent_names} in parallel")
     print(f"\n  Background Supervision:")
     print(f"    {_CYAN}synlynk daemon --install-service{_RESET}  ← supervise daemon across reboots (launchd/systemd)")
+    print(f"\n  Native Session Cost Capture:")
+    print(f"    {_CYAN}synlynk doctor --fix{_RESET}  ← install Stop/SessionEnd hooks in ~/.claude/settings.json")
     print(f"\n  Next: {_DIM}synlynk status  ·  synlynk jobs  ·  synlynk dispatch --help{_RESET}\n")
 
 # --- module extractions (backwards compat) ---

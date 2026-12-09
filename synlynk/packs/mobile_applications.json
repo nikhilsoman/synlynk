@@ -1,0 +1,82 @@
+{
+  "schema_version": "2.0",
+  "industry": "software_technology",
+  "domain": "mobile_applications",
+  "version": "1.0.0",
+  "display_name": "Mobile Applications",
+  "description": "Reference guidance for Android/Kotlin and iOS/Swift application delivery.",
+  "stacks": {
+    "android_kotlin": {
+      "name": "Android Kotlin",
+      "ecosystem": "jvm",
+      "manifest_patterns": ["build.gradle.kts", "settings.gradle.kts", "libs.versions.toml"],
+      "competencies": [
+        {
+          "name": "compose_state_hoisting",
+          "description": "Keep Jetpack Compose state ownership explicit and testable.",
+          "rules": [
+            "Hoist state to the lowest shared owner.",
+            "Pass stable state and event callbacks across composable boundaries."
+          ],
+          "anti_patterns": [
+            "Passing mutable state holders through unrelated navigation layers.",
+            "Blocking the main dispatcher with synchronous work."
+          ]
+        }
+      ],
+      "tools": ["gradle", "adb"]
+    },
+    "ios_swift": {
+      "name": "iOS Swift",
+      "ecosystem": "apple",
+      "manifest_patterns": ["Package.swift", "Podfile", "*.xcodeproj"],
+      "competencies": [
+        {
+          "name": "swiftui_data_flow",
+          "description": "Keep SwiftUI state ownership and observation boundaries explicit.",
+          "rules": ["Use the narrowest observable state scope that owns the behavior."],
+          "anti_patterns": ["Creating duplicate observable sources for the same screen state."]
+        }
+      ],
+      "tools": ["xcodebuild", "xcrun"]
+    }
+  },
+  "functions": {
+    "client_engineering": {
+      "name": "Client Engineering",
+      "description": "Design, implement, and verify mobile application features.",
+      "workflows": {
+        "feature_screen_delivery": {
+          "name": "Feature Screen Delivery",
+          "description": "Deliver a mobile screen from design through automated verification.",
+          "tasks": {
+            "ui_layout_implementation": {
+              "name": "UI Layout Implementation",
+              "description": "Implement the screen UI and its state/event boundary.",
+              "default_role": "implement",
+              "required_stacks": ["android_kotlin", "ios_swift"],
+              "verification_command": "./gradlew test",
+              "tools": ["gradle", "xcodebuild"]
+            },
+            "instrumented_acceptance_test": {
+              "name": "Instrumented Acceptance Test",
+              "description": "Run device-level acceptance coverage for the delivered screen.",
+              "default_role": "qa",
+              "required_stacks": ["android_kotlin"],
+              "verification_command": "./gradlew connectedAndroidTest",
+              "tools": ["adb", "gradle"]
+            },
+            "unit_test_verification": {
+              "name": "Unit Test Verification",
+              "description": "Run fast unit tests for mobile application behavior.",
+              "default_role": "qa",
+              "required_stacks": ["android_kotlin"],
+              "verification_command": "./gradlew test",
+              "tools": ["gradle"]
+            }
+          }
+        }
+      }
+    }
+  }
+}
