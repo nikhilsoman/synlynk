@@ -258,6 +258,11 @@ def cmd_launch_ftue(
                 "has_ci": False, "has_docs": False,
                 "has_type_hints": False, "has_orm": False,
             }
+        try:
+            from synlynk.scan import persist_scan_delta
+            persist_scan_delta(scan)
+        except (OSError, TypeError, ValueError):
+            pass
     else:
         scan = workspace
 
@@ -272,6 +277,10 @@ def cmd_launch_ftue(
     if dry_run:
         print(f"\n  {_BOLD}synlynk launch - dry run{_RESET}  "
               f"{_DIM}workspace: {scan.get('workspace_name', 'unknown')}{_RESET}\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta(scan)
+        if scan_delta:
+            print(f"  {_CYAN}{scan_delta}{_RESET}\n")
         for i, t in enumerate(tasks, 1):
             est = t.get("est_hours", 1)
             est_str = f"~{int(est * 60)}m" if est < 1 else f"~{int(est)}h"
@@ -605,6 +614,8 @@ def _run_scan_tui(results: dict, threads: list, primary_root: str = ".") -> None
     scan_json = os.path.join(primary_root, ".synlynk", "scan-result.json")
     os.makedirs(os.path.dirname(scan_json), exist_ok=True)
     try:
+        from synlynk.scan import persist_scan_delta
+        persist_scan_delta(results, primary_root)
         with open(scan_json, "w", encoding="utf-8") as fh:
             _json.dump(results, fh, indent=2, default=str)
         print(f"  {_DIM}.synlynk/scan-result.json saved{_RESET}")
