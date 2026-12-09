@@ -88,6 +88,30 @@ def test_cmd_launch_dry_run_prints_tasks_no_dispatch(monkeypatch, capsys, tmp_pa
     assert not called
 
 
+def test_cmd_launch_dry_run_surfaces_scan_delta(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(
+        '{"tests": {"ratio": 0.50}, "source": [{"typed_pct": 60}], '
+        '"git": {"churn": [{"commits": 5}]}}'
+    )
+
+    monkeypatch.setattr(synlynk, "run_workspace_scan", lambda **kwargs: {
+        "workspace_name": "delta-ws", "repos": [], "test_ratio": 1.0,
+        "tests": {"ratio": 0.58}, "source": [{"typed_pct": 71}],
+        "git": {"churn": [{"commits": 3}]},
+        "readme_word_count": 100, "has_ci": True, "has_docs": True,
+        "has_type_hints": True, "has_orm": False,
+    })
+
+    synlynk.cmd_launch_ftue(dry_run=True)
+
+    out = capsys.readouterr().out
+    assert "coverage +8% since last scan" in out
+    assert "typed 71%" in out
+    assert "git churn trend: down" in out
+
+
 def test_returning_launch_summary_uses_prior_job_and_scan_delta(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     scan_path = tmp_path / ".synlynk" / "scan-result.json"
@@ -402,6 +426,21 @@ def test_launch_screen_tasks_skip_returns_none(monkeypatch):
     monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 's')
     result = synlynk._launch_screen_tasks(tasks, scan)
     assert result is None
+
+
+def test_launch_screen_tasks_does_not_render_scan_delta_after_clear(monkeypatch, capsys, tmp_path):
+    task = synlynk._select_launch_tasks(_minimal_scan())[0]
+    monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 's')
+    import synlynk.wizard as wizard_module
+    monkeypatch.setattr(wizard_module, '_wiz_clear', lambda: print('SCREEN_CLEAR'))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / '.synlynk').mkdir()
+    (tmp_path / '.synlynk' / 'scan-result.json').write_text('{"tests": {"ratio": 0.5}}')
+
+    synlynk._launch_screen_tasks([task], _minimal_scan())
+
+    out = capsys.readouterr().out
+    assert 'Scan delta:' not in out
 
 
 def test_launch_screen_cycles_returns_on_any_key(monkeypatch, capsys):
