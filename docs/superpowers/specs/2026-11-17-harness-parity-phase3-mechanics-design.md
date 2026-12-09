@@ -83,9 +83,15 @@ rather than merely *unweighted*.
 - `.synlynk/capability-roles.json` is retired. Its `roles` map (`claude`:
   `["pm", "review", "deploy", "brainstorm"]`, etc.) is replaced by nothing —
   eligibility is no longer expressed as a per-harness task-type allowlist.
-- `.synlynk/policy.json`'s `overrides.dev_authority.task_allocation` block
-  (the `implement`/`css`/`canvas`/etc. → fixed-harness-with-fallback-list
-  table) is deleted in its entirety.
+- `.synlynk/policy.json` retains `overrides.dev_authority.task_allocation` as
+  the live Capability-Based Task Allocation authority. It is not deleted: the
+  table remains the binding routing policy outside a bounded calibration
+  overlay. During the first 25 eligible tasks for a task type, the bootstrap
+  overlay uses deterministic round-robin across the eligible harnesses; sparse
+  cells are requeued rather than counted. After that window, a PM-approved,
+  canaried overlay may fold measured results back into the table only after the
+  calibration gate passes. The overlay is bounded, auditable, and cannot
+  silently replace the binding table.
 - `.synlynk/policy.json`'s `overrides.role_task_type_compat` block (`dev`,
   `qa`, `architect`, `pm` → allowed task types) is **retained unchanged**.
   This is a role→task-type compatibility gate (what a *role identity* like
@@ -103,6 +109,17 @@ rather than merely *unweighted*.
   `excluded_harnesses` stays empty under normal operation; it exists only as
   an explicit, auditable emergency kill-switch (e.g. a harness pulled for a
   security incident), never for routine capability shaping.
+
+### Phase 2 calibration overlay
+
+The 25-task bootstrap is a calibration window, not a new authority. For each
+task type, record the task count and per-harness observations in the routing
+ledger. A task that would land in a sparse cell (a sparse-cell assignment) is requeued until a usable
+observation can be recorded. Once all required cells clear the sample and
+quality gates, PM approval is required before a canaried overlay is enabled;
+the overlay is then folded back into `task_allocation` only through the
+existing governed policy update path. Without that gate, the original
+Capability-Based Task Allocation table remains authoritative.
 
 ### Instruction-file changes (same PR)
 
@@ -384,9 +401,11 @@ else:
       "allow_extra_usage": true
   }
   ```
-  (Value is a placeholder for the implementer to confirm against Muse's
-  actual published rate at implementation time — this spec fixes the
-  mechanism, not the number.)
+  The implementation must load this value from the verified billing source
+  recorded in `.synlynk/billing.json` during onboarding. The design does not
+  prescribe an unverified numeric rate: missing, non-positive, or source-less
+  billing data is a hard `HARNESS_BILLING_CONFIG_INVALID` failure and cannot
+  be used for budget conversion.
 - Net effect: a harness with a real `credit_grants` balance and no
   subscription-style `harness_status`/`TIER1_CAPACITY` row is no longer
   budget-blocked. A harness with neither a grant nor a subscription entry is
@@ -438,6 +457,12 @@ and guarantee the persisted record is never mislabeled `"local"`.
   support. A harness that declares MCP support but fails the MCP smoke-run
   step gets `last_validation.passed: false` with the specific failing tool
   named — req. 6 becomes a build-time gate, not a documentation claim.
+- `discover_and_validate` must propagate a declared MCP capability failure:
+  if an adapter declares MCP support and its smoke invocation is missing,
+  exits nonzero, times out, raises, or returns no validated tool, the returned
+  manifest must set `last_validation.passed: false` and include the tool/error
+  in `last_validation.notes`. Missing MCP hooks are therefore validation
+  failures, never an empty successful probe.
 - Implementation-time audit (not new code): before this PR merges, grep
   `synlynk/dispatch.py` and `synlynk/capability_probe.py` for every place a
   harness is rejected or rerouted, and confirm each site maps to one of:
@@ -445,7 +470,7 @@ and guarantee the persisted record is never mislabeled `"local"`.
   budget/quota exhaustion per the corrected accounting (Section 5), or (d) an
   explicit `--allow-reroute`-gated substitution (Section 6). Any site that
   doesn't map to one of these four is a leftover policy-imposed block and
-  must be fixed in this same PR, not deferred — this is what makes req. 9
+  must be fixed in this same PR (with a regression test), not deferred — this is what makes req. 9
   "only reason... never an active block imposed by synlynk policy" actually
   true rather than aspirational.
 

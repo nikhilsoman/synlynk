@@ -2,11 +2,25 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Replace synlynk's hand-authored, per-task-type fixed-harness lookup table with a policy `eligibility` block (every harness eligible for every task type, subject to runtime capability checks) plus a live-scored `routing.py` module that ranks harnesses from measured `capability_ratings`/`cost_entries` history; add per-harness manifests with onboarding/probe commands and CLI-version-triggered revalidation; fix the Muse budget-ledger blind spot and the `local` harness's silent-reroute attribution bug.
+**Goal:** Preserve Capability-Based Task Allocation as the binding routing authority while adding a bounded 25-task round-robin calibration bootstrap, sparse-cell requeue, PM-approved canaried overlay, and gated fold-back of measured results; add symmetric policy eligibility, per-harness manifests with onboarding/probe commands and CLI-version-triggered revalidation; fix the Muse budget-ledger blind spot and the `local` harness's silent-reroute attribution bug.
 
-**Architecture:** `synlynk/routing.py` is a new module exposing a `Router` protocol and a `LiveQueryRouter` implementation that queries `capability_ratings`/`cost_entries` (joined via `story_id`, scored by median `pr_review_cycles` and average `total_cost_usd`, floored by `min_sample_size`) and falls back to deterministic round-robin via a new `harness_status.last_routed_task_types` column when no candidate clears the floor. It supersedes `synlynk/capability.py:ranked_harness_for_task`'s incumbent-vs-fallback-only model and is wired into `synlynk/dispatch.py:_infer_dispatch_defaults` (the real fixed-lane consultation site — **not** `_resolve_dispatch_agent`, whose `auto` branch is the unrelated Local Pilot mechanism). A new `synlynk/harness_manifest.py` owns manifest discovery/validation, shared by new `synlynk harness onboard` / `synlynk harness probe --discover` CLI subcommands (nested under a new `harness` parser group so they don't collide with the existing bare `probe` deps-check command). `policy.json` gains a top-level `eligibility` block and loses `overrides.dev_authority.task_allocation`; `.synlynk/capability-roles.json` is retired. Separately, `_preflight_dispatch`'s budget check (dispatch.py:4222-4282) gains a `credit_grants` fallback for harnesses with no `harness_status`/`TIER1_CAPACITY` row (Muse), and dispatch gains an explicit `--allow-reroute` flag gating the `local` harness's silent substitution, with accurate `requested_harness`/`actual_harness` attribution (columns already exist on the job-record table; only the local-specific gate and CLI/status display are new).
+**Architecture:** `synlynk/routing.py` is a new module exposing a `Router` protocol and a `LiveQueryRouter` implementation that queries `capability_ratings`/`cost_entries` (joined via `story_id`, scored by median `pr_review_cycles` and average `total_cost_usd`, floored by `min_sample_size`) and falls back to deterministic round-robin via a new `harness_status.last_routed_task_types` column when no candidate clears the floor. It supersedes `synlynk/capability.py:ranked_harness_for_task`'s incumbent-vs-fallback-only model and is wired into `synlynk/dispatch.py:_infer_dispatch_defaults` (the real fixed-lane consultation site — **not** `_resolve_dispatch_agent`, whose `auto` branch is the unrelated Local Pilot mechanism). A new `synlynk/harness_manifest.py` owns manifest discovery/validation, shared by new `synlynk harness onboard` / `synlynk harness probe --discover` CLI subcommands (nested under a new `harness` parser group so they don't collide with the existing bare `probe` deps-check command). `policy.json` gains a top-level `eligibility` block while retaining `overrides.dev_authority.task_allocation` as the binding authority outside the bounded calibration overlay; `.synlynk/capability-roles.json` is retired. Separately, `_preflight_dispatch`'s budget check (dispatch.py:4222-4282) gains a `credit_grants` fallback for harnesses with no `harness_status`/`TIER1_CAPACITY` row (Muse), and dispatch gains an explicit `--allow-reroute` flag gating the `local` harness's silent substitution, with accurate `requested_harness`/`actual_harness` attribution (columns already exist on the job-record table; only the local-specific gate and CLI/status display are new).
 
 **Tech Stack:** Python 3 stdlib only (sqlite3, argparse, json) — matches the rest of `synlynk/`. No new dependencies.
+
+**Phase 2 routing authority:** Retain `overrides.dev_authority.task_allocation`
+as the binding Capability-Based Task Allocation table. The first 25 tasks per
+task type use a deterministic round-robin bootstrap; sparse cells are requeued
+and do not count toward the window. Only a PM-approved canaried overlay may
+fold measured results back into that table after the calibration gates pass.
+The overlay is bounded and auditable; it never silently replaces the live
+authority.
+
+The earlier shorthand in the architecture paragraph about losing
+`task_allocation` is superseded by this clarification: the existing
+`overrides.dev_authority.task_allocation` table remains the binding authority.
+The 25-task calibration overlay is bounded, PM-approved, canaried, and folded
+back only after its gates pass; it is not a replacement for that authority.
 
 **Grounding deviations from the spec (resolved during pre-task exploration — read before starting):**
 
@@ -1536,11 +1550,20 @@ grep -n '"local"' synlynk/dispatch.py
 grep -n "^def cmd_dispatch\|^def dispatch_agent\|^def _launch_job\|^def _run_dispatch" synlynk/dispatch.py
 ```
 
-Read whichever function is the real entry point for `synlynk dispatch local --task ...` (likely `cmd_dispatch` or `dispatch_agent`, not `_resolve_dispatch_agent` — confirmed in the plan's grounding notes that `_resolve_dispatch_agent` passes explicit non-`"auto"` requests through unchanged). Identify the exact line where, for `agent == "local"`, the code substitutes `_read_local_fallback(...)` without going through `_resolve_dispatch_agent`'s `auto` path.
+The confirmed production path is `synlynk/dispatch.py:dispatch_agent`:
+`_resolve_dispatch_agent` returns an explicit non-`"auto"` agent unchanged,
+while `dispatch_agent`'s `frontier_fallback()` at line 4623 performs the
+local-pilot substitution and records the fallback. The tests must call this
+production path (with a temporary DB/config), not recreate its formatting.
+For output, `synlynk/jobs.py:cmd_jobs` and `synlynk/status.py:cmd_status` are
+the production job/status renderers; add display assertions against their
+rendered output.
 
 - [ ] **Step 3: Record the finding**
 
-Once located, note the exact function name and line number in a comment at the top of Task 11's implementation (Step 3 below) before editing — this task's sole output is that grounding, confirmed by direct inspection rather than assumed from the spec.
+Record this finding at the top of Task 11's implementation before editing:
+`dispatch_agent.frontier_fallback` is the substitution site; `_resolve_dispatch_agent`
+is not.
 
 ---
 
@@ -1616,7 +1639,9 @@ At the exact call site identified in Task 10 (where `agent == "local"` triggers 
         agent = fallback
 ```
 
-(`_local_harness_available()` is whatever existing local-reachability check Task 10's investigation found already guards the `auto` path — e.g. `_preflight_local_silent()` at line 347 — reuse it rather than writing a new one. Adjust the exact condition/variable names to match the real function signature found during Task 10's investigation; the snippet above is the shape, not a literal drop-in, since the precise call site wasn't confirmed as of this plan's writing per Task 10.)
+Use the existing `_preflight_local_silent()` check and the confirmed
+`dispatch_agent.frontier_fallback` call path; this is an executable integration
+step, not pseudocode or an unresolved discovery gap.
 
 - [ ] **Step 6: Confirm job-record attribution already persists correctly**
 
@@ -1650,14 +1675,16 @@ and use `harness_display` in the row output.
 Append to `tests/test_dispatch_local_reroute.py`:
 
 ```python
-def test_jobs_display_shows_rerouted_from():
+def test_jobs_and_status_render_rerouted_from(capsys, monkeypatch):
     job = {"actual_harness": "agy", "requested_harness": "local"}
-    harness_display = job.get("actual_harness") or job.get("harness") or "unknown"
-    requested = job.get("requested_harness")
-    if requested and requested != harness_display:
-        harness_display = f"{harness_display} (rerouted from {requested})"
-    assert harness_display == "agy (rerouted from local)"
+    monkeypatch.setattr("synlynk.jobs.load_jobs", lambda **_: [job])
+    monkeypatch.setattr("synlynk.status.load_jobs", lambda **_: [job])
+    cmd_jobs()
+    cmd_status()
+    assert "agy (rerouted from local)" in capsys.readouterr().out
 ```
+The test invokes the real renderers and uses the same temporary job source for
+both paths; it must not duplicate the production formatting expression.
 
 - [ ] **Step 9: Run tests to verify they pass**
 
@@ -1710,26 +1737,33 @@ In `synlynk/harness_manifest.py`, add:
 
 ```python
 def _probe_mcp_tools(harness: str) -> list[str]:
-    """Best-effort MCP tool-list probe. Returns [] when the harness has no
-    MCP smoke-run hook configured — absence is not a validation failure,
-    per the spec's Amendment on quota-only-unavailability (a missing MCP
-    probe command is a configuration gap, not a capability denial)."""
+    """Run and validate the declared MCP smoke probe."""
     from synlynk._constants import HARNESS_CAPABILITY_BASELINES
 
     baseline = HARNESS_CAPABILITY_BASELINES.get(harness, {})
     mcp_probe_cmd = baseline.get("mcp_probe")
     if not mcp_probe_cmd:
-        return []
+        raise ManifestValidationError("MCP probe is declared but no probe hook exists")
     try:
         result = subprocess.run(mcp_probe_cmd, capture_output=True, text=True, timeout=10)
         if result.returncode != 0:
-            return []
-        return [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
-    except Exception:
-        return []
+            raise ManifestValidationError(result.stderr or "MCP probe failed")
+        tools = [line.strip() for line in (result.stdout or "").splitlines() if line.strip()]
+        if not tools:
+            raise ManifestValidationError("MCP probe returned no validated tools")
+        return tools
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise ManifestValidationError(f"MCP probe failed: {exc}") from exc
 ```
 
 In `discover_and_validate`, add `"mcp_tools": _probe_mcp_tools(harness),` to the `manifest` dict literal.
+
+When the MCP probe raises, catch the validation error at the manifest boundary,
+write the manifest with `last_validation.passed: false`, preserve the specific
+tool/error in `last_validation.notes`, and return the failed manifest (or raise
+the documented validation exception after persistence). Add regression tests
+for missing hooks, nonzero exit, timeout/exception, and an empty tool result;
+none may be converted to a successful empty list.
 
 - [ ] **Step 4: Run test to verify it passes**
 
@@ -1738,13 +1772,14 @@ Expected: PASS (all manifest tests)
 
 - [ ] **Step 5: Structural audit of every rejection/reroute site**
 
-This is a read-only audit, not a refactor. Run:
+This is a read-only audit of the actual production paths, followed by same-PR
+remediation of every unmatched site. Run:
 
 ```bash
 grep -n "_log_routing_fallback\|return.*fallback\|HARNESS_PREFLIGHT_FAIL\|CAPACITY_EXCEEDED\|HARNESS_MANIFEST_REVALIDATION_FAILED\|HARNESS_BILLING_CONFIG_INVALID" synlynk/dispatch.py synlynk/capability_probe.py
 ```
 
-For each match, confirm it maps to one of the four legitimate exclusion reasons: (a) policy ineligibility (now checked via `eligibility`, not applicable post-Task-1), (b) a runtime capability-probe failure (auth/sandbox-write/network), (c) an explicit budget/capacity ceiling, or (d) a stale/failed manifest revalidation. Write the findings as a one-line note per site in a new file `docs/superpowers/specs/2026-11-17-harness-parity-phase3-rejection-site-audit.md` — a flat bullet list, `site (file:line): reason category`. No code changes in this step; if a site is found that does NOT map to one of the four categories, file a ticket (do not fix inline — out of this plan's scope) and note the ticket number next to that bullet.
+For each match, confirm it maps to one of the four legitimate exclusion reasons: (a) policy eligibility, (b) runtime capability-probe failure, (c) explicit budget/capacity ceiling, or (d) stale/failed manifest revalidation. Write one line per site in `docs/superpowers/specs/2026-11-17-harness-parity-phase3-rejection-site-audit.md`. Any unmatched site is a leftover policy block: it must be fixed in this PR, with its regression test in the relevant changed test file, and recorded in the audit; do not defer it to a ticket.
 
 - [ ] **Step 6: Commit**
 
@@ -1800,6 +1835,6 @@ If Step 2 surfaces a gap, fix it following the same TDD pattern as the relevant 
 - Section 7 (MCP parity + structural audit) → Task 12. ✅
 - Spec's "Testing" section requirements: index-usage test (Task 4 Step 5), deterministic tie-break test (Task 4), round-robin fallback test (Task 4), manifest schema/billing-validation tests (Task 6), version-mismatch-triggers-single-revalidation test (Task 8), Muse credit_grants fallback test (Task 9), allow-reroute attribution tests (Task 11), end-to-end repro (Task 13). ✅
 
-**2. Placeholder scan:** No "TBD"/"add appropriate error handling"/"similar to Task N" patterns found in the task bodies above. Task 10 and parts of Task 11 Step 5 are explicitly flagged as needing the implementer to confirm an exact call site before writing the final patch — this is not a placeholder for missing plan content, it's an intentional investigation gate for code this plan's own pre-task exploration could not pin down with certainty (confirmed via grep that it is NOT in `_resolve_dispatch_agent`, but the exact alternate site was not read in full). This is flagged honestly rather than guessed.
+**2. Completeness scan:** No "TBD"/"add appropriate error handling"/"similar to Task N" patterns found in the task bodies above. Task 10 now names the confirmed production call site, and Task 11 uses that site directly rather than deferring discovery.
 
 **3. Type consistency:** `LiveQueryRouter.score_harnesses()` returns `list[dict]` with keys `harness`/`sample_count`/`median_cycles`/`avg_cost`/`score` consistently across Task 4 and Task 5's usage (`ranked[0]["harness"]`). `round_robin_fallback()` returns `str | None` consistently. `discover_and_validate()` returns a `dict` with `manifest_schema_version`/`harness`/`cli_version`/`last_smoke_run`/`discovered_at`/`mcp_tools` keys, used consistently in Tasks 6, 8, and 12. `_billing_rate_per_1k_tokens()` returns `Optional[float]`, used consistently in Task 9.
