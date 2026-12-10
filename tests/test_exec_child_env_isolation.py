@@ -1,10 +1,13 @@
 """``synlynk exec`` must isolate the personal GitHub login (gh:#5764 F2)."""
 
 import os
+import shutil
+import stat
+import subprocess
 
 import pytest
 
-from synlynk import dispatch
+from synlynk import dispatch, gh_shim
 
 
 @pytest.fixture
@@ -73,3 +76,49 @@ def test_exec_env_host_auth_opt_in_is_the_only_way_to_unisolate(clean_env, monke
     assert "GH_CONFIG_DIR" not in env or not env["GH_CONFIG_DIR"].endswith(
         os.path.join("gh-config", "exec")
     )
+
+
+@pytest.mark.skipif(shutil.which("gh") is None, reason="gh not installed")
+def test_real_gh_by_absolute_path_is_unauthenticated(clean_env):
+    env = _env()
+    real_gh = shutil.which("gh", path=os.environ.get("PATH", ""))
+    result = subprocess.run(
+        [real_gh, "auth", "status"],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode != 0
+    assert "not logged in" in (result.stdout + result.stderr).lower()
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_git_credential_fill_returns_no_password(clean_env):
+    env = _env()
+    result = subprocess.run(
+        ["git", "credential", "fill"],
+        env=env,
+        input="protocol=https\nhost=github.com\n\n",
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert "password=" not in result.stdout
+
+
+def test_exec_env_role_path_resolves_role_token(clean_env, monkeypatch, tmp_path):
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_gh = fake_bin / "gh"
+    fake_gh.write_text("#!/bin/sh\nprintf 'gh-ran:%s' \"$GH_TOKEN\"\n")
+    fake_gh.chmod(stat.S_IRWXU)
+    monkeypatch.setenv("PATH", str(fake_bin))
+    monkeypatch.setattr(dispatch, "_resolve_dispatch_gh_token", lambda role: "role-token")
+
+    env = _env()
+    env["SYNLYNK_GH_ROLE"] = "pm"
+    result = gh_shim.run_gh(["--version"], env=env, capture_output=True, text=True)
+
+    assert result.returncode == 0
+    assert result.stdout == "gh-ran:role-token"
