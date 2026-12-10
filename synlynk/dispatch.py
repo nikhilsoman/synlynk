@@ -1100,6 +1100,9 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
     return result
 
 
+_MUSE_NO_FOREIGN_CONTEXT_FLAG = "--no-foreign-personal-context"
+
+
 def _muse_dispatch_flags(flags: list[str]) -> list[str]:
     """Return Muse flags with stable structured output and a pinned model."""
     result = list(flags)
@@ -1113,7 +1116,26 @@ def _muse_dispatch_flags(flags: list[str]) -> list[str]:
             result.insert(index + 1, "never")
     if "--model" not in result:
         result += ["--model", "muse-spark-1.3"]
+    if _MUSE_NO_FOREIGN_CONTEXT_FLAG not in result:
+        result += [_MUSE_NO_FOREIGN_CONTEXT_FLAG]
     return result
+
+
+def _muse_exec_argv(cmd_args: list) -> list:
+    """Return Muse argv that never loads foreign personal context.
+
+    The flag exists on ``muse exec`` only (not the top-level TUI), so it is
+    inserted right after the ``exec`` subcommand. Non-muse argv and bare
+    interactive ``muse`` invocations pass through unchanged.
+    """
+    args = list(cmd_args or [])
+    if not args or os.path.basename(args[0]) != "muse":
+        return args
+    if _MUSE_NO_FOREIGN_CONTEXT_FLAG in args:
+        return args
+    if len(args) > 1 and args[1] == "exec":
+        return [args[0], args[1], _MUSE_NO_FOREIGN_CONTEXT_FLAG] + args[2:]
+    return args
 
 
 def _ensure_daemon_job_columns(conn, definitions: dict[str, str]) -> None:
@@ -6844,11 +6866,13 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
 
     if set_state:
         set_state("active")
+    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
+    if executable == "muse":
+        cmd_args = _muse_exec_argv(cmd_args)
     print(f"  Executing: {' '.join(cmd_args)}")
     start_time = time.time()
     exit_code = 0
     output_text = ""
-    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
     known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
     child_env, gh_shim_dir = _exec_child_env(
         harness=executable if executable in known_harnesses else None
