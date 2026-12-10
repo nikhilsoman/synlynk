@@ -47,7 +47,7 @@
         "can_gh_write": true
       },
       "muse": {
-        "can_gh_write": false
+        "can_gh_write": true
       },
       "openrouter": {
         "can_gh_write": false
@@ -197,7 +197,8 @@
           "fallback": [
             "grok",
             "claude",
-            "agy"
+            "agy",
+            "muse"
           ]
         },
         "pm": {
