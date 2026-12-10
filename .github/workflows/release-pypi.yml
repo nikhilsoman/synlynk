@@ -1,5 +1,6 @@
 name: Publish to PyPI
 
+# gh:#5618 — CI unconditionally owns PyPI publish from .github/workflows/release-pypi.yml.
 on:
   release:
     types: [published]
@@ -9,8 +10,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  publication-hold:
+    name: Hold release publication (gh:#5706)
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail closed while release publication is disabled
+        run: |
+          echo "Release publication disabled pending gh:#5706" >&2
+          exit 1
+
+  guard:
+    name: Verify release tag provenance and semver
+    needs: publication-hold
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Run release guard (gh:#5618)
+        run: python3 scripts/release_guard.py "${GITHUB_REF_NAME}"
+
   pypi-publish:
     name: Build and publish to PyPI
+    needs: [publication-hold, guard]
     runs-on: ubuntu-latest
     permissions:
       id-token: write  # Mandatory for Trusted Publishing to PyPI

@@ -3,6 +3,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Identity & Attribution
+<!-- constitution: law-1 -->
 - **Harness:** Claude (execution backend for Workspace Agents)
 - **Commit trailer:** `Co-Authored-By: Claude Sonnet <noreply@anthropic.com>`
 - In a harness/session shell, prepend the synlynk gh shim: `eval "$(synlynk gh --shim-env)"` (or equivalent PATH prepend of `~/.synlynk/gh-shim`).
@@ -126,7 +127,13 @@ Commit the blog post in the same branch as the PR. Do not wait until after merge
 
 Always `git pull` before modifying project-docs files to avoid conflicts in team mode.
 
-**Merge strategy for high-churn project-docs (issue #379):** root `.gitattributes` sets `merge=union` on `project-docs/todo.md`, `project-docs/costs.md`, and `project-docs/devlogs/*.md`. Git's built-in union merge takes lines from both sides instead of leaving conflict markers — **no** one-time `git config merge.union.driver` setup is required (union is a built-in attribute value, not a custom driver name). Pull still recommended; union may reorder concurrent append lines.
+**roadmap/todo/costs authority (gh:#2653, 2026-10-29):** `project-docs/roadmap.md`,
+`todo.md`, and `costs.md` are no longer git-tracked. `state.db` is sole authority;
+GitHub Milestones/Issues are the shareable projection (synced via `synlynk gh
+sync-roadmap`). Render a local copy on demand with the existing `synlynk roadmap`/
+`synlynk cost log` commands — do not hand-edit or commit the output. Decisions and
+devlogs remain git-tracked; root `.gitattributes` keeps `merge=union` on
+`project-docs/devlogs/*.md` for concurrent-append safety.
 
 ## Workspace Map Update Protocol
 
@@ -189,10 +196,15 @@ Rationale: a July 2026 audit found 30 stale worktrees/branches accumulated becau
 5. **Cadence:** fold into a `synlynk capability report` pull every ~25 jobs or monthly (same cadence as the superseded protocol above), but reading the measured tables, not re-litigating heuristics.
 
 ## Hardened PR Review Policy (2026-10-04)
+<!-- constitution: law-0 -->
 
 1. **100% GOVERNS adherence.** No dispatched job may proceed without a linked GOVERNS goal/story. `synlynk pr check` and dispatch preflight enforce this gate; the PR-check gate may run in `observe` mode via `.synlynk/policy.json`'s `require_linked_goal_mode`, per `docs/superpowers/specs/2026-10-07-policy-enforcement-maturity-design.md`.
 2. **Personal GitHub token is strictly off-limits to every agent/harness.** Verified 2026-10-04: `synlynk dispatch`'s subprocess env builder does not pass `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` to spawned jobs (not in the env allowlist) and only reads it from the *dispatching* process's own shell — a dispatched job cannot see or set it to self-grant host auth. The fallback remains a manual, explicit, per-invocation operator opt-in (`synlynk identity init --role <role>` is the correct fix instead). New requirement: every exercise of this fallback must emit an audited log event (gh:#1992), so a one-off human override is distinguishable from routine traffic.
 3. **Cross-harness+model review required.** A PR's reviewer must differ from its implementer in **harness and model**, not just role identity — a different role on the *same* harness+model no longer satisfies review. `.synlynk/policy.json`'s `merge_authority` gains `cross_harness_review_required: true`; `synlynk pr check` reads the implementing job's harness+model (from `cost_entries`) against the reviewer's and hard-fails on a match when `cross_harness_review_required_mode` is `enforce`; `observe` mode records the verdict without blocking, per `docs/superpowers/specs/2026-10-07-policy-enforcement-maturity-design.md`.
+
+## Roadmap Drift Gate (2026-11-13)
+
+A PR that modifies `project-docs/decisions/*.md` is checked for drift between `decisions`, `goals`, and `roadmap_arcs` — e.g. a decision linking a goal that was never placed on the roadmap, or a roadmap arc claiming a goal with no backing approved decision. `synlynk pr check` runs this automatically (via `check_pr_roadmap_gate`) and blocks when `require_linked_goal_mode` (the same toggle the GOVERNS-linkage gate uses, in `.synlynk/policy.json`'s `governs_authority` block) is `enforce`. Inspect drift ad hoc with `synlynk roadmap check`, or see it flagged passively in `synlynk doctor`. There is no auto-repair command — remediation requires a human to determine which goal a decision or arc *should* actually reference, so each finding is resolved manually (e.g. placing the goal on the roadmap via `synlynk roadmap add`/`update`, or correcting the arc's `goal_id`).
 
 ## Named Release README Sync
 
@@ -209,7 +221,7 @@ Checklist:
 
 Waive a waivable check only with `--waive check=reason` (non-empty reason). `version` cannot be waived.
 
-<!-- synlynk:harness v2.1.275 verified:2026-09-23T18:58:15Z -->
+<!-- synlynk:harness v2.1.322 verified:2026-11-10T09:56:53Z -->
 # Harness Instructions (synlynk-managed — do not edit)
 
 ## Your Role
@@ -218,6 +230,7 @@ pm, review, deploy
 > ⚠️ **SUSPENDED (reassessment, 2026-10-04):** this role lock is explicitly under empirical reassessment per the Empirical Capability Assessment Policy above — Nikhil's own framing ("Agy & Codex are as good and Grok + Muse haven't had the opportunity yet") includes this lock, not just the Capability-Based Task Allocation table below. Deploy specifically must be re-validated through the Infra agent role, not assumed from historical Pulumi/rxcc/vdowrx precedent. Treat `pm, review, deploy` as the *current interim default*, not a fixed grant, until ≥5 merged-job samples exist for an alternative harness on each task type.
 
 ## PR Review Discipline
+<!-- constitution: law-2 -->
 1. Assign a non-authoring agent to review the PR.
 2. From within the PR's own checked-out worktree/branch, the reviewer must run `synlynk pr check` so it can auto-detect the PR via git/gh context.
 3. **The reviewer's own dispatched (headless) job performs the merge itself, as the final step of the same dispatch that posted the approval — not the interactive "home" session of whichever harness is acting as PM for this project.** Rationale (RCA'd 2026-10-09, PR #2149): an interactive home session (any harness, not just Claude) can carry its own nondeterministic auto-mode/guardrail layer that denies an already-authorized, policy-cleared action with no stated reason — observed directly with Claude Code's "auto mode classifier" denying `gh pr merge` despite `synlynk policy check-merge` and `synlynk pr check` both passing, then letting an unmodified retry through minutes later. Headless dispatch contracts for every harness (`HARNESS_CAPABILITY_BASELINES` in `synlynk/_constants.py`) are built to run deterministically with no such layer — e.g. Codex's `exec` sets `approval:never`, Agy/Claude support an explicit skip-permissions flag, Grok uses `--always-approve` — so keeping the merge inside the reviewer's dispatch avoids this risk class regardless of which harness is home. This is not yet empirically confirmed for every harness's *interactive* mode (only Claude's has actually executed a merge interactively in this repo so far); see gh:#2150 for tracking.
@@ -232,6 +245,7 @@ pm, review, deploy
 **Merge authority is enforced from `.synlynk/policy.json` (`merge_authority`)** — a reviewer must run `synlynk policy check-merge --role <role>` before `gh pr merge`; a non-zero exit means do not merge.
 
 ## Multi-Task & Multi-Goal Series Tracking Protocol
+<!-- constitution: intent-invariant -->
 1. **Parent GitHub Issue Mandate:** Every multi-task, multi-goal series or epic must have a dedicated parent tracking issue created on GitHub prior to or immediately upon kickoff.
 2. **Standard Structure:** The parent issue body must lead with:
    - **Intent:** The high-level strategic driver and rationale.
@@ -252,6 +266,7 @@ pm, review, deploy
 3. Build: Code implementation
 - Spec not committed = do not write plan.
 - Plan not committed = do not dispatch tasks.
+- **Plan committed → generate GOVERNS-linked stories for every task immediately and autonomously; this does not require separate user approval.** The milestone/release-proposal review (Roadmap Studio) is the approval gate, and it acts granularly on these stories (approve/hold/revise/drop/reorder/pin) — they must already exist for that review to have anything to act on. Approval gates *dispatch* of a story, not its creation. (Decided 2026-11-18, harness-parity redesign thread, gh:#5341.)
 
 ## Capability-Based Task Allocation
 
@@ -267,6 +282,9 @@ task, not the Agent (role) doing the work
 | implement / test / css / templates / content / subpages | Agy | implement, test, css, templates, content, subpages |
 | implement / test / canvas / js / infra | Grok | implement, test, canvas, js, infra |
 | implement / test / refactor / cli-plumbing | Codex | implement, test, refactor, cli-plumbing |
+
+**Live routing note:** the table above is the binding eligibility/default authority for every task type. When a dispatch resolves `agent="auto"` and the task does not route to `local`, `synlynk/routing.py`'s `LiveQueryRouter` picks among the table's primary harness + its `fallback` list for that task type, ranked by live `capability_ratings`/`cost_entries` data once a harness×task_type pair reaches 5 samples; below that floor it round-robins across the same eligible set instead of defaulting to one hardcoded harness. This changes *which eligible harness* auto-dispatch picks — it never adds or removes a harness from a task type's eligibility, which stays governed by this table.
+
 Do not start a task outside your role column without explicit approval from Claude.
 
 **GitHub write routing (#426):** Route any task that requires GitHub write actions to **Codex by default**, then Grok, Claude, and Agy (measured 2026-10-14, `capability_ratings` 14-day `AVG(quality)`, n≥5: codex 9.04 n=410, grok 8.55 n=176, claude 8.19 n=170, agy 7.58 n=89; local n=2 and muse n=1 excluded). `_GH_WRITE_HARNESS_PRIORITY` is `("codex", "grok", "claude", "agy")`. The pre-2026-10-04 heuristic that omitted Codex and listed Grok last is retired (PR #1271, job `job-836e13a4`).
@@ -277,6 +295,7 @@ Do not start a task outside your role column without explicit approval from Clau
 This table is generated from `.synlynk/config.json` so it tracks the repo's own routing rather than synlynk's default fleet assumptions.
 
 ## Cost Visibility
+<!-- constitution: law-3 -->
 1. Log estimated_cost in the job context header before dispatch.
 2. Check `synlynk status` for current burn rate.
 3. Confirm all work is captured via telemetry and manual/PM work is logged via `synlynk cost log`.
@@ -303,7 +322,6 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 - Invalid (do not use): --always-approve --non-interactive
 ## Network Dependencies
 - None required
-
 ## Herdr Workspace Protocol
 1. At a task/session boundary, finish housekeeping (project docs, memory, cost log) before running `/clear`.
 2. File a ticket — with an appropriate label (e.g. `tech-debt` for a gap surfaced mid-task, out of current scope) — for anything left open beyond the current story/goal/session, rather than letting it go untracked.
@@ -317,7 +335,6 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 - **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1` before issuing any `herdr` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it.
 - Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
 - Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
-
 <!-- /synlynk:harness -->
 
 <!-- synlynk:start version="0.23.0-dev" tool="claude" -->
@@ -337,6 +354,12 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 | Domain | Owned by this agent | Notes |
 |:---|:---|:---|
 | TODO: fill domains for this agent | | |
+
+## Proposal Approval Execution Continuity
+Once an approved proposal authorizes continuous execution of its approved scope, carry that approval through the defined execution and verification steps.
+- Do not request the same approval again or pause for turn-taking approval after execution has started.
+- Preserve the approved scope, authority, budget, and gates across handoffs, compaction, retries, and harness changes.
+- Stop and escalate only for a changed scope, authority, budget, or gate; a reserved approval gate; or a blocking failure requiring human direction.
 
 ## Shared synlynk Protocol
 

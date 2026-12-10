@@ -310,7 +310,7 @@ def _diff_and_queue_new_models(harness_name: str, discovered_model_ids: list, co
         discovered_new_model = True
     conn.commit()
     if discovered_new_model:
-        print("  New harness model recorded; run `synlynk capability sweep` to calibrate.")
+        print("  New harness model recorded; run `synlynk capability sweep --story <linked-story-id>` to calibrate.")
 
 
 def _scan_repo_requirements(repo_path: str) -> set[str]:
@@ -825,12 +825,18 @@ def _run_tc1(harness_name: str, timeout: int = 5) -> dict:
         if _sys.platform == "win32":
             return {"requires_pty": True, "passed": False, "stdout_method": "pty"}
         return {"requires_pty": True, "passed": False, "stdout_method": "unavailable"}
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError, OSError):
         return {"requires_pty": False, "passed": False, "stdout_method": "not_found"}
 
 
-def _run_tc2(harness_name: str, flags_spec: dict) -> dict:
-    """TC-2: Flag compliance."""
+def _run_tc2(harness_name: str, flags_spec: dict, non_interactive_flags: list | None = None) -> dict:
+    """TC-2: Flag compliance.
+
+    Some harnesses (e.g. muse) expose their dispatch flags only under a
+    subcommand's own --help (e.g. `muse exec --help`), not the top-level
+    `muse --help`. Probe both and merge the help text so such flags are
+    correctly detected.
+    """
     if isinstance(flags_spec, dict):
         invalid_flags = list(flags_spec.get("invalid_flags", []))
         valid_flags = list(flags_spec.get("valid_flags", []))
@@ -838,17 +844,29 @@ def _run_tc2(harness_name: str, flags_spec: dict) -> dict:
     else:
         invalid_flags, valid_flags, required_flags = [], [], []
 
+    help_text = ""
+    harness_found = False
+    help_commands = [[harness_name, "--help"]]
+    if non_interactive_flags:
+        help_commands.append([harness_name, *non_interactive_flags, "--help"])
+
+    for cmd in help_commands:
+        try:
+            result = subprocess.run(cmd, capture_output=True, text=True, timeout=5)
+            help_text += (result.stdout or "") + (result.stderr or "")
+            harness_found = True
+        except (FileNotFoundError, PermissionError, OSError, subprocess.TimeoutExpired):
+            pass
+
+    if not harness_found:
+        return {"failed_flags": [], "passed": True}
+
     failed = []
-    try:
-        result = subprocess.run([harness_name, "--help"], capture_output=True, text=True, timeout=5)
-        help_text = (result.stdout or "") + (result.stderr or "")
-        expected_flags = list(dict.fromkeys(valid_flags + required_flags))
-        for flag in expected_flags:
-            flag_name = flag.lstrip("-")
-            if flag_name and flag_name not in help_text and flag not in help_text:
-                failed.append(flag)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        pass
+    expected_flags = list(dict.fromkeys(valid_flags + required_flags))
+    for flag in expected_flags:
+        flag_name = flag.lstrip("-")
+        if flag_name and flag_name not in help_text and flag not in help_text:
+            failed.append(flag)
     return {"failed_flags": failed, "passed": len(failed) == 0}
 
 
@@ -899,7 +917,7 @@ def _run_tc4(harness_name: str, db_conn) -> dict:
             continue
         try:
             subprocess.run([cmd, "--help"], capture_output=True, timeout=3)
-        except (FileNotFoundError, subprocess.TimeoutExpired):
+        except (FileNotFoundError, PermissionError, OSError, subprocess.TimeoutExpired):
             failed.append(verb)
     return {"failed_verbs": failed, "passed": len(failed) == 0}
 
@@ -938,7 +956,7 @@ def _run_tc6(harness_name: str, env: Optional[dict] = None, timeout: int = 5) ->
             ["gh", "auth", "status"],
             **run_kwargs,
         )
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError, OSError):
         return {"passed": False, "error": "gh CLI not found", "output": ""}
     except subprocess.TimeoutExpired:
         return {"passed": False, "error": "gh auth status timed out", "output": ""}
@@ -1297,15 +1315,22 @@ def _get_harness_gh_write_capability(harness_name: str, db_conn=None) -> dict:
             ).fetchone()
             if row:
                 mechanism = row[1]
-                can_write = mechanism not in (
-                    "sandbox_denied",
-                    "missing_allow_rules",
-                    "uninstalled",
-                    "gh_auth_failed",
-                    "sandbox_network_blocked",
-                    "execution_failed",
-                    "unsupported",
-                )
+                # Stale projection guard (gh:#2566): if the recorded row is a legacy
+                # non-live stub superseded by empirical baseline, defer to curated baseline.
+                baseline_can_write = HARNESS_CAPABILITY_BASELINES.get(harness_name, {}).get("can_gh_write", False)
+                if mechanism == "sandbox_denied" and baseline_can_write is True:
+                    can_write = True
+                    mechanism = "sandbox_allowed"
+                else:
+                    can_write = mechanism not in (
+                        "sandbox_denied",
+                        "missing_allow_rules",
+                        "uninstalled",
+                        "gh_auth_failed",
+                        "sandbox_network_blocked",
+                        "execution_failed",
+                        "unsupported",
+                    )
                 return {
                     "can_gh_write": can_write,
                     "mechanism": mechanism,

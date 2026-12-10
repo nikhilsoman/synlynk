@@ -9,6 +9,8 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from synlynk.capability import capability_score
+from synlynk.charter_core.yaml_subset import parse_yaml
+from synlynk.charter_schema import get_sfia_skill, get_sfia_taxonomy
 
 
 @dataclass
@@ -21,10 +23,182 @@ class AgentCharter:
     behavioral_weights: Dict[str, str]
     durability: Optional[str] = None
     wake_cycle_sop: List[str] = field(default_factory=list)
+    skills: List[str] = field(default_factory=list)
+    sops: List[str] = field(default_factory=list)
+    tools: List[str] = field(default_factory=list)
+    credentials: List[str] = field(default_factory=list)
+    verification_contracts: List[str] = field(default_factory=list)
+    description: Optional[str] = None
+    primary_archetype: Optional[str] = None
+    sfia_mapping: Optional[dict] = None
+    boundaries: List[str] = field(default_factory=list)
+    evidence_contracts: List[str] = field(default_factory=list)
+    schema_version: Optional[str] = None
+    identity: Optional[dict] = None
+    coordination: Optional[dict] = None
+    constitution_binding: Optional[dict] = None
+    requirements: Optional[dict] = None
+
+
+DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
+    "architect": {
+        "role": "architect",
+        "harness_bindings": ["claude", "codex"],
+        "mandate": "Own system design, specifications, and architectural invariants across all domains. Author rigorous specs and implementation plans triggered by approved brainstorming agendas, and submit specs for human approval.",
+        "autonomous_authorities": ["draft_spec", "draft_plan", "review_architecture", "file_spec_review_issue"],
+        "escalation_triggers": ["invariant_violation_detected", "budget_exceeded", "cross_repo_breaking_change", "unresolved_design_ambiguity"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
+        "durability": "durable",
+        "wake_cycle_sop": [
+            "1. Agenda Intake: On trigger from a closed brainstorm agenda issue, ingest the agenda doc and all human comments/directives.",
+            "2. Spec Authoring: Author the formal design specification in docs/superpowers/specs/ following the Brainstorm-First policy, including Architecture, Invariants, and Verification Contracts.",
+            "3. Spec Review Filing: Commit the spec to a feature branch and file a GitHub review issue via gh issue create assigned to nikhilsoman with label spec-approval-pending, linking the spec diff.",
+            "4. Plan Authoring: Monitor open spec review issues. When closed by the operator, ingest feedback and author the implementation plan in docs/superpowers/plans/.",
+            "5. Plan Handoff: Commit the implementation plan and notify TPM to begin task decomposition."
+        ],
+    },
+    "dev": {
+        "role": "dev",
+        "harness_bindings": ["codex", "agy", "grok"],
+        "mandate": "Implement and verify approved tasks and fixes. Execute TDD in isolated leased worktrees, verify effect contracts, and submit PRs for non-author review.",
+        "autonomous_authorities": ["claim_story", "implement", "test", "refactor", "create_pr"],
+        "escalation_triggers": ["invariant_violation_detected", "budget_exceeded", "spec_ambiguous", "test_failure_unresolved"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "moderate"},
+        "wake_cycle_sop": [
+            "1. Claim Story: Claim next undispatched story from state.db where role='dev' and readiness='ready'.",
+            "2. Worktree Isolation: Spawn an isolated leased worktree on a feature branch (feat/dev/<story-id>).",
+            "3. TDD Build: Author failing verification test first, implement code changes, run full unit test suite.",
+            "4. Effect Verification: Confirm verified effects and clean git diff.",
+            "5. Pull Request: Push branch to origin and call gh pr create with test receipts, tagging QA role for review.",
+            "6. Story Handoff: Update story in state.db to stage='execute' and await QA merge."
+        ],
+    },
+    "designer": {
+        "role": "designer",
+        "harness_bindings": ["agy", "grok"],
+        "mandate": "Design and implement UI layouts, CSS architecture, visual components, HTML templates, and asset specifications in a domain-agnostic manner.",
+        "autonomous_authorities": ["claim_story", "design_tokens", "implement_styles", "review_visuals", "create_pr"],
+        "escalation_triggers": ["invariant_violation_detected", "design_system_conflict", "budget_exceeded"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "moderate"},
+        "wake_cycle_sop": [
+            "1. Claim Story: Claim next undispatched story from state.db where role='designer' and readiness='ready'.",
+            "2. Worktree Isolation: Spawn an isolated leased worktree on a feature branch (feat/designer/<story-id>).",
+            "3. Style & Layout: Implement CSS/templates following modern web standards, semantic HTML, and accessibility guidelines.",
+            "4. Visual Verification: Verify layout rendering, responsive breakpoints, and component tests.",
+            "5. Pull Request: Push branch to origin and call gh pr create with visual receipts, tagging QA role for review."
+        ],
+    },
+    "maintainer": {
+        "role": "maintainer",
+        "harness_bindings": ["claude"],
+        "mandate": "Maintain repository and workspace substrate hygiene: prune merged worktrees, reconcile policy drift, triage sentinel alerts, and monitor database integrity.",
+        "autonomous_authorities": [
+            "worktree_cleanup",
+            "policy_sync",
+            "sentinel_triage",
+            "release_cut",
+            "nightly_worktree_hygiene",
+            "cycle_sla_enforcement",
+            "node_disk_health",
+        ],
+        "escalation_triggers": ["invariant_violation_detected", "budget_exceeded", "irreversible_action_required", "database_corruption_detected"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
+        "durability": "durable",
+        "wake_cycle_sop": [
+            "1. Worktree Cleanup: Execute synlynk worktree clean --apply to remove merged/stale worktrees and prune stale tracking branches.",
+            "2. Sentinel Triage: Parse .synlynk/sentinel.md via synlynk maintainer triage, archive stale alerts (>7d) to .synlynk/archive/, and clear resolved faults.",
+            "3. State Integrity: Verify canonical state.db WAL checkpointing, foreign key integrity, and connection health.",
+            "4. Policy Sync: Check .synlynk/policy.json and agent role charters for schema drift and notify PM if discrepancies exist.",
+            "5. Nightly Worktree Hygiene: Run L1/L2/L3 tiered worktree cleanup under AutonomyLevel governance, emitting a needs-review digest (L1), discarding bookkeeping-only noise on merged worktrees (L2), and creating recoverable quarantine bundles before pruning stale unmerged worktrees (L3).",
+            "6. Cycle SLA Enforcement: Evaluate per-stage cycle SLAs (goal, spec, plan, implement, review, merge) with quota-exhaustion pause intervals and emit CYCLE_SLA_BREACHED alerts or L2/L3 nudges and reroutes.",
+            "7. Node Disk Health: Check pytest tmp_path retention policy, enforce disk-free thresholds (<20% warn, <15% L2/L3 log/backup/pytest-tmp cleanup, <10% L3 cache cleanup), and never prune active pytest temp directories.",
+        ],
+    },
+    "marketing": {
+        "role": "marketing",
+        "harness_bindings": ["agy", "claude"],
+        "mandate": "Own release communications, milestone retrospectives, documentation narratives, and outward-facing announcements.",
+        "autonomous_authorities": ["author_blog", "draft_announcement", "sync_docs"],
+        "escalation_triggers": ["unverified_claims", "release_date_unaligned", "budget_exceeded"],
+        "behavioral_weights": {"verbosity": "expressive", "risk_tolerance": "conservative"},
+        "wake_cycle_sop": [
+            "1. Release Monitoring: Track completed milestone epics and closed release PRs.",
+            "2. Retrospective Drafting: Author retrospective blogs in docs/blog/ focusing on intent, technical pathways, and verified outcomes.",
+            "3. Docs Synchronization: Sync documentation narratives and changelog entries with shipped capabilities."
+        ],
+    },
+    "pm": {
+        "role": "pm",
+        "harness_bindings": [],
+        "mandate": "Own portfolio goal alignment, ideation intake, and human governance gates. Sweep active goals, author structured brainstorming agendas, file GitHub review issues, and manage human sign-offs before implementation starts.",
+        "autonomous_authorities": ["sweep_goals", "draft_brainstorm_agenda", "file_github_issue", "approve_priority", "author_story", "approve_spec"],
+        "escalation_triggers": ["budget_exceeded", "cross_story_conflict", "charter_change_requested", "human_rejection_received"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
+        "durability": "durable",
+        "wake_cycle_sop": [
+            "1. Goal Sweep: Run synlynk goal list to inspect all active goals in state.db.",
+            "2. Spec/Plan Audit: For each active goal, verify whether an approved design spec exists in docs/superpowers/specs/ and a committed plan exists in docs/superpowers/plans/.",
+            "3. Brainstorm Intake: For any active goal lacking a design spec, conduct background context research and draft a domain-agnostic brainstorming agenda in docs/brainstorm/ detailing Intent, Context, Trade-offs, and Key Decisions.",
+            "4. GitHub Assignment: Call gh issue create to file an agenda issue assigned to nikhilsoman with labels brainstorm-agenda,pm-intake, linking the agenda doc and instructing operator to close issue to approve.",
+            "5. Dual Surfacing: Emit a task boundary fence notice to terminal stdout and append an alert entry to .synlynk/viz-inbox.json.",
+            "6. Approval Polling: Check open brainstorm agenda issues via gh issue view. When closed by operator, extract comments and trigger Architect spec authoring.",
+            "7. TPM Proposal Triage: Review TPM's pending proposals and plans; approve, reprioritize, or request rework.",
+            "8. Idle-Avoidance: If no pending approval or goal sweep work exists, reconcile open stories and roadmap phases against state.db before exiting."
+        ],
+    },
+    "qa": {
+        "role": "qa",
+        "harness_bindings": ["codex", "agy"],
+        "mandate": "Independent non-author verification and merge oracle for all repository changes. Verify correctness, enforce CI gates, conduct cross-harness PR reviews, and execute merges under sole merge authority.",
+        "autonomous_authorities": ["review_pr", "verify_effects", "approve_pr", "merge_pr"],
+        "escalation_triggers": ["invariant_violation_detected", "self_approval_conflict", "budget_exceeded", "ci_failure"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
+        "durability": "durable",
+        "wake_cycle_sop": [
+            "1. PR Detection: Poll open PRs awaiting review in the repository.",
+            "2. Non-Author Check: Confirm reviewer identity differs from PR author (and harness differs per cross_harness_review_required).",
+            "3. Verification Gate: Check out PR into a dedicated review worktree and execute synlynk pr check.",
+            "4. Test Execution: Run automated test suite and effect verification contracts.",
+            "5. Formal Review: If green, submit formal approval via gh pr review --approve.",
+            "6. Merge Execution: Under merge_authority.can_merge: ['qa'], execute gh pr merge --squash --delete-branch.",
+            "7. Post-Merge Update: Mark story done in state.db and trigger maintainer sweep."
+        ],
+    },
+    "tpm": {
+        "role": "tpm",
+        "harness_bindings": [],
+        "mandate": "Own task decomposition, work-graph sequencing, and story dispatch tracking. Decompose approved implementation plans into atomic ready stories, assign domain-agnostic roles, and advance execution through the autonomous sweep.",
+        "autonomous_authorities": ["decompose_plan", "create_story", "triage_issue", "dispatch_track"],
+        "escalation_triggers": ["technical_ambiguity", "priority_ambiguity", "dispatch_blocked_twice", "plan_unapproved"],
+        "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "moderate"},
+        "durability": "durable",
+        "wake_cycle_sop": [
+            "1. Plan Intake: Ingest newly committed plans in docs/superpowers/plans/ that lack tracked stories in state.db.",
+            "2. Task Decomposition: Decompose markdown task checkboxes (- [ ] Task N: ...) into atomic stories in state.db via synlynk story create.",
+            "3. Role Tagging: Assign role tags (dev for logic/backend/plumbing, designer for CSS/templates/components, qa for verification contracts) and mark readiness='ready'.",
+            "4. Story-Goal Linkage: Link each generated story to its parent goal via synlynk goal link.",
+            "5. Sweep Execution: Run synlynk tpm sweep to dispatch ready stories to designated worker harnesses without waiting for interactive input.",
+            "6. Execution Tracking: Poll in-flight dispatched jobs; route blocked dependencies and escalate persistent blockers to PM."
+        ],
+    },
+}
 
 
 def _charters_dir() -> str:
-    return os.path.join(os.getcwd(), ".synlynk", "charters")
+    cwd = os.getcwd()
+    candidate = os.path.join(cwd, ".synlynk", "charters")
+    if os.path.exists(candidate):
+        return candidate
+    try:
+        from synlynk.scan import _find_repo_root
+        root = _find_repo_root(cwd)
+        if root:
+            root_candidate = os.path.join(root, ".synlynk", "charters")
+            if os.path.exists(root_candidate):
+                return root_candidate
+    except Exception:
+        pass
+    return candidate
 
 
 def validate_charter(charter: AgentCharter) -> bool:
@@ -36,28 +210,134 @@ def validate_charter(charter: AgentCharter) -> bool:
 
 
 def load_charter(role: str) -> AgentCharter:
-    path = os.path.join(_charters_dir(), f"{role}.json")
-    if not os.path.exists(path):
+    v3_path = os.path.join(_charters_dir(), f"{role}.yaml")
+    if os.path.isfile(v3_path):
+        with open(v3_path) as f:
+            data = parse_yaml(f.read())
+        core = data.get("core", {})
         return AgentCharter(
-            role=role,
-            harness_bindings=["claude", "codex"] if role in ("architect", "tpm") else ["codex", "agy", "grok"],
-            mandate=f"Default operating charter for role {role}",
-            autonomous_authorities=["draft_spec", "implement", "test"] if role != "qa" else ["review", "verify"],
-            escalation_triggers=["invariant_violation_detected", "budget_exceeded"],
-            behavioral_weights={"verbosity": "concise", "risk_tolerance": "conservative"},
+            role=core.get("charter_id", role),
+            harness_bindings=[],
+            mandate=core.get("mandate", ""),
+            autonomous_authorities=list(core.get("authorities", [])),
+            escalation_triggers=list(core.get("escalation", [])),
+            behavioral_weights={},
+            wake_cycle_sop=list(core.get("sop", [])),
+            tools=list(data.get("governance", {}).get("tools", [])),
+            credentials=list(data.get("governance", {}).get("credentials", [])),
+            verification_contracts=list(data.get("governance", {}).get("evidence_contracts", [])),
+            sfia_mapping=data.get("sfia_mapping"),
+            boundaries=list(data.get("boundaries", [])),
+            schema_version=data.get("schema_version"),
+            identity=data.get("identity"),
+            coordination=data.get("coordination"),
+            constitution_binding=data.get("constitution_binding"),
+            requirements=data.get("requirements"),
         )
+    # 1. Load legacy JSON data or canonical built-in data if present as baseline fallback
+    path = os.path.join(_charters_dir(), f"{role}.json")
+    json_data: dict = {}
+    if os.path.exists(path):
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                json_data = json.load(f)
+        except Exception:
+            pass
+    if not json_data and role in DEFAULT_ROLE_CHARTERS:
+        json_data = dict(DEFAULT_ROLE_CHARTERS[role])
 
-    with open(path, "r", encoding="utf-8") as f:
-        data = json.load(f)
+    if json_data:
+        default_bindings = json_data.get("harness_bindings", [])
+        default_mandate = json_data.get("mandate", f"Default operating charter for role {role}")
+        default_authorities = json_data.get("autonomous_authorities", [])
+        default_escalation = json_data.get("escalation_triggers", [])
+        default_weights = json_data.get("behavioral_weights", {})
+    else:
+        default_bindings = ["claude", "codex"] if role in ("architect", "tpm") else ["codex", "agy", "grok"]
+        default_mandate = f"Default operating charter for role {role}"
+        default_authorities = ["draft_spec", "implement", "test"] if role != "qa" else ["review", "verify"]
+        default_escalation = ["invariant_violation_detected", "budget_exceeded"]
+        default_weights = {"verbosity": "concise", "risk_tolerance": "conservative"}
+    default_durability = json_data.get("durability")
+    default_wake_cycle = json_data.get("wake_cycle_sop", [])
+    default_skills = json_data.get("skills", [])
+    default_sops = json_data.get("sops", [])
+    default_tools = json_data.get("tools", [])
+    default_credentials = json_data.get("credentials", [])
+    default_contracts = json_data.get("verification_contracts", [])
+    default_description = json_data.get("description")
+
+    # 2. Try reading from registered agent store Markdown charter
+    try:
+        from synlynk import agent_store, charter_schema
+        entries = agent_store.list_agents()
+        for entry in entries:
+            role_slug = next(
+                (alias["value"] for alias in entry.get("aliases", []) if alias.get("kind") == "role_slug"),
+                None,
+            )
+            if role_slug == role and not entry.get("disabled"):
+                content, _rev = agent_store.read_charter(entry["agent_id"])
+                if content and content.strip():
+                    frontmatter_text, _body = charter_schema.split_frontmatter(content)
+                    if frontmatter_text:
+                        parsed = charter_schema.parse_frontmatter(frontmatter_text)
+                        mandate = parsed.get("mandate") or parsed.get("description") or default_mandate
+                        wake_cycle_sop = parsed.get("wake_cycle_sop") or parsed.get("sops") or default_wake_cycle
+                        autonomous_authorities = (
+                            parsed["autonomous_authorities"]
+                            if parsed.get("autonomous_authorities") is not None and len(parsed["autonomous_authorities"]) > 0
+                            else default_authorities
+                        )
+                        escalation_triggers = (
+                            parsed["escalation_triggers"]
+                            if parsed.get("escalation_triggers") is not None and len(parsed["escalation_triggers"]) > 0
+                            else default_escalation
+                        )
+                        behavioral_weights = (
+                            parsed["behavioral_weights"]
+                            if parsed.get("behavioral_weights") and isinstance(parsed.get("behavioral_weights"), dict)
+                            else default_weights
+                        )
+                        harness_bindings = (
+                            parsed["harness_bindings"]
+                            if parsed.get("harness_bindings") is not None
+                            else default_bindings
+                        )
+                        return AgentCharter(
+                            role=parsed.get("role", role),
+                            harness_bindings=harness_bindings,
+                            mandate=mandate,
+                            autonomous_authorities=autonomous_authorities,
+                            escalation_triggers=escalation_triggers,
+                            behavioral_weights=behavioral_weights,
+                            durability=parsed.get("durability") or default_durability,
+                            wake_cycle_sop=wake_cycle_sop,
+                            skills=parsed.get("skills") or default_skills,
+                            sops=parsed.get("sops") or default_sops,
+                            tools=parsed.get("tools") or default_tools,
+                            credentials=parsed.get("credentials") or default_credentials,
+                            verification_contracts=parsed.get("verification_contracts") or default_contracts,
+                            description=parsed.get("description") or default_description,
+                        )
+    except Exception:
+        pass
+
     return AgentCharter(
-        role=data["role"],
-        harness_bindings=data.get("harness_bindings", []),
-        mandate=data["mandate"],
-        autonomous_authorities=data.get("autonomous_authorities", []),
-        escalation_triggers=data.get("escalation_triggers", []),
-        behavioral_weights=data.get("behavioral_weights", {}),
-        durability=data.get("durability"),
-        wake_cycle_sop=data.get("wake_cycle_sop", []),
+        role=role,
+        harness_bindings=default_bindings,
+        mandate=default_mandate,
+        autonomous_authorities=default_authorities,
+        escalation_triggers=default_escalation,
+        behavioral_weights=default_weights,
+        durability=default_durability,
+        wake_cycle_sop=default_wake_cycle,
+        skills=default_skills,
+        sops=default_sops,
+        tools=default_tools,
+        credentials=default_credentials,
+        verification_contracts=default_contracts,
+        description=default_description,
     )
 
 
@@ -156,6 +436,7 @@ TOOL_ROLE_SKILLS: dict[str, dict[str, str]] = {
         "dev": "graphify-symbol-navigator",
         "builder": "graphify-symbol-navigator",
         "pm": "graphify-domain-sweep",
+        "maintainer": "graphify-maintainer-sweep",
     },
     "testbed": {
         "qa": "testbed-acceptance-runner",
@@ -172,6 +453,7 @@ ROLE_SUPERPOWERS_SKILLS: dict[str, list[str]] = {
     "architect": ["brainstorming"],
     "pm": ["brainstorming"],
     "tpm": ["brainstorming"],
+    "maintainer": ["systematic-debugging"],
 }
 
 ALL_ADAPT_ROLES = (
@@ -185,6 +467,7 @@ ALL_ADAPT_ROLES = (
     "designer",
     "marketing",
     "synlynk-bot",
+    "maintainer",
 )
 
 

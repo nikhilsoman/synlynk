@@ -5,6 +5,11 @@ import tempfile
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def stub_identity_key_generation(monkeypatch, tmp_path):
+    import synlynk.team as team_mod
+    monkeypatch.setattr(team_mod, "_ensure_identity_key", lambda: str(tmp_path / "missing.key"))
+
 
 def _job_id(agent: str, task: str, timestamp: float) -> str:
     return "job-" + hashlib.md5(f"{agent}{task}{timestamp}".encode()).hexdigest()[:8]
@@ -47,7 +52,18 @@ def _dispatch_git_worktree_job(monkeypatch):
             raise ProcessLookupError()
         return real_kill(p, sig)
 
+    real_waitpid = os.waitpid
+
+    def _mock_waitpid(p, opts):
+        if p == 4242:
+            raise ChildProcessError()
+        return real_waitpid(p, opts)
+
+    import synlynk.jobs as jobs_mod
+
     monkeypatch.setattr(os, "kill", _mock_kill)
+    monkeypatch.setattr(os, "waitpid", _mock_waitpid)
+    monkeypatch.setattr(jobs_mod.os, "waitpid", _mock_waitpid)
     monkeypatch.setattr(dispatch_mod, "process_identity_check", lambda pid, expected: "safe to kill")
     sl._save_jobs([job])
     return job
@@ -957,7 +973,11 @@ def test_dispatch_gitstateverified_job_stall_clean_worktree_still_kills(git_work
 
     assert result is True
     assert job["status"] == "failed"
-    assert killed == [(job["pid"], signal.SIGKILL)]
+    assert killed == [
+        (job["pid"], signal.SIGTERM),
+        (job["pid"], 0),
+        (job["pid"], signal.SIGKILL),
+    ]
 
 
 def test_dispatch_gitstateverified_job_reconciliation_tags_harness_internal_timeout(git_worktree_repo, monkeypatch):
@@ -1011,7 +1031,11 @@ def test_dispatch_gitstateverified_job_stall_stale_nonempty_log_still_kills(git_
 
     assert result is True
     assert job["status"] == "failed"
-    assert killed == [(job["pid"], signal.SIGKILL)]
+    assert killed == [
+        (job["pid"], signal.SIGTERM),
+        (job["pid"], 0),
+        (job["pid"], signal.SIGKILL),
+    ]
 
 
 def test_dispatch_gitstateverified_job_stall_fresh_nonempty_log_not_killed(git_worktree_repo, monkeypatch, tmp_path):
@@ -1454,8 +1478,8 @@ def test_extend_tokencost_extraction_with_cache_b_rate_table_lookup():
     fallback = sl._model_rate_for_version("unrecognized-model")
     gemini = sl._model_rate_for_version("gemini-2.5-pro")
 
-    assert known["input"] == 0.015
-    assert known["output"] == 0.075
+    assert known["input"] == 0.005
+    assert known["output"] == 0.025
     assert fallback["input"] == 0.003
     assert fallback["output"] == 0.015
     assert gemini["input"] == 0.00125

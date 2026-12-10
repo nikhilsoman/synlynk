@@ -8,6 +8,8 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Orientation gateway (always available)
 
+- `session bearings` — sustain
+- `bearings` — sustain
 - `governs` — visualize
 - `preflight` — open
 - `status` — visualize
@@ -19,6 +21,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `home` (primary) — open
 - `init` (primary) — open
 - `start` (primary) — open
+- `new` (primary) — open
 - `quickstart` (primary) — open
 - `brainstorm` (primary) — goal
 - `brief` (primary) — visualize
@@ -27,15 +30,22 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `join` (primary) — open
 - `migrate` (secondary) — sustain
 - `configure agent` (secondary) — open
+- `configure openrouter` (secondary) — open
 - `harness add` (secondary) — open
 - `harness configure` (secondary) — open
 - `harness list` (secondary) — open
+- `harness onboard` (secondary) — open
+- `harness probe` (secondary) — open
 - `config set` (secondary) — open
 - `config nudges` (secondary) — open
+- `report` (primary) — sustain
 - `whoami` (secondary) — open
 
 ## Tier 1 — Goal
 
+- `domain list` (secondary) — visualize
+- `domain inspect` (secondary) — visualize
+- `domain status` (secondary) — visualize
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
@@ -50,9 +60,12 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `state quarantine` (secondary) — sustain
 - `state restore` (secondary) — sustain
 - `state register` (secondary) — sustain
+- `registry prune` (secondary) — sustain
 - `decide` (primary) — goal
 - `goal create` (primary) — goal
 - `goal list` (primary) — goal
+- `intent capture` (primary) — goal
+- `intent list` (secondary) — goal
 - `session open` (primary) — sustain
 - `session status` (primary) — sustain
 - `session checkpoint` (secondary) — sustain
@@ -60,6 +73,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `goal link` (primary) — goal
 - `goal status` (primary) — goal
 - `goal update` (primary) — goal
+- `goal packaging` (secondary) — goal
 - `story create` (primary) — goal
 - `story list` (primary) — goal
 - `story ready` (secondary) — goal
@@ -67,6 +81,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `story done` (secondary) — goal
 - `story reclaim` (secondary) — goal
 - `story claim` (secondary) — goal
+- `story update` (secondary) — goal
+- `story depend` (secondary) — goal
+- `story sync` (secondary) — goal
 - `backlog capture` (secondary) — open
 - `backlog list` (secondary) — open
 - `backlog sync` (secondary) — open
@@ -74,6 +91,12 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `backlog triage` (primary) — open
 - `backlog auto-promote` (secondary) — open
 - `roadmap add` (secondary) — sustain
+- `roadmap update` (secondary) — sustain
+- `roadmap reassign` (secondary) — sustain
+- `roadmap render` (secondary) — sustain
+- `roadmap check` (secondary) — sustain
+- `edition show` (secondary) — sustain
+- `edition set` (secondary) — sustain
 - `open` (primary) — open
 - `launch` (primary) — open
 - `roles` (secondary) — open
@@ -81,12 +104,18 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `type seed` (secondary) — execute
 - `type relabel` (secondary) — execute
 - `connector add` (secondary) — execute
+- `governs start` (primary) — goal
+- `governs audit` (secondary) — visualize
+- `governs rephase` (secondary) — sustain
+- `governs reconcile-unplaced` (secondary) — sustain
 - `fleet list` (secondary) — open
 - `fleet apply` (secondary) — open
+- `onboard repair` (secondary) — sustain
 
 ## Tier 2 — Execute
 
 - `swarm dispatch` (primary) — execute
+- `swarm lease` (primary) — execute
 - `swarm status` (secondary) — visualize
 - `swarm destroy` (secondary) — execute
 - `media generate` (secondary) — sustain
@@ -94,21 +123,31 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `models show` (secondary) — sustain
 - `models discover` (secondary) — sustain
 - `heal` (primary) — sustain
+- `ibpd status` (primary) — sustain
+- `ibpd tiers` (secondary) — sustain
+- `ibpd quote` (secondary) — sustain
 - `dispatch` (primary) — execute
 - `backfill-capability-ratings` (secondary) — execute
 - `charters adapt` (secondary) — sustain
+- `charter migrate` (secondary) — sustain
 - `jobs` (primary) — execute
 - `jobs handoff` (secondary) — execute
 - `jobs reap` (secondary) — execute
 - `jobs reconcile` (secondary) — execute
+- `jobs cleanup-resolve` (secondary) — execute
 - `gc` (secondary) — sustain
 - `schedule` (primary) — execute
 - `tpm sweep` (primary) — execute
 - `pm sweep` (primary) — execute
 - `tpm wake` (primary) — execute
 - `pm wake` (primary) — execute
+- `autonomy status` (secondary) — sustain
+- `autonomy promote` (secondary) — sustain
+- `autonomy demote` (secondary) — sustain
 - `governs sweep` (primary) — sustain
+- `spec lint` (primary) — goal
 - `release` (primary) — release
+- `release-split approve` (secondary) — release
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
 - `pr check` (primary) — release
@@ -131,6 +170,11 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `shell` (secondary) — execute
 - `sentinel list` (secondary) — execute
 - `sentinel clear` (secondary) — execute
+- `maintainer triage` (secondary) — sustain
+- `maintainer probe` (secondary) — sustain
+- `maintainer sweep` (secondary) — sustain
+- `maintainer burndown` (secondary) — sustain
+- `maintainer wake` (secondary) — sustain
 - `cost log` (secondary) — sustain
 - `cost true-up` (secondary) — sustain
 - `cost billing` (secondary) — sustain
@@ -138,6 +182,14 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost capture-session` (secondary) — sustain
+- `cost reprice` (secondary) — sustain
+- `cost session` (secondary) — sustain
+- `cost link-session` (secondary) — sustain
+- `cost backfill-native` (secondary) — sustain
+- `hook` (secondary) — sustain
+- `context checkpoint` (secondary) — sustain
+- `context pack` (secondary) — sustain
 - `credit grant` (secondary) — sustain
 - `quota` (secondary) — sustain
 - `quota advisory` (secondary) — sustain
@@ -148,6 +200,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability report` (secondary) — sustain
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
+- `capability regen` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain
@@ -175,6 +228,26 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `gateway probe` (primary) — sustain
 - `gateway dispatch` (primary) — execute
 
+### Resolve aged cleanup uncertainty
+
+Use `jobs cleanup-resolve` only when a job remains `cleanup_unverified` after
+its persisted cleanup deadline and an operator has independently accepted the
+risk that a descendant process may still be running:
+
+```shell
+synlynk jobs cleanup-resolve job-1234 \
+  --accept-risk \
+  --reason "host reboot independently confirmed"
+```
+
+The command rejects unknown jobs, missing acknowledgements, blank reasons, and
+requests made before `cleanup_deadline_at` (normally 300 seconds after an
+unverified cleanup). On success it appends the OS user, timestamp, and reason to
+the lifecycle audit, sets `process_state` to `cleanup_overridden`, and releases
+the job's capacity reservation atomically. This is an explicit risk override:
+it does not claim `stopped_verified` and does not change the independent effect
+state.
+
 ## Tier 3 — Team / Enterprise
 
 - `workspace add-repo` (primary) — open
@@ -198,6 +271,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `identity show` — open
 - `identity whoami` — open
 - `identity triplet` — open
+- `identity revoke` — sustain
 - `relay peer list` — sustain
 - `relay peer add` — sustain
 - `events tail` — sustain

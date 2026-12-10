@@ -85,7 +85,9 @@ def _remote(model_id: str, family_id: str, harness: str, tier=EntitlementTier.ME
 
 BUILTIN_FAMILIES = (
     ModelFamily("claude-5", "anthropic", ContextGeometry(200_000, 16_384, True), ("tool_calling", "json_schema", "vision", "prompt_caching")),
+    ModelFamily("gemini-4", "google", ContextGeometry(1_000_000, 32_768, True), ("tool_calling", "json_schema", "vision")),
     ModelFamily("gemini-3", "google", ContextGeometry(1_000_000, 32_768, True), ("tool_calling", "json_schema", "vision")),
+    ModelFamily("gpt-6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("gpt-5.6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("grok-4", "xai", ContextGeometry(500_000, 0, True), ("tool_calling", "json_schema", "vision")),
     ModelFamily("gemma-2", "meta", ContextGeometry(8_192, 4_096, False), ("tool_calling",)),
@@ -104,12 +106,17 @@ BUILTIN_MODEL_CATALOG = (
     _remote("claude-haiku-4-5-20251001", "claude-5", "claude", EntitlementTier.INCLUDED_IN_BASE),
     # Live `agy models` roster as of 2026-10-14 (gh:#2268). The previous
     # gemini-3.7-flash-medium / gemini-3.1-pro-* ids are rejected by the CLI.
+    _remote("gemini-4-hydrogen-low", "gemini-4", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gemini-4-hydrogen-medium", "gemini-4", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gemini-4-hydrogen-high", "gemini-4", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
+    _remote("gemini-4-hydrogen-xhigh", "gemini-4", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("gemini-3.8-flash-low", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-medium", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-high", "gemini-3", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("claude-sonnet-4-6", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("claude-opus-4-6-thinking", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("gpt-oss-120b-medium", "gpt-5.6", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gpt-6.1-terra", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-5.6-luna", "gpt-5.6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     # Live `grok models` roster as of 2026-10-21 (gh:#2457).
     _remote("grok-4.7", "grok-4", "grok", EntitlementTier.METERED_EXTRA_USAGE_ONLY),
@@ -149,7 +156,7 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
         "tiers": {
             "fast": {
                 "claude": "claude-haiku-4-5-20251001",
-                "agy": "gemini-3.8-flash-medium",
+                "agy": "gemini-4-hydrogen-medium",
                 "codex": "gpt-5.6-luna",
                 "grok": "grok-4.6",
                 "local": "Ornith-1.0-9B-4bit",
@@ -157,8 +164,8 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
             },
             "pro": {
                 "claude": "claude-sonnet-5",
-                "agy": "gemini-3.8-flash-high",
-                "codex": "gpt-5.6-luna",
+                "agy": "gemini-4-hydrogen-high",
+                "codex": "gpt-6.1-terra",
                 "grok": "grok-4.7",
                 "local": "Ornith-1.0-9B-4bit",
                 "muse": "muse-spark-1.3",
@@ -182,9 +189,9 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
 # Heads match `agy models` on 2026-10-14; the heuristic below covers the
 # next rename without another hardcoded-only failure (gh:#2268).
 _AGY_TIER_DISCOVERY_PREFERENCE = {
-    "fast": ("gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-3.8-flash-high"),
-    "pro": ("gemini-3.8-flash-high", "gemini-3.8-flash-medium", "claude-sonnet-4-6"),
-    "reasoning": ("claude-opus-4-6-thinking", "gemini-3.8-flash-high", "claude-sonnet-4-6"),
+    "fast": ("gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-3.8-flash-high"),
+    "pro": ("gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "claude-sonnet-4-6"),
+    "reasoning": ("gemini-4-hydrogen-xhigh", "claude-opus-4-6-thinking", "gemini-4-hydrogen-high", "gemini-3.8-flash-high", "claude-sonnet-4-6"),
 }
 
 # Preference order when a catalog id is absent from the live Grok roster (gh:#2291).
@@ -194,11 +201,14 @@ _GROK_TIER_DISCOVERY_PREFERENCE = {
     "reasoning": ("grok-4.7", "grok-4.6"),
 }
 
-# Preference order when a catalog id is absent from live Codex config/probe (gh:#2291).
+# Preference order when a catalog id is absent from live Codex config/probe.
+# Each tuple stays inside one tier. Codex discovery is a single config.toml
+# model, not a roster, so a pro id must not be a reasoning or fast fallback
+# (gh:#2291, gh:#2552).
 _CODEX_TIER_DISCOVERY_PREFERENCE = {
     "fast": ("gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-6-luna"),
-    "pro": ("gpt-5.6-terra", "gpt-5.6-luna", "gpt-6-luna", "gpt-5.5"),
-    "reasoning": ("gpt-5.6-sol", "gpt-6.1-sol", "gpt-5.6-terra"),
+    "pro": ("gpt-6.1-terra", "gpt-5.6-terra"),
+    "reasoning": ("gpt-5.6-sol", "gpt-6.1-sol"),
 }
 
 _DISCOVERY_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
@@ -292,7 +302,11 @@ def _heuristic_grok_tier_model(tier: str, discovered: list[str]) -> str | None:
 
 
 def _heuristic_codex_tier_model(tier: str, discovered: list[str]) -> str | None:
-    """Pick a live Codex model id when none of the preferred ids are present (gh:#2291)."""
+    """Pick a live Codex model id when none of the preferred ids are present.
+
+    Markers are tier-specific. A generic ``gpt`` match, or another tier's
+    name, would assign one config.toml model to every tier (gh:#2552).
+    """
     def first(predicate) -> str | None:
         for name in discovered:
             if predicate(name.lower()):
@@ -305,22 +319,17 @@ def _heuristic_codex_tier_model(tier: str, discovered: list[str]) -> str | None:
             or first(lambda name: "mini" in name)
             or first(lambda name: "fast" in name)
             or first(lambda name: "flash" in name)
-            or first(lambda name: "gpt" in name)
         )
     if tier == "pro":
         return (
             first(lambda name: "terra" in name)
             or first(lambda name: "pro" in name)
-            or first(lambda name: "luna" in name)
-            or first(lambda name: "gpt" in name)
         )
     if tier == "reasoning":
         return (
             first(lambda name: "sol" in name)
             or first(lambda name: "reasoning" in name or "think" in name)
             or first(lambda name: "o3" in name or "o1" in name)
-            or first(lambda name: "terra" in name)
-            or first(lambda name: "gpt" in name)
         )
     return None
 
@@ -346,8 +355,40 @@ def _pick_discovered_tier_model(harness: str, tier: str, configured: str, discov
             if candidate in discovered:
                 return candidate
         heuristic = _heuristic_codex_tier_model(tier, discovered)
-        return heuristic or discovered[0]
+        # Codex has no model-list CLI. One unrelated id is not a roster,
+        # so keep the allowlisted configured model instead of discovered[0].
+        return heuristic or configured
     return configured
+
+
+def _pick_unclassified_tier_model(
+    harness: str, tier: str, configured: str, candidates: list[str],
+) -> str:
+    """Use unclassified rows only when they carry an unambiguous tier signal."""
+    if configured in candidates:
+        return configured
+    preferences = {
+        "agy": _AGY_TIER_DISCOVERY_PREFERENCE,
+        "grok": _GROK_TIER_DISCOVERY_PREFERENCE,
+        "codex": _CODEX_TIER_DISCOVERY_PREFERENCE,
+    }.get(harness, {})
+    preference_tiers = {
+        candidate: sum(candidate in values for values in preferences.values())
+        for values in preferences.values()
+        for candidate in values
+    }
+    for candidate in preferences.get(tier, ()):
+        if candidate in candidates and preference_tiers.get(candidate, 0) == 1:
+            return candidate
+    if len(candidates) < 2:
+        return configured
+    heuristic = (
+        _heuristic_agy_tier_model(tier, candidates) if harness == "agy"
+        else _heuristic_grok_tier_model(tier, candidates) if harness == "grok"
+        else _heuristic_codex_tier_model(tier, candidates) if harness == "codex"
+        else None
+    )
+    return heuristic or configured
 
 
 # A scraped log fragment is not a model id (gh:#2441). Execution-log rows
@@ -428,6 +469,31 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
                 if live_models and harness in ("agy", "grok", "codex"):
                     return _pick_discovered_tier_model(harness, tier, model_id, live_models)
                 return model_id
+        if harness in ("agy", "grok", "codex") and not live_models:
+            unclassified_models = [
+                row["model_id"]
+                for row in get_active_harness_models(conn, harness=harness)
+                if row.get("complexity_tier") in (None, "low", "medium", "high")
+                and is_plausible_model_id(row.get("model_id"))
+                and row["model_id"] in allowlisted
+            ]
+            if unclassified_models:
+                configured = _static_tier_model(tier, harness, repo_path)
+                fallback_candidates = unclassified_models
+                static_tiers = {
+                    _static_tier_model(name, harness, repo_path)
+                    for name in ("fast", "pro", "reasoning")
+                }
+                if tier != "fast" and len(static_tiers) == 1 and configured in unclassified_models:
+                    fallback_candidates = [
+                        model_id for model_id in unclassified_models
+                        if model_id != configured
+                    ]
+                fallback = _pick_unclassified_tier_model(
+                    harness, tier, configured, fallback_candidates
+                )
+                if fallback:
+                    return fallback
         # No allowlisted discovery row: fall through to the curated static
         # fallback below instead of returning a scraped or retired model.
 
@@ -749,23 +815,30 @@ def discovered_model_ids(harness: str) -> list[str]:
     return list(ids)
 
 
-def _probe_http(url: str, timeout: float = 1.5) -> list[str]:
+def _probe_http(url: str, timeout: float = 1.5, headers: dict | None = None) -> list[str]:
     try:
-        with urllib.request.urlopen(url, timeout=timeout) as response:
+        req = urllib.request.Request(url, headers=headers or {})
+        with urllib.request.urlopen(req, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
-        values = payload.get("models", []) if isinstance(payload, dict) else payload
-        return [str(item.get("name") or item.get("id")) for item in values if isinstance(item, dict) and (item.get("name") or item.get("id"))]
+        if isinstance(payload, dict):
+            values = payload.get("data") or payload.get("models") or []
+        else:
+            values = payload
+        return [str(item.get("id") or item.get("name")) for item in values if isinstance(item, dict) and (item.get("id") or item.get("name"))]
     except (OSError, ValueError, urllib.error.URLError):
         return []
 
 
 def probe_local_runtimes(timeout: float = 1.5) -> list[ModelSpec]:
     found: list[ModelSpec] = []
+    # 1. Probe standard Ollama socket
     ollama = os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434").rstrip("/")
     if not ollama.startswith("http"):
         ollama = "http://" + ollama
     for name in _probe_http(ollama + "/api/tags", timeout):
         found.append(ModelSpec(name, "discovered", "local", locality="on_device_local", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL, discovered=True, discovery_source="ollama:/api/tags"))
+    
+    # 2. Probe oMLX Apple Silicon local socket
     base = os.environ.get("OMLX_BASE_URL", "http://127.0.0.1:8000").rstrip("/")
     for path in ("/v1/models", "/api/models"):
         for name in _probe_http(base + path, timeout):
@@ -775,6 +848,29 @@ def probe_local_runtimes(timeout: float = 1.5) -> list[ModelSpec]:
         for path in model_dir.rglob("*"):
             if path.is_file() and path.suffix.lower() in {".gguf", ".safetensors", ".mlx"}:
                 found.append(ModelSpec(path.stem, "discovered", "local", locality="on_device_local", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL, discovered=True, discovery_source="omlx:filesystem"))
+    
+    # 3. Probe OpenAI-compatible gateways: NVIDIA DGX Spark, vLLM, LiteLLM, or custom local OpenAI endpoint
+    # Checked via OPENAI_BASE_URL, SYNLYNK_LOCAL_AI_URL, or VLLM_BASE_URL
+    gateway_urls: list[tuple[str, str]] = []
+    for env_var, source_tag in (
+        ("OPENAI_BASE_URL", "openai_gateway"),
+        ("SYNLYNK_LOCAL_AI_URL", "local_ai"),
+        ("VLLM_BASE_URL", "vllm"),
+    ):
+        raw_val = os.environ.get(env_var, "").strip()
+        if raw_val:
+            if not raw_val.startswith("http"):
+                raw_val = "http://" + raw_val
+            gateway_urls.append((raw_val.rstrip("/"), source_tag))
+
+    api_key = os.environ.get("SYNLYNK_LOCAL_AI_KEY") or os.environ.get("OPENAI_API_KEY")
+    req_headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+
+    for g_url, source_tag in gateway_urls:
+        models_url = g_url if g_url.endswith("/models") else f"{g_url}/models"
+        for name in _probe_http(models_url, timeout, headers=req_headers):
+            found.append(ModelSpec(name, "discovered", "local", locality="on_device_local", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL, discovered=True, discovery_source=f"{source_tag}:{models_url}"))
+
     return list({m.model_id: m for m in found}.values())
 
 

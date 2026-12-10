@@ -11,6 +11,29 @@ def test_agy_baseline_replaces_gemini():
     assert "agy" in HARNESS_CAPABILITY_BASELINES
 
 
+def test_proposal_approval_execution_continuity_is_present_across_instruction_files():
+    from synlynk import _build_templates
+
+    invariant = "## Proposal Approval Execution Continuity"
+    required_rules = (
+        "approved proposal authorizes continuous execution of its approved scope",
+        "Do not request the same approval again",
+        "scope, authority, budget, and gates",
+    )
+    templates = _build_templates()
+    for name in ("AI_INSTRUCTIONS.md", "CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md"):
+        content = templates[name]
+        assert invariant in content
+        for rule in required_rules:
+            assert rule in content
+
+    for name in ("AI_INSTRUCTIONS.md", "CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md"):
+        content = open(name, encoding="utf-8").read()
+        assert invariant in content
+        for rule in required_rules:
+            assert rule in content
+
+
 def test_gemini_md_template_has_no_transition_note(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     from synlynk import _build_templates

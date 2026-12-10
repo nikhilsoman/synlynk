@@ -196,6 +196,33 @@ def test_run_parity_remediation_dry_run(tmp_path):
     assert ".synlynk/policy.json" in res["files_to_touch"]
 
 
+def test_parity_remediation_repairs_authoritative_partial_slots(tmp_path):
+    import subprocess
+    from synlynk.parity import run_parity_remediation
+
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "Test User"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    config_dir = tmp_path / ".synlynk"
+    config_dir.mkdir()
+    original = {"agent_slots": {"claude": "custom-claude"}, "custom": "keep"}
+    (config_dir / "workspace.json").write_text(json.dumps(original))
+    (tmp_path / "pyproject.toml").write_text("[project]\nname = 'parity-test'\n")
+    subprocess.run(["git", "add", "."], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=tmp_path, check=True, capture_output=True)
+
+    dry = run_parity_remediation(str(tmp_path), dry_run=True)
+    assert any("agent_slots missing" in gap for gap in dry["gaps_identified"])
+    result = run_parity_remediation(str(tmp_path), branch="fix/parity-test")
+    assert result["status"] == "SUCCESS"
+    workspace = json.loads((Path(result["worktree"]) / ".synlynk" / "workspace.json").read_text())
+    assert workspace["custom"] == "keep"
+    assert workspace["agent_slots"] == {
+        "claude": "custom-claude", "codex": "codex", "agy": "agy", "grok": "grok"
+    }
+    assert json.loads((config_dir / "workspace.json").read_text()) == original
+
+
 def test_run_parity_remediation_live(tmp_path):
     import subprocess
     subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True)

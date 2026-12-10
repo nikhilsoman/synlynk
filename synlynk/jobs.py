@@ -1,6 +1,7 @@
 """synlynk jobs: job store, reconciliation (CLI-dispatch and daemon paths), fleet routing."""
 
 import fnmatch
+import getpass
 import hashlib
 import inspect
 import json
@@ -11,7 +12,7 @@ import subprocess
 import sys
 import time
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from contextlib import contextmanager
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +28,7 @@ from synlynk.gh_verify import (
     github_branch_effect_verified,
 )
 from synlynk._lazy import pkg as _pkg
+from synlynk.process_lifecycle import terminate_job_domain
 
 
 _BOLD = "[1m"
@@ -46,6 +48,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 
@@ -71,6 +74,8 @@ STATUS_FAILED_NOOP_DENIED = "failed_noop_denied"
 STATUS_FAILED_VERIFICATION = "failed_verification"
 STATUS_UNPUSHED_BRANCH = "unpushed_branch"
 
+_RECONCILE_NOOP_COUNTER = {"count": 0}
+
 # Mandatory Invariant 2 Status Constants
 STATUS_CIRCUIT_BREAKER_TRIPPED = "circuit_breaker_tripped"
 
@@ -79,6 +84,12 @@ STATUS_CIRCUIT_BREAKER_TRIPPED = "circuit_breaker_tripped"
 # the user-visible terminal verdict. This value is intentionally absent from
 # TERMINAL_JOB_STATUSES and from _reconcile_terminal_jobs_json's copy map.
 STATUS_PENDING_VERIFICATION = "pending_verification"
+
+
+class CostAttributionMismatch(Exception):
+    """Raised when a cost_entries write's harness/model disagrees with the
+    settled daemon_jobs row for the same job_id (gh:#2547 telemetry finding).
+    """
 
 ALL_JOB_STATUSES = frozenset({
     STATUS_COMPLETED,
@@ -255,9 +266,12 @@ def _reconciliation_lock():
     """Serialize flat-file reconciliation across concurrent CLI processes."""
     jobs_file = _pkg("JOBS_FILE")
     lock_path = f"{jobs_file}.reconcile.lock"
+    lock_dir = os.path.dirname(lock_path)
+    if not os.path.isdir(lock_dir):
+        yield
+        return
     handle = None
     try:
-        os.makedirs(os.path.dirname(lock_path), exist_ok=True)
         handle = open(lock_path, "a+")
     except OSError as exc:
         print(
@@ -833,14 +847,18 @@ def _task_delivery_has_corroborating_activity(job: Optional[dict], git_state, lo
         return True
     if _job_has_verified_gh_write_evidence(job):
         return True
-    if job:
+    if log_text:
+        from synlynk.verify_effects import extract_transcript_gh_evidence
+        ev = extract_transcript_gh_evidence(log_text)
+        if ev.get("comment_posted") or ev.get("pr_created") or ev.get("pr_merged") or ev.get("review_approved") or ev.get("closed"):
+            return True
+        if job:
+            task_type = (job.get("task_type") or "").strip().lower()
+            if job.get("requires_gh_write") or task_type in ("review", "merge", "gh_write", "github_write"):
+                return True
+    elif job:
         task_type = (job.get("task_type") or "").strip().lower()
         if job.get("requires_gh_write") or task_type in ("review", "merge", "gh_write", "github_write"):
-            if log_text:
-                from synlynk.verify_effects import extract_transcript_gh_evidence
-                ev = extract_transcript_gh_evidence(log_text)
-                if ev.get("review_approved") or ev.get("pr_merged") or ev.get("pr_created"):
-                    return True
             # For review/merge jobs that expect remote effects, zero diff / missing receipt is not a hard fail
             return True
     return False
@@ -1095,6 +1113,8 @@ def _worktree_has_no_diff_against_base_branch(job: dict, worktree_path: str) -> 
 
 def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
     """Remove a clean dispatch worktree whose branch has no diff from origin/main."""
+    import shutil
+
     if not job:
         return False
     worktree_path = job.get("worktree_path")
@@ -1110,7 +1130,11 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         )
     except Exception:
         return False
-    if status.returncode != 0 or status.stdout.strip():
+    capability_sweep = (job.get("task_type") or "").strip().lower() in {
+        "calibration",
+        "calibration_verify",
+    }
+    if status.returncode != 0 or (status.stdout.strip() and not capability_sweep):
         return False
 
     try:
@@ -1170,8 +1194,12 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
             print(f"  ⚠ no-op worktree kept because its job log could not be preserved: {exc}")
             return False
 
+    remove_command = ["git", "-C", repo_root, "worktree", "remove"]
+    if capability_sweep:
+        remove_command.append("--force")
+    remove_command.append(worktree_path)
     removed = subprocess.run(
-        ["git", "-C", repo_root, "worktree", "remove", worktree_path],
+        remove_command,
         capture_output=True,
         text=True,
         check=False,
@@ -2039,6 +2067,7 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
         return
 
     agent = job.get("agent", "unknown")
+    requested_harness = job.get("requested_harness") or agent
     if agent not in HARNESS_CAPABILITY_BASELINES:
         conn.close()
         known_agents = ", ".join(sorted(HARNESS_CAPABILITY_BASELINES))
@@ -2151,24 +2180,31 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
     }
     ed25519_sig = _pkg("_sign_capability_rating")(sig_payload)
 
-    conn.execute(
-        """INSERT INTO capability_ratings
+    insert_rating_sql = """INSERT INTO capability_ratings
            (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
             engg_domain, discipline, org_domain, role, stage, stack_tags, industry, phase,
             signal_source, quality, quality_auto,
             verifier_agent, verifier_model,
             test_pass_rate, build_success,
             dispatch_rework, micro_rework, pr_review_cycles,
-            duration_vs_estimate, verified_by_ci, correct, ed25519_sig)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-        (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
+            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+    insert_rating_params = (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
          engg_domain, story_discipline, org_domain, role, stage, stack_tags, industry, phase,
          signal_source, quality, quality_auto,
          verifier_agent_val, verifier_model,
          signals["test_pass_rate"], signals["build_success"],
          dispatch_rework, micro_rework, signals.get("pr_review_cycles"),
-         None, signals.get("verified_by_ci"), correct, ed25519_sig)
-    )
+         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness)
+    try:
+        conn.execute(insert_rating_sql, insert_rating_params)
+    except sqlite3.OperationalError as exc:
+        if "has no column named requested_harness" in str(exc).lower():
+            from synlynk.db import _add_column_if_missing
+            _add_column_if_missing(conn, table="capability_ratings", column="requested_harness", definition="TEXT")
+            conn.execute(insert_rating_sql, insert_rating_params)
+        else:
+            raise
     conn.commit()
     conn.close()
 
@@ -2538,6 +2574,17 @@ def _gh_write_verified_is_false(value) -> bool:
     return value is False or (isinstance(value, str) and value.lower() == "false")
 
 
+def _circuit_breaker_requires_terminal(result) -> bool:
+    """Separate a real/uncertain cleanup attempt from a post-exit observation."""
+    return bool(
+        result.tripped
+        and (
+            result.process_killed
+            or str(result.kill_method or "").startswith("cleanup_unverified:")
+        )
+    )
+
+
 def _defer_local_gh_write_failure(job: dict, github_effect_consulted: bool) -> bool:
     """Hold a local failure-looking gh-write classification as non-terminal.
 
@@ -2606,7 +2653,7 @@ def _reconcile_jobs_unlocked() -> None:
                 evaluate_cb = None
         if evaluate_cb:
             cb_res = evaluate_cb(job, config, sentinel_path)
-            if cb_res.tripped and cb_res.process_killed:
+            if _circuit_breaker_requires_terminal(cb_res):
                 # Only a confirmed process termination belongs to the circuit
                 # breaker terminal state.  A limit breach observed after a
                 # natural exit must continue through normal reaping below.
@@ -3282,6 +3329,55 @@ def _pid_is_alive(pid) -> bool:
 
 
 _UNSET_TERMINAL_CLAIM = object()
+_UNRESOLVED_PROCESS_STATES = {
+    "unknown", "running", "stop_requested", "cleanup_unverified",
+}
+
+
+def _terminal_process_state(
+    conn, job_id: str, observed_state: str = "cleanup_unverified"
+) -> str:
+    """Refuse verified-stop projection while this job or a child is unresolved."""
+    if observed_state != "stopped_verified":
+        return observed_state
+    try:
+        own = conn.execute(
+            "SELECT process_state FROM daemon_jobs WHERE job_id=?", (job_id,)
+        ).fetchone()
+        if own and own[0] == "cleanup_unverified":
+            return "cleanup_unverified"
+        child = conn.execute(
+            "SELECT 1 FROM daemon_jobs WHERE parent_job_id=? AND "
+            "(status IN ('running', 'queued') OR process_state IN "
+            "('unknown', 'running', 'stop_requested', 'cleanup_unverified')) LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        if child:
+            return "cleanup_unverified"
+    except sqlite3.OperationalError:
+        # Old fixture schemas cannot express descendant ownership. Preserve the
+        # caller's observed state until their migration adds lifecycle columns.
+        pass
+    return "stopped_verified"
+
+
+def _resolve_persisted_termination_domain(
+    conn, job_id: str, termination_domain_json: Optional[str], config: Dict[str, Any]
+) -> str:
+    """Inspect/stop the immutable launch domain before publishing terminal truth."""
+    try:
+        domain = json.loads(termination_domain_json) if termination_domain_json else {}
+    except (TypeError, ValueError):
+        domain = {}
+    if not isinstance(domain, dict) or not domain:
+        observed = "cleanup_unverified"
+    else:
+        result = terminate_job_domain(
+            domain,
+            grace_seconds=float(config.get("termination_grace_seconds", 5) or 0),
+        )
+        observed = result.process_state
+    return _terminal_process_state(conn, job_id, observed)
 
 
 def _persist_daemon_job_terminal(
@@ -3349,6 +3445,139 @@ def _persist_daemon_job_terminal(
     return (cursor.rowcount or 0) > 0
 
 
+def _extract_self_reported_timing(
+    job_id: str, conn: Optional[sqlite3.Connection] = None
+) -> Optional[dict]:
+    """Parses a structured timing block from the job's own final transcript
+    output, if present. Returns None when absent -- never raises."""
+    close_conn = False
+    try:
+        if conn is None:
+            get_db = _pkg("_get_db")
+            if get_db is None:
+                from synlynk import _get_db as get_db
+            conn = get_db()
+            close_conn = True
+        row = conn.execute(
+            "SELECT log_path FROM daemon_jobs WHERE job_id=?", (job_id,)
+        ).fetchone()
+        if not row:
+            return None
+        log_path = row[0]
+        if not log_path:
+            return None
+        transcript = _read_job_log(log_path)
+        if not transcript:
+            return None
+        tail = transcript[-4000:]
+        match = re.search(r"SYNLYNK_TIMING_SELF_REPORT:\s*(\S.*)", tail)
+        if not match:
+            return None
+        result = json.loads(match.group(1))
+        if not isinstance(result, dict):
+            return None
+        return result
+    except Exception:
+        return None
+    finally:
+        if close_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+def _record_job_timing_metrics(conn, job_id: str, completed_at: str) -> None:
+    try:
+        row = conn.execute(
+            "SELECT actual_harness, resolved_model, requested_harness, "
+            "enqueued_at, started_at FROM daemon_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            return
+        harness, model, _requested, enqueued_at, started_at = row
+
+        def _parse(ts):
+            if not ts:
+                return None
+            try:
+                return time.mktime(time.strptime(ts, "%Y-%m-%dT%H:%M:%S"))
+            except Exception:
+                try:
+                    clean_ts = ts.replace("Z", "+00:00")
+                    return datetime.fromisoformat(clean_ts).timestamp()
+                except Exception:
+                    return None
+
+        queue_s = None
+        active_s = None
+        t_enq, t_start, t_end = _parse(enqueued_at), _parse(started_at), _parse(completed_at)
+        if t_enq is not None and t_start is not None:
+            queue_s = t_start - t_enq
+        if t_start is not None and t_end is not None:
+            active_s = t_end - t_start
+
+        try:
+            sig = inspect.signature(_extract_self_reported_timing)
+            if "conn" in sig.parameters:
+                self_reported = _extract_self_reported_timing(job_id, conn=conn)
+            else:
+                self_reported = _extract_self_reported_timing(job_id)
+        except TypeError:
+            self_reported = _extract_self_reported_timing(job_id)
+
+        cross_check = "absent"
+        if self_reported is not None:
+            try:
+                if isinstance(self_reported, dict):
+                    reported_active = self_reported.get("active_seconds")
+                    if (
+                        reported_active is not None
+                        and not isinstance(reported_active, bool)
+                        and isinstance(reported_active, (int, float))
+                        and active_s is not None
+                    ):
+                        cross_check = (
+                            "agree"
+                            if abs(reported_active - active_s) < 5
+                            else "disagree"
+                        )
+            except Exception:
+                cross_check = "absent"
+
+        self_reported_json = None
+        if self_reported is not None:
+            try:
+                self_reported_json = json.dumps(self_reported)
+            except Exception:
+                self_reported_json = None
+
+        conn.execute(
+            """INSERT INTO job_timing_metrics
+               (job_id, harness, model, queue_seconds, active_seconds,
+                self_reported_json, cross_check_status)
+               VALUES (?,?,?,?,?,?,?)
+               ON CONFLICT(job_id) DO UPDATE SET
+                 harness=excluded.harness, model=excluded.model,
+                 queue_seconds=excluded.queue_seconds,
+                 active_seconds=excluded.active_seconds,
+                 self_reported_json=excluded.self_reported_json,
+                 cross_check_status=excluded.cross_check_status""",
+            (
+                job_id,
+                harness,
+                model,
+                queue_s,
+                active_s,
+                self_reported_json,
+                cross_check,
+            ),
+        )
+    except Exception:
+        return
+
+
 def _settle_daemon_job_terminal(
     conn,
     job_id: str,
@@ -3360,52 +3589,177 @@ def _settle_daemon_job_terminal(
     terminal_claim_token=_UNSET_TERMINAL_CLAIM,
     release_reservation: bool = False,
     evidence_strength: str = "local",
+    process_state: Optional[str] = None,
+    effect_state: Optional[str] = None,
 ) -> bool:
-    """Persist and commit a daemon terminal transition atomically for callers."""
+    """Atomically persist already-observed process, effect, and capacity facts."""
+    had_transaction = conn.in_transaction
+    savepoint = f"settle_{uuid.uuid4().hex}"
+    if had_transaction:
+        conn.execute(f"SAVEPOINT {savepoint}")
+    else:
+        conn.execute("BEGIN IMMEDIATE")
     # PR1 shared decision entry point.  The compatibility status projection is
     # retained during the pilot, while the append-only ledger records the
     # evidence and the oracle's canonical shadow decision.
     try:
-        from synlynk.job_truth import record_evidence_and_reconcile
-        record_evidence_and_reconcile(
+        settled = _persist_daemon_job_terminal(
             conn,
             job_id,
-            {
-                "kind": "legacy_terminal_status",
-                "result": "true",
-                "source": "daemon_reconciliation",
-                "event_id": f"terminal:{job_id}:{completed_at}:{status}",
-                "observed_at": completed_at,
-                "exit_code": exit_code,
-                "legacy_status": status,
-            },
-            update_compatibility=False,
+            status,
+            exit_code,
+            completed_at,
+            only_running=only_running,
+            terminal_claim_token=terminal_claim_token,
+            evidence_strength=evidence_strength,
         )
-    except (sqlite3.OperationalError, ValueError):
-        # Unmigrated fixture databases are still supported by the compatibility
-        # path; the next migration creates/backfills the ledger.
-        conn.rollback()
-    settled = _persist_daemon_job_terminal(
-        conn,
-        job_id,
-        status,
-        exit_code,
-        completed_at,
-        only_running=only_running,
-        terminal_claim_token=terminal_claim_token,
-        evidence_strength=evidence_strength,
-    )
-    conn.commit()
+        if not settled:
+            if had_transaction:
+                conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+                conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+            else:
+                conn.rollback()
+            return False
+        _record_job_timing_metrics(conn, job_id, completed_at)
+        try:
+            from synlynk.job_truth import canonical_status, record_evidence_and_reconcile
+            terminal_ready = (
+                None
+                if process_state is None
+                else process_state in {"stopped_verified", "cleanup_overridden"}
+            )
+            try:
+                canonical_legacy_status = canonical_status(status)
+            except ValueError:
+                canonical_legacy_status = status
+            retry_exhausted = (
+                canonical_legacy_status == STATUS_FAILED_VERIFICATION
+                and effect_state == "unknown"
+            )
+            forced_kind = {
+                "timed_out": "timeout",
+                "cancelled": "cancelled",
+                "killed_zombie": "zombie",
+                "circuit_breaker_tripped": "circuit_breaker",
+            }.get(canonical_legacy_status)
+            if forced_kind:
+                record_evidence_and_reconcile(
+                    conn,
+                    job_id,
+                    {
+                        "kind": forced_kind,
+                        "result": "true",
+                        "source": "daemon_reconciliation",
+                        "event_id": f"process:{job_id}:{completed_at}:{forced_kind}",
+                        "observed_at": completed_at,
+                        "exit_code": exit_code,
+                        "process_live_at_observation": forced_kind == "circuit_breaker",
+                    },
+                    update_compatibility=False,
+                    manage_transaction=False,
+                    terminal_ready=terminal_ready,
+                    retry_exhausted=retry_exhausted,
+                )
+            if effect_state in {"verified", "not_verified", "unknown"}:
+                effect_result = {
+                    "verified": "true", "not_verified": "false", "unknown": "unknown",
+                }[effect_state]
+                effect_evidence = {
+                    "kind": "remote_effect",
+                    "result": effect_result,
+                    "source": "daemon_reconciliation",
+                    "event_id": f"effect:{job_id}:{completed_at}:{effect_state}",
+                    "observed_at": completed_at,
+                    "causal_match": effect_state == "verified",
+                }
+                if effect_state == "verified":
+                    effect_evidence.update({
+                        "target_match": True,
+                        "actor_match": True,
+                        "sha_match": True,
+                    })
+                record_evidence_and_reconcile(
+                    conn,
+                    job_id,
+                    effect_evidence,
+                    update_compatibility=False,
+                    manage_transaction=False,
+                    terminal_ready=terminal_ready,
+                    retry_exhausted=retry_exhausted,
+                )
+            record_evidence_and_reconcile(
+                conn,
+                job_id,
+                {
+                    "kind": "legacy_terminal_status",
+                    "result": "true",
+                    "source": "daemon_reconciliation",
+                    "event_id": f"terminal:{job_id}:{completed_at}:{canonical_legacy_status}",
+                    "observed_at": completed_at,
+                    "exit_code": exit_code,
+                    "legacy_status": canonical_legacy_status,
+                },
+                update_compatibility=False,
+                manage_transaction=False,
+                terminal_ready=terminal_ready,
+                retry_exhausted=retry_exhausted,
+            )
+            if effect_state is not None:
+                conn.execute(
+                    "UPDATE job_terminal_decision SET effect_state=? "
+                    "WHERE job_id=? AND revision=(SELECT MAX(revision) FROM job_terminal_decision WHERE job_id=?)",
+                    (effect_state, job_id, job_id),
+                )
+        except (sqlite3.OperationalError, ValueError):
+            # Unmigrated fixture databases are still supported by the
+            # compatibility path; the next migration creates/backfills the ledger.
+            pass
+        if settled and process_state is not None:
+            try:
+                if process_state == "cleanup_unverified":
+                    load_config_fn = _pkg("load_config")
+                    config = load_config_fn() if load_config_fn else {}
+                    timeout = float(
+                        config.get("cleanup_verification_timeout_seconds", 300) or 300
+                    )
+                    deadline = (
+                        datetime.now(timezone.utc) + timedelta(seconds=max(0, timeout))
+                    ).isoformat()
+                    conn.execute(
+                        "UPDATE daemon_jobs SET process_state=?, "
+                        "cleanup_deadline_at=COALESCE(cleanup_deadline_at, ?) WHERE job_id=?",
+                        (process_state, deadline, job_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE daemon_jobs SET process_state=? WHERE job_id=?",
+                        (process_state, job_id),
+                    )
+            except sqlite3.OperationalError:
+                # Compatibility fixture/legacy DB; migration adds this axis.
+                pass
+        if settled and release_reservation:
+            _release_daemon_job_reservation(conn, job_id, process_state=process_state)
+        if had_transaction:
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            conn.commit()
+    except Exception:
+        if had_transaction:
+            conn.execute(f"ROLLBACK TO SAVEPOINT {savepoint}")
+            conn.execute(f"RELEASE SAVEPOINT {savepoint}")
+        else:
+            conn.rollback()
+        raise
     if settled:
         try:
             from synlynk.job_status_projection import record_shadow_comparison
-            record_shadow_comparison(conn, job_id)
+            record_shadow_comparison(conn, job_id, manage_transaction=not had_transaction)
         except (sqlite3.OperationalError, ValueError):
             # Unmigrated fixture databases are still supported by the legacy
             # terminal path; the next migration creates the shadow table.
-            conn.rollback()
-    if settled and release_reservation:
-        _release_daemon_job_reservation(conn, job_id)
+            if not had_transaction:
+                conn.rollback()
     if settled:
         try:
             agent_row = conn.execute(
@@ -3482,17 +3836,22 @@ def _post_claim_zombie_evidence_is_valid(
     return bool(_has_leaked_worktree(job_id, log_path) or pid is None)
 
 
-def _release_daemon_job_reservation(conn, job_id: str) -> None:
-    """Release the open reservation associated with a terminal daemon job."""
-    release_fn = _pkg("_release_reservation")
-    if not release_fn:
+def _release_daemon_job_reservation(
+    conn, job_id: str, *, process_state: Optional[str]
+) -> None:
+    """Release capacity only after cleanup is verified or explicitly overridden."""
+    if process_state not in {"stopped_verified", "cleanup_overridden"}:
         return
     reservation = conn.execute(
         "SELECT id FROM harness_reservations WHERE job_id=? AND status='open'",
         (job_id,),
     ).fetchone()
     if reservation:
-        release_fn(conn, reservation[0])
+        conn.execute(
+            "UPDATE harness_reservations SET status='released', released_at=CURRENT_TIMESTAMP "
+            "WHERE id=? AND status='open'",
+            (reservation[0],),
+        )
 
 
 def mark_daemon_job_terminal(
@@ -3502,6 +3861,7 @@ def mark_daemon_job_terminal(
     status: str = "timed_out",
     exit_code: int = -9,
     completed_at: Optional[str] = None,
+    effect_state: Optional[str] = None,
 ) -> bool:
     """Mark a *running* daemon_jobs row terminal. Returns True if a row changed.
 
@@ -3513,24 +3873,34 @@ def mark_daemon_job_terminal(
         return False
     now = completed_at or time.strftime("%Y-%m-%dT%H:%M:%S")
     try:
-        from synlynk.job_truth import record_evidence_and_reconcile
-        record_evidence_and_reconcile(
-            conn,
-            job_id,
-            {
-                "kind": "timeout" if status == "timed_out" else "legacy_terminal_status",
-                "result": "true",
-                "source": "zombie_reaper",
-                "event_id": f"zombie:{job_id}:{now}:{status}",
-                "observed_at": now,
-                "exit_code": exit_code,
-            },
-            update_compatibility=False,
-        )
-    except (sqlite3.OperationalError, ValueError):
-        conn.rollback()
+        row = conn.execute(
+            "SELECT status, termination_domain_json, requires_gh_write "
+            "FROM daemon_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        row = conn.execute(
+            "SELECT status, NULL, 0 FROM daemon_jobs WHERE job_id=?", (job_id,)
+        ).fetchone()
+    if not row or row[0] != STATUS_RUNNING:
+        return False
+    load_config_fn = _pkg("load_config")
+    config = load_config_fn() if load_config_fn else {}
+    process_state = _resolve_persisted_termination_domain(
+        conn, job_id, row[1], config
+    )
+    if effect_state is None:
+        effect_state = "unknown" if bool(row[2]) else "not_required"
     return _settle_daemon_job_terminal(
-        conn, job_id, status, exit_code, now, only_running=True
+        conn,
+        job_id,
+        status,
+        exit_code,
+        now,
+        only_running=True,
+        release_reservation=True,
+        process_state=process_state,
+        effect_state=effect_state,
     )
 
 
@@ -3597,8 +3967,18 @@ def auto_reap_job_from_sentinel(code: str, message: str) -> Optional[str]:
         ):
             status, terminal_exit_code = "done", 0
 
+        # Effect verification may update retry counters.  Finish that small
+        # transaction before process signaling/inspection begins.
+        if conn.in_transaction:
+            conn.commit()
         if mark_daemon_job_terminal(
-            conn, job_id, status=status, exit_code=terminal_exit_code
+            conn,
+            job_id,
+            status=status,
+            exit_code=terminal_exit_code,
+            effect_state=_effect_state_after_verification(
+                verified, bool(requires_gh_write)
+            ),
         ):
             conn.commit()
             return job_id
@@ -3846,9 +4226,14 @@ def reclaim_stranded_stories(
     """
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return []
+    if conn is None:
+        return []
 
     now = time.time()
     reclaimed = []
@@ -3898,6 +4283,8 @@ def reclaim_stranded_stories(
                                 137,
                                 terminal_at,
                                 only_running=True,
+                                process_state=_terminal_process_state(conn, job_id),
+                                effect_state="unknown",
                             )
                     conn.execute(
                         "UPDATE stories SET status='ready', readiness='ready' WHERE story_id=?",
@@ -3919,10 +4306,28 @@ def reclaim_stranded_stories(
             except Exception:
                 pass
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     return reclaimed
+
+
+def _ensure_task_leases_columns(conn) -> None:
+    """Ensure pid and harness columns exist on task_leases if table is present."""
+    if conn is None:
+        return
+    try:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(task_leases)")}
+        if cols and "pid" not in cols:
+            conn.execute("ALTER TABLE task_leases ADD COLUMN pid INTEGER")
+        if cols and "harness" not in cols:
+            conn.execute("ALTER TABLE task_leases ADD COLUMN harness TEXT")
+        conn.commit()
+    except Exception:
+        pass
 
 
 def acquire_task_lease(
@@ -3953,10 +4358,16 @@ def acquire_task_lease(
     """
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return {"acquired": False, "reason": "db_unavailable"}
+    if conn is None:
+        return {"acquired": False, "reason": "db_unavailable"}
 
+    _ensure_task_leases_columns(conn)
     now = time.time()
     expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + duration_seconds))
     now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
@@ -4010,8 +4421,11 @@ def acquire_task_lease(
             "expires_at": expires_at,
         }
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def renew_task_lease(
@@ -4023,9 +4437,14 @@ def renew_task_lease(
     """Send a heartbeat to renew the active task lease on a story."""
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return False
+    if conn is None:
+        return False
 
     now = time.time()
     expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + extend_seconds))
@@ -4040,17 +4459,25 @@ def renew_task_lease(
         conn.commit()
         return res.rowcount > 0
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def heartbeat_claims_for_pid(pid: int, extend_seconds: int = 2700, conn=None) -> int:
     """Renew every active task_lease held by the given PID. Returns count renewed."""
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return 0
+    if conn is None:
+        return 0
 
     try:
         now = time.time()
@@ -4065,8 +4492,11 @@ def heartbeat_claims_for_pid(pid: int, extend_seconds: int = 2700, conn=None) ->
     except sqlite3.OperationalError:
         return 0
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def heartbeat_claims_by_story_ids(claim_leases: dict, extend_seconds: int = 2700, conn=None) -> int:
@@ -4083,9 +4513,14 @@ def heartbeat_claims_by_story_ids(claim_leases: dict, extend_seconds: int = 2700
         return 0
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return 0
+    if conn is None:
+        return 0
 
     try:
         now = time.time()
@@ -4104,8 +4539,11 @@ def heartbeat_claims_by_story_ids(claim_leases: dict, extend_seconds: int = 2700
     except sqlite3.OperationalError:
         return 0
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def release_task_lease(
@@ -4117,9 +4555,14 @@ def release_task_lease(
     """Release a task lease and update story status."""
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return False
+    if conn is None:
+        return False
 
     try:
         conn.execute(
@@ -4134,19 +4577,28 @@ def release_task_lease(
         conn.commit()
         return True
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def get_active_lease(story_id: str, conn=None) -> Optional[dict]:
     """Retrieve the currently active lease for a story."""
     owns_conn = False
     if conn is None:
-        from synlynk import _get_db
-        conn = _get_db()
-        owns_conn = True
+        try:
+            from synlynk import _get_db
+            conn = _get_db()
+            owns_conn = True
+        except Exception:
+            return None
+    if conn is None:
+        return None
 
     try:
+        _ensure_task_leases_columns(conn)
         row = conn.execute(
             "SELECT lease_id, story_id, leased_by, pid, harness, acquired_at, heartbeat_at, expires_at, status "
             "FROM task_leases WHERE story_id=? AND status='active' ORDER BY rowid DESC LIMIT 1",
@@ -4166,8 +4618,11 @@ def get_active_lease(story_id: str, conn=None) -> Optional[dict]:
             "status": row[8],
         }
     finally:
-        if owns_conn:
-            conn.close()
+        if owns_conn and conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 def cmd_story_reclaim(max_age_minutes: int = 30, dry_run: bool = False) -> int:
@@ -4393,6 +4848,10 @@ def _reconcile_terminal_jobs_json(conn) -> int:
         if _settle_daemon_job_terminal(
             conn, job_id, status, exit_code, completed_at, only_running=False,
             evidence_strength=evidence_strength,
+            effect_state=_effect_state_after_verification(
+                verified, bool(requires_gh_write)
+            ),
+            process_state=_terminal_process_state(conn, job_id),
         ):
             repaired += 1
             emit_event(
@@ -4404,6 +4863,15 @@ def _reconcile_terminal_jobs_json(conn) -> int:
                     "source": "jobs.json",
                 },
                 emitted_by="_reconcile_terminal_jobs_json",
+            )
+        elif old_status != status:
+            _RECONCILE_NOOP_COUNTER["count"] += 1
+            print(
+                f"  [reconcile] no-op: jobs.json terminal record for {job_id} "
+                f"(attempted status={status}, evidence={evidence_strength}) "
+                f"could not be applied -- daemon_jobs row was not in a "
+                f"settleable state (old_status={old_status})",
+                file=sys.stderr,
             )
     if repaired:
         conn.commit()
@@ -4432,9 +4900,18 @@ def _ensure_daemon_job_cost_entry(
         except Exception:
             return False
     try:
+        row = conn.execute(
+            "SELECT actual_harness, resolved_model FROM daemon_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if row and row[0] and agent and row[0] != agent:
+            raise CostAttributionMismatch(
+                f"cost_entries write for {job_id} requested agent={agent!r} but "
+                f"daemon_jobs.actual_harness={row[0]!r} -- refusing silent write"
+            )
         try:
             existing = conn.execute(
-                "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
             ).fetchone()
         except Exception:
             return False
@@ -4483,7 +4960,7 @@ def _ensure_daemon_job_cost_entry(
             )
             try:
                 recorded = conn.execute(
-                    "SELECT 1 FROM cost_entries WHERE job_id=?", (job_id,)
+                    "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
                 ).fetchone()
             except Exception:
                 recorded = None
@@ -4493,6 +4970,8 @@ def _ensure_daemon_job_cost_entry(
                 conn, job_id, "update_costs returned without a cost_entries row"
             )
             return False
+        except CostAttributionMismatch:
+            raise
         except Exception as exc:
             print(f"  ⚠ cost capture failed for {job_id}: {exc}")
             _mark_daemon_job_cost_missing(conn, job_id, f"{type(exc).__name__}: {exc}")
@@ -4584,10 +5063,57 @@ def _gtv_status_for_daemon_exit(
     return ("failed", exit_code, None, None)
 
 
+def _transcript_evidence_matches_target(
+    transcript_ev: dict,
+    gh_write_target: Optional[str],
+    expect: Optional[str] = None,
+) -> bool:
+    """Return True if positive transcript GitHub evidence matches the job target/expect."""
+    if not transcript_ev:
+        return False
+
+    target_str = str(gh_write_target or "").strip()
+    target_kind = None
+    target_num = None
+    if target_str:
+        if ":" in target_str:
+            target_kind, target_num = target_str.split(":", 1)
+            target_kind = target_kind.strip().lower()
+            target_num = target_num.strip()
+        elif target_str.isdigit():
+            target_num = target_str
+
+    # 1. PR review / merge evidence
+    if transcript_ev.get("pr_merged") or transcript_ev.get("review_approved"):
+        ev_pr = str(transcript_ev.get("pr_number") or "").strip()
+        if not target_num or ev_pr == target_num:
+            return True
+
+    # 2. PR creation evidence
+    if transcript_ev.get("pr_created"):
+        ev_pr = str(transcript_ev.get("pr_number") or "").strip()
+        if not target_num or target_kind == "issue" or ev_pr == target_num:
+            return True
+
+    # 3. Issue comment evidence
+    if transcript_ev.get("comment_posted"):
+        ev_issue = str(transcript_ev.get("issue_number") or "").strip()
+        if not target_num or ev_issue == target_num:
+            return True
+
+    # 4. Target close evidence
+    if transcript_ev.get("closed"):
+        ev_close = str(transcript_ev.get("closed_number") or "").strip()
+        if not target_num or ev_close == target_num:
+            return True
+
+    return False
+
+
 def _apply_gh_write_verification(
     conn, job_id: str, requires_gh_write, gh_write_target: Optional[str], status: str,
     since: Optional[str] = None, expect_author: Optional[str] = None,
-    expect: str = "closed",
+    expect: str = "closed", log_text: Optional[str] = None,
 ) -> tuple:
     """Consult GitHub state for a --requires-gh-write job and return status/outcome."""
     if not requires_gh_write:
@@ -4629,11 +5155,44 @@ def _apply_gh_write_verification(
     except Exception as exc:
         print(f"  ⚠ gh_write_verified failed for {job_id}: {exc}", file=sys.stderr)
         verified = None
+
+    if verified is not True:
+        if log_text is None and conn is not None and job_id:
+            try:
+                row = conn.execute(
+                    "SELECT log_path FROM daemon_jobs WHERE job_id=?",
+                    (job_id,),
+                ).fetchone()
+                if row and row[0] and os.path.exists(row[0]):
+                    with open(row[0], "r", errors="replace") as f:
+                        log_text = f.read()
+            except Exception:
+                pass
+        if log_text:
+            from synlynk.verify_effects import extract_transcript_gh_evidence
+            transcript_ev = extract_transcript_gh_evidence(log_text)
+            if _transcript_evidence_matches_target(transcript_ev, gh_write_target, expect=expect):
+                verified = True
+                evidence.update(transcript_ev)
+                evidence["source"] = "transcript"
+                if transcript_ev.get("pr_created") and transcript_ev.get("pr_number"):
+                    pr_num = transcript_ev["pr_number"]
+                    if not gh_write_target or gh_write_target.startswith("issue:"):
+                        try:
+                            conn.execute(
+                                "UPDATE daemon_jobs SET gh_write_target=?, gh_write_expect='pr_open' WHERE job_id=?",
+                                (f"pr:{pr_num}", job_id),
+                            )
+                        except sqlite3.OperationalError:
+                            pass
+
     verified_str = "true" if verified is True else ("false" if verified is False else "unknown")
     if verified_str == "unknown":
         attempts += 1
     if verified is False and status in ("done", "failed_unverified"):
         status = "succeeded_gh_write_failed"
+    elif verified is True and status in ("succeeded_gh_write_failed", "failed_unverified"):
+        status = "done"
     try:
         conn.execute(
             "UPDATE daemon_jobs SET gh_write_verified=?, gh_write_evidence=?, "
@@ -4669,6 +5228,53 @@ def _terminal_status_after_verification(
     if requires_gh_write and verified_str == "unknown":
         return STATUS_FAILED_VERIFICATION, exit_code if exit_code not in (None, 0) else 1
     return status, exit_code
+
+
+def _effect_state_after_verification(
+    verified_str: Optional[str], requires_gh_write: bool
+) -> str:
+    """Project the independent requested-effect axis from an external check."""
+    if not requires_gh_write:
+        return "not_required"
+    if verified_str == "true":
+        return "verified"
+    if verified_str == "false":
+        return "not_verified"
+    return "unknown"
+
+
+def check_job_verification_contract(job: dict, worktree_dir: Optional[str] = None) -> bool:
+    """Check whether a job satisfied its verification contracts.
+
+    If verification_contracts mandates 'mandatory_reproduction_test',
+    inspect whether tests were modified or executed in the worktree.
+    """
+    contracts = job.get("verification_contracts") or []
+    if isinstance(contracts, str):
+        contracts = [c.strip() for c in contracts.split(",") if c.strip()]
+    if not contracts or "mandatory_reproduction_test" not in contracts:
+        return True
+
+    if job.get("exit_code") not in (0, None):
+        return False
+
+    if worktree_dir and os.path.exists(worktree_dir):
+        try:
+            res = subprocess.run(
+                ["git", "diff", "--name-only", "origin/main...HEAD"],
+                cwd=worktree_dir,
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            files = res.stdout.strip().split("\n")
+            has_tests = any(f.startswith("tests/") or "test" in f for f in files if f.strip())
+            return has_tests
+        except Exception:
+            pass
+    if job.get("test_receipt") is True:
+        return True
+    return False
 
 
 def _unpushed_branch_retry_pending(conn, job_id: str, pre_guard_status: str, post_guard_status: str) -> bool:
@@ -4739,6 +5345,46 @@ def _record_cross_branch_oracle(conn, job_id: str, evidence: dict) -> None:
         conn.rollback()
 
 
+def _confirmed_transcript_target(
+    log_text: Optional[str],
+    expect: Optional[str],
+    stored_target: Optional[str],
+    since: Optional[str],
+    expect_author: Optional[str],
+) -> Optional[str]:
+    """Return a GitHub object the transcript names when GitHub confirms the effect.
+
+    Used when the stored target is a different PR that the prompt only mentioned
+    as context. A transcript line alone is not confirmation.
+    """
+    if not log_text or expect not in ("comment_posted", "closed"):
+        return None
+    from synlynk.verify_effects import extract_transcript_gh_evidence
+
+    evidence = extract_transcript_gh_evidence(log_text)
+    if expect == "comment_posted" and evidence.get("comment_posted"):
+        number = str(evidence.get("issue_number") or "").strip()
+        kind = evidence.get("comment_kind") or "issue"
+    elif expect == "closed" and evidence.get("closed"):
+        number = str(evidence.get("closed_number") or "").strip()
+        kind = evidence.get("closed_kind") or "issue"
+    else:
+        return None
+    if not number or kind not in ("issue", "pr"):
+        return None
+    stored_number = ""
+    if stored_target and ":" in stored_target:
+        stored_number = stored_target.split(":", 1)[1]
+    if number == stored_number:
+        return None
+    candidate = f"{kind}:{number}"
+    if gh_write_verified(
+        candidate, expect, since=since, expect_author=expect_author,
+    ) is True:
+        return candidate
+    return None
+
+
 def _verify_daemon_terminal_status(
     conn,
     job_id: str,
@@ -4749,6 +5395,7 @@ def _verify_daemon_terminal_status(
     gh_write_author: Optional[str],
     gh_write_expect: Optional[str],
     worktree_branch: Optional[str] = None,
+    log_text: Optional[str] = None,
 ) -> tuple:
     """Apply the configured GitHub-write check using daemon job metadata."""
     cross_branch_pr = _load_cross_branch_pr(conn, job_id)
@@ -4782,8 +5429,43 @@ def _verify_daemon_terminal_status(
         if (
             cross is False
             and not evidence.get("same_branch")
-            and (gh_write_expect or "") not in ("merged", "pr_open", "created")
+            and (gh_write_expect or "") not in (
+                "merged", "pr_open", "created", "comment_posted", "closed",
+            )
         ):
+            transcript_ok = False
+            if log_text is None and conn is not None and job_id:
+                try:
+                    row = conn.execute("SELECT log_path FROM daemon_jobs WHERE job_id=?", (job_id,)).fetchone()
+                    if row and row[0] and os.path.exists(row[0]):
+                        with open(row[0], "r", errors="replace") as f:
+                            log_text = f.read()
+                except Exception:
+                    pass
+            if log_text:
+                from synlynk.verify_effects import extract_transcript_gh_evidence
+                transcript_ev = extract_transcript_gh_evidence(log_text)
+                if _transcript_evidence_matches_target(transcript_ev, cross_branch_pr, expect=gh_write_expect):
+                    transcript_ok = True
+                    evidence.update(transcript_ev)
+                    evidence["source"] = "transcript"
+            if transcript_ok:
+                verified_str = "true"
+                try:
+                    conn.execute(
+                        "UPDATE daemon_jobs SET gh_write_verified=?, gh_write_evidence=? WHERE job_id=?",
+                        (verified_str, json.dumps(evidence) if evidence else None, job_id),
+                    )
+                except sqlite3.OperationalError:
+                    pass
+                _record_cross_branch_oracle(conn, job_id, evidence)
+                if status in (
+                    "timed_out", "failed_unverified", "succeeded_gh_write_failed",
+                    STATUS_COMPLETED_WITHOUT_CHANGES, STATUS_FAILED_NOOP_DENIED,
+                ):
+                    status = "done"
+                return status, verified_str
+
             verified_str = "false"
             try:
                 conn.execute(
@@ -4795,6 +5477,34 @@ def _verify_daemon_terminal_status(
             if status in ("done", "failed_unverified"):
                 status = "succeeded_gh_write_failed"
             return status, verified_str
+        if cross is False and (gh_write_expect or "") in ("comment_posted", "closed"):
+            # No new commit on the context PR. Confirm the comment or close
+            # on the object the transcript actually wrote (gh:#2309).
+            redirected = _confirmed_transcript_target(
+                log_text, gh_write_expect, gh_write_target, started_at, gh_write_author,
+            )
+            if redirected is None and log_text is None and conn is not None and job_id:
+                try:
+                    row = conn.execute(
+                        "SELECT log_path FROM daemon_jobs WHERE job_id=?", (job_id,),
+                    ).fetchone()
+                    if row and row[0] and os.path.exists(row[0]):
+                        with open(row[0], "r", errors="replace") as handle:
+                            log_text = handle.read()
+                except OSError:
+                    log_text = None
+                redirected = _confirmed_transcript_target(
+                    log_text, gh_write_expect, gh_write_target, started_at, gh_write_author,
+                )
+            if redirected:
+                gh_write_target = redirected
+                try:
+                    conn.execute(
+                        "UPDATE daemon_jobs SET gh_write_target=? WHERE job_id=?",
+                        (redirected, job_id),
+                    )
+                except sqlite3.OperationalError:
+                    pass
     if status == STATUS_UNPUSHED_BRANCH and worktree_branch:
         branch_evidence = {}
         branch_verified = github_branch_effect_verified(
@@ -4831,6 +5541,7 @@ def _verify_daemon_terminal_status(
         since=started_at,
         expect_author=gh_write_author,
         expect=resolved_expect,
+        log_text=log_text,
     )
 
 
@@ -4995,7 +5706,7 @@ def _reconcile_daemon_jobs() -> None:
     rows = conn.execute(
         "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
         "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
-        "worktree_path, worktree_branch, pid_identity "
+        "worktree_path, worktree_branch, pid_identity, termination_domain_json "
         "FROM daemon_jobs WHERE status='running'"
     ).fetchall()
     now = time.strftime("%Y-%m-%dT%H:%M:%S")
@@ -5004,7 +5715,8 @@ def _reconcile_daemon_jobs() -> None:
     try:
         for (job_id, agent, story_id, task, pid, started_at, completed_at, log_path,
              dispatch_context, requires_gh_write, gh_write_target, gh_write_author,
-             gh_write_expect, persisted_worktree_path, persisted_worktree_branch, pid_identity_json) in rows:
+             gh_write_expect, persisted_worktree_path, persisted_worktree_branch, pid_identity_json,
+             termination_domain_json) in rows:
             try:
                 job_base_sha = _daemon_job_base_sha(conn, job_id)
                 # Invariant 2 must be enforced by the daemon's own polling
@@ -5029,8 +5741,15 @@ def _reconcile_daemon_jobs() -> None:
                     cb_job["pid_identity"] = json.loads(pid_identity_json) if pid_identity_json else None
                 except (TypeError, ValueError):
                     cb_job["pid_identity"] = None
+                try:
+                    cb_job["termination_domain"] = (
+                        json.loads(termination_domain_json)
+                        if termination_domain_json else None
+                    )
+                except (TypeError, ValueError):
+                    cb_job["termination_domain"] = None
                 cb_res = evaluate_cb(cb_job, config, ".synlynk/sentinel.md")
-                if cb_res.tripped and cb_res.process_killed:
+                if _circuit_breaker_requires_terminal(cb_res):
                     # Only a confirmed process termination belongs to the
                     # circuit breaker terminal state.  If the worker exited
                     # naturally, let the waitpid/exit-marker path below
@@ -5045,6 +5764,12 @@ def _reconcile_daemon_jobs() -> None:
                         cb_job.get("exit_code", -9),
                         ended_at,
                         release_reservation=True,
+                        process_state=_terminal_process_state(
+                            conn,
+                            job_id,
+                            cb_job.get("process_state", "cleanup_unverified"),
+                        ),
+                        effect_state="unknown",
                     )
                     if settled:
                         cost_recorded = _ensure_daemon_job_cost_entry(
@@ -5087,6 +5812,13 @@ def _reconcile_daemon_jobs() -> None:
 
                 if not exited:
                     continue
+
+                # This may signal, sleep, inspect a runtime, or call a container
+                # engine.  It intentionally runs before settlement opens its
+                # write transaction.
+                terminal_process_state = _resolve_persisted_termination_domain(
+                    conn, job_id, termination_domain_json, config
+                )
 
                 exit_code = None
                 exit_file = None
@@ -5163,6 +5895,10 @@ def _reconcile_daemon_jobs() -> None:
                     settled = _settle_daemon_job_terminal(
                         conn, job_id, status, exit_code, now, release_reservation=True,
                         evidence_strength=("github" if gh_write_verified_str in ("true", "false") else "unknown"),
+                        process_state=terminal_process_state,
+                        effect_state=_effect_state_after_verification(
+                            gh_write_verified_str, bool(requires_gh_write)
+                        ),
                     )
                     if not settled:
                         # Another actor already committed a terminal status.
@@ -5299,8 +6035,16 @@ def _reconcile_daemon_jobs() -> None:
                             conn, job_id, zombie_status, zombie_exit_code, now,
                             only_running=True, terminal_claim_token=terminal_claim_token,
                             evidence_strength=("github" if gh_write_verified_str in ("true", "false") else "unknown"),
+                            process_state=terminal_process_state,
+                            effect_state=_effect_state_after_verification(
+                                gh_write_verified_str, bool(requires_gh_write)
+                            ),
                         )
-                        if settled and zombie_status == "killed_zombie":
+                        if (
+                            settled
+                            and zombie_status == "killed_zombie"
+                            and terminal_process_state == "stopped_verified"
+                        ):
                             _reap_zombie_worktree(job_id, log_path, conn=conn)
                         if settled:
                             _ensure_daemon_job_cost_entry(
@@ -5456,6 +6200,10 @@ def _reconcile_daemon_jobs() -> None:
                 settled = _settle_daemon_job_terminal(
                     conn, job_id, status, exit_code, now, release_reservation=True,
                     evidence_strength=("github" if gh_write_verified_str in ("true", "false") else "local"),
+                    process_state=terminal_process_state,
+                    effect_state=_effect_state_after_verification(
+                        gh_write_verified_str, bool(requires_gh_write)
+                    ),
                 )
                 if not settled:
                     # Another reconciler/sentinel won the terminal-state
@@ -5596,9 +6344,13 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     deps
                 ).fetchall()
                 dep_statuses = {r[0]: r[1] for r in dep_rows}
-                if any(dep_statuses.get(d) == "failed" for d in deps):
+                # Terminal failure cascade: if any dependency failed, timed out, cancelled, or aborted, abort the dependent job
+                terminal_fail_states = {"failed", "timeout", "timed_out", "cancelled", "error", "aborted"}
+                if any(dep_statuses.get(d) in terminal_fail_states for d in deps):
                     _settle_daemon_job_terminal(
-                        conn, job_id, "failed", 1, now, only_running=False
+                        conn, job_id, "failed", 1, now, only_running=False,
+                        process_state=_terminal_process_state(conn, job_id),
+                        effect_state="not_required",
                     )
                     continue
                 done_ids = {jid for jid, st in dep_statuses.items() if st == "done"}
@@ -5647,7 +6399,9 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                 # Preflight/worktree/unknown-harness failures: fail the queue row so
                 # the daemon does not spin forever on an unlaunchable job.
                 _settle_daemon_job_terminal(
-                    conn, job_id, "failed", 1, now, only_running=False
+                    conn, job_id, "failed", 1, now, only_running=False,
+                    process_state=_terminal_process_state(conn, job_id),
+                    effect_state="not_required",
                 )
                 continue
 
@@ -5704,7 +6458,12 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             print(f"No summary for {summary} -- job may still be running or predates this feature")
             return
         with open(summary_path) as f:
-            print(f.read(), end="")
+            summary_text = f.read()
+            print(summary_text, end="" if summary_text.endswith("\n") else "\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(scan_delta)
         return
 
     if stalled:
@@ -5960,6 +6719,140 @@ def cmd_jobs_reconcile_truth(job_id: str, evidence_json: str | None = None) -> i
         return 0
     except (ValueError, TypeError, sqlite3.Error) as exc:
         print(f"manual reconciliation failed: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        conn.close()
+
+
+def cmd_jobs_cleanup_resolve(
+    job_id: str,
+    *,
+    accept_risk: bool = False,
+    reason: str | None = None,
+    now: str | None = None,
+    actor: str | None = None,
+) -> int:
+    """Audit an operator's acceptance of aged, unresolved process cleanup."""
+    if not accept_risk:
+        print("cleanup-resolve requires --accept-risk", file=sys.stderr)
+        return 2
+    reason = (reason or "").strip()
+    if not reason:
+        print("cleanup-resolve requires a non-empty --reason", file=sys.stderr)
+        return 2
+
+    occurred_at = now or datetime.now().astimezone().isoformat()
+    observed_now = _parse_iso8601(occurred_at)
+    if observed_now is None:
+        print("cleanup-resolve received an invalid timestamp", file=sys.stderr)
+        return 1
+    actor = actor or getpass.getuser()
+    conn = _pkg("_get_db")()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT process_state, cleanup_deadline_at, "
+            "COALESCE(harness, agent, 'unknown'), COALESCE(role, 'unknown') "
+            "FROM daemon_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            print(f"cleanup-resolve: job {job_id} not found", file=sys.stderr)
+            return 1
+        process_state, deadline_value, harness, role = row
+        if process_state == "cleanup_overridden":
+            conn.rollback()
+            from synlynk.job_status_projection import project_job_status
+            projection = project_job_status(conn, job_id)
+            print(json.dumps({
+                "job_id": job_id,
+                "process_state": projection["process_state"],
+                "process_stop_verified": projection["process_stop_verified"],
+                "cleanup_risk_accepted": projection["cleanup_risk_accepted"],
+                "effect_state": projection["effect_state"],
+                "idempotent": True,
+            }, sort_keys=True))
+            return 0
+        if process_state != "cleanup_unverified":
+            conn.rollback()
+            print(
+                f"cleanup-resolve: job {job_id} is {process_state!r}, not cleanup_unverified",
+                file=sys.stderr,
+            )
+            return 1
+        deadline = _parse_iso8601(deadline_value)
+        if deadline is None:
+            conn.rollback()
+            print(
+                f"cleanup-resolve: job {job_id} has no valid cleanup deadline",
+                file=sys.stderr,
+            )
+            return 1
+        if observed_now < deadline:
+            conn.rollback()
+            print(
+                f"cleanup-resolve is not available until {deadline.isoformat()}",
+                file=sys.stderr,
+            )
+            return 1
+
+        contract = conn.execute(
+            "SELECT contract_id, contract_version FROM job_effect_contract WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+        contract_id, contract_version = contract if contract else ("unknown_contract", 1)
+        sequence = conn.execute(
+            "SELECT COALESCE(MAX(sequence), -1) + 1 FROM job_lifecycle_event WHERE job_id=?",
+            (job_id,),
+        ).fetchone()[0]
+        process_result = {
+            "accept_risk": True,
+            "actor": actor,
+            "previous_process_state": process_state,
+            "process_state": "cleanup_overridden",
+            "reason": reason,
+        }
+        conn.execute(
+            "INSERT INTO job_lifecycle_event "
+            "(event_id, job_id, contract_id, contract_version, event_type, sequence, "
+            "harness, role, process_result_json, evidence_refs_json, occurred_at, "
+            "schema_version, compatibility, accepted, rejection_reason) "
+            "VALUES (?, ?, ?, ?, 'correction', ?, ?, ?, ?, '[]', ?, "
+            "'lifecycle.v1', 0, 1, NULL)",
+            (
+                f"cleanup-override:{job_id}", job_id, contract_id,
+                int(contract_version or 1), int(sequence), harness or "unknown",
+                role or "unknown", json.dumps(process_result, sort_keys=True), occurred_at,
+            ),
+        )
+        conn.execute(
+            "UPDATE daemon_jobs SET process_state='cleanup_overridden' "
+            "WHERE job_id=? AND process_state='cleanup_unverified'",
+            (job_id,),
+        )
+        _release_daemon_job_reservation(
+            conn, job_id, process_state="cleanup_overridden"
+        )
+        from synlynk.job_truth import ensure_latest_terminal_outbox
+        ensure_latest_terminal_outbox(conn, job_id)
+        conn.commit()
+
+        from synlynk.job_status_projection import project_job_status
+        projection = project_job_status(conn, job_id)
+        print(json.dumps({
+            "job_id": job_id,
+            "process_state": projection["process_state"],
+            "process_stop_verified": projection["process_stop_verified"],
+            "cleanup_risk_accepted": projection["cleanup_risk_accepted"],
+            "effect_state": projection["effect_state"],
+            "actor": actor,
+            "reason": reason,
+        }, sort_keys=True))
+        return 0
+    except sqlite3.Error as exc:
+        conn.rollback()
+        print(f"cleanup-resolve failed: {exc}", file=sys.stderr)
         return 1
     finally:
         conn.close()

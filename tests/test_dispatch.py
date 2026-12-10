@@ -10,6 +10,75 @@ import synlynk as sl
 from synlynk.dispatch import _ensure_daemon_job_columns, _format_job_summary
 
 
+@pytest.mark.parametrize("alert_fails", [False, True])
+@pytest.mark.parametrize("existing_reservation", [False, True])
+def test_dispatch_rejects_oversized_assembled_prompt_before_spawn(project_dir, isolated_db, monkeypatch, alert_fails, existing_reservation):
+    import synlynk.dispatch as dispatch_mod
+
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(dispatch_mod, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(dispatch_mod, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000)
+    monkeypatch.setattr(sl, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000, raising=False)
+    if alert_fails:
+        def fail_alert(*args, **kwargs):
+            raise OSError("sentinel unavailable")
+        monkeypatch.setattr(sl, "_write_sentinel_alert", fail_alert)
+    conn = sl._get_db()
+    if existing_reservation:
+        from synlynk.quota import _open_reservation
+        _open_reservation(conn, "codex", 1000, scope="session", job_id="job-capacity-test")
+    with pytest.raises(RuntimeError, match="CAPACITY_EXCEEDED_INPUT|input tokens"):
+        dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode="none", job_id="job-capacity-test", db_conn=conn)
+    assert conn.execute("SELECT COUNT(*) FROM harness_reservations WHERE job_id=? AND status='open'", ("job-capacity-test",)).fetchone()[0] == int(existing_reservation)
+    conn.close()
+
+
+@pytest.mark.parametrize("mode", ["none", "task", "full"])
+def test_dispatch_uses_final_prompt_with_stale_snapshot_and_truncated_context(project_dir, isolated_db, monkeypatch, mode):
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.pack as pack
+
+    (project_dir / ".synlynk" / "context.md").write_text("stale " * 160_000)
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(sl, "_load_agent_profile", lambda agent: {"context_max_bytes": 12})
+    monkeypatch.setattr(sl, "generate_context", lambda **kwargs: "first second third fourth")
+    monkeypatch.setattr(pack, "synthesize_sub3k_context_pack", lambda *a, **kw: "PACK-MARKER")
+    real_popen = subprocess.Popen
+
+    class FakeProc:
+        pid = 12345
+
+    def popen(*args, **kwargs):
+        if kwargs.get("start_new_session"):
+            return FakeProc()
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    job = dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode=mode)
+    prompt = open(job["prompt_file"]).read()
+    assert "PACK-MARKER" in prompt
+    assert "stale stale" not in prompt
+    if mode == "none":
+        assert "first second" not in prompt
+    else:
+        assert "first second" in prompt
+        assert "third fourth" not in prompt
+
+
+def test_dispatch_rejects_oversized_injected_pack(project_dir, isolated_db, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.pack as pack
+
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(pack, "synthesize_sub3k_context_pack", lambda *a, **kw: "pack " * 160_000)
+    with pytest.raises(RuntimeError, match="input tokens"):
+        dispatch_mod.dispatch_agent("codex", "implement a feature", force_agent=True, context_mode="none")
+
+
 def test_ensure_daemon_job_columns_reads_schema_once_and_adds_missing_columns():
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY)")
@@ -506,26 +575,110 @@ def test_format_prompt_for_agent_includes_instruction_receipt_instruction():
         assert "SYNLYNK_INSTRUCTION_VERSION: <version>" in prompt
         assert "AGENTS.md" in prompt
         assert "do the thing" in prompt
+        assert "SYNLYNK_INSTRUCTION_RECEIPT_FILE" in prompt
+
+
+def test_format_prompt_for_grok_embeds_instruction_file_body():
+    import synlynk.dispatch as dispatch_mod
+
+    body = '<!-- synlynk:start version="0.23.0-dev" tool="grok" -->\n# Grok rules\n'
+    prompt = dispatch_mod._format_prompt_for_agent(
+        "grok", "context", "story-1", "do the thing", "", "",
+        task_sha256="deadbeef",
+        instruction_file="GROK.md",
+        instruction_body=body,
+    )
+    assert 'version="0.23.0-dev"' in prompt
+    assert "Project Instruction File (GROK.md)" in prompt
+    assert prompt.index("## Task Receipt (required)") < prompt.index("Project Instruction File")
+
+
+def test_grok_dispatch_injects_rules_and_receipt_env(project_dir, monkeypatch):
+    """GROK.md must be on the grok command and the child env must carry the receipt gate."""
+    import synlynk.dispatch as dispatch_mod
+
+    captured = {}
+
+    def fake_popen(command, *args, **kwargs):
+        captured["command"] = command
+        captured["env"] = kwargs.get("env") or {}
+
+        class FakeProc:
+            pid = 12345
+
+        return FakeProc()
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    (project_dir / "GROK.md").write_text(
+        '<!-- synlynk:start version="0.23.0-dev" tool="grok" -->\n# Grok rules\n'
+    )
+
+    job = dispatch_mod.dispatch_agent(
+        agent="grok",
+        task="approve and merge the pull request",
+        role="qa",
+        force_agent=True,
+        skip_preflight=True,
+        skip_permissions=True,
+        context_mode="none",
+    )
+
+    shell_cmd = captured["command"][2]
+    assert "--rules" in shell_cmd
+    assert "GROK.md" in shell_cmd
+    single_pos = shell_cmd.index("--single")
+    rules_pos = shell_cmd.index("--rules")
+    assert rules_pos < single_pos
+    env = captured["env"]
+    assert env.get("SYNLYNK_EXPECTED_INSTRUCTION_VERSION")
+    assert env.get("SYNLYNK_JOB_LOG")
+    assert env.get("SYNLYNK_INSTRUCTION_RECEIPT_FILE")
+    assert env.get("SYNLYNK_JOB_ID") == job["id"]
+    prompt_path = os.path.join(job["worktree_path"], ".synlynk", "prompts", f"{job['id']}.md")
+    prompt = open(prompt_path, encoding="utf-8").read()
+    assert "synlynk:start" in prompt
+    assert "GROK.md" in prompt
 
 
 def test_format_prompt_for_agent_extracts_graph_when_missing(tmp_path, no_stub_graphify_extract):
     """Verify that _format_prompt_for_agent triggers graphify extract when graph.json is absent, using a mocked subprocess."""
+    import json
+    import subprocess
     from unittest.mock import patch, MagicMock
     import synlynk.dispatch as dispatch_mod
+    from tests.graphify_fixture import make_fixture_repo
+
+    repo = make_fixture_repo(tmp_path)
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            out = cmd[cmd.index("--out") + 1]
+            gout = os.path.join(out, "graphify-out")
+            os.makedirs(gout, exist_ok=True)
+            with open(os.path.join(gout, "graph.json"), "w") as fh:
+                json.dump({"nodes": [], "links": []}, fh)
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run") as mock_run:
-        mock_run.return_value = MagicMock(returncode=0)
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=fake_run) as mock_run:
         prompt = dispatch_mod._format_prompt_for_agent(
             "codex", "context", "story-1", "do the thing", "", "",
-            cwd_hint=str(tmp_path),
+            cwd_hint=str(repo),
         )
         assert prompt
-        mock_run.assert_called_once()
-        args = mock_run.call_args[0][0]
+        extract_calls = [
+            c for c in mock_run.call_args_list
+            if isinstance(c.args[0], list) and c.args[0][:2] == ["graphify", "extract"]
+        ]
+        assert len(extract_calls) == 1
+        args = extract_calls[0].args[0]
         assert args[0] == "graphify"
         assert args[1] == "extract"
-        assert str(tmp_path) in args
+        assert str(repo) in args
 
 
 def _init_repo_with_graph(repo, built_at_commit: str) -> None:
@@ -1107,6 +1260,34 @@ def test_dispatch_agent_defers_when_quota_exhausted(project_dir, monkeypatch):
     conn.close()
 
 
+def test_dispatch_agent_defers_when_credit_pool_is_empty(project_dir):
+    """An empty credit pool defers before spawn even when token headroom remains."""
+    import synlynk as sl
+
+    conn = sl._get_db()
+    sl._upsert_agent_quota(
+        "codex", "5h", limit_tokens=100_000, used_tokens=0, unit="tokens", conn=conn
+    )
+    conn.execute(
+        "INSERT INTO credit_grants (agent, face_value_usd, remaining_usd, granted_at) "
+        "VALUES ('codex', 10, 0, '2026-01-01')"
+    )
+    conn.commit()
+
+    result = sl.dispatch_agent(
+        "codex", "do a small task", force_agent=True, skip_preflight=True
+    )
+
+    assert result.get("deferred") is True
+    assert result["reason"] == "credit_pool_exhausted"
+    row = conn.execute(
+        "SELECT status, blocked_reason FROM daemon_jobs WHERE agent='codex' "
+        "ORDER BY enqueued_at DESC LIMIT 1"
+    ).fetchone()
+    assert row == ("queued", "credit_pool_exhausted")
+    conn.close()
+
+
 def test_dispatch_agent_existing_job_quota_exhaustion_updates_row(project_dir):
     import synlynk as sl
 
@@ -1540,6 +1721,34 @@ def test_review_codex_gh_write_keeps_repository_read_only(project_dir, monkeypat
     assert "sandbox_workspace_read_only" not in command
 
 
+def test_review_dispatch_child_skips_cli_reconciliation(project_dir, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    captured = {}
+
+    class FakeProc:
+        pid = 12345
+
+    def fake_popen(command, *args, **kwargs):
+        captured["env"] = kwargs["env"]
+        return FakeProc()
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+
+    dispatch_mod.dispatch_agent(
+        "codex",
+        "review the patch",
+        task_type="review",
+        role="qa",
+        force_agent=True,
+        skip_preflight=True,
+        context_mode="none",
+    )
+
+    assert captured["env"]["SYNLYNK_SKIP_RECONCILE"] == "1"
+
+
 def test_codex_review_permission_flags_match_live_network_no_write_probe():
     from synlynk._constants import _CODEX_NETWORK_PERMISSION
     from synlynk.dispatch import _permissions_to_flags
@@ -1607,7 +1816,8 @@ def test_check_job_stall_uses_review_timeout_without_changing_default(
     assert result is expected_killed
     assert bool(killed) is expected_killed
     if expected_killed:
-        assert killed == [(12345, signal.SIGKILL)]
+        assert killed[0] == (12345, signal.SIGTERM)
+        assert job["process_state"] == "cleanup_unverified"
     else:
         assert job["status"] == "running"
 
@@ -1653,6 +1863,117 @@ def test_check_job_stall_kills_when_gh_write_verified_false(project_dir, monkeyp
     assert stalled is True
     assert job["status"] == "failed"
     assert job.get("gh_write_verified") == "false"
+
+
+def test_check_job_stall_records_verified_domain_cleanup(tmp_path, monkeypatch):
+    import time as _time
+    import synlynk.dispatch as dispatch_mod
+    from synlynk.process_lifecycle import TerminationResult
+
+    log_file = tmp_path / "job.log"
+    log_file.write_text("")
+    old_mtime = _time.time() - 3600
+    os.utime(log_file, (old_mtime, old_mtime))
+    domain = {
+        "version": 1, "kind": "host_process_group", "leader_pid": 12345,
+        "pgid": 12345, "leader_identity": {"start_time": "launch"},
+        "dispatcher_pgid": 99,
+    }
+    calls = []
+    monkeypatch.setattr(
+        dispatch_mod,
+        "terminate_job_domain",
+        lambda value, **kwargs: calls.append(value) or TerminationResult(
+            "stopped_verified", True, "host_process_group", "forced_stop_verified",
+            ({"phase": "after_sigkill", "state": "stopped"},),
+        ),
+    )
+    import synlynk as sl
+    monkeypatch.setattr(sl, "_inspect_worktree_git_state", lambda *a, **kw: None)
+    job = {
+        "id": "job-domain", "agent": "codex", "status": "running",
+        "pid": 12345, "log_file": str(log_file), "termination_domain": domain,
+    }
+
+    assert dispatch_mod._check_job_stall(
+        job, {"stall_timeout_minutes": 30}, str(tmp_path / "sentinel.md")
+    )
+    assert calls == [domain]
+    assert job["process_state"] == "stopped_verified"
+    assert [item["process_state"] for item in job["lifecycle_evidence"][:2]] == [
+        "stop_requested", "stopped_verified",
+    ]
+
+
+def test_local_pilot_lock_released_only_after_verified_domain_stop(monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+    from synlynk.process_lifecycle import TerminationResult
+
+    events = []
+
+    class Process:
+        def wait(self):
+            events.append("waited")
+
+    class Lock:
+        def __exit__(self, *args):
+            events.append("released")
+
+    monkeypatch.setattr(
+        dispatch_mod,
+        "terminate_job_domain",
+        lambda domain, **kwargs: events.append("verified") or TerminationResult(
+            "stopped_verified", False, "host_process_group", "already_stopped"
+        ),
+    )
+    job = {"process_state": "running"}
+
+    assert dispatch_mod._release_local_pilot_control_after_cleanup(
+        Process(), Lock(), {"kind": "host_process_group"}, job
+    ) is True
+    assert events == ["waited", "verified", "released"]
+    assert job["process_state"] == "stopped_verified"
+
+
+def test_parent_cleanup_remains_unverified_while_child_job_is_running(
+    tmp_path, monkeypatch,
+):
+    import time as _time
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+    from synlynk.process_lifecycle import TerminationResult
+
+    monkeypatch.chdir(tmp_path)
+    log_file = tmp_path / "parent.log"
+    log_file.write_text("")
+    os.utime(log_file, (_time.time() - 3600, _time.time() - 3600))
+    sl._save_jobs([{
+        "id": "job-child", "parent_job_id": "job-parent",
+        "status": "running", "process_state": "running",
+    }])
+    monkeypatch.setattr(
+        dispatch_mod,
+        "terminate_job_domain",
+        lambda domain, **kwargs: TerminationResult(
+            "stopped_verified", True, "host_process_group", "forced_stop_verified"
+        ),
+    )
+    monkeypatch.setattr(sl, "_inspect_worktree_git_state", lambda *a, **kw: None)
+    job = {
+        "id": "job-parent", "agent": "codex", "status": "running",
+        "pid": 12345, "log_file": str(log_file),
+        "termination_domain": {
+            "version": 1, "kind": "host_process_group", "leader_pid": 12345,
+            "pgid": 12345, "leader_identity": {"start_time": "launch"},
+            "dispatcher_pgid": 99,
+        },
+    }
+
+    assert dispatch_mod._check_job_stall(
+        job, {"stall_timeout_minutes": 30}, str(tmp_path / "sentinel.md")
+    )
+    assert job["process_state"] == "cleanup_unverified"
+    assert job["cleanup_result"]["reason_code"] == "active_child_job"
 
 
 @pytest.mark.parametrize("requires_gh_write", [True, False])
@@ -1859,6 +2180,46 @@ def test_cli_dispatch_passes_base_flag(project_dir, monkeypatch):
     assert captured["base"] == "feat/example"
 
 
+def test_build_subprocess_env_points_pythonpath_at_the_worktree(tmp_path, monkeypatch):
+    """gh:#2442 — the job imports its checkout, not a stale editable install."""
+    from synlynk.dispatch import _build_subprocess_env
+
+    package = tmp_path / "synlynk"
+    package.mkdir()
+    (package / "__init__.py").write_text("VERSION = 'worktree'\n", encoding="utf-8")
+    monkeypatch.setenv("PYTHONPATH", "/operator/other/checkout")
+
+    env, shim_dir = _build_subprocess_env(
+        "codex",
+        {},
+        requires_gh_write=False,
+        story_id="story-1",
+        worktree_path=str(tmp_path),
+    )
+    try:
+        assert env["PYTHONPATH"] == os.path.abspath(str(tmp_path))
+        assert "/operator/other/checkout" not in env["PYTHONPATH"]
+    finally:
+        shim_dir.cleanup()
+
+
+def test_build_subprocess_env_omits_pythonpath_without_a_package(tmp_path, monkeypatch):
+    from synlynk.dispatch import _build_subprocess_env
+
+    monkeypatch.setenv("PYTHONPATH", "/operator/other/checkout")
+    env, shim_dir = _build_subprocess_env(
+        "codex",
+        {},
+        requires_gh_write=False,
+        story_id="story-1",
+        worktree_path=str(tmp_path),
+    )
+    try:
+        assert "PYTHONPATH" not in env
+    finally:
+        shim_dir.cleanup()
+
+
 def test_build_subprocess_env_allowlists_base_vars_only(monkeypatch):
     from synlynk.dispatch import _build_subprocess_env
 
@@ -1869,7 +2230,7 @@ def test_build_subprocess_env_allowlists_base_vars_only(monkeypatch):
 
     env, shim_dir = _build_subprocess_env("codex", {}, requires_gh_write=False, story_id="story-1")
 
-    assert env.get("PATH").endswith(os.pathsep + "/usr/bin")
+    assert "/usr/bin" in env.get("PATH").split(os.pathsep)
     assert env.get("HOME") == "/home/test"
     assert "AWS_SECRET_ACCESS_KEY" not in env
     assert "SOME_RANDOM_API_TOKEN" not in env
@@ -1890,6 +2251,33 @@ def test_build_subprocess_env_includes_env_passthrough_vars(monkeypatch):
 
     assert env.get("MY_AGENT_TOKEN") == "should-be-included"
     shim_dir.cleanup()
+
+
+@pytest.mark.parametrize(
+    ("agent", "base_url", "api_key", "port"),
+    [
+        ("codex", "OPENAI_BASE_URL", "OPENAI_API_KEY", 8000),
+        ("agy", "GEMINI_BASE_URL", "GEMINI_API_KEY", 4000),
+    ],
+)
+def test_build_subprocess_env_retains_universal_proxy_credentials(
+    monkeypatch, agent, base_url, api_key, port
+):
+    """Codex and Agy dispatches retain explicit OpenAI-compatible proxies."""
+    from synlynk.dispatch import _build_subprocess_env
+
+    endpoint = f"http://127.0.0.1:{port}/v1"
+    monkeypatch.setenv(base_url, endpoint)
+    monkeypatch.setenv(api_key, "local-test-key")
+
+    env, shim_dir = _build_subprocess_env(
+        agent, {}, requires_gh_write=False, story_id="story-1"
+    )
+    try:
+        assert env[base_url] == endpoint
+        assert env[api_key] == "local-test-key"
+    finally:
+        shim_dir.cleanup()
 
 
 def test_build_subprocess_env_applies_headless_contract_required_vars():
@@ -2360,6 +2748,141 @@ def test_grok_permission_flags_empty_permissions_never_raises():
     # No permissions requested means nothing to enforce, regardless of the flag.
     assert _grok_permission_flags([], skip_permissions=False) == []
     assert _grok_permission_flags(None, skip_permissions=False) == []
+
+
+def test_default_sandbox_writable_paths_cover_gh_shim():
+    """Dispatch jobs must be able to install the durable gh shim (gh:#5242)."""
+    import os
+
+    from synlynk.dispatch import default_sandbox_writable_paths, sandbox_writable_allows
+
+    shim_dir = os.path.expanduser("~/.synlynk/gh-shim")
+    paths = default_sandbox_writable_paths()
+    assert sandbox_writable_allows(shim_dir, paths)
+    assert sandbox_writable_allows(os.path.join(shim_dir, "gh"), paths)
+    assert not sandbox_writable_allows(os.path.expanduser("~/.ssh"), paths)
+
+
+def test_grok_dispatch_sandbox_profile_grants_gh_shim(tmp_path):
+    import os
+
+    from synlynk.dispatch import (
+        DISPATCH_GROK_SANDBOX_PROFILE,
+        ensure_grok_dispatch_sandbox,
+    )
+
+    profile = ensure_grok_dispatch_sandbox(str(tmp_path))
+    text = (tmp_path / ".grok" / "sandbox.toml").read_text(encoding="utf-8")
+    assert profile == DISPATCH_GROK_SANDBOX_PROFILE
+    assert f"[profiles.{DISPATCH_GROK_SANDBOX_PROFILE}]" in text
+    assert 'extends = "workspace"' in text
+    assert os.path.expanduser("~/.synlynk/gh-shim") in text
+    again = ensure_grok_dispatch_sandbox(str(tmp_path))
+    assert again == profile
+    assert (tmp_path / ".grok" / "sandbox.toml").read_text(encoding="utf-8").count(
+        f"[profiles.{DISPATCH_GROK_SANDBOX_PROFILE}]"
+    ) == 1
+
+
+def test_codex_writable_root_flags_include_gh_shim_except_for_review():
+    import os
+
+    from synlynk.dispatch import codex_sandbox_writable_root_flags
+
+    flags = codex_sandbox_writable_root_flags(read_only=False)
+    rendered = " ".join(flags)
+    assert "sandbox_workspace_write.writable_roots=" in rendered
+    assert os.path.expanduser("~/.synlynk/gh-shim") in rendered
+    assert codex_sandbox_writable_root_flags(read_only=True) == []
+
+
+def test_codex_writable_root_flags_do_not_override_existing_roots():
+    from synlynk.dispatch import codex_sandbox_writable_root_flags
+
+    assert codex_sandbox_writable_root_flags(
+        read_only=False,
+        existing_flags=["-c", "sandbox_workspace_write.writable_roots=[\"/custom\"]"],
+    ) == []
+
+
+def test_grok_baseline_declares_sandbox_flag_for_preflight():
+    from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+
+    assert "--sandbox" in HARNESS_CAPABILITY_BASELINES["grok"]["dispatch_flags"]["valid_flags"]
+
+
+def test_grok_sandbox_profile_keeps_git_worktree_clean(git_worktree_repo):
+    import subprocess
+
+    from synlynk.dispatch import ensure_grok_dispatch_sandbox
+
+    ensure_grok_dispatch_sandbox(str(git_worktree_repo))
+    result = subprocess.run(
+        ["git", "-C", str(git_worktree_repo), "status", "--short"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert result.stdout == ""
+
+
+def test_install_durable_gh_shim_returns_none_on_os_error(monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    def fail_install():
+        raise OSError("read-only home")
+
+    monkeypatch.setattr("synlynk.gh_shim.install_shim", fail_install)
+    assert dispatch_mod._install_durable_gh_shim() is None
+
+
+def test_grok_dispatch_launches_with_gh_shim_sandbox_profile(project_dir, monkeypatch, tmp_path):
+    import os
+
+    import synlynk.dispatch as dispatch_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+
+    captured = {}
+
+    def fake_popen(command, *args, **kwargs):
+        captured["command"] = command
+
+        class FakeProc:
+            pid = 12345
+
+        return FakeProc()
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(
+        dispatch_mod, "_dispatch_flags_for_agent",
+        lambda agent, skip_permissions=False: ["--always-approve"],
+    )
+
+    dispatch_mod.dispatch_agent(
+        agent="grok",
+        task="install the gh shim",
+        grants=["run:shell"],
+        force_agent=True,
+        skip_preflight=True,
+        context_mode="none",
+        skip_permissions=True,
+    )
+
+    shell = captured["command"][2]
+    assert "--sandbox" in shell
+    assert dispatch_mod.DISPATCH_GROK_SANDBOX_PROFILE in shell
+    shim = os.path.expanduser("~/.synlynk/gh-shim")
+    found = False
+    for root, _dirs, files in os.walk(project_dir):
+        if "sandbox.toml" in files and os.path.basename(root) == ".grok":
+            with open(os.path.join(root, "sandbox.toml"), encoding="utf-8") as handle:
+                if shim in handle.read():
+                    found = True
+                    break
+    assert found
 
 
 def test_dispatch_flags_for_agent_grok_adds_always_approve_only_when_skipped():
@@ -3918,6 +4441,64 @@ def test_dispatch_agent_populates_harness_and_role_in_daemon_jobs(project_dir, m
     assert row == ("codex", "codex", "dev")
 
 
+def test_dispatch_persists_lifecycle_metadata_and_parent_linkage(project_dir, monkeypatch):
+    import json
+    import os
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    captured = {}
+
+    class FakeProc:
+        pid = 12345
+
+    def fake_popen(*args, **kwargs):
+        captured["env"] = kwargs["env"]
+        return FakeProc()
+
+    monkeypatch.setattr(sl, "DB_PATH", os.path.join(project_dir, "state.db"))
+    monkeypatch.setenv("SYNLYNK_JOB_ID", "job-parent")
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(
+        dispatch_mod,
+        "capture_process_identity",
+        lambda pid, proc=None: {"pid": pid, "start_time": "launch"},
+    )
+    monkeypatch.setattr(
+        sl,
+        "_preflight_dispatch",
+        lambda harness_name, dispatch_flags, db_conn=None, _task_hint="": {
+            "passed": True, "sentinel": None, "reason": None,
+        },
+    )
+
+    job = sl.dispatch_agent(
+        "codex", "nested task", role="dev", force_agent=True, context_mode="none"
+    )
+
+    assert job["parent_job_id"] == "job-parent"
+    assert job["process_state"] == "cleanup_unverified"
+    assert job["termination_domain"]["version"] == 1
+    assert job["termination_domain"]["kind"] == "unknown"
+    assert captured["env"]["SYNLYNK_JOB_ID"] == job["id"]
+    assert captured["env"]["SYNLYNK_PARENT_JOB_ID"] == "job-parent"
+    saved = next(item for item in sl._load_jobs() if item["id"] == job["id"])
+    assert saved["termination_domain"] == job["termination_domain"]
+    assert saved["parent_job_id"] == "job-parent"
+
+    conn = sl._get_db()
+    row = conn.execute(
+        "SELECT process_state, termination_domain_json, parent_job_id, cleanup_deadline_at "
+        "FROM daemon_jobs WHERE job_id=?",
+        (job["id"],),
+    ).fetchone()
+    conn.close()
+    assert row[0] == "cleanup_unverified"
+    assert json.loads(row[1]) == job["termination_domain"]
+    assert row[2] == "job-parent"
+    assert row[3] is not None
+
+
 def test_dispatch_cost_capture_preserves_explicit_role_across_same_story_dispatches(
     project_dir, monkeypatch
 ):
@@ -4111,3 +4692,40 @@ def test_job_purpose_is_fixed_and_requires_explicit_task_type():
     assert _job_purpose("dev", None) == "other"
     assert _job_purpose("qa", "implement") == "other"
     assert _job_purpose("qa", "review", explicit=False) == "other"
+
+
+def test_dispatch_gate_applies_burn_rate_multiplier(tmp_path, monkeypatch):
+    import synlynk as sl
+    from synlynk.quota import refresh_burn_rate_weights
+
+    db_file = tmp_path / "state.db"
+    conn = sl._get_db(str(db_file))
+    try:
+        # Seed a heavy-model history so its cached multiplier is > 1.0.
+        for i in range(6):
+            conn.execute(
+                "INSERT INTO cost_entries (session_date, agent, harness, model, "
+                "input_tokens, output_tokens, cache_read_tokens, cost_source, job_id) "
+                "VALUES ('2026-10-31', 'claude', 'claude', 'claude-opus-4-7', 40000, 8000, 0, 'actual', ?)",
+                (f"seed-heavy-{i}",),
+            )
+            conn.execute(
+                "INSERT INTO cost_entries (session_date, agent, harness, model, "
+                "input_tokens, output_tokens, cache_read_tokens, cost_source, job_id) "
+                "VALUES ('2026-10-31', 'claude', 'claude', 'claude-haiku-5-5', 4000, 800, 0, 'actual', ?)",
+                (f"seed-light-{i}",),
+            )
+        conn.commit()
+        refresh_burn_rate_weights(conn=conn)
+
+        from synlynk.quota import cached_burn_rate_multiplier
+        multiplier = cached_burn_rate_multiplier("claude", "claude-opus-4-7", conn)
+        assert multiplier > 1.0
+    finally:
+        conn.close()
+def test_append_grok_dispatch_rules_does_not_duplicate_custom_rules(tmp_path):
+    from synlynk import dispatch
+
+    (tmp_path / "GROK.md").write_text("rules\n")
+    flags = ["--rules", "custom-rules.md"]
+    assert dispatch._append_grok_dispatch_rules(flags, str(tmp_path)) == flags

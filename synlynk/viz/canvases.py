@@ -2,8 +2,41 @@
 import html
 import json
 from typing import Dict
+from synlynk.viz import nav
 from synlynk.viz.chrome import _live_js
 from synlynk.viz.architect import _ARCHITECT_MAP_STYLE
+from synlynk.viz.logical_expand import node_community
+
+
+def _workspace_view_anchor(route: str, class_name: str, inner_html: str) -> str:
+    """Rewrite a known Vizor view route to a workspace-relative chip."""
+    raw = str(route or "#").strip()
+    stem = raw[1:] if raw.startswith("/") else raw
+    view_id = stem[:-5] if stem.endswith(".html") else ""
+    try:
+        href, canonical = nav.workspace_view_href(view_id)
+    except KeyError:
+        return f'<a href="{html.escape(raw)}" class="{class_name}">{inner_html}</a>'
+    _filename, cat, label = nav.VIEW_CATALOG[canonical]
+    return (
+        f'<a href="{html.escape(href)}" class="{class_name}" '
+        f'data-viz-view="{html.escape(canonical)}" '
+        f'data-viz-cat="{html.escape(cat)}" '
+        f'data-viz-label="{html.escape(label)}">{inner_html}</a>'
+    )
+LOGICAL_LLD_LIMIT = 16
+
+
+def _logical_first_paint_nodes(nodes: list) -> list:
+    """Slim records for the LLD tab. HLD cards are already server HTML."""
+    out = []
+    for node in (nodes or [])[:LOGICAL_LLD_LIMIT]:
+        item = {}
+        for key in ("id", "label", "kind"):
+            if node.get(key) is not None:
+                item[key] = node[key]
+        out.append(item)
+    return out
 _BS6_VIEW_JS = """
 function bs6LayoutGraph(nodes, edges) {
   const W = 900, H = 620, ITER = 200;
@@ -222,77 +255,6 @@ window.addEventListener('message', function(e) {
   }
 });
 
-function triggerBs6KgRefresh(btn) {
-  if (!btn) btn = document.getElementById('bs6-kg-refresh-btn');
-  const chip = document.getElementById('bs6-kg-status-chip') || document.querySelector('.am-kg-chip');
-  if (btn) {
-    btn.disabled = true;
-    btn.textContent = '🔄 Refreshing...';
-  }
-  if (chip) chip.textContent = '⏳ Extracting AST Knowledge Graph...';
-
-  const pathParts = window.location.pathname.split('/');
-  let refreshUrl = '/api/graph/refresh';
-  if (pathParts[1] === 'w' && pathParts[2]) {
-    refreshUrl = '/w/' + encodeURIComponent(pathParts[2]) + '/api/graph/refresh';
-  }
-
-  fetch(refreshUrl, {
-    method: 'POST',
-    headers: window.vizorAuthHeaders ? window.vizorAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  })
-  .then(res => {
-    if (!res.ok) throw new Error('Refresh failed with status ' + res.status);
-    return res.json();
-  })
-  .then(data => {
-    if (btn) {
-      btn.textContent = '✓ Refreshed';
-      setTimeout(() => { btn.textContent = '🔄 Refresh Graph'; btn.disabled = false; }, 2000);
-    }
-    if (chip) chip.textContent = '✓ Graph Refreshed';
-    const iframe = document.getElementById('bs6-graphify-frame') || document.querySelector('iframe');
-    if (iframe) {
-      iframe.src = iframe.src;
-    }
-  })
-  .catch(err => {
-    console.error(err);
-    if (btn) {
-      btn.textContent = '✗ Failed';
-      setTimeout(() => { btn.textContent = '🔄 Refresh Graph'; btn.disabled = false; }, 2500);
-    }
-    if (chip) chip.textContent = '✗ Extraction Failed';
-  });
-}
-
-function triggerGraphRefresh(el) {
-  if (el) el.textContent = '[Refreshing...]';
-  const pathParts = window.location.pathname.split('/');
-  let refreshUrl = '/api/graph/refresh';
-  if (pathParts[1] === 'w' && pathParts[2]) {
-    refreshUrl = '/w/' + encodeURIComponent(pathParts[2]) + '/api/graph/refresh';
-  }
-  fetch(refreshUrl, {
-    method: 'POST',
-    headers: window.vizorAuthHeaders ? window.vizorAuthHeaders({ 'Content-Type': 'application/json' }) : { 'Content-Type': 'application/json' },
-    body: JSON.stringify({})
-  })
-  .then(res => {
-    if (!res.ok) throw new Error('Refresh failed with status ' + res.status);
-    return res.json();
-  })
-  .then(data => {
-    if (el) el.textContent = '[Refreshed ✓]';
-    setTimeout(() => { location.reload(); }, 600);
-  })
-  .catch(err => {
-    if (el) el.textContent = '[Refresh Failed ✗]';
-    console.error(err);
-  });
-}
-
 function openKgSourceDrawer(filePath, startLine, endLine) {
   if (!filePath) return;
   const drawer = document.getElementById('kg-source-drawer');
@@ -415,8 +377,7 @@ def _generate_bs6_view_html(data: dict, port: int, view_key: str, view_title: st
     if is_stale:
         staleness_banner_html = (
             '<div class="am-stale-banner" id="graph-stale-banner">'
-            '<span>⚠️ Graph Stale (differs from HEAD commit) — '
-            '<a href="#" onclick="triggerGraphRefresh(this); return false;" style="color:#b45309;text-decoration:underline;">[Refresh]</a></span>'
+            '<span>⚠️ Graph Stale (differs from HEAD commit)</span>'
             '</div>'
         )
 
@@ -489,7 +450,6 @@ def _generate_bs6_view_html(data: dict, port: int, view_key: str, view_title: st
         <label class="am-kind-chip"><input type="checkbox" value="Test Suite" onchange="toggleAmKindFilter(this)"> Tests</label>
       </div>
       <span class="am-kg-chip" id="bs6-kg-status-chip">{num_clusters} Clusters · {total_symbols} AST Symbols</span>
-      <button type="button" id="bs6-kg-refresh-btn" class="am-btn-action" onclick="triggerBs6KgRefresh(this)" title="Re-extract AST Knowledge Graph">🔄 Refresh Graph</button>
     </div>
   </div>
   <div class="am-kg-canvas-full">
@@ -994,15 +954,7 @@ body {
     <span class="logo-badge">synlynk</span>
     <span class="view-title">Product View & User Journeys · __WORKSPACE_NAME__</span>
   </div>
-  <nav class="view-nav">
-    <a href="/tube.html" class="nav-btn">🚇 Architect Map</a>
-    <a href="/logical.html" class="nav-btn">🧠 Logical Engine</a>
-    <a href="/product.html" class="nav-btn active">📦 Product Journeys</a>
-    <a href="/infra.html" class="nav-btn">⚡ Infra Topology</a>
-    <a href="/world.html" class="nav-btn">🌐 Ecosystem Radar</a>
-    <a href="/board.html" class="nav-btn">📋 Board</a>
-    <a href="/timeline.html" class="nav-btn">⏱️ Timeline</a>
-  </nav>
+  __VIEW_NAV__
 </header>
 
 <div class="tab-bar">
@@ -1178,6 +1130,7 @@ try {
 } catch (_) {}
 </script>
 __LIVE_JS_HTML__
+__IFRAME_NAV_SCRIPT__
 </body>
 </html>"""
 
@@ -1244,6 +1197,7 @@ __LIVE_JS_HTML__
         s_route = s_attrs.get("route") or "#"
         s_desc = s_attrs.get("description") or "Vizor interactive interface"
         s_cat = s_attrs.get("category") or "view"
+        screen_link = _workspace_view_anchor(s_route, "screen-link", "Open View ➔")
         screen_cards.append(f"""
         <div class="screen-card">
           <div class="screen-card-top">
@@ -1251,7 +1205,7 @@ __LIVE_JS_HTML__
             <span class="screen-category-badge">{html.escape(s_cat)}</span>
           </div>
           <div class="screen-desc">{html.escape(s_desc)}</div>
-          <a href="{html.escape(s_route)}" class="screen-link">Open View ➔</a>
+          {screen_link}
         </div>
         """)
     screens_grid_html = "\n".join(screen_cards)
@@ -1265,8 +1219,42 @@ __LIVE_JS_HTML__
         .replace("__ACTIVE_JOURNEY_DETAIL_HTML__", active_detail_html)
         .replace("__SCREENS_GRID_HTML__", screens_grid_html)
         .replace("__JOURNEYS_DATA_JSON__", json.dumps(journeys))
+        .replace("__VIEW_NAV__", nav.switcher_html(active="product"))
+        .replace("__IFRAME_NAV_SCRIPT__", nav.iframe_nav_script())
         .replace("__LIVE_JS_HTML__", live_js_html)
     )
+
+
+def _logical_community_checkboxes(nodes: list) -> str:
+    """Server-rendered community ids only. Node attrs stay off the page."""
+    counts = {}
+    for node in nodes or []:
+        comm = node_community(node)
+        if comm is None:
+            continue
+        key = str(comm)
+        counts[key] = counts.get(key, 0) + 1
+    if not counts:
+        return ""
+
+    def _sort_key(item):
+        key = item[0]
+        try:
+            return (0, int(key), key)
+        except ValueError:
+            return (1, 0, key)
+
+    parts = []
+    for cid, count in sorted(counts.items(), key=_sort_key):
+        safe = html.escape(cid, quote=True)
+        label = html.escape(f"Community {cid} ({count})")
+        parts.append(
+            '<label class="am-community-item">'
+            f'<input type="checkbox" class="am-community-checkbox" data-comm="{safe}" '
+            'onchange="if (this.checked) expandLogicalCommunity(this.dataset.comm)">'
+            f"<span>{label}</span></label>"
+        )
+    return "".join(parts)
 
 
 def generate_logical_html(data: dict, port: int) -> str:
@@ -1315,8 +1303,22 @@ def generate_logical_html(data: dict, port: int) -> str:
         for it in items[:12]:
             lbl = html.escape(str(it.get("label") or it.get("id") or ""))
             k = html.escape(str(it.get("kind") or "module").title())
-            out.append(f'<div class="hld-comp-card"><span class="hld-comp-name">{lbl}</span><span class="hld-comp-kind">{k}</span></div>')
+            comm = node_community(it)
+            click = ""
+            if comm is not None:
+                safe_comm = html.escape(str(comm), quote=True)
+                click = (
+                    f' data-community="{safe_comm}"'
+                    f' onclick="expandLogicalCommunity(this.dataset.community)"'
+                )
+            out.append(
+                f'<div class="hld-comp-card"{click}>'
+                f'<span class="hld-comp-name">{lbl}</span>'
+                f'<span class="hld-comp-kind">{k}</span></div>'
+            )
         return "".join(out)
+
+    community_filters_html = _logical_community_checkboxes(nodes)
 
     hld_html = f"""
 <div class="hld-container">
@@ -1476,6 +1478,7 @@ __STALENESS_BANNER__
 </div>
 
 <div id="logical-lld-view" class="log-view-panel">
+  <div class="seq-toolbar" id="logical-community-bar">__COMMUNITY_FILTERS__</div>
   <div class="seq-canvas" style="display:flex; flex-direction:column; align-items:center; justify-content:center;">
     <svg id="lld-svg" width="100%" height="600" style="background:transparent;"></svg>
   </div>
@@ -1514,6 +1517,17 @@ __STALENESS_BANNER__
 <script>
 window.LOGICAL_NODES = __NODES_JSON__;
 window.LOGICAL_EDGES = __EDGES_JSON__;
+
+function expandLogicalCommunity(communityId) {
+  if (communityId === undefined || communityId === null || String(communityId) === '') return;
+  fetch('api/logical?community=' + encodeURIComponent(communityId))
+    .then(function (res) { return res.json(); })
+    .then(function (payload) {
+      window.LOGICAL_EXPAND = payload;
+      setLogicalTab('lld');
+    })
+    .catch(function () {});
+}
 
 function setLogicalTab(tabKey) {
   document.querySelectorAll('.am-switcher .am-tab').forEach(b => {
@@ -1696,7 +1710,10 @@ function toggleAutoPlay() {
 function renderLldModel() {
   const svg = document.getElementById('lld-svg');
   if (!svg) return;
-  const nodes = window.LOGICAL_NODES || [];
+  const expanded = window.LOGICAL_EXPAND;
+  const nodes = (expanded && expanded.nodes && expanded.nodes.length)
+    ? expanded.nodes
+    : (window.LOGICAL_NODES || []);
   const W = svg.clientWidth || 900, H = 560;
   let markup = '';
   const displayNodes = nodes.length ? nodes.slice(0, 16) : [
@@ -1739,8 +1756,9 @@ __LIVE_JS_HTML__
         .replace("__WORKSPACE_NAME__", html.escape(workspace_name))
         .replace("__STALENESS_BANNER__", staleness_banner_html)
         .replace("__HLD_CONTENT__", hld_html)
-        .replace("__NODES_JSON__", json.dumps(nodes))
-        .replace("__EDGES_JSON__", json.dumps(edges))
+        .replace("__NODES_JSON__", json.dumps(_logical_first_paint_nodes(nodes)))
+        .replace("__EDGES_JSON__", json.dumps([]))
+        .replace("__COMMUNITY_FILTERS__", community_filters_html)
         .replace("__LIVE_JS_HTML__", live_js_html)
     )
 
@@ -2049,15 +2067,7 @@ body {
     <span class="logo-badge">synlynk</span>
     <span class="view-title">Infra Topology & Execution Boundary · __WORKSPACE_NAME__</span>
   </div>
-  <nav class="view-nav">
-    <a href="/tube.html" class="nav-btn">🚇 Architect Map</a>
-    <a href="/logical.html" class="nav-btn">🧠 Logical Engine</a>
-    <a href="/product.html" class="nav-btn">📦 Product Journeys</a>
-    <a href="/infra.html" class="nav-btn active">⚡ Infra Topology</a>
-    <a href="/world.html" class="nav-btn">🌐 Ecosystem Radar</a>
-    <a href="/board.html" class="nav-btn">📋 Board</a>
-    <a href="/timeline.html" class="nav-btn">⏱️ Timeline</a>
-  </nav>
+  __VIEW_NAV__
 </header>
 
 <div class="security-bar">
@@ -2104,6 +2114,7 @@ try {
 } catch (_) {}
 </script>
 __LIVE_JS_HTML__
+__IFRAME_NAV_SCRIPT__
 </body>
 </html>"""
 
@@ -2163,6 +2174,8 @@ __LIVE_JS_HTML__
         .replace("__WORKSPACE_NAME__", html.escape(workspace_name))
         .replace("__HOST_LOCAL_CARDS_HTML__", host_local_html)
         .replace("__OUTBOUND_CARDS_HTML__", outbound_html)
+        .replace("__VIEW_NAV__", nav.switcher_html(active="infra"))
+        .replace("__IFRAME_NAV_SCRIPT__", nav.iframe_nav_script())
         .replace("__LIVE_JS_HTML__", live_js_html)
     )
 
@@ -2447,15 +2460,7 @@ body {
     <span class="logo-badge">synlynk</span>
     <span class="view-title">Ecosystem Radar (World View) · __WORKSPACE_NAME__</span>
   </div>
-  <nav class="view-nav">
-    <a href="/tube.html" class="nav-btn">🚇 Architect Map</a>
-    <a href="/logical.html" class="nav-btn">🧠 Logical Engine</a>
-    <a href="/product.html" class="nav-btn">📦 Product Journeys</a>
-    <a href="/infra.html" class="nav-btn">⚡ Infra Topology</a>
-    <a href="/world.html" class="nav-btn active">🌐 Ecosystem Radar</a>
-    <a href="/board.html" class="nav-btn">📋 Board</a>
-    <a href="/timeline.html" class="nav-btn">⏱️ Timeline</a>
-  </nav>
+  __VIEW_NAV__
 </header>
 
 <div class="legend-bar">
@@ -2526,6 +2531,7 @@ try {
 } catch (_) {}
 </script>
 __LIVE_JS_HTML__
+__IFRAME_NAV_SCRIPT__
 </body>
 </html>"""
 
@@ -2594,6 +2600,8 @@ __LIVE_JS_HTML__
         .replace("__TOTAL_NODES__", str(total_nodes))
         .replace("__RADAR_BLIPS_SVG__", "\n".join(blips_svg_list))
         .replace("__BLIPS_LIST_HTML__", "\n".join(blips_html_list))
+        .replace("__VIEW_NAV__", nav.switcher_html(active="world"))
+        .replace("__IFRAME_NAV_SCRIPT__", nav.iframe_nav_script())
         .replace("__LIVE_JS_HTML__", live_js_html)
     )
 

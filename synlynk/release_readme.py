@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -12,7 +13,7 @@ from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 from synlynk.taxonomy import COMMAND_TAXONOMY
 
 WAIVABLE_CHECKS = frozenset(
-    {"test_count", "hero", "install", "links", "commands"}
+    {"test_count", "hero", "install", "links", "commands", "release_json"}
 )
 ALL_CHECKS = frozenset({"version"}) | WAIVABLE_CHECKS
 PLANNED_MARKERS = (
@@ -94,6 +95,7 @@ def collect_pytest_test_count(root: str) -> Optional[int]:
     ]
     collection_env = os.environ.copy()
     collection_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    collection_env["SYNLYNK_ALLOW_REGISTRY_RECOVERY"] = "1"
     result = None
     for cmd in candidate_cmds:
         try:
@@ -228,12 +230,40 @@ def _unique_claim(values: Sequence[int]) -> Optional[int]:
     return None
 
 
+def _is_readme_modified_in_pr(root: str) -> bool:
+    """Return whether README.md differs from the pull request base.
+
+    A failed diff check is treated conservatively as modified so PR mode never
+    weakens validation when the base ref is unavailable.
+    """
+    # Push and tag events set GITHUB_BASE_REF to an empty string. Those events do
+    # not have a PR base to compare against, so do not infer origin/main.
+    base_branch = os.environ.get("GITHUB_BASE_REF")
+    if base_branch is not None and not base_branch.strip():
+        return False
+    base_branch = (base_branch or "main").strip()
+    base_ref = f"origin/{base_branch}"
+    try:
+        result = subprocess.run(
+            ["git", "diff", "--name-only", f"{base_ref}...HEAD", "--", "README.md"],
+            cwd=root,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return True
+    return result.returncode != 0 or bool(result.stdout.strip())
+
+
 def validate_readme_for_release(
     root: str,
     expected_version: str,
     collected_test_count: Optional[int] = None,
     waivers: Optional[Dict[str, str]] = None,
     verified_passing_count: Optional[int] = None,
+    pr_mode: bool = False,
+    check_docs: bool = False,
 ) -> List[ReadmeFinding]:
     """Return unwaived README findings for a named-release version."""
     expected = expected_version.strip().lstrip("v")
@@ -316,6 +346,8 @@ def validate_readme_for_release(
                 )
             )
 
+    enforce_collected_count_equality = not pr_mode or _is_readme_modified_in_pr(root)
+
     if collected_test_count is None:
         collected_test_count = collect_pytest_test_count(root)
 
@@ -333,6 +365,7 @@ def validate_readme_for_release(
             if (
                 claimed_collected is not None
                 and claimed_collected != collected_test_count
+                and enforce_collected_count_equality
             ):
                 findings.append(
                     ReadmeFinding(
@@ -472,6 +505,40 @@ def validate_readme_for_release(
             )
         )
 
+    if check_docs:
+        release_json_path = os.path.join(
+            root, "website", "src", "_data", "release.json"
+        )
+        if os.path.isfile(release_json_path):
+            try:
+                with open(release_json_path, "r", encoding="utf-8") as f:
+                    release_data = json.load(f)
+                release_json_version = str(release_data.get("version", "")).lstrip("v")
+            except Exception as exc:
+                findings.append(
+                    ReadmeFinding(
+                        "release_json",
+                        f"could not parse website/src/_data/release.json: {exc}",
+                    )
+                )
+            else:
+                if release_json_version != expected_version.lstrip("v"):
+                    findings.append(
+                        ReadmeFinding(
+                            "release_json",
+                            f"website/src/_data/release.json version ({release_json_version!r}) "
+                            f"does not match release version (v{expected_version.lstrip('v')})",
+                        )
+                    )
+        else:
+            findings.append(
+                ReadmeFinding(
+                    "release_json",
+                    "website/src/_data/release.json is missing — run "
+                    "`synlynk marketing ceremony` to regenerate it",
+                )
+            )
+
     return _apply_waivers(findings, waivers)
 
 
@@ -506,6 +573,7 @@ def format_readme_check_report(
         ("install", "install instructions"),
         ("links", "command/documentation links"),
         ("commands", "shipped vs planned commands"),
+        ("release_json", "website release.json sync"),
     )
     for check, label in labels:
         if check in failed:
@@ -559,13 +627,14 @@ def sync_readme_for_release(
             r"\*\*v\d+\.\d+\.\d+:\*\*[^\n]*",
             f"**v{ver_clean}:** {hero_summary}",
             content,
+            count=1,
         )
 
     if COMMANDS_START in content and COMMANDS_END in content:
-        generated = _generated_command_section().strip()
-        prefix = content.split(COMMANDS_START)[0] + COMMANDS_START + "\n"
-        suffix = "\n" + COMMANDS_END + content.split(COMMANDS_END)[1]
-        content = prefix + generated + suffix
+        pattern = re.compile(
+            re.escape(COMMANDS_START) + r".*?" + re.escape(COMMANDS_END), re.DOTALL
+        )
+        content = pattern.sub(_generated_command_section().strip(), content)
 
     with open(readme_path, "w", encoding="utf-8") as f:
         f.write(content)

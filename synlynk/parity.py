@@ -323,6 +323,10 @@ def run_parity_remediation(
     if not (path / ".synlynk" / "roles.yaml").exists():
         gaps.append("Missing .synlynk/roles.yaml")
 
+    for gap in check_fleet_parity(str(path)).get("details", {}).get("gaps", []):
+        if gap not in gaps:
+            gaps.append(gap)
+
     if dry_run:
         return {
             "status": "DRY_RUN",
@@ -371,17 +375,25 @@ def run_parity_remediation(
     synlynk_dir = wt_dir / ".synlynk"
     synlynk_dir.mkdir(parents=True, exist_ok=True)
 
-    # config.json
-    cfg_path = synlynk_dir / "config.json"
+    # Repair the same authoritative config that check_fleet_parity reads.
+    workspace_path = synlynk_dir / "workspace.json"
+    cfg_path = workspace_path if workspace_path.exists() else synlynk_dir / "config.json"
     cfg_data = {}
     if cfg_path.exists():
         try:
             cfg_data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        except Exception:
-            cfg_data = {}
+        except (OSError, json.JSONDecodeError) as exc:
+            raise ValueError(f"Cannot safely repair malformed config: {cfg_path}") from exc
     cfg_data.setdefault("schema_version", 1)
-    cfg_data["workgroup_agents"] = ["claude", "codex", "agy", "grok"]
-    cfg_data.setdefault("agent_slots", {"claude": "claude", "agy": "agy", "codex": "codex", "grok": "grok"})
+    agents = ("claude", "codex", "agy", "grok")
+    workgroup = cfg_data.setdefault("workgroup_agents", [])
+    slots = cfg_data.setdefault("agent_slots", {})
+    if not isinstance(workgroup, list) or not isinstance(slots, dict):
+        raise ValueError(f"Cannot safely repair invalid fleet settings: {cfg_path}")
+    for agent in agents:
+        if agent not in workgroup:
+            workgroup.append(agent)
+        slots.setdefault(agent, agent)
     cfg_path.write_text(json.dumps(cfg_data, indent=2), encoding="utf-8")
 
     # policy.json
