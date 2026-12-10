@@ -1849,6 +1849,70 @@ def _hc_pytest_retention() -> HealthCheck:
     )
 
 
+def _check_model_catalog_consistency(
+    configured: dict[str, str | None],
+    catalog_ids: dict[str, set[str]],
+    rate_ids: set[str],
+    discovery_paths: dict[str, str | None],
+) -> dict:
+    """Describe model catalogue gaps without making doctor fail."""
+    findings = []
+    for harness in sorted(set(configured) | set(catalog_ids)):
+        configured_model = configured.get(harness)
+        known = catalog_ids.get(harness, set())
+        if configured_model and configured_model not in known:
+            findings.append(f"{harness}: configured model {configured_model} missing from catalog")
+        unpriced = sorted(known - rate_ids)
+        if unpriced:
+            findings.append(f"{harness}: unpriced models: {', '.join(unpriced)}")
+        if not discovery_paths.get(harness):
+            findings.append(f"{harness}: curated only (no discovery path)")
+    return {
+        "status": "warn" if findings else "ok",
+        "detail": "; ".join(findings) if findings else "model catalogs are consistent",
+    }
+
+
+def _check_model_catalogs() -> HealthCheck:
+    """Gather configured, discovered, and priced model ids for doctor."""
+    from synlynk import models
+
+    catalog_ids: dict[str, set[str]] = {}
+    for spec in models.BUILTIN_MODEL_CATALOG:
+        catalog_ids.setdefault(spec.harness_binding, set()).add(spec.model_id)
+
+    configured = {}
+    readers = getattr(models, "_CONFIG_MODEL_READERS", {})
+    for harness, reader in readers.items():
+        try:
+            configured[harness] = reader()
+        except Exception:
+            configured[harness] = None
+    tiers = models.load_model_catalog().get("tiers", {})
+    for harness, model_id in tiers.get("pro", {}).items():
+        configured.setdefault(harness, model_id)
+
+    rates_path = Path(__file__).with_name("model_rates.json")
+    try:
+        rate_ids = set(json.loads(rates_path.read_text(encoding="utf-8")).get("models", {}))
+    except (OSError, TypeError, ValueError):
+        rate_ids = set()
+
+    discovery_paths = {
+        harness: (
+            "cli" if harness in models.CLI_MODEL_LIST_COMMANDS
+            else "config" if harness in readers
+            else "provider_catalog" if harness == "muse"
+            else None
+        )
+        for harness in catalog_ids
+    }
+    result = _check_model_catalog_consistency(
+        configured, catalog_ids, rate_ids, discovery_paths
+    )
+    return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -1857,6 +1921,7 @@ HEALTH_CHECKS = [
     _hc_config_schema,
     _hc_policy_schema,
     _hc_model_registry,
+    _check_model_catalogs,
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_todo_drift,

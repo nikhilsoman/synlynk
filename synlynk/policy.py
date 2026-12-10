@@ -103,6 +103,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
                     "host_files",
                 ],
             },
+            "muse": {
+                "allowed_tools": [
+                    "read_file", "write_file", "replace_file_content",
+                    "run_command:pytest", "run_command:python",
+                    "run_command:git status", "run_command:git add",
+                    "run_command:git commit", "run_command:git diff",
+                    "run_command:synlynk pr check",
+                    "run_command:synlynk gh --role",
+                ],
+                "prohibited": [
+                    "network", "modify_git_config", "host_files",
+                    "run_command:gh pr merge",
+                    "run_command:gh pr review --approve",
+                    "run_command:gh pr review --request-changes",
+                ],
+            },
             "qa": {
                 "allowed_tools": [
                     "read_file",
@@ -372,7 +388,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
     policy = load_policy(repo_path=repo_path)
     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
-    return profiles.get(role, profiles.get("dev", {}))
+    profile = profiles.get(role, profiles.get("dev", {}))
+    if role == "muse":
+        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
+        return {
+            "allowed_tools": list(dict.fromkeys(
+                profile.get("allowed_tools", []) + required["allowed_tools"]
+            )),
+            "prohibited": list(dict.fromkeys(
+                profile.get("prohibited", []) + required["prohibited"]
+            )),
+        }
+    return profile
 
 
 DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]
