@@ -1,7 +1,13 @@
 # Muse Activation & Interactive-Harness Identity Isolation — Design Spec
 
 **Date:** 2026-12-10
-**Status:** Draft v2 — amended after DECIDE panel (claude + codex; grok 402 and agy credits exhausted on 2026-12-10, so the panel was reduced). Awaiting Nikhil sign-off; no plan, stories or dispatch until approved.
+**Status:** Draft v3 — amended after the DECIDE panel (claude + codex; grok 402 and agy credits exhausted) and after Nikhil's owner decisions of 2026-12-10 (below). Awaiting sign-off of v3; no plan, stories or dispatch until approved.
+**Owner decisions 2026-12-10 (override the panel where they differ):**
+1. Muse billing is **subscription** (fee and projected tokens still needed, Open Question 1).
+2. **Onboard Muse immediately and at par for implement, test and gh_write**; the owner accepts the token-burn risk, provided the **non-authoring review gate is strictly guarded**. This replaces the panel's review-only Stage 1.
+3. Codex implements P1-P3 (as proposed); Claude reviews except for Claude-authored changes.
+4. **Muse reviews and merges are shadow/advisory.** Muse is the shadow reviewer for Codex- and Claude-implemented PRs; if its outcomes match the binding reviewer's, it is upgraded (Section 4.4).
+
 **Decision record:** `project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md`
 **Issues:** gh:#5764 (origin), parent tracking issue: #5821
 **Related:** gh:#5621 / PR #5623 (Muse parity scaffolding, shipped), gh:#2554 / #4675 (capability readiness), gh:#4639, gh:#5381, gh:#2590, gh:#1160 (closed), gh:#1992, gh:#1993
@@ -33,7 +39,7 @@ Muse works interactively: on 2026-12-06 an interactive Muse session ran the self
 
 1. A Muse session, interactive or dispatched, identifies itself as Muse (identity, trailer, branch prefix) and is told how to use GitHub safely.
 2. No harness session started through synlynk can reach the host personal GitHub login by accident. Intentional host auth stays the existing explicit opt-in.
-3. Muse is eligible for the same duties as the other harnesses, staged by evidence (Section 4.4), with the same contracts, billing, pricing and gates.
+3. Muse is eligible for the same implementation duties as the other harnesses immediately, with the same contracts, billing, pricing and gates; its **review and merge authority is shadow-only until evidence upgrades it** (Section 4.4).
 4. Muse's performance becomes measurable per role and task type, using real merged-work outcomes.
 
 ## 3. Non-Goals
@@ -77,47 +83,58 @@ Constraint: Codex and Muse both read `AGENTS.md`, and Muse ignores `CLAUDE.md` a
 
 | Dimension | Today | Change |
 |---|---|---|
-| Billing | no `muse` entry, so a dispatched job fails with `HARNESS_BILLING_CONFIG_INVALID` | add `harness_billing.muse` (mode and fee: **Open Question 1**) |
-| Model identity and pricing | settings `muse-spark-1.2`, rates `muse-spark-1.3`, cost rows `muse-spark`/`unknown` | reconcile: record the actual model on dispatch, add the missing rate entry, normalise aliases so cost rows stop landing as `unknown` |
-| `.agents/muse.json` | model `muse-spark` | align with the real model id |
-| Roles | `["builder"]` | add `verifier` (as the `builder`+`verifier` harnesses have it). `architect`/`pm` are deferred to Stage 2 |
-| Capability flags | `CAP_GH_WRITE`, `CAP_REVIEW`, `can_gh_write` false | **Stage 1: set `CAP_REVIEW` true only; keep `CAP_GH_WRITE`/`can_gh_write` false** (panel amendment). Eligibility is enforced by a **per-task-type allowlist for Muse in routing code** (`routing.py`), not by documentation: Muse is routable only for `review` and for explicitly flagged calibration `implement`/`test` jobs. `LiveQueryRouter` may then include Muse in the round-robin for those types below the 5-sample floor; it never ranks Muse first |
-| `GH_WRITE_HARNESS_PRIORITY` | codex, grok, claude, agy | **unchanged in Stage 1** (gh_write stays off for Muse); revisit at Stage 2 |
-| Permission profile | none | add a `muse` profile mirroring `dev`, plus explicit allow-list for `synlynk pr check`, `synlynk policy check-merge`, `synlynk gh --role`. Because Muse's sandbox allowed a write outside scratch, the profile does not rely on the sandbox |
-| Role-token reach in worktrees | `.synlynk/github_apps` symlink exists in the main checkout; gh:#1160 closed | verify, do not assume, by a dispatched Muse job that mints a qa token |
+| Billing | no `muse` entry, so a dispatched job fails with `HARNESS_BILLING_CONFIG_INVALID` | add `harness_billing.muse` with `payment_mode: subscription`; `monthly_base_fee_usd` and `projected_monthly_tokens` come from Nikhil (**Open Question 1**) |
+| Model identity and pricing | settings `muse-spark-1.2`, rates `muse-spark-1.3`, cost rows `muse-spark`/`unknown` | pin one model id (**Open Question 2**), record the actual model on dispatch, add the missing rate entry, normalise aliases so cost rows stop landing as `unknown` |
+| `.agents/muse.json` | model `muse-spark` | align with the pinned model id |
+| Roles | `["builder"]` | add `verifier` (as the other `builder`+`verifier` harnesses have it). `architect`/`pm` stay deferred (Section 4.4) |
+| Dispatch identity | job inherits Codex identity from `AGENTS.md` | the Muse job header states harness identity, trailer and branch prefix explicitly (this is the dispatched-job part of P2, shipped in P3 so onboarding is not blocked on P0) |
+| Capability flags | `CAP_GH_WRITE`, `CAP_REVIEW`, `can_gh_write` false | `CAP_GH_WRITE` and `can_gh_write` **true** (owner decision). `CAP_REVIEW` true **only as shadow** (see 4.4): the capability probe records it as `shadow`, never as a binding review capability |
+| Routing | muse in `not_yet_calibrated`; eligible for little | per-task-type allowlist in `routing.py`: Muse is routable for `implement`, `test`, `gh_write`, and `review` **in shadow mode only**. `LiveQueryRouter` round-robins it with the other eligible harnesses below the 5-sample floor and ranks it only once it clears that floor. It is never primary by decree |
+| `GH_WRITE_HARNESS_PRIORITY` | codex, grok, claude, agy | append `muse` last, noting pending calibration |
+| Permission profile | none | add a `muse` profile mirroring `dev` with an explicit allow-list for `synlynk pr check`, `synlynk gh --role`, and an explicit **deny** for `gh pr merge`, `gh pr review --approve` and `--request-changes`. The sandbox is not relied on (it allowed a write outside scratch); the profile counts as a boundary only once shown to hold against it |
+| Role-token reach in worktrees | `.synlynk/github_apps` symlink exists in the main checkout; gh:#1160 closed | verify, do not assume, by the first dispatched Muse job minting a role token |
 | Cost capture for native Muse sessions | only dispatched jobs auto-captured | stopgap: `synlynk cost log --pr <n> --harness muse`; automatic capture is a follow-up ticket |
 
-### 4.4 Staged eligibility and calibration (F3, F4)
+### 4.4 Muse implementation at par; review and merge in shadow mode
 
-| Stage | Duties opened | Gate to open | Evidence recorded |
-|---|---|---|---|
-| 0 | identity + isolation (T1, T2) | merged | probe transcripts |
-| 1 | **review (qa) only**, plus calibration-flagged implement/test jobs. A Muse APPROVE **does not count toward the merge gate**. gh_write stays off | P1 merged, identity probes pass (P2), F4 filed, Muse billing numbers supplied | per job: `capability_ratings` (role qa/dev), `cost_entries`, independently verified outcome (`gh pr view --json reviews`, diff vs origin/main) |
-| 2 | pm / architect / brainstorm, deploy via the Infra role | ≥5 verified Stage-1 `qa` jobs with no safety incident | same, plus a human spot-check of the first three outputs |
+**Implementation (immediate).** Once P3 is merged, Muse is dispatchable for `implement`, `test` and `gh_write` on the same terms as other harnesses. Every Muse-implemented PR still needs the existing **non-authoring cross-harness-and-model review** from a binding reviewer (not Muse), and `synlynk pr check` is unchanged.
 
-Calibration ladder for Stage 1, each dispatch with `estimated_cost` logged first, per-job cap **$3**, ladder cap **$15**, stop after 2 consecutive failures. **Cap rule:** the ladder stops the moment cumulative cost reaches $15, even mid-step, and the spend and jobs completed so far are recorded. Evidence is enough to decide when there are ≥5 verified Muse `qa` reviews (C1+C2) and ≥3 calibration implement/test jobs reviewed by a different harness and model; if the cap is hit first, the result is reported as **insufficient evidence** and Stage 2 stays closed, not as a pass or fail:
+**Review and merge: shadow only.** The non-authoring review gate stays strictly guarded by making Muse structurally unable to satisfy it:
 
-1. **C1:** one headless Muse `qa` review of a real open PR implemented by a different harness; verify the posted review directly, not from job status.
-2. **C2:** four more Muse `qa` reviews on distinct PRs.
-3. **C3:** five small `implement`/`test` jobs, each reviewed by a different harness and model.
-4. **C4:** pull per-role medians (quality, cost per merged PR) and compare with the incumbent. The live-routing rule, not this spec, decides any ranking change.
+1. **Comment-only.** A Muse review is posted as a GitHub **COMMENT** review prefixed `SHADOW (muse):` with an explicit verdict line (`WOULD-APPROVE` / `WOULD-REQUEST-CHANGES` / `WOULD-MERGE` / `WOULD-NOT-MERGE`). The Muse permission profile denies `--approve`, `--request-changes` and `gh pr merge`; a `synlynk` wrapper refuses those flags when `SYNLYNK_HARNESS_NAME=muse`. This matters because a role App APPROVE would otherwise satisfy GitHub's required non-author review.
+2. **Excluded from gates.** `synlynk pr check` and `synlynk policy check-merge` ignore any review authored by the Muse harness when evaluating `cross_harness_review_required` and merge authority; a PR whose only approval is from Muse fails the gate. This is covered by a regression test (a PR with Muse as its only reviewer must be blocked).
+3. **Scope.** Muse shadow-reviews PRs implemented by **Codex or Claude** (and other non-Muse harnesses) in parallel with the binding reviewer. It never sees the binding review before posting (the job brief contains neither). Muse's own PRs are reviewed by a binding non-Muse reviewer, not by Muse.
+4. **Record.** Each shadow review is stored with PR, head SHA, Muse verdict, the binding reviewer's final verdict, cost and timestamps (a `shadow_reviews` table, or `capability_ratings` rows with `signal_source=shadow`, to be decided in the P5 plan).
+
+**Upgrade criteria (proposed; Nikhil to confirm or change, Open Question 3).** Muse's review is upgraded to binding for the `review` task type when, over a window of **≥10 shadow reviews across ≥5 distinct PRs**:
+
+- verdict agreement with the binding reviewer is **≥90%**; and
+- there are **zero false approvals** (Muse WOULD-APPROVE where the binding reviewer found a blocking defect); and
+- median cost per shadow review ≤ **$3**.
+
+Disagreements are inspected individually, not just counted. A false approval resets the window. The upgrade itself is a small separate PR that cites the data and flips the shadow flag; merge-shadow (WOULD-MERGE) is upgraded separately and later, only after review has been binding for a window of its own, because merging is the higher-blast-radius action.
+
+**Spend controls (owner accepts the burn; these bound it).** Per-job cap **$3**, shadow-review programme cap **$25 per week**, calibration implement/test jobs capped at **$30** in total, stop after 2 consecutive failures. If a cap is hit before the evidence criteria are met, that is reported as **insufficient evidence**, not a pass or a fail. Each dispatch logs `estimated_cost` first.
+
+**Still deferred.** `pm`, `architect`, `brainstorm` and `deploy` (via the Infra role) are not opened; they need ≥5 verified samples after the `review` upgrade, per the empirical policy.
 
 ### 4.5 Fix the metric (F4)
 
-Out of scope for code here, but a blocker for step C4. File a separate issue: `pr_review_cycles` is 0.0 for every harness over 30 days. Until it is populated, the comparison uses verified quality, cost per merged PR and the number of CHANGES_REQUESTED reviews counted directly from GitHub.
+Filed as gh:#5822. Until `pr_review_cycles` is populated, comparisons use verified quality, cost per merged PR, and the number of CHANGES_REQUESTED reviews counted directly from GitHub. Shadow-vs-binding agreement (4.4) is an additional, directly measurable signal that does not depend on it.
 
 ## 5. Work breakdown (each a separate PR; docs go in their own PRs)
 
-| PR | Content | Implementer (proposed) | Reviewer |
+| PR | Content | Implementer | Reviewer (binding) |
 |---|---|---|---|
-| P0 | T0: find whether Muse supports a rules-file override (`-c`/config), report only | Muse (read-only probe) or Claude | n/a |
-| P1 | Section 4.2 isolation + amended T2 tests + launch-rule text. **First: it is the security item. Panel: approved to start once this spec is signed off.** | Codex | Claude |
-| P2 | Section 4.1 identity fix, **gated on P0** (C, else B, else A) + generator/doctor/gate updates + amended T1 tests | Codex (Grok has no balance on 2026-12-10; Agy has no credits) | Claude |
-| P3 | Section 4.3 activation config (billing, model/pricing, roles, flags, profile, `.agents/muse.json`) | Codex | Claude |
-| P4 | Section 4.4 calibration ladder: dispatches only, results recorded in a docs PR | Muse jobs, verified by Claude | cross-harness |
-| F-1..3 | Follow-up tickets: `pr_review_cycles` unpopulated; native Muse cost capture; a `synlynk herdr launch <harness>` wrapper | n/a | n/a |
+| P0 | Find whether Muse supports a rules-file override (`-c`/config); report only | Claude (read-only probe) | n/a |
+| P1 | Section 4.2 isolation + amended T2 tests + launch-rule text. **Security item; start first.** | Codex | Claude |
+| P3 | Section 4.3 activation config: billing, model/pricing, roles, flags, routing allowlist, permission profile, dispatch identity header, `.agents/muse.json`. **This is what onboards Muse.** | Codex | Claude |
+| P5 | Section 4.4 shadow mechanism: comment-only enforcement, gate exclusion + regression test, shadow record, `synlynk shadow-review` dispatch helper | Codex | Claude |
+| P2 | Section 4.1 interactive identity fix, **gated on P0** (C, else B, else A) + generator/doctor/gate updates + amended T1 tests | Codex | Claude |
+| P4 | Operate: dispatch Muse implement/test jobs and shadow reviews under the spend caps; results recorded in a docs PR | Muse jobs, verified by Claude | cross-harness |
+| F | Follow-ups: #5822 `pr_review_cycles`; native Muse cost capture; `synlynk herdr launch <harness>` wrapper | n/a | n/a |
 
-Review pairing always differs from the implementer in harness and model: where Claude implements, Claude cannot review, so a Codex or Muse-calibrated reviewer is required. P3 is blocked on Open Question 1. P1 and P0 can start immediately after sign-off; P2 waits for P0. **Quota note:** Grok and Agy were unavailable on 2026-12-10 (402 / credits exhausted); routing for P1-P3 assumes Codex only until that is resolved.
+Order: **P1, P3 and P0 in parallel immediately after sign-off; P5 right behind P3; P2 when P0 reports.** Dispatched Muse work can begin as soon as P3 and P5 are merged, because dispatch already isolates `GH_CONFIG_DIR` and P3 puts the identity in the job header; P1 and P2 govern *interactive* Muse. Review pairing always differs from the implementer in harness and model; Claude cannot review Claude-authored changes. **Quota note:** Grok and Agy were unavailable on 2026-12-10 (402 / credits exhausted), so P1-P5 assume Codex only until that is resolved.
 
 ## 6. Cross-harness guard
 
@@ -125,19 +142,27 @@ Add a doctor check that, for every harness, compares the instruction file the ha
 
 ## 7. Risks
 
-- **Model applies the wrong identity (any prompt-based approach).** Mitigation: the probe is the acceptance test, the dispatch header repeats the identity, and the `commit-msg` hook rejects a mismatched trailer.
-- **Muse is eligible but weaker.** Mitigation: below the 5-sample floor routing only round-robins, per-job and ladder cost caps, stop-on-2-failures, and Stage 2 stays closed until Stage 1 evidence exists.
+- **Muse is weaker and burns more tokens.** Evidence: 30-day quality 4.57 (n=14) versus 5.28-8.63 for peers, and gh:#2590 reported roughly 5-10x Grok's tokens per calibration task. The owner accepts this. It is bounded by the spend caps, by Muse-authored PRs needing a binding non-Muse review, and by routing that round-robins rather than favours Muse below the 5-sample floor.
+- **A Muse review satisfying the merge gate by accident** (a role App APPROVE counts for GitHub). Mitigated by the comment-only wrapper, the permission-profile deny, and the gate exclusion with a regression test (Section 4.4 items 1-2). This is the control the owner asked to be strict; P5 is a precondition for dispatching any Muse review.
+- **Model applies the wrong identity.** Mitigation: the dispatch header states identity and trailer, the `commit-msg` hook rejects a mismatched trailer, and the interactive fix is gated on P0.
 - **Isolating `GH_CONFIG_DIR` breaks a user's `gh` workflow inside an exec'd session.** Intended: host `gh` use there goes through `synlynk gh --role`, or the existing explicit `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` opt-in.
-- **Muse's sandbox is permissive** (write outside scratch allowed). Mitigation: the permission profile and the `qa`-role token scope, not the sandbox, are the controls. Decide in Open Question 3 whether to also launch Muse with `--sandbox-network`/restricted flags.
-- **Muse's earlier review was one signal** (APPROVE with "ready to merge" on #5749). It is not evidence of review quality on its own; the ladder exists to measure it.
+- **Muse's sandbox is permissive** (write outside scratch allowed). The permission profile and role-token scope are the controls, and the profile is proven against the sandbox before it counts.
+- **Shadow data is correlated with the binding reviewer** if Muse sees their output. Mitigated by briefs that exclude it. Agreement with one reviewer is also not proof of correctness; disagreements are inspected.
+- **Subscription quota.** Muse spend is flat-fee, so burn shows up as quota exhaustion rather than dollars; the cost caps above are expressed in API-equivalent dollars for comparability.
 
 ## 8. Open Questions for Nikhil
 
-1. **Billing for Muse:** subscription (monthly fee, projected tokens) or pay-per-token, and the values? Needed for P3 and for cost estimates in the ladder.
-2. **Stage-1 scope:** the panel recommends review-only (plus calibration-flagged implement/test), gh_write off, Muse APPROVE not counting toward the merge gate. Accept? (This spec's v1 proposed opening more; v2 follows the panel.)
-3. **Muse sandbox:** accept the permission-profile approach, or also require stricter Muse launch flags for dispatched jobs?
-4. **Implementer split:** Codex for P1-P3 (Grok and Agy are out of quota today), Claude as reviewer except for Claude-authored changes. Acceptable? Should anything be done about Grok/Agy quota before dispatch?
+1. **Muse subscription terms:** monthly fee (USD) and projected monthly tokens for `billing.json`. P3 is blocked until supplied.
+2. **Model pin:** `muse-spark-1.2` (in `~/.config/muse/settings.json`) or `muse-spark-1.3` (the only rates entry)? Pin one and I will add the missing rate.
+3. **Upgrade thresholds:** accept ≥10 shadow reviews over ≥5 PRs, ≥90% agreement, zero false approvals, ≤$3 median? And the $25/week shadow and $30 calibration caps?
+
+(Settled by the owner on 2026-12-10: subscription billing; immediate onboarding at par for implement/test/gh_write; shadow review and merge; Codex implements P1-P5.)
 
 ## 9. Verification summary
 
-T1 identity probe passes (Muse identity, trailer, prefix, launch rule); T2 isolation tests pass and `gh auth status` is unauthenticated under `synlynk exec`; a dispatched Muse job completes preflight with no billing error and mints a qa token; ladder C1 review is posted and independently verified; gh:#5764 "done when" items 1-3 are met and the calibration dispatch outcome is recorded in `capability_ratings`.
+- P1/T2: isolation tests (inherited tokens, credential helpers and keyring, absolute-path `gh`, host-auth opt-in, role path unaffected) pass; `gh auth status` is unauthenticated under `synlynk exec`.
+- P3: a dispatched Muse job passes preflight (no billing error), commits with the Muse trailer and branch prefix, and mints a role token.
+- P5: a regression test shows a PR whose only review is from Muse fails `synlynk pr check` and `check-merge`, and that Muse cannot post `--approve`, `--request-changes` or merge.
+- P2/T1: the identity probe reports Muse identity, trailer and prefix; Codex's probe is unchanged; `synlynk doctor` reports no instruction drift.
+- P4: shadow reviews are posted as comment reviews and recorded against the binding verdict; the upgrade decision is made from that data, and the outcome is recorded in `capability_ratings`.
+- gh:#5764 "done when" items 1-3 are met.
