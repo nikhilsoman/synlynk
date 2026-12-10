@@ -1572,8 +1572,27 @@ def _gh_auth_status_text() -> str:
     return (result.stdout or "") + (result.stderr or "")
 
 
+_GH_TOKEN_ENV_VARS = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
+
+
 def _check_gh_exposure() -> dict:
     """Report whether this shell can reach a personal GitHub CLI login."""
+    # `gh` prefers a token env var over any config dir, so an isolated
+    # GH_CONFIG_DIR does not protect a shell that still exports one.
+    exposed_vars = [name for name in _GH_TOKEN_ENV_VARS if os.environ.get(name)]
+    if exposed_vars:
+        return {
+            "status": "warn",
+            "detail": (
+                f"{', '.join(exposed_vars)} set in this shell; `gh` uses it regardless "
+                "of GH_CONFIG_DIR. Start harness sessions with `synlynk exec <harness>`"
+            ),
+        }
     config_dir = os.environ.get("GH_CONFIG_DIR", "")
     managed_root = os.path.realpath(os.path.expanduser("~/.synlynk/gh-config"))
     if config_dir:
