@@ -450,12 +450,28 @@ def test_other_harnesses_unaffected():
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
 
 
-def test_upgrade_flag_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
+def _write_shadow_policy(tmp_path, upgraded):
+    import json
+
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "policy.json").write_text(json.dumps(
+        {"overrides": {"merge_authority": {"shadow_review": {"upgraded": upgraded}}}}))
+
+
+def test_policy_upgrade_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
     from synlynk import gh_shim
 
-    # once policy marks muse review as binding, approve/request-changes are allowed but merge stays refused
-    env = {"SYNLYNK_HARNESS_NAME": "muse", "SYNLYNK_SHADOW_REVIEW_UPGRADED": "1"}
+    _write_shadow_policy(tmp_path, True)
+    monkeypatch.chdir(tmp_path)
+    env = {"SYNLYNK_HARNESS_NAME": "muse"}
     assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env) is None
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env=env)
 
 
+def test_env_var_cannot_self_upgrade_a_shadow_harness(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    _write_shadow_policy(tmp_path, False)
+    monkeypatch.chdir(tmp_path)
+    env = {"SYNLYNK_HARNESS_NAME": "muse", "SYNLYNK_SHADOW_REVIEW_UPGRADED": "1"}
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env)

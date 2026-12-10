@@ -185,8 +185,19 @@ _SHADOW_HARNESSES = frozenset({"muse"})
 
 
 def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
-    """Return whether the shadow-review upgrade flag lifts approve/request-changes."""
-    return _truthy((env.get("SYNLYNK_SHADOW_REVIEW_UPGRADED") or ""))
+    """Return whether policy.json marks the shadow harness review as binding.
+
+    Deliberately NOT read from the environment: a shadow harness controls its own
+    shell env and could self-upgrade with ``VAR=1 gh pr review --approve``. Only
+    ``overrides.merge_authority.shadow_review.upgraded`` in policy.json counts.
+    """
+    harness = (env.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    try:
+        from synlynk.db import _shadow_review_upgraded
+
+        return bool(_shadow_review_upgraded(harness))
+    except Exception:
+        return False
 
 
 def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
