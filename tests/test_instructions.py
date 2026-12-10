@@ -310,13 +310,18 @@ def test_tool_templates_point_to_canonical_shared_protocol():
     from synlynk.instructions import _build_templates
 
     templates = _build_templates()
-    for name in ("CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md"):
+    for name in ("CLAUDE.md", "GEMINI.md", "GROK.md"):
         tmpl = templates[name]
         assert "## Identity & Attribution" in tmpl
         assert "## Shared synlynk Protocol" in tmpl
         assert "Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol" in tmpl
         assert "## Operating Mode: Home vs. Away" not in tmpl
         assert "## Live Issues SOP" not in tmpl
+    # AGENTS.md is shared: identity resolves per-harness from its own block.
+    agents_tmpl = templates["AGENTS.md"]
+    assert "## Harness resolution (read first)" in agents_tmpl
+    assert "## Shared synlynk Protocol" in agents_tmpl
+    assert "## Identity & Attribution" not in agents_tmpl
 
 
 def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
@@ -326,7 +331,6 @@ def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
     expected = {
         "CLAUDE.md": "claude",
         "GEMINI.md": "agy",
-        "AGENTS.md": "codex",
         "GROK.md": "grok",
     }
 
@@ -393,3 +397,44 @@ def test_write_instruction_manifest_noop_when_shas_identical(tmp_path, monkeypat
     }
     _write_instruction_manifest(modified_entries)
     assert manifest_path.read_text(encoding="utf-8") != first_content
+
+
+def test_agents_md_is_harness_neutral_with_resolution_block(tmp_path, monkeypatch):
+    """Shared AGENTS.md carries a resolution block, not one harness's identity."""
+    monkeypatch.chdir(tmp_path)
+    from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+    from synlynk.instructions import _build_templates, _write_instruction_file
+
+    tmpl = _build_templates()["AGENTS.md"]
+    assert "## Harness resolution (read first)" in tmpl
+    assert "SYNLYNK_HARNESS_NAME" in tmpl
+    assert "Muse: also load MUSE.md." in tmpl
+    # No single-harness operational directives.
+    assert "synlynk Codex Instructions" not in tmpl
+    assert "Co-Authored-By: Codex <noreply@openai.com>" not in tmpl.split("|")[0]
+    assert "## Your Role" not in tmpl
+    # One row per AGENTS.md-loading harness with an identity convention.
+    loaders = sorted(
+        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file") == "AGENTS.md"
+    )
+    assert set(loaders) >= {"codex", "muse"}
+    assert "| codex | Codex (openai-codex) |" in tmpl
+    assert "| muse" in tmpl and "Muse (muse-spark)" in tmpl
+    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in tmpl
+    assert "feat/codex/" in tmpl and "feat/muse/" in tmpl
+
+    # The generated output keeps its constitution citation for the gate.
+    from synlynk.constitution_gate import scan_file_for_citations
+
+    _write_instruction_file("AGENTS.md", "codex", tmpl, "html")
+    assert "law-1" in scan_file_for_citations("AGENTS.md")
+
+    # Doctor reports no drift and no sharing warning for the new output.
+    from synlynk.doctor import _hc_instruction_files, _hc_instruction_file_sharing
+
+    for fname, tool in (("CLAUDE.md", "claude"), ("GEMINI.md", "agy"), ("GROK.md", "grok")):
+        with open(fname, "w", encoding="utf-8") as f:
+            f.write(f"<!-- synlynk:start version=\"test\" tool=\"{tool}\" -->\n# {fname}\n<!-- synlynk:end -->\n")
+    assert _hc_instruction_files().status == "ok"
+    assert _hc_instruction_file_sharing().status == "ok"

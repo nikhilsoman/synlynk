@@ -891,7 +891,7 @@ def _hc_agent_profiles() -> HealthCheck:
 
 def _hc_instruction_files() -> HealthCheck:
     """Checks that per-agent instruction files exist at the repo root."""
-    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md"}
+    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md", "muse": "AGENTS.md"}
     missing = [fname for fname in expected.values() if not os.path.exists(fname)]
     if not missing:
         return HealthCheck("instruction_files", "ok", "Agent instruction files present")
@@ -2346,6 +2346,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
             "agy": "GEMINI.md",
             "grok": "GROK.md",
             "codex": "AGENTS.md",
+            "muse": "AGENTS.md",
         }
         cfg_roles = _pkg("load_config")().get("roles", {})
         roles_issues = []
