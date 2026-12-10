@@ -3,6 +3,7 @@ import sqlite3
 
 import pytest
 
+from synlynk import capability_probe
 from synlynk import shadow_review as sr
 from synlynk.migrations.m0044_shadow_reviews import MIGRATION
 
@@ -79,3 +80,27 @@ def test_spend_caps():
 def test_cap_hit_before_evidence_is_reported_insufficient_not_pass_or_fail():
     result = sr.upgrade_decision(_rows(2, 2, True), cap_hit=True)
     assert result["status"] == "insufficient evidence"
+
+
+def test_brief_excludes_binding_review_text():
+    brief = sr.build_brief(pr_number=12, head_sha="abc123", diff="...", binding_review_text="LGTM, approve")
+    assert "LGTM, approve" not in brief
+    assert "VERDICT: WOULD-APPROVE" in brief          # the instruction shows the required format
+    assert sr.SHADOW_PREFIX in brief
+
+
+def test_record_and_resolve_round_trip(conn):
+    rid = sr.record_shadow_review(conn, pr_number=12, head_sha="abc", implementer=("codex", "gpt-6.1-terra"),
+                                  muse_verdict="WOULD-APPROVE", review_url="u", cost_usd=1.5, job_id="job-1")
+    sr.resolve_shadow_review(conn, rid, binding_verdict="REQUEST_CHANGES", binding_reviewer="claude")
+    row = conn.execute("SELECT agreement, false_approval FROM shadow_reviews WHERE id=?", (rid,)).fetchone()
+    assert tuple(row) == (0, 1)
+
+
+def test_shadow_review_refuses_muse_authored_pr(conn):
+    with pytest.raises(ValueError, match="muse-authored"):
+        sr.assert_reviewable(implementer_harness="muse")
+
+
+def test_capability_probe_records_muse_review_as_shadow():
+    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
