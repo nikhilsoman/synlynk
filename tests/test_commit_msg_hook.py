@@ -33,3 +33,22 @@ def test_missing_harness_name_does_not_block_human_commits(tmp_path):
 def test_wrong_harness_name_is_rejected(tmp_path):
     r = _run(tmp_path, "nonsense", "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n")
     assert r.returncode != 0
+
+
+def _run_on_branch(tmp_path, branch, harness):
+    hook = os.path.abspath("githooks/commit-msg")
+    subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
+    msg = tmp_path / "msg"
+    msg.write_text("feat: x\n\n" + TRAILERS[harness] + " <noreply@example.com>\n")
+    env = {**os.environ, "SYNLYNK_HARNESS_NAME": harness}
+    return subprocess.run(["sh", hook, str(msg)], cwd=tmp_path, env=env, capture_output=True, text=True)
+
+
+def test_muse_commit_on_another_harness_branch_is_rejected(tmp_path):
+    r = _run_on_branch(tmp_path, "feat/codex/x", "muse")
+    assert r.returncode != 0 and "namespace" in r.stderr
+
+
+def test_muse_commit_on_muse_or_neutral_branch_passes(tmp_path):
+    assert _run_on_branch(tmp_path / "a", "feat/muse/x", "muse").returncode == 0
+    assert _run_on_branch(tmp_path / "b", "docs/anything", "muse").returncode == 0

@@ -40,4 +40,16 @@ for other in "Co-Authored-By: Claude" "Co-Authored-By: Codex" "Co-Authored-By: A
     fi
 done
 
+# Branch namespace: feat/, fix/ and dispatch/ branches must carry the harness name.
+branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+case "$branch" in
+    feat/*|fix/*|dispatch/*)
+        ns="${branch#*/}"
+        if [ "${ns%%/*}" != "$SYNLYNK_HARNESS_NAME" ]; then
+            echo "commit-msg hook: branch '$branch' is outside harness '$SYNLYNK_HARNESS_NAME' namespace (expected ${branch%%/*}/$SYNLYNK_HARNESS_NAME/...)" >&2
+            exit 1
+        fi
+        ;;
+esac
+
 exit 0
