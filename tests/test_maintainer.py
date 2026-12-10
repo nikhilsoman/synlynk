@@ -596,6 +596,25 @@ def test_sentinel_triage_action_notifies_slack_for_critical_regardless_of_mode(m
     assert len(notified) == 1
 
 
+def test_sentinel_triage_action_reads_alerts_from_repo_root(tmp_path, monkeypatch):
+    from synlynk.maintainer import _run_sentinel_triage_action
+
+    sentinel_dir = tmp_path / ".synlynk"
+    sentinel_dir.mkdir()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    (sentinel_dir / "sentinel.md").write_text(
+        f"- [CRITICAL] [{now}] STALL_NO_OUTPUT: Job stalled "
+        f"[occurrences: 2; first seen: {now}; last seen: {now}]\n"
+    )
+
+    monkeypatch.chdir(tmp_path.parent)
+    result = _run_sentinel_triage_action(mode="dry_run", repo_root=str(tmp_path))
+
+    assert result["groups"] == 1
+    assert result["proposals"][0]["stories"][0]["title"]
+    assert "STALL_NO_OUTPUT" in result["proposals"][0]["stories"][0]["title"]
+
+
 def test_qa_role_token_available_flat_file_layout(tmp_path):
     """Regression for 5619: flat files qa.json/qa.pem must be detected, not just qa/ directory."""
     import json
@@ -695,6 +714,40 @@ def test_sentinel_triage_action_sets_clean_title_and_full_body(monkeypatch):
     assert "## Intent" in story["body"]
     assert "## Chronology" in story["body"]
     assert "## Operator Actions" in story["body"]
+
+
+def test_maintainer_wake_emits_goal_bucket_drift(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk import maintainer
+    from synlynk.db import _migrate_db
+
+    db_file = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_file))
+    _migrate_db(conn)
+    conn.execute(
+        "INSERT INTO goals (goal_id, outcome, criterion, status, kind) VALUES ('goal-drift', 'Drift', 'Drift crit', 'active', 'feature')"
+    )
+    for i in range(31):
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, goal_id) VALUES (?, ?, 'open', 'goal-drift')",
+            (f"s-{i}", f"Story {i}"),
+        )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr("synlynk._get_db", lambda: sqlite3.connect(str(db_file)))
+    alerts = []
+    monkeypatch.setattr(
+        "synlynk._write_sentinel_alert",
+        lambda sev, code, msg, path: alerts.append((sev, code, msg)),
+    )
+    monkeypatch.setattr("synlynk.maintainer.triage_sentinel_alerts", lambda **kw: [])
+    monkeypatch.setattr("synlynk.maintainer.run_backlog_burndown_sweep", lambda **kw: {"proposals": []})
+    monkeypatch.setattr("synlynk.maintainer.cmd_maintainer_sweep", lambda **kw: 0)
+
+    res = maintainer.run_maintainer_wake_cycle(repo_root=str(tmp_path))
+    assert res["goal_bucket_drift"]["findings"] == [{"goal_id": "goal-drift", "count": 31}]
+    assert any(code == "GOAL_BUCKET_DRIFT" for _, code, _ in alerts)
 
 
 

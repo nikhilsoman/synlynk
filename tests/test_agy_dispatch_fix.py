@@ -5,6 +5,11 @@ import tempfile
 
 import pytest
 
+@pytest.fixture(autouse=True)
+def stub_identity_key_generation(monkeypatch, tmp_path):
+    import synlynk.team as team_mod
+    monkeypatch.setattr(team_mod, "_ensure_identity_key", lambda: str(tmp_path / "missing.key"))
+
 
 def _job_id(agent: str, task: str, timestamp: float) -> str:
     return "job-" + hashlib.md5(f"{agent}{task}{timestamp}".encode()).hexdigest()[:8]
@@ -1473,8 +1478,8 @@ def test_extend_tokencost_extraction_with_cache_b_rate_table_lookup():
     fallback = sl._model_rate_for_version("unrecognized-model")
     gemini = sl._model_rate_for_version("gemini-2.5-pro")
 
-    assert known["input"] == 0.015
-    assert known["output"] == 0.075
+    assert known["input"] == 0.005
+    assert known["output"] == 0.025
     assert fallback["input"] == 0.003
     assert fallback["output"] == 0.015
     assert gemini["input"] == 0.00125

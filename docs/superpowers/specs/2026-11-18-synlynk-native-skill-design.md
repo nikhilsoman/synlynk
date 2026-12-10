@@ -7,6 +7,12 @@ Design approved via brainstorm, 2026-11-18. Separate spec from, and sequenced **
 and is not blocked by that work. Closes the "fold in vs. defer" question on issue #5367 (folded in, as the
 structural centerpiece of this spec, not patched separately).
 
+This file is the original inventory: 13 forked ceremonies plus 4 synlynk-unique skills. It stays the
+record of that decision. The 2026-12-09 surface update supersedes the inventory only:
+`docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md`, written from
+`docs/superpowers/specs/2026-12-09-native-skill-surface-audit.md`. Fork-and-adapt, thin instruction
+pointers, and Stage 0 shell-outs are unchanged.
+
 ## Problem Statement
 
 Two related problems, both load-bearing enough to fix together:

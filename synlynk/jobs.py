@@ -48,6 +48,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 
@@ -1129,7 +1130,11 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         )
     except Exception:
         return False
-    if status.returncode != 0 or status.stdout.strip():
+    capability_sweep = (job.get("task_type") or "").strip().lower() in {
+        "calibration",
+        "calibration_verify",
+    }
+    if status.returncode != 0 or (status.stdout.strip() and not capability_sweep):
         return False
 
     try:
@@ -1189,8 +1194,12 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
             print(f"  ⚠ no-op worktree kept because its job log could not be preserved: {exc}")
             return False
 
+    remove_command = ["git", "-C", repo_root, "worktree", "remove"]
+    if capability_sweep:
+        remove_command.append("--force")
+    remove_command.append(worktree_path)
     removed = subprocess.run(
-        ["git", "-C", repo_root, "worktree", "remove", worktree_path],
+        remove_command,
         capture_output=True,
         text=True,
         check=False,
@@ -6449,7 +6458,12 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             print(f"No summary for {summary} -- job may still be running or predates this feature")
             return
         with open(summary_path) as f:
-            print(f.read(), end="")
+            summary_text = f.read()
+            print(summary_text, end="" if summary_text.endswith("\n") else "\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(scan_delta)
         return
 
     if stalled:

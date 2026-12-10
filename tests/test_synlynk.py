@@ -1067,8 +1067,10 @@ def test_preflight_allows_agy_dangerously_skip_permissions_flag(tmp_path, monkey
     import time
 
     import synlynk
+    import synlynk.dispatch as dispatch
     from synlynk import _preflight_dispatch
     monkeypatch.setattr(socket.socket, "connect", lambda self, addr: None)
+    monkeypatch.setattr(dispatch, "_preflight_auth_check", lambda *args, **kwargs: None)
 
     db = sqlite3.connect(str(tmp_path / "state.db"))
     synlynk._migrate_db(db)
@@ -2186,6 +2188,7 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
+    monkeypatch.setattr(synlynk, "_ensure_vizor_daemon_installed", lambda: None)
 
     fake_gh_result = types.SimpleNamespace(
         returncode=0,
@@ -2340,6 +2343,96 @@ def test_init_writes_synlynk_config_solo_by_default(tmp_path, monkeypatch):
     data = json.loads(config_path.read_text())
     assert data["mode"] == "solo"
     assert data["version"] == synlynk.VERSION
+
+
+def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert workspace["issue_tracking"] == "both"
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(
+        json.dumps({"schema_version": 1, "issue_tracking": "state_db_only"})
+    )
+
+    assert synlynk.persist_issue_tracking("github") == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert not (tmp_path / ".synlynk" / "config.json").exists()
+
+
+def test_persist_issue_tracking_auto_detects_when_workspace_omits_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+
+    assert synlynk.persist_issue_tracking() == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+
+
+def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    synlynk.init()
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_resolve_issue_tracking_rejects_invalid_value():
+    with pytest.raises(ValueError, match="issue_tracking must be one of"):
+        synlynk.resolve_issue_tracking("invalid")
+
+
+def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_force_init_keeps_issue_tracking_consistent_across_config_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+
+    synlynk.init(force=True, non_interactive=True, agents=[], quiet=True)
+
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert workspace["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: (None, None))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "state_db_only"
 
 
 def test_init_writes_synlynk_config_team_mode(tmp_path, monkeypatch):
@@ -7314,7 +7407,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):
@@ -8351,6 +8444,36 @@ def test_agent_discovery_defaults_includes_grok():
     import synlynk, os
     assert "grok" in synlynk.AGENT_DISCOVERY_DEFAULTS
     assert synlynk.AGENT_DISCOVERY_DEFAULTS["grok"] == os.path.expanduser("~/.grok")
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS)["grok"] == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == os.path.expanduser("~/.grok")
+    assert repr(synlynk.AGENT_DISCOVERY_DEFAULTS)[0] == "{"
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS == dict(synlynk.AGENT_DISCOVERY_DEFAULTS)
+
+
+def test_isolate_user_home_fixture_sets_both_home_variables():
+    from pathlib import Path
+
+    assert os.environ["HOME"].endswith("isolated-home")
+    assert os.environ["USERPROFILE"] == os.environ["HOME"]
+    assert Path.home() == Path(os.environ["HOME"])
+    assert os.path.expanduser("~") == os.environ["HOME"]
+
+
+def test_isolate_user_home_fixture_keeps_tmp_path_empty(tmp_path):
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_lazy_agent_discovery_defaults_follow_home_changes(monkeypatch, tmp_path):
+    import synlynk
+
+    first_home = tmp_path / "first"
+    second_home = tmp_path / "second"
+    monkeypatch.setenv("HOME", str(first_home))
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == str(first_home / ".grok")
+    monkeypatch.setenv("HOME", str(second_home))
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == str(second_home / ".grok")
+    assert {**synlynk.AGENT_DISCOVERY_DEFAULTS}["grok"] == str(second_home / ".grok")
 
 
 def test_probe_grok_version(tmp_path, monkeypatch):

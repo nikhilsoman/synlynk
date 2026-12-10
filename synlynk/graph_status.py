@@ -9,7 +9,12 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from synlynk.graph_coverage import Coverage, InventoryError, compute_coverage
+from synlynk.graph_coverage import (
+    Coverage,
+    InventoryError,
+    compute_coverage,
+    dirty_in_scope_paths,
+)
 from synlynk.graph_schema import GraphSchemaError, load_graph, resolve_graph_path
 
 
@@ -33,6 +38,18 @@ class GraphEvaluation:
     built_at_commit: str = ""
     stale: bool = False
     partial: bool = False
+    dirty_paths: list[str] = field(default_factory=list)
+
+
+def is_dirty_only_stale(result: GraphEvaluation, head: str) -> bool:
+    """True when STALE is caused solely by dirty in-scope worktree paths."""
+    return (
+        result.status is GraphStatus.STALE
+        and not result.partial
+        and bool(result.dirty_paths)
+        and bool(head)
+        and result.built_at_commit == head
+    )
 
 
 def _unavailable(reason: str) -> GraphEvaluation:
@@ -57,6 +74,7 @@ def evaluate_graph(repo_root: str, head: str) -> GraphEvaluation:
         return _unavailable(str(exc))
     try:
         coverage = compute_coverage(repo_root, graph.nodes)
+        dirty = dirty_in_scope_paths(repo_root)
     except InventoryError as exc:
         return _unavailable(f"inventory failed: {exc}")
     if coverage.total == 0:
@@ -68,10 +86,15 @@ def evaluate_graph(repo_root: str, head: str) -> GraphEvaluation:
         reasons.append(f"{len(coverage.missing)} of {coverage.total} in-scope files missing from graph")
     reasons += [f"extraction error: {e}" for e in manifest.get("extraction_errors", [])]
     stamp = str(manifest.get("commit") or graph.built_at_commit)
-    stale = (not head) or stamp != head or manifest.get("worktree_clean") is False
-    if stale:
-        why = "built from a dirty worktree" if manifest.get("worktree_clean") is False else \
-            f"built at {stamp or 'unknown'}, head {head or 'unknown'}"
-        reasons.append(why)
+    commit_mismatch = (not head) or stamp != head
+    dirty_manifest = manifest.get("worktree_clean") is False
+    stale = commit_mismatch or dirty_manifest or bool(dirty)
+    if dirty_manifest:
+        reasons.append("built from a dirty worktree")
+    if dirty:
+        preview = ", ".join(dirty[:5]) + (", ..." if len(dirty) > 5 else "")
+        reasons.append(f"dirty in-scope worktree ({preview})")
+    if commit_mismatch:
+        reasons.append(f"built at {stamp or 'unknown'}, head {head or 'unknown'}")
     status = GraphStatus.STALE if stale else GraphStatus.PARTIAL if partial else GraphStatus.CURRENT
-    return GraphEvaluation(status, reasons, coverage, stamp, stale, partial)
+    return GraphEvaluation(status, reasons, coverage, stamp, stale, partial, list(dirty))
