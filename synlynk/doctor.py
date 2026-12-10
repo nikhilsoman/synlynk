@@ -903,6 +903,93 @@ def _hc_instruction_files() -> HealthCheck:
     )
 
 
+# Marker opening the harness-resolution block in a shared instruction file
+# (e.g. AGENTS.md). When present, every harness loading the file resolves its
+# own identity row instead of inheriting another harness's directives.
+_HARNESS_RESOLUTION_BLOCK_MARKER = "## Harness resolution (read first)"
+
+
+def _check_instruction_file_sharing(loaded_files, identities=None, contents=None):
+    """Pure check: warn when a harness loads a file carrying another identity.
+
+    loaded_files maps harness name -> instruction file it loads.
+    identities maps file -> set of harnesses whose identity the generated file
+    carries. contents optionally maps file -> current text; a file containing
+    the harness-resolution block is treated as resolved for all its loaders.
+    """
+    identities = identities or {}
+    contents = contents or {}
+    problems = []
+    for harness in sorted(loaded_files):
+        fname = loaded_files[harness]
+        owners = set(identities.get(fname) or set())
+        if harness in owners or not owners:
+            continue
+        if _HARNESS_RESOLUTION_BLOCK_MARKER in contents.get(fname, ""):
+            continue
+        problems.append(
+            f"{harness} loads {fname} but it carries "
+            f"{', '.join(sorted(owners))} identity"
+        )
+    if problems:
+        return {"status": "warn", "detail": "; ".join(problems)}
+    return {"status": "ok", "detail": "instruction files are harness-attributed"}
+
+
+def _generated_instruction_file_identities(files):
+    """Read generated identity markers from repo-root instruction files.
+
+    Returns {file: {harness}} from each file's synlynk:start tool marker. A
+    file carrying the harness-resolution block resolves to the full set of
+    harnesses that load it instead.
+    """
+    identities = {}
+    for fname in sorted(set(files)):
+        try:
+            with open(fname, encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            continue
+        if _HARNESS_RESOLUTION_BLOCK_MARKER in content:
+            identities[fname] = {
+                name
+                for name, base in HARNESS_CAPABILITY_BASELINES.items()
+                if base.get("instruction_file") == fname
+            }
+            continue
+        marker = "<!-- synlynk:start"
+        idx = content.find(marker)
+        if idx == -1:
+            continue
+        head = content[idx:idx + 200]
+        tool_idx = head.find('tool="')
+        if tool_idx == -1:
+            continue
+        tool = head[tool_idx + len('tool="'):].split('"', 1)[0]
+        if tool:
+            identities[fname] = {tool}
+    return identities
+
+
+def _hc_instruction_file_sharing() -> HealthCheck:
+    """Warn when a harness loads an instruction file carrying another identity."""
+    loaded = {
+        name: base["instruction_file"]
+        for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file")
+    }
+    identities = _generated_instruction_file_identities(list(loaded.values()))
+    result = _check_instruction_file_sharing(loaded, identities=identities)
+    if result["status"] == "ok":
+        return HealthCheck("instruction_file_sharing", "ok", result["detail"])
+    return HealthCheck(
+        "instruction_file_sharing",
+        "warn",
+        result["detail"],
+        fix="Regenerate shared instruction files so each loader resolves its own identity block",
+    )
+
+
 def _hc_version_current() -> HealthCheck:
     """Compares installed VERSION against the highest-semver GitHub release tag (gh:#5618)."""
     try:

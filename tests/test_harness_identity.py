@@ -1,4 +1,5 @@
-from synlynk import dispatch
+from synlynk import _constants, dispatch
+from synlynk import doctor
 
 
 def test_dispatch_env_sets_harness_name_for_muse():
@@ -91,3 +92,17 @@ def test_muse_job_header_states_identity_trailer_and_branch_prefix(monkeypatch, 
     assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in text
     assert "feat/muse/" in text
     assert "You are Muse" in text
+
+
+def test_every_harness_declares_the_instruction_file_it_loads():
+    for name, base in _constants.HARNESS_CAPABILITY_BASELINES.items():
+        assert base.get("instruction_file"), name
+    assert _constants.HARNESS_CAPABILITY_BASELINES["muse"]["instruction_file"] == "AGENTS.md"
+
+
+def test_doctor_warns_when_two_harnesses_share_a_loaded_file_with_different_identities():
+    result = doctor._check_instruction_file_sharing(
+        {"codex": "AGENTS.md", "muse": "AGENTS.md"},
+        identities={"AGENTS.md": {"codex"}})
+    assert result["status"] == "warn"
+    assert "muse" in result["detail"] and "AGENTS.md" in result["detail"]
