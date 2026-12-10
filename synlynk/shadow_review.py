@@ -11,7 +11,6 @@ import json
 import os
 import re
 import statistics
-import subprocess
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -147,47 +146,48 @@ def _resolved_rows(conn) -> list:
 
 
 def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
-    """Dispatch a Muse shadow-review job for a PR. Disabled until the P5-A shim refusal ships."""
+    """Muse shadow-review dispatch. Intentionally not wired yet.
+
+    Wiring needs (a) a diff fetch through a role token (never raw ``gh``/the
+    personal token), (b) a Muse role token, and (c) the P5-A shim refusal merged.
+    Until then this only validates the budget and refuses, so no Muse review
+    job can be dispatched by accident.
+    """
     if os.environ.get("SYNLYNK_SHADOW_REVIEW_ENABLED") != "1":
         print("shadow review is disabled until the shim refusal ships"
               " (set SYNLYNK_SHADOW_REVIEW_ENABLED=1 to run)")
         return 1
-    from synlynk.dispatch import dispatch_agent
-
     print(f"estimated_cost={job_estimate}")
     if not shadow_budget_ok(week_spend=0.0, job_estimate=job_estimate, consecutive_failures=0):
         print("shadow review budget exceeded")
         return 1
-    brief = build_brief(pr_number=pr_number, head_sha="", diff="")
-    dispatch_agent("muse", brief, task_type="review", pr=pr_number)
-    return 0
+    print("shadow review dispatch is not wired yet: needs a role-token diff fetch and a Muse role token")
+    return 1
 
 
 def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
                               reviewer: Optional[str] = None) -> int:
-    """Fill shadow rows for a PR with the binding verdict read from GitHub reviews."""
+    """Fill shadow rows for a PR with the binding verdict (supplied explicitly).
+
+    The verdict is not read from GitHub here: that would need ``gh`` and this
+    code must never use the personal token. Pass ``--verdict`` and ``--reviewer``
+    (read them via ``synlynk gh --role qa -- pr view``).
+    """
     from synlynk import _get_db
 
-    if verdict is None:
-        proc = subprocess.run(
-            ["gh", "pr", "view", str(pr_number), "--json", "reviews",
-             "--jq", ".reviews | map(select(.state != \"COMMENTED\")) | last // empty"],
-            capture_output=True, text=True, check=False,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            print(f"could not read binding verdict for PR #{pr_number} from GitHub reviews", )
-            return 1
-        data = json.loads(proc.stdout)
-        verdict = {"APPROVED": "APPROVE", "CHANGES_REQUESTED": "REQUEST_CHANGES"}.get(
-            data.get("state", ""), data.get("state", ""))
-        reviewer = (data.get("author") or {}).get("login", reviewer or "")
+    if verdict not in ("APPROVE", "REQUEST_CHANGES"):
+        print("--verdict APPROVE|REQUEST_CHANGES and --reviewer are required")
+        return 1
+    if not reviewer:
+        print("--verdict APPROVE|REQUEST_CHANGES and --reviewer are required")
+        return 1
     conn = _get_db()
     rows = conn.execute(
         "SELECT id FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
         (pr_number,),
     ).fetchall()
     for (rid,) in rows:
-        resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer or "")
+        resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer)
     print(f"resolved {len(rows)} shadow review(s) for PR #{pr_number} with {verdict}")
     return 0
 

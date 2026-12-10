@@ -104,3 +104,24 @@ def test_shadow_review_refuses_muse_authored_pr(conn):
 
 def test_capability_probe_records_muse_review_as_shadow():
     assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
+
+
+def test_resolve_requires_explicit_verdict_and_never_shells_out_to_gh(monkeypatch, capsys):
+    import subprocess
+
+    from synlynk import shadow_review
+
+    def boom(*a, **k):
+        raise AssertionError("shadow_review must not call a subprocess/gh")
+
+    monkeypatch.setattr(subprocess, "run", boom)
+    assert shadow_review.cmd_shadow_review_resolve(1) == 1
+    assert "required" in capsys.readouterr().out
+
+
+def test_run_never_dispatches_even_when_enabled(monkeypatch, capsys):
+    from synlynk import shadow_review
+
+    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
+    assert shadow_review.cmd_shadow_review_run(1) == 1
+    assert "not wired" in capsys.readouterr().out
