@@ -1,0 +1,154 @@
+"""Gate exclusion for shadow-harness (muse) reviews (P5.4).
+
+A Muse review must never satisfy the cross-harness gate: Muse jobs are
+shadow-only until the policy upgrade decision. Shadow jobs are dispatched
+with purpose='shadow_review', so _review_job_for_pr (purpose='review' only)
+never matches them.
+
+Fixture style follows tests/test_agent_cli.py::_seed_cross_harness_review_case
+(project_dir + monkeypatch + synlynk._get_db); the plan's conn/make_pr
+fixtures do not exist in this repo, so seeding is done explicitly here.
+"""
+from __future__ import annotations
+
+import json
+from types import SimpleNamespace
+
+import synlynk
+import synlynk.db as db
+
+PR_NUMBER = 1991
+IMPL_HARNESS = "codex"
+IMPL_MODEL = "gpt-6.1-terra"
+MUSE_MODEL = "muse-spark-1.3"
+
+
+def _mock_gh_reviews(monkeypatch):
+    monkeypatch.setattr(
+        "synlynk.db.subprocess.run",
+        lambda *a, **k: SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps(
+                {"reviews": [{"author": {"login": "qa-app[bot]"}, "submittedAt": "2026-10-04T00:01:00Z"}]}
+            ),
+        ),
+    )
+
+
+def _write_policy(project_dir, extra_merge_authority=None):
+    merge_authority = {"cross_harness_review_required": True}
+    if extra_merge_authority:
+        merge_authority.update(extra_merge_authority)
+    policy_path = project_dir / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    policy_path.write_text(json.dumps({"overrides": {"merge_authority": merge_authority}}))
+
+
+def _seed_case(project_dir, monkeypatch, *, review_harness, review_model,
+               reviewer_purpose="review", extra_shadow=None, write_policy=True):
+    """Seed impl + review jobs and return an open connection (caller closes)."""
+    _mock_gh_reviews(monkeypatch)
+    if write_policy:
+        _write_policy(project_dir)
+    monkeypatch.chdir(project_dir)
+    conn = synlynk._get_db()
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("job-impl", IMPL_HARNESS, IMPL_HARNESS, "implement issue #1991", "done",
+         "2026-10-04T00:00:00", IMPL_MODEL, "implementation"),
+    )
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
+        "gh_write_target, gh_write_expect, gh_write_author, started_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("job-review", review_harness, review_harness, "review PR #1991", "done",
+         "2026-10-04T00:00:01", review_model, reviewer_purpose,
+         f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
+    )
+    if extra_shadow is not None:
+        shadow_harness, shadow_model = extra_shadow
+        # Stand-in purpose: 'shadow_review' (dispatched by P5.2, migration m0044)
+        # is not yet in the daemon_jobs purpose CHECK, so 'other' — also not
+        # 'review' — exercises the same purpose='review' exclusion filter.
+        conn.execute(
+            "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
+            "gh_write_target, gh_write_expect, gh_write_author, started_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("job-shadow", shadow_harness, shadow_harness, "shadow-review PR #1991", "done",
+             "2026-10-04T00:00:01", shadow_model, "other",
+             f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
+        )
+    conn.execute("INSERT INTO stories (story_id, title) VALUES (?, ?)", ("story-1991", "cross-harness review"))
+    for job_id, harness, model, story_id in (
+        ("job-impl", IMPL_HARNESS, IMPL_MODEL, "story-1991"),
+        ("job-review", review_harness, review_model, None),
+    ):
+        conn.execute(
+            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("2026-10-04", harness, harness, model, story_id, "test", job_id),
+        )
+    if extra_shadow is not None:
+        shadow_harness, shadow_model = extra_shadow
+        conn.execute(
+            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("2026-10-04", shadow_harness, shadow_harness, shadow_model, None, "test", "job-shadow"),
+        )
+    conn.execute(
+        "INSERT INTO capability_ratings (story_id, agent, model_version, quality, pr_number) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("story-1991", IMPL_HARNESS, IMPL_MODEL, 1.0, PR_NUMBER),
+    )
+    conn.commit()
+    return conn
+
+
+def test_pr_whose_only_review_is_from_muse_fails_the_cross_harness_gate(project_dir, monkeypatch):
+    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL)
+    try:
+        ok, reason = db._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is False
+    assert "shadow" in reason.lower()
+
+
+def test_muse_review_job_with_purpose_shadow_review_is_not_seen_as_a_review_job(project_dir, monkeypatch):
+    # _review_job_for_pr selects purpose='review' only; shadow jobs use purpose='shadow_review'.
+    # 'shadow_review' is not yet in the daemon_jobs purpose CHECK (P5.2 migration
+    # m0044, parallel slice), so 'other' stands in: also not 'review', so it
+    # exercises the same exclusion filter.
+    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
+                      reviewer_purpose="other")
+    try:
+        assert db._review_job_for_pr(conn, PR_NUMBER) is None
+    finally:
+        conn.close()
+
+
+def test_binding_reviewer_still_passes_when_a_shadow_review_also_exists(project_dir, monkeypatch):
+    conn = _seed_case(project_dir, monkeypatch, review_harness="claude", review_model="claude-sonnet-5",
+                      extra_shadow=("muse", MUSE_MODEL))
+    try:
+        ok, _ = db._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is True
+
+
+def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, monkeypatch):
+    # overrides.merge_authority.shadow_review.upgraded defaults to False (covered
+    # by the first test); once the upgrade decision sets it, a Muse review counts
+    # as binding. This is the policy side of the merge-blocking path: the pr-check
+    # merge gate calls _cross_harness_review_verdict, so a False verdict blocks merge.
+    _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": True}})
+    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
+                      write_policy=False)
+    try:
+        assert db._shadow_review_upgraded("muse") is True
+        ok, _ = db._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is True

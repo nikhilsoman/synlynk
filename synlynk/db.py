@@ -389,6 +389,34 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
     return (rows[0][0], rows[0][1]) if len(rows) == 1 else (None, None)
 
 
+_SHADOW_HARNESSES = frozenset({"muse"})
+
+
+def _shadow_review_upgraded(harness: str | None = None) -> bool:
+    """Return whether a shadow harness review now counts as binding (P5.4).
+
+    Reads ``overrides.merge_authority.shadow_review.upgraded`` from
+    ``policy.json``; default ``False``. Shadow jobs are dispatched with
+    ``purpose='shadow_review'``, so they never match ``_review_job_for_pr``
+    (``purpose='review'`` only) regardless of this flag.
+    """
+    try:
+        with open(os.path.join(os.getcwd(), ".synlynk", "policy.json"), encoding="utf-8") as fh:
+            policy = json.load(fh)
+        node = (
+            policy.get("overrides", {})
+            .get("merge_authority", {})
+            .get("shadow_review", {})
+            .get("upgraded", False)
+        )
+    except (OSError, TypeError, ValueError, AttributeError):
+        return False
+    if isinstance(node, dict):
+        key = (harness or "").lower()
+        return bool(node.get(key, node.get("muse", False)))
+    return bool(node)
+
+
 def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     """Verify that the implementation and review jobs use different harness+models."""
     if not _cross_harness_review_required():
@@ -435,6 +463,14 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         if review
         else _review_identity_from_native_cost_entry(conn, pr_number)
     )
+
+    if (reviewing_identity[0] or "").lower() in _SHADOW_HARNESSES and not _shadow_review_upgraded(
+        reviewing_identity[0]
+    ):
+        return False, (
+            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
+            "the non-authoring review gate"
+        )
 
     if not implementation_job_id and not any(implementing_identity):
         _emit_missing_provenance_hint(pr_number)
