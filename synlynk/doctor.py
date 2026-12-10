@@ -1555,6 +1555,49 @@ def _hc_dual_ledger_sync() -> HealthCheck:
     return HealthCheck("dual_ledger_sync", "ok", sync_res["detail"])
 
 
+def _gh_auth_status_text() -> str:
+    """Return the local GitHub CLI authentication status without mutating it."""
+    if shutil.which("gh") is None:
+        return ""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "status"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (result.stdout or "") + (result.stderr or "")
+
+
+def _check_gh_exposure() -> dict:
+    """Report whether this shell can reach a personal GitHub CLI login."""
+    config_dir = os.environ.get("GH_CONFIG_DIR", "")
+    managed_root = os.path.realpath(os.path.expanduser("~/.synlynk/gh-config"))
+    if config_dir:
+        config_path = os.path.realpath(os.path.expanduser(config_dir))
+        if config_path == managed_root or config_path.startswith(managed_root + os.sep):
+            return {"status": "ok", "detail": "gh config is isolated by synlynk"}
+
+    auth_text = _gh_auth_status_text()
+    if not auth_text or "not logged in" in auth_text.lower():
+        return {"status": "ok", "detail": "personal gh login is not reachable"}
+    return {
+        "status": "warn",
+        "detail": (
+            "personal gh login reachable from this shell; start harness sessions "
+            "with `synlynk exec <harness>`"
+        ),
+    }
+
+
+def _hc_gh_exposure() -> HealthCheck:
+    result = _check_gh_exposure()
+    return HealthCheck("gh_exposure", result["status"], result["detail"])
+
+
 def _hc_product_state_db_leftover() -> HealthCheck:
     """Warn about the legacy repo graph after product migration."""
     try:
@@ -1876,6 +1919,7 @@ HEALTH_CHECKS = [
     _hc_pr_review_cycles,
     _hc_version_current,
     _hc_dual_ledger_sync,
+    _hc_gh_exposure,
     _hc_product_state_db_leftover,
     _hc_product_policy_merge_types,
     _hc_product_specialist_apps,
