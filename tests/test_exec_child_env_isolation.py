@@ -78,10 +78,20 @@ def test_exec_env_host_auth_opt_in_is_the_only_way_to_unisolate(clean_env, monke
     )
 
 
-@pytest.mark.skipif(shutil.which("gh") is None, reason="gh not installed")
+def _real_gh():
+    """Find the real gh binary, skipping the synlynk shim (it is first on PATH in harness sessions)."""
+    parts = [
+        p for p in os.environ.get("PATH", "").split(os.pathsep)
+        if p and "gh-shim" not in p
+    ]
+    return shutil.which("gh", path=os.pathsep.join(parts))
+
+
 def test_real_gh_by_absolute_path_is_unauthenticated(clean_env):
+    real_gh = _real_gh()
+    if real_gh is None:
+        pytest.skip("real gh not installed")
     env = _env()
-    real_gh = shutil.which("gh", path=os.environ.get("PATH", ""))
     result = subprocess.run(
         [real_gh, "auth", "status"],
         env=env,
@@ -91,6 +101,44 @@ def test_real_gh_by_absolute_path_is_unauthenticated(clean_env):
     )
     assert result.returncode != 0
     assert "not logged in" in (result.stdout + result.stderr).lower()
+
+
+@pytest.mark.parametrize("shell", ["zsh", "bash"])
+def test_rc_file_cannot_reintroduce_personal_token(clean_env, shell):
+    """A GH_TOKEN exported from ~/.zshenv must not reach the exec child's shell."""
+    if shutil.which(shell) is None:
+        pytest.skip(f"{shell} not installed")
+    (clean_env / ".zshenv").write_text("export GH_TOKEN=ghp_FAKE_FROM_ZSHENV\n")
+    # Hold the shim dir open: it contains the ZDOTDIR scripts the shell sources.
+    # (_env() cleans it up first, which would make this test vacuous.)
+    env, shim_dir = dispatch._exec_child_env()
+    try:
+        assert os.path.exists(env["BASH_ENV"])
+        result = subprocess.run(
+            [shell, "-c", 'echo "GH_TOKEN=${GH_TOKEN:-<unset>}"'],
+            env=env, capture_output=True, text=True, timeout=30,
+        )
+    finally:
+        shim_dir.cleanup()
+    assert "GH_TOKEN=<unset>" in result.stdout, result.stdout + result.stderr
+    assert "ghp_FAKE" not in result.stdout
+
+
+def test_dispatch_shim_env_keeps_role_token(clean_env, monkeypatch):
+    """The shared zdotdir helper must not strip the role App token injected for headless dispatch."""
+    shim_dir = clean_env / "shim"
+    shim_dir.mkdir()
+    zdot = dispatch._setup_shim_zdotdir(str(shim_dir))
+    monkeypatch.setenv("GH_TOKEN", "role-app-token")
+    monkeypatch.delenv("SYNLYNK_STRIP_GH_TOKENS", raising=False)
+    if shutil.which("bash") is None:
+        pytest.skip("bash not installed")
+    env = dict(os.environ, BASH_ENV=os.path.join(zdot, ".zshenv"), SYNLYNK_SHIM_DIR=str(shim_dir))
+    result = subprocess.run(
+        ["bash", "-c", 'echo "GH_TOKEN=${GH_TOKEN:-<unset>}"'],
+        env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert "GH_TOKEN=role-app-token" in result.stdout, result.stdout + result.stderr
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")

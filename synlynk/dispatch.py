@@ -1671,6 +1671,13 @@ def _setup_shim_zdotdir(shim_dir_path: str) -> str:
         'if [ -n "$SYNLYNK_SHIM_DIR" ]; then\n'
         '  export PATH="$SYNLYNK_SHIM_DIR:$PATH"\n'
         'fi\n'
+        # gh:#5764: the user's rc files are sourced above and may re-export a
+        # personal token (e.g. ~/.zshenv). Strip again after they run, but only
+        # for interactive exec: headless dispatch injects a role App GH_TOKEN
+        # on purpose and must keep it.
+        'if [ -n "$SYNLYNK_STRIP_GH_TOKENS" ]; then\n'
+        '  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n'
+        'fi\n'
     )
     zshenv_content = (
         'if [ -f "$HOME/.zshenv" ]; then\n'
@@ -1747,6 +1754,7 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["SYNLYNK_HARNESS"] = "1"
     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+    env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
     env["ZDOTDIR"] = zdot_dir
     env["BASH_ENV"] = os.path.join(zdot_dir, ".zshenv")
     env["ENV"] = os.path.join(zdot_dir, ".zshenv")
