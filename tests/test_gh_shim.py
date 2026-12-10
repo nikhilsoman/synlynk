@@ -418,3 +418,44 @@ def test_gh_shim_engages_under_login_shell(tmp_path):
     assert res.stdout == "gh-ran:my-login-token"
 
 
+@pytest.mark.parametrize("args", [
+    ["pr", "merge", "12"],
+    ["pr", "merge", "12", "--squash"],
+    ["pr", "review", "12", "--approve"],
+    ["pr", "review", "12", "-a"],
+    ["pr", "review", "12", "--request-changes", "--body", "x"],
+    ["pr", "review", "12", "-r", "--body", "x"],
+    ["api", "-X", "POST", "repos/o/r/pulls/12/reviews", "-f", "event=APPROVE"],
+    ["api", "repos/o/r/pulls/12/merge", "-X", "PUT"],
+])
+def test_muse_cannot_approve_request_changes_or_merge(args):
+    from synlynk import gh_shim
+
+    refusal = gh_shim.shadow_harness_refusal(args, env={"SYNLYNK_HARNESS_NAME": "muse"})
+    assert refusal and "shadow" in refusal.lower()
+
+
+def test_muse_may_post_comment_reviews():
+    from synlynk import gh_shim
+
+    assert gh_shim.shadow_harness_refusal(
+        ["pr", "review", "12", "--comment", "--body", "SHADOW (muse): ..."],
+        env={"SYNLYNK_HARNESS_NAME": "muse"}) is None
+
+
+def test_other_harnesses_unaffected():
+    from synlynk import gh_shim
+
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={"SYNLYNK_HARNESS_NAME": "codex"}) is None
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
+
+
+def test_upgrade_flag_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    # once policy marks muse review as binding, approve/request-changes are allowed but merge stays refused
+    env = {"SYNLYNK_HARNESS_NAME": "muse", "SYNLYNK_SHADOW_REVIEW_UPGRADED": "1"}
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env) is None
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env=env)
+
+

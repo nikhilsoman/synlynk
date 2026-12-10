@@ -10,6 +10,7 @@ using their real or test ``gh`` binary.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -180,6 +181,78 @@ def _gh_action_requires_trusted_receipt(args: list) -> bool:
     )
 
 
+_SHADOW_HARNESSES = frozenset({"muse"})
+
+
+def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
+    """Return whether the shadow-review upgrade flag lifts approve/request-changes."""
+    return _truthy((env.get("SYNLYNK_SHADOW_REVIEW_UPGRADED") or ""))
+
+
+def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
+    """Return whether any combined single-dash flag includes *letter* (case-sensitive)."""
+    for token in tokens:
+        if token.startswith("-") and not token.startswith("--") and token != "-":
+            if letter in token[1:]:
+                return True
+    return False
+
+
+def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Refuse binding review/merge calls from shadow harnesses (P5.3).
+
+    A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse``) is
+    structurally unable to approve, request changes on, or merge a PR through
+    the shim: only ``COMMENT`` reviews are allowed. The
+    ``SYNLYNK_SHADOW_REVIEW_UPGRADED`` flag lifts the refusal for
+    approve/request-changes only; merge stays refused until a separate,
+    later upgrade.
+    """
+    values = env if env is not None else os.environ
+    harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    if harness not in _SHADOW_HARNESSES:
+        return None
+    message = (
+        f"synlynk gh refused: {harness} is a shadow harness; post a COMMENT "
+        f'review prefixed "SHADOW ({harness}):" instead'
+    )
+    positionals, tokens = _gh_positionals(args)
+    if not positionals:
+        return None
+    lowered = [token.lower() for token in tokens]
+    if positionals[0] == "pr":
+        if len(positionals) >= 2 and positionals[1] == "merge":
+            return message
+        if len(positionals) >= 2 and positionals[1] == "review":
+            is_approve = "--approve" in lowered or _tokens_include_short_flag(tokens, "a")
+            is_request_changes = (
+                "--request-changes" in lowered or _tokens_include_short_flag(tokens, "r")
+            )
+            if is_approve or is_request_changes:
+                if _shadow_review_upgrade_lifts_binding_review(values):
+                    return None
+                return message
+            return None
+        return None
+    if positionals[0] == "api":
+        is_merge_endpoint = any(
+            re.search(r"pulls/\d+/merge\b", token, re.IGNORECASE) for token in tokens
+        )
+        if is_merge_endpoint:
+            return message
+        has_reviews_endpoint = any("/reviews" in token.lower() for token in tokens)
+        has_binding_event = any(
+            re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
+            for token in tokens
+        )
+        if has_reviews_endpoint and has_binding_event:
+            if _shadow_review_upgrade_lifts_binding_review(values):
+                return None
+            return message
+        return None
+    return None
+
+
 def _read_instruction_receipt_text(env: Mapping[str, str]) -> str:
     """Read the live receipt file and job log, whichever the child has written."""
     chunks = []
@@ -228,6 +301,10 @@ def instruction_receipt_merge_refusal(args: list, env: Optional[Mapping[str, str
 def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
     child_env = dict(env if env is not None else os.environ)
     refusal = instruction_receipt_merge_refusal(args, env=child_env)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    refusal = shadow_harness_refusal(args, env=child_env)
     if refusal:
         print(refusal, file=sys.stderr)
         return 1
@@ -283,6 +360,11 @@ def run_gh(args: list, *, env: Optional[Mapping[str, str]] = None, **kwargs):
         return subprocess.CompletedProcess(
             ["gh"] + list(args), 1, "", refusal + "\n"
         )
+    refusal = shadow_harness_refusal(args, env=child_env)
+    if refusal:
+        return subprocess.CompletedProcess(
+            ["gh"] + list(args), 1, "", refusal + "\n"
+        )
     if _is_harness_session(child_env) and not (
         child_env.get("GH_TOKEN") or child_env.get("GITHUB_TOKEN")
     ):
@@ -320,6 +402,7 @@ __all__ = [
     "main",
     "run_gh",
     "run_shim",
+    "shadow_harness_refusal",
     "shim_env",
     "write_shim",
 ]
