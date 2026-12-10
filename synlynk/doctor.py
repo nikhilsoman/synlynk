@@ -2024,6 +2024,7 @@ HEALTH_CHECKS = [
     _hc_identity_file_perms,
     _hc_agent_profiles,
     _hc_instruction_files,
+    _hc_instruction_file_sharing,
     _hc_model_rates,
     _hc_pr_review_cycles,
     _hc_version_current,
