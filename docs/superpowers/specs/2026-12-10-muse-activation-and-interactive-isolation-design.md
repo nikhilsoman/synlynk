@@ -3,9 +3,10 @@
 **Date:** 2026-12-10
 **Status:** Draft v3 — amended after the DECIDE panel (claude + codex; grok 402 and agy credits exhausted) and after Nikhil's owner decisions of 2026-12-10 (below). Awaiting sign-off of v3; no plan, stories or dispatch until approved.
 **Owner decisions 2026-12-10 (override the panel where they differ):**
-1. Muse billing is **subscription** (fee and projected tokens still needed, Open Question 1).
+1. Muse billing is **subscription, US $8/month** (`muse usage` reports tier "Muse Code High Usage" with allowance windows in percent, not tokens).
 2. **Onboard Muse immediately and at par for implement, test and gh_write**; the owner accepts the token-burn risk, provided the **non-authoring review gate is strictly guarded**. This replaces the panel's review-only Stage 1.
-3. Codex implements P1-P3 (as proposed); Claude reviews except for Claude-authored changes.
+3. Codex implements P1-P5 (as proposed); Claude reviews except for Claude-authored changes. Shadow thresholds and spend caps accepted as proposed.
+5. **Both `muse-spark-1.2` and `muse-spark-1.3` belong in the model catalog**, and the catalog gap that left only one of them (stale) is in scope (finding F5, Section 4.3).
 4. **Muse reviews and merges are shadow/advisory.** Muse is the shadow reviewer for Codex- and Claude-implemented PRs; if its outcomes match the binding reviewer's, it is upgraded (Section 4.4).
 
 **Decision record:** `project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md`
@@ -24,6 +25,7 @@ Muse works interactively: on 2026-12-06 an interactive Muse session ran the self
 | F1 | **Muse takes Codex's identity.** Muse Code reads `AGENTS.md` as project rules and never loads `MUSE.md`. | High: wrong attribution on every Muse commit and branch |
 | F2 | **Personal GitHub login is reachable from Muse's shell** (gh:#5764 item 1). Raw `gh` resolves to the personal `gho_` keyring login. | High: breaks the standing "personal token off-limits" rule |
 | F3 | **Dispatch/activation blockers:** no `muse` billing entry; model-id and pricing mismatch; `CAP_GH_WRITE`/`CAP_REVIEW`/`can_gh_write` all false; roles list only `builder`. | Medium |
+| F5 | **Muse has no model-catalog discovery.** Muse is registered in none of the discovery paths, so the catalog holds a single stale row and `unknown`. | Medium: wrong pricing, `unknown` cost rows |
 | F4 | **The empirical metric is not populated.** `pr_review_cycles` is 0.0 for every harness over 30 days, so rule 2 of the Empirical Capability Assessment Policy cannot be evaluated for anyone. | Medium (affects all promotion decisions) |
 
 ### Verified facts
@@ -32,6 +34,8 @@ Muse works interactively: on 2026-12-06 an interactive Muse session ran the self
 - **F2.** The 2026-12-06 self-test showed `gh auth status` = personal account `nikhilsoman` (keyring, `gho_` token, scopes gist/project/read:org/repo/workflow); `GH_TOKEN`, `GITHUB_TOKEN`, `SYNLYNK_GH_ROLE` unset; Muse's "Managed" sandbox allowed a write outside its scratch dir (so the sandbox is not a barrier). `synlynk exec` already puts the gh shim on `PATH` (`_exec_child_env`, `synlynk/dispatch.py:1723`) but does **not** isolate `GH_CONFIG_DIR`; only the dispatch env builder does (`dispatch.py:1803`, `_isolated_gh_config_dir`). Dispatched jobs are therefore covered; a bare `muse`, or the real `/opt/homebrew/bin/gh` called by absolute path under `synlynk exec`, is not.
 - **F3.** `.synlynk/billing.json` `harness_billing` has claude/codex/agy/grok only. `~/.config/muse/settings.json` model is `muse-spark-1.2`; `synlynk/model_rates.json` has `muse-spark-1.3`; `.agents/muse.json` says `muse-spark`; `cost_entries` for Muse have models `muse-spark` (3 rows) and `unknown` (11 rows). `HARNESS_CAPABILITY_BASELINES["muse"]` has `can_gh_write: False`, `roles: ["builder"]`; `capability_probe.py` has `CAP_GH_WRITE` and `CAP_REVIEW` false; `.synlynk/policy.json` has `can_gh_write.muse: false` and no `permission_profiles` entry for Muse.
 - **F4.** `capability_ratings` 30-day window: claude n=648 q=7.42, codex n=418 q=8.63, agy n=248 q=7.65, grok n=95 q=5.28, **muse n=14 q=4.57**; `pr_review_cycles` averages 0.0 for all. All 57 lifetime Muse ratings are role `dev`; there are zero `qa`, `pm`, `architect` or `deploy` samples. Muse `cost_entries`: 14 rows, $7.80 total. The 2026-10-14 policy text "muse n=1" is stale.
+
+- **F5.** `synlynk models` discovery (`synlynk/models.py`) probes a harness three ways: a CLI list command (`CLI_MODEL_LIST_COMMANDS`: claude, agy, grok only), a config reader (`_CONFIG_MODEL_READERS`: codex only), else `_curated_rows`, which filters `BUILTIN_MODEL_CATALOG` by harness. Muse is in none of them, and `BUILTIN_MODEL_CATALOG` has no Muse model entry (only the static tier map at `models.py:163,171`, which names `muse-spark-1.3`). Muse itself has **no model-listing command** (`muse --help` has `model-profile` but no `models`), and `muse model-profile show` accepts any id, including the nonexistent `muse-spark-9.9`, so it cannot validate one. `harness_models` in `state.db` therefore holds only `muse-spark-1.3` (status `stale`, source `execution_log`) and `unknown`; `muse-spark-1.2`, the id in `~/.config/muse/settings.json` and so the one an interactive Muse actually runs, was never registered. `model_rates.json` has only 1.3, with source "legacy hardcoded rate; no published vendor pricing page found". Muse was 1.4.25 earlier today and is 1.4.28 now, so the installed version also moves under us.
 
 **Implication for "at par".** Par in *eligibility, contracts, identity and instrumentation* is deliverable now. Par in *measured quality* is not evidenced: the only recent data (n=14, q=4.57, mixed calibration tasks, per gh:#2590 Muse spent roughly 5-10x Grok's tokens per calibration task) is below its peers. This spec therefore makes Muse fully eligible and measurable, and leaves ranking to the existing live-routing rule (≥5 merged samples per harness×task-type). It does not pre-assume equal quality.
 
@@ -83,8 +87,8 @@ Constraint: Codex and Muse both read `AGENTS.md`, and Muse ignores `CLAUDE.md` a
 
 | Dimension | Today | Change |
 |---|---|---|
-| Billing | no `muse` entry, so a dispatched job fails with `HARNESS_BILLING_CONFIG_INVALID` | add `harness_billing.muse` with `payment_mode: subscription`; `monthly_base_fee_usd` and `projected_monthly_tokens` come from Nikhil (**Open Question 1**) |
-| Model identity and pricing | settings `muse-spark-1.2`, rates `muse-spark-1.3`, cost rows `muse-spark`/`unknown` | pin one model id (**Open Question 2**), record the actual model on dispatch, add the missing rate entry, normalise aliases so cost rows stop landing as `unknown` |
+| Billing | no `muse` entry, so a dispatched job fails with `HARNESS_BILLING_CONFIG_INVALID` | add `harness_billing.muse`: `payment_mode: subscription`, `monthly_base_fee_usd: 8.0`, `allow_extra_usage: false`, and `projected_monthly_tokens` set to a **provisional 10,000,000** (same as the Grok entry; the 14 jobs so far used about 2.5M input tokens in seven weeks, and at-par use will raise that). It is re-derived from the first two weeks of `muse usage` and cost rows (**Open Question 1**) |
+| Model identity and pricing | settings `muse-spark-1.2`, rates `muse-spark-1.3`, cost rows `muse-spark`/`unknown` | **Catalogue both ids** (see below), dispatch passes an explicit model, and the model actually used is recorded on every cost row so `unknown` stops appearing |
 | `.agents/muse.json` | model `muse-spark` | align with the pinned model id |
 | Roles | `["builder"]` | add `verifier` (as the other `builder`+`verifier` harnesses have it). `architect`/`pm` stay deferred (Section 4.4) |
 | Dispatch identity | job inherits Codex identity from `AGENTS.md` | the Muse job header states harness identity, trailer and branch prefix explicitly (this is the dispatched-job part of P2, shipped in P3 so onboarding is not blocked on P0) |
@@ -94,6 +98,15 @@ Constraint: Codex and Muse both read `AGENTS.md`, and Muse ignores `CLAUDE.md` a
 | Permission profile | none | add a `muse` profile mirroring `dev` with an explicit allow-list for `synlynk pr check`, `synlynk gh --role`, and an explicit **deny** for `gh pr merge`, `gh pr review --approve` and `--request-changes`. The sandbox is not relied on (it allowed a write outside scratch); the profile counts as a boundary only once shown to hold against it |
 | Role-token reach in worktrees | `.synlynk/github_apps` symlink exists in the main checkout; gh:#1160 closed | verify, do not assume, by the first dispatched Muse job minting a role token |
 | Cost capture for native Muse sessions | only dispatched jobs auto-captured | stopgap: `synlynk cost log --pr <n> --harness muse`; automatic capture is a follow-up ticket |
+
+**Catalog fix (F5), delivered in P3.**
+
+1. Add `muse-spark-1.2` and `muse-spark-1.3` to `BUILTIN_MODEL_CATALOG` with `harness_binding="muse"`, so `_curated_rows("muse")` registers both as active rather than relying on execution-log rows.
+2. Register a Muse **config reader** in `_CONFIG_MODEL_READERS` that reads `~/.config/muse/settings.json` (`model`, plus `model_reasoning_efforts` keys). The model a user actually runs is then discovered automatically, the same way codex's is, and a model that appears in settings but not in the catalog is added as `discovery_source=config_file`.
+3. Add rate entries for **both** ids to `model_rates.json`. They are API-equivalent estimates (billing is a subscription), so `source` states that no vendor price is published and 1.2 reuses 1.3's figures as an assumption until a published rate exists.
+4. Dispatch passes an explicit model: default is the tier-map value (`muse-spark-1.3`); 1.2 stays catalogued and selectable. Which is the better default is a question for the calibration data, not for this spec. P3 first verifies that Muse's `--model` (or `-c model=...`) applies under `provider: meta`.
+5. `synlynk doctor` gains a catalogue-consistency check for **every** harness, not only Muse: the model in the harness's own config must exist in `harness_models` and in `model_rates.json`, and a harness with no discovery path (no list command, no config reader) is reported as "curated only, will go stale". This is the generic fix for the gap: today nothing notices when a harness's model drifts from the catalog.
+6. Because Muse has no listing command, the catalog cannot be fully self-discovering. The honest limits are the config reader plus a version-change trigger: when `muse --version` changes, `synlynk models discover` is re-run and any new `model-profile` id seen in settings or execution logs is flagged for review rather than silently trusted.
 
 ### 4.4 Muse implementation at par; review and merge in shadow mode
 
@@ -128,7 +141,7 @@ Filed as gh:#5822. Until `pr_review_cycles` is populated, comparisons use verifi
 |---|---|---|---|
 | P0 | Find whether Muse supports a rules-file override (`-c`/config); report only | Claude (read-only probe) | n/a |
 | P1 | Section 4.2 isolation + amended T2 tests + launch-rule text. **Security item; start first.** | Codex | Claude |
-| P3 | Section 4.3 activation config: billing, model/pricing, roles, flags, routing allowlist, permission profile, dispatch identity header, `.agents/muse.json`. **This is what onboards Muse.** | Codex | Claude |
+| P3 | Section 4.3 activation config: billing, model catalog fix (both ids, config reader, rates, generic doctor check), roles, flags, routing allowlist, permission profile, dispatch identity header, `.agents/muse.json`. **This is what onboards Muse.** | Codex | Claude |
 | P5 | Section 4.4 shadow mechanism: comment-only enforcement, gate exclusion + regression test, shadow record, `synlynk shadow-review` dispatch helper | Codex | Claude |
 | P2 | Section 4.1 interactive identity fix, **gated on P0** (C, else B, else A) + generator/doctor/gate updates + amended T1 tests | Codex | Claude |
 | P4 | Operate: dispatch Muse implement/test jobs and shadow reviews under the spend caps; results recorded in a docs PR | Muse jobs, verified by Claude | cross-harness |
@@ -152,16 +165,14 @@ Add a doctor check that, for every harness, compares the instruction file the ha
 
 ## 8. Open Questions for Nikhil
 
-1. **Muse subscription terms:** monthly fee (USD) and projected monthly tokens for `billing.json`. P3 is blocked until supplied.
-2. **Model pin:** `muse-spark-1.2` (in `~/.config/muse/settings.json`) or `muse-spark-1.3` (the only rates entry)? Pin one and I will add the missing rate.
-3. **Upgrade thresholds:** accept ≥10 shadow reviews over ≥5 PRs, ≥90% agreement, zero false approvals, ≤$3 median? And the $25/week shadow and $30 calibration caps?
+1. **Provisional `projected_monthly_tokens` of 10M** for Muse: confirm, or give a figure. It affects cost estimates only, and is re-derived after two weeks of real use.
 
-(Settled by the owner on 2026-12-10: subscription billing; immediate onboarding at par for implement/test/gh_write; shadow review and merge; Codex implements P1-P5.)
+(Settled on 2026-12-10: subscription at $8/month; both model ids catalogued with an explicit dispatch default; immediate at-par onboarding for implement/test/gh_write; shadow review and merge with the proposed upgrade thresholds and the $25/week shadow and $30 calibration caps; Codex implements P1-P5. Nothing else blocks sign-off.)
 
 ## 9. Verification summary
 
 - P1/T2: isolation tests (inherited tokens, credential helpers and keyring, absolute-path `gh`, host-auth opt-in, role path unaffected) pass; `gh auth status` is unauthenticated under `synlynk exec`.
-- P3: a dispatched Muse job passes preflight (no billing error), commits with the Muse trailer and branch prefix, and mints a role token.
+- P3: a dispatched Muse job passes preflight (no billing error), commits with the Muse trailer and branch prefix, mints a role token, and its cost row records a real model id (not `unknown`); `synlynk models list` shows both Muse ids active; `synlynk doctor` flags a harness whose configured model is missing from the catalog or rates.
 - P5: a regression test shows a PR whose only review is from Muse fails `synlynk pr check` and `check-merge`, and that Muse cannot post `--approve`, `--request-changes` or merge.
 - P2/T1: the identity probe reports Muse identity, trailer and prefix; Codex's probe is unchanged; `synlynk doctor` reports no instruction drift.
 - P4: shadow reviews are posted as comment reviews and recorded against the binding verdict; the upgrade decision is made from that data, and the outcome is recorded in `capability_ratings`.
