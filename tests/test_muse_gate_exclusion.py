@@ -138,6 +138,95 @@ def test_binding_reviewer_still_passes_when_a_shadow_review_also_exists(project_
     assert ok is True
 
 
+def test_pr_check_merge_gate_blocks_pr_whose_only_approved_review_is_muse(project_dir, monkeypatch):
+    # Policy check-merge regression: the pr-check merge gate enforces
+    # _cross_harness_review_verdict, so a PR whose only APPROVED review is
+    # authored by a Muse job must fail closed here (merge blocked).
+    import synlynk.db as db_module
+    from types import SimpleNamespace as _NS
+
+    monkeypatch.setattr(
+        "synlynk.db.subprocess.run",
+        lambda *a, **k: _NS(
+            returncode=0,
+            stdout=json.dumps(
+                {"reviews": [{"author": {"login": "qa-app[bot]"},
+                              "state": "APPROVED",
+                              "submittedAt": "2026-10-04T00:01:00Z"}]}
+            ),
+        ),
+    )
+    _write_policy(project_dir)
+    monkeypatch.chdir(project_dir)
+    conn = synlynk._get_db()
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        ("job-impl", IMPL_HARNESS, IMPL_HARNESS, "implement issue #1991", "done",
+         "2026-10-04T00:00:00", IMPL_MODEL, "implementation"),
+    )
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
+        "gh_write_target, gh_write_expect, gh_write_author, started_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        ("job-review", "muse", "muse", "review PR #1991", "done",
+         "2026-10-04T00:00:01", MUSE_MODEL, "review",
+         f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
+    )
+    conn.execute("INSERT INTO stories (story_id, title) VALUES (?, ?)", ("story-1991", "cross-harness review"))
+    for job_id, harness, model, story_id in (
+        ("job-impl", IMPL_HARNESS, IMPL_MODEL, "story-1991"),
+        ("job-review", "muse", MUSE_MODEL, None),
+    ):
+        conn.execute(
+            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            ("2026-10-04", harness, harness, model, story_id, "test", job_id),
+        )
+    conn.execute(
+        "INSERT INTO capability_ratings (story_id, agent, model_version, quality, pr_number) "
+        "VALUES (?, ?, ?, ?, ?)",
+        ("story-1991", IMPL_HARNESS, IMPL_MODEL, 1.0, PR_NUMBER),
+    )
+    conn.commit()
+    try:
+        ok, reason = db_module._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is False
+    assert "shadow" in reason.lower()
+
+
+def test_policy_check_merge_blocks_shadow_harness_without_pr_context(tmp_path, monkeypatch, capsys):
+    # cmd_policy_check_merge takes no PR number, but the calling harness identity
+    # is in the environment: a Muse job must never clear the merge check.
+    from synlynk.policy_cli import cmd_policy_check_merge
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("SYNLYNK_HARNESS_NAME", "muse")
+    monkeypatch.delenv("SYNLYNK_EXPECTED_INSTRUCTION_VERSION", raising=False)
+    monkeypatch.delenv("SYNLYNK_JOB_LOG", raising=False)
+    exit_code = cmd_policy_check_merge(role="qa")
+    assert exit_code == 1
+    assert "shadow" in capsys.readouterr().out.lower()
+
+
+def test_policy_check_merge_unaffected_for_binding_harness(tmp_path, monkeypatch, capsys):
+    from synlynk.policy_cli import cmd_policy_check_merge
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("SYNLYNK_HARNESS_NAME", "codex")
+    monkeypatch.delenv("SYNLYNK_EXPECTED_INSTRUCTION_VERSION", raising=False)
+    monkeypatch.delenv("SYNLYNK_JOB_LOG", raising=False)
+    exit_code = cmd_policy_check_merge(role="qa")
+    assert exit_code == 0
+    assert "cleared to merge" in capsys.readouterr().out
+
+
 def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, monkeypatch):
     # overrides.merge_authority.shadow_review.upgraded defaults to False (covered
     # by the first test); once the upgrade decision sets it, a Muse review counts

@@ -51,6 +51,17 @@ def cmd_policy_check_merge(role: str) -> int:
     if refusal:
         print(f"BLOCKED: {refusal}")
         return 1
+    # Shadow-harness (P5.4) merge refusal: this check takes no PR number, but the
+    # calling harness identity is in the environment. A shadow job must never
+    # clear the merge check. Unlike approve/request-changes, the review upgrade
+    # flag does NOT lift this: merge stays refused until a separate upgrade.
+    from synlynk.db import _SHADOW_HARNESSES
+
+    harness = (os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    if harness in _SHADOW_HARNESSES:
+        print(f"BLOCKED: harness {harness!r} is shadow-only and cannot merge "
+              "— post a COMMENT review instead")
+        return 1
     result = check_authority("merge", role=role, repo_path=os.getcwd())
     if not result.allowed:
         print(f"BLOCKED: role {role!r} is not authorized to merge — {result.reason}")
