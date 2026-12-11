@@ -1168,11 +1168,46 @@ def _rows_from_probe_specs(specs: list[ModelSpec], *, provider: str = "native") 
 
 
 def _curated_rows(harness: str) -> list[dict[str, Any]]:
-    return [
-        _discovery_row(harness, model.model_id, "curated_fallback", None, from_probe=False)
+    if not BUILTIN_MODEL_CATALOG:
+        return []
+    catalog = load_model_catalog()
+    builtin_ids = {
+        model.model_id
         for model in BUILTIN_MODEL_CATALOG
         if model.harness_binding == harness
-    ]
+    }
+    catalog_models = {
+        str(model["model_id"]): model
+        for model in catalog.get("models", [])
+        if isinstance(model, dict)
+        and model.get("model_id")
+        and model.get("harness", model.get("harness_binding")) == harness
+    }
+    # The checked-in catalog is a richer presentation of the builtins. Treat
+    # it as an extension only when it is genuinely project-specific; this
+    # preserves the legacy one-model Codex bootstrap while recovering custom
+    # project catalogs after a database reset.
+    use_builtin_bootstrap = bool(builtin_ids and builtin_ids & catalog_models.keys())
+    if use_builtin_bootstrap:
+        catalog_models = {model_id: {} for model_id in builtin_ids}
+    # Tier mappings are valid curated entries even when a catalog omits a
+    # duplicate metadata row (for example Muse's static mapping).
+    if not use_builtin_bootstrap:
+        for tier_map in catalog.get("tiers", {}).values():
+            if isinstance(tier_map, dict) and tier_map.get(harness):
+                catalog_models.setdefault(str(tier_map[harness]), {})
+
+    rows = []
+    for model_id, metadata in catalog_models.items():
+        row = _discovery_row(
+            harness, model_id, "curated_fallback", None, from_probe=False,
+        )
+        if metadata.get("context_window") is not None:
+            row["context_window_tokens"] = metadata["context_window"]
+        if metadata.get("max_output") is not None:
+            row["max_output_tokens"] = metadata["max_output"]
+        rows.append(row)
+    return rows
 
 
 def _discover_native_harness(harness: str) -> list[dict[str, Any]]:
