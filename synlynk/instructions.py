@@ -1008,7 +1008,7 @@ def cmd_instructions_register(file_path: Optional[str] = None) -> None:
         for path, reason in skipped:
             print(f"  {path}: {reason}")
 
-_PRE_COMMIT_HOOK_MARKER = "-m synlynk instructions status --pre-commit"
+_PRE_COMMIT_HOOK_MARKER = "-m synlynk instructions ack --pre-commit"
 
 def _build_pre_commit_hook_script(repo_root: Path) -> str:
     """Build the pre-commit hook script for a specific repo root."""
@@ -1020,7 +1020,7 @@ def _build_pre_commit_hook_script(repo_root: Path) -> str:
 REPO_ROOT={repo_root_str}
 CODE_ROOT={code_root_str}
 cd "$REPO_ROOT" || exit 1
-PYTHONPATH="$CODE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}" exec {python_exe} -m synlynk instructions status --pre-commit
+PYTHONPATH="$CODE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}" exec {python_exe} -m synlynk instructions ack --pre-commit
 """
 
 def _resolve_git_dir(repo_root: Path) -> Path:

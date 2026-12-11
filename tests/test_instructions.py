@@ -17,7 +17,43 @@ def test_install_pre_commit_hook_writes_executable_hook(tmp_path, monkeypatch):
     hook_path = hook_dir / "pre-commit"
     assert hook_path.exists()
     assert hook_path.stat().st_mode & stat.S_IXUSR
-    assert "-m synlynk instructions status --pre-commit" in hook_path.read_text()
+    assert "-m synlynk instructions ack --pre-commit" in hook_path.read_text()
+
+
+def test_generated_pre_commit_hook_stays_blocked_until_drift_is_acknowledged(
+    tmp_path, monkeypatch
+):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    hook_dir = tmp_path / ".git" / "hooks"
+    hook_dir.mkdir(parents=True)
+    instruction = tmp_path / "CLAUDE.md"
+    instruction.write_text(
+        '<!-- synlynk:start version="0.4.1" tool="claude" -->\n'
+        "changed instruction\n<!-- synlynk:end -->\n"
+    )
+
+    from synlynk.instructions import (
+        _write_instruction_manifest,
+        cmd_instructions_ack,
+        install_pre_commit_hook,
+    )
+
+    _write_instruction_manifest({"CLAUDE.md": {"tool": "claude", "sha": "0" * 16}})
+    install_pre_commit_hook(repo_root=tmp_path)
+    hook_path = hook_dir / "pre-commit"
+
+    first = subprocess.run([str(hook_path)], cwd=tmp_path, capture_output=True, text=True)
+    second = subprocess.run([str(hook_path)], cwd=tmp_path, capture_output=True, text=True)
+    assert first.returncode == 1
+    assert second.returncode == 1
+    assert "Instruction drift detected. Commit blocked." in second.stdout
+
+    cmd_instructions_ack("CLAUDE.md")
+    acknowledged = subprocess.run(
+        [str(hook_path)], cwd=tmp_path, capture_output=True, text=True
+    )
+    assert acknowledged.returncode == 0
 
 
 def test_install_pre_commit_hook_appends_to_existing_shebang_hook(tmp_path, monkeypatch):
@@ -34,7 +70,7 @@ def test_install_pre_commit_hook_appends_to_existing_shebang_hook(tmp_path, monk
     text = hook_path.read_text()
     assert text.startswith("#!/bin/sh")
     assert "exit 0" in text
-    assert text.count("-m synlynk instructions status --pre-commit") == 1
+    assert text.count("-m synlynk instructions ack --pre-commit") == 1
     assert hook_path.stat().st_mode & stat.S_IXUSR
 
 
@@ -551,6 +587,6 @@ def test_synlynk_init_installs_pre_commit_hook(tmp_path, monkeypatch):
     hook_path = tmp_path / ".git" / "hooks" / "pre-commit"
     assert hook_path.exists()
     assert hook_path.stat().st_mode & stat.S_IXUSR
-    assert "-m synlynk instructions status --pre-commit" in hook_path.read_text()
+    assert "-m synlynk instructions ack --pre-commit" in hook_path.read_text()
     assert (tmp_path / ".synlynk" / "instructions.json").exists()
 
