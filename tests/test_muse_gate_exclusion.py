@@ -92,15 +92,12 @@ def _seed_case(project_dir, monkeypatch, *, review_harness, review_model,
     )
     if extra_shadow is not None:
         shadow_harness, shadow_model = extra_shadow
-        # Stand-in purpose: 'shadow_review' (dispatched by P5.2, migration m0044)
-        # is not yet in the daemon_jobs purpose CHECK, so 'other' — also not
-        # 'review' — exercises the same purpose='review' exclusion filter.
         conn.execute(
             "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
             "gh_write_target, gh_write_expect, gh_write_author, started_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             ("job-shadow", shadow_harness, shadow_harness, "shadow-review PR #1991", "done",
-             "2026-10-04T00:00:01", shadow_model, "other",
+             "2026-10-04T00:00:01", shadow_model, "shadow_review",
              f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
         )
     conn.execute("INSERT INTO stories (story_id, title) VALUES (?, ?)", ("story-1991", "cross-harness review"))
@@ -141,11 +138,8 @@ def test_pr_whose_only_review_is_from_muse_fails_the_cross_harness_gate(project_
 
 def test_muse_review_job_with_purpose_shadow_review_is_not_seen_as_a_review_job(project_dir, monkeypatch):
     # _review_job_for_pr selects purpose='review' only; shadow jobs use purpose='shadow_review'.
-    # 'shadow_review' is not yet in the daemon_jobs purpose CHECK (P5.2 migration
-    # m0044, parallel slice), so 'other' stands in: also not 'review', so it
-    # exercises the same exclusion filter.
     conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
-                      reviewer_purpose="other")
+                      reviewer_purpose="shadow_review")
     try:
         assert db._review_job_for_pr(conn, PR_NUMBER) is None
     finally:
