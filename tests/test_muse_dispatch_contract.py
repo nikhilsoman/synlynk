@@ -42,3 +42,11 @@ def test_muse_permission_profile_denies_merge_and_binding_reviews():
 def test_agents_muse_json_model_matches_pinned_default():
     data = json.loads((ROOT / ".agents" / "muse.json").read_text())
     assert data["model"] == "muse-spark-1.3"
+
+
+def test_muse_has_nonzero_dispatch_capacity():
+    from synlynk.status import TIER1_CAPACITY
+
+    cap = TIER1_CAPACITY["muse"]
+    assert all(isinstance(cap[k], int) and cap[k] > 0 for k in (
+        "ctx_window_tokens", "read_budget_tokens", "write_budget_tokens", "tool_budget_count"))

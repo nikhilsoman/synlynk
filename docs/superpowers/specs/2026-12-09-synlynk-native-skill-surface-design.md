@@ -10,6 +10,8 @@ Operator follow-up after `dec-977d461f`: OpenUI stays a deferred opt-in. Stage 0
 
 The absorb-and-fork decision in the original spec stands.
 
+Compliance hardening, 2026-12-11, decide panel `dec-31a9458c` (claude, grok). Adopted with named cuts. Agy was not seated (`RESOURCE_EXHAUSTED`, HTTP 429). Codex was not seated (usage limit, retry after 2026-12-13 22:52). Codex's 2026-12-10 agreement is prior evidence and is not a vote on this record. The record is `project-docs/decisions/2026-12-11-record-the-compliance-hardening-for-the.md`. It is not implementation approval.
+
 ## References
 
 - **Original design, approved 2026-11-18:** [`docs/superpowers/specs/2026-11-18-synlynk-native-skill-design.md`](2026-11-18-synlynk-native-skill-design.md). Problem statement, why a fork beats coexistence or thin wrappers, the five mechanisms that make one tree consistent across harnesses, Stage 0 shell-outs, and the deferred MCP and packaging stages all live there. This update does not restate them.
@@ -18,7 +20,8 @@ The absorb-and-fork decision in the original spec stands.
 - **Agy interfaces gap analysis, 2026-12-09:** local note `synlynk_interfaces_skill_gap_analysis.md`. It confirms the five added skills and adds the proposal-CLI parity gap, sparse-worktree visibility, and `--json` receipts.
 - **Instruction delivery risks:** `docs/superpowers/specs/2026-12-06-native-skill-modular-providers-addendum-design.md`. The fence section below adopts its finding that a static skill cannot carry generated per-repo content. It does not adopt that addendum's module registry.
 - **Companion:** `docs/superpowers/specs/2026-10-31-companion-v2-design.md` and Stage 8 of `docs/superpowers/specs/2026-11-07-unified-onboarding-and-fenced-companion-design.md`.
-- **Stale plan:** `docs/superpowers/plans/2026-11-18-synlynk-native-skill.md` still describes the original 13+4 inventory. Revise that plan only after this revision is accepted. Do not implement from it as it stands.
+- **Host compliance record, 2026-12-11:** `project-docs/decisions/2026-12-11-record-the-compliance-hardening-for-the.md` (`dec-31a9458c`). The contract in "Host compliance" below.
+- **Stale plan:** `docs/superpowers/plans/2026-11-18-synlynk-native-skill.md` still describes the original 13+4 inventory. Revise that plan only after this revision is accepted. Do not implement from it as it stands. The plan must also carry the host-compliance contract before any skill file is written.
 
 ## What stays as decided in the original
 
@@ -97,7 +100,7 @@ The fence, written by `synlynk/parity.py` and `synlynk/probe.py`, carries genera
 
 Stage 0 shrinks each instruction file to that contract card plus one pointer at `using-synlynk`. The card names the skill for each lifecycle phase: ideate, build, operate, sustain. Always-on rules stay CLI gates. "Do not commit to main" may be restated on the card. It is enforced by the hook.
 
-`skills/` is added to `MANDATORY_SPARSE_CONE_DIRS`, with a test that a sparse worktree contains `skills/synlynk/`. A dispatched worktree that cannot see the pack does not have this design. `synlynk init` installs the pack into the host skill directory. Shell-outs prefer `synlynk … --json` where the command supports it. Grok, Muse, and local have no native skill loader, so their path is the CLI plus the fence card until a loader exists.
+`skills/` is added to `MANDATORY_SPARSE_CONE_DIRS`, with a test that a sparse worktree contains `skills/synlynk/`. A dispatched worktree that cannot see the pack does not have this design. `synlynk init` is the only installer. It copies each skill directory into `.claude/skills/` and `.agents/skills/`. Copies, not symlinks. The installed copies are generated and are never hand-edited. Shell-outs prefer `synlynk … --json` where the command supports it. Grok, Muse, and local have no native skill loader, so their path is the CLI plus the fence card until a loader exists. They do not get a skill directory.
 
 ## Lifecycle split
 
@@ -153,25 +156,61 @@ A final pass over the 108 top-level commands (the allowlist of 100 plus `bearing
 
 Forty commands are the body of a skill. Twenty-eight are a named subsection of the nearest skill (`heal` and `sentinel` in debugging, `edition show` in `using-synlynk`, proposal verbs in `using-proposal-studio`, and the other partials in the coverage note). Fourteen were excluded from the daily pack, and twenty-six had no owner. Those forty are still product functionality. They become reachable by one index, not by forty new skills.
 
-`using-synlynk` ends with that index. Each line is either `owned by <skill>` or `synlynk help <command>`. The help line is the procedure: read the command's help, do not invent a sibling workflow. The index covers at least:
+The index is `using-synlynk/references/commands.md`, generated from `COMMAND_TAXONOMY`. `using-synlynk/SKILL.md` links it in one line and does not paste it. SessionStart injects that short pointer, not the index. `synlynk --help` stays the index a host with no loader can read. Each line is either `owned by <skill>` or `synlynk help <command>`. The help line is the procedure: read the command's help, do not invent a sibling workflow. The index covers at least:
 
 - Daily but not given a skill of their own: `exec`, `run`, `launch`, `open`, `daemon`, `watch`, `config`, `configure`, `sync`, `schedule`, `release`, `workspace`, `identity`, `whoami`, `type`, `harness`, `gateway`, `models`, `local`, `ops`, `selftest`, `report`, `audit-docs`, `spec`, `hook`, `registry`, `state`, `rollback`, `migrate`, `gc`, `instructions`.
 - Left out of the daily pack, still listed so they are not invisible: `testbed`, `media`, `spike`, `marketing`, `relay`, `team`, `mesh`, `connector`, `concierge`, `addon`, `notify`, `tui`, `backup`, `credit`, `ibpd`.
 
 `ibpd` stays on the help line. The tier paragraph in the proposal and cost skills is the only IBPD prose in the pack. After this index, nothing shipped at the top level is absent from the catalog. Direct invocation remains only where a skill already names the verb.
 
+## Host compliance
+
+`dec-31a9458c` adds the authoring and install contract. The canonical tree stays `skills/synlynk/<skill>/SKILL.md`. A host does not scan that tree. `synlynk init` copies each skill into the directories the hosts do scan.
+
+| Destination | Who reads it |
+|---|---|
+| `.claude/skills/<skill>/` | Claude Code. Grok also scans this tree, and still has no Synlynk loader of its own. |
+| `.agents/skills/<skill>/` | Codex, Cursor, and Antigravity. |
+
+Install rules:
+
+- Copies, not symlinks. The copy is generated.
+- Each installed `SKILL.md` carries installer provenance in the Agent Skills `metadata` map: `synlynk-installer: synlynk-init` and `synlynk-source-digest` set to the sha256 of the source `SKILL.md`. Both values are strings.
+- If a same-name skill is already installed and that provenance is present, and the digest differs from the current source, `init` refreshes the copy.
+- If a same-name skill is already installed and that provenance is absent, `init` warns and leaves the file untouched. A foreign skill, including an installed Superpowers ceremony of the same name, is not overwritten.
+- Grok, Muse, and local receive no installed skill directory. The fence card plus the CLI is their path.
+
+Every `SKILL.md` must pass `skills-ref validate` before it is installed:
+
+- `name` is 1–64 characters, lowercase letters, digits, and hyphens, with no leading, trailing, or doubled hyphen, and it equals the directory name.
+- `description` is 1–1024 characters. It says what the skill does, then `Use when`, then `Not for`.
+- The body stays at or under 500 lines. `using-synlynk/SKILL.md` stays at or under 80 lines. Detail moves to `references/`.
+
+The pack-wide budget is the named constant `SKILL_PACK_DESCRIPTION_BUDGET = 6000`. It counts the characters in every skill's `name` plus `description`. It is a Synlynk budget so the startup list stays under Codex's roughly 8,000-character cap. It is not a limit any loader enforces.
+
+CI fails the pack when any of these is true:
+
+1. An inventory skill is missing. An empty validation loop does not pass.
+2. `skills-ref validate` fails, or a description has no `Use when` and no `Not for`.
+3. `SKILL_PACK_DESCRIPTION_BUDGET` is exceeded, any `SKILL.md` exceeds 500 lines, or `using-synlynk/SKILL.md` exceeds 80 lines.
+4. `skills/` is absent from the sparse cone, or a temp install into `.claude/skills/` and `.agents/skills/` does not match the source plus the provenance fields.
+5. A skill names a `synlynk <cmd>` that is not in `COMMAND_TAXONOMY`.
+6. The fence card or a CLI gate fails when no skill loader is present.
+
+The namespaced plugin (`/synlynk:<skill>`) stays Stage 2. It does not block this contract. Namespacing fixes a Claude invocation collision. It does not replace the install-time refusal to overwrite a foreign skill.
+
 ## Stage 0 deliverable
 
-- Fork and adapt the 13 ceremony skills, including the subsections above.
-- Author `using-synlynk` and the nine unique skills. Five exist because of the audit. `using-vizor` stays cut.
-- Shrink harness instruction files to the contract card plus a pointer. Do not delete the fence.
-- Add `skills/` to the sparse cone and install the pack on `synlynk init`.
+- Fork and adapt the 13 ceremony skills, including the subsections above. Each file meets the host-compliance contract.
+- Author `using-synlynk` and the nine unique skills. Five exist because of the audit. `using-vizor` stays cut. `using-synlynk/SKILL.md` is at most 80 lines and links `references/commands.md`.
+- Shrink harness instruction files to the contract card plus a pointer. Do not delete the fence. SessionStart injects the pointer, not the command index.
+- Add `skills/` to the sparse cone. `synlynk init` copies the pack into `.claude/skills/` and `.agents/skills/` under the provenance rules above.
 - Add `synlynk proposal list|approve|hold|revise|drop|reorder|pin` as thin wrappers around `synlynk/roadmap_studio.py`. Mutating verbs use the studio's role and merge-authority gates. Tests refuse a wrong role and refuse a call whose origin is Companion. Approve is a separately reviewable story.
 - Shell out to the installed CLI, preferring `--json`. No new daemon and no Companion skill.
 - Ship the text-and-deeplink Companion hint: four lines, and a Vizor URL when the moment needs the room. OpenUI is not part of this deliverable.
 
 ## Deferred
 
-Unchanged from the original spec: Stage 1 typed MCP tools once that server exists, Stage 2 plugin install that also bootstraps the daemon, domain-pack authoring, and issue #5353 adherence verification. Reading `synlynk domain status` is in Stage 0, inside `using-context`.
+Unchanged from the original spec: Stage 1 typed MCP tools once that server exists, Stage 2 plugin install that also bootstraps the daemon, domain-pack authoring, and issue #5353 adherence verification. Reading `synlynk domain status` is in Stage 0, inside `using-context`. The Stage 2 plugin is also the namespaced `synlynk` plugin. Shipping it is not required for the copy-install in Stage 0.
 
 Added by this revision, still deferred: OpenUI as an opt-in Companion renderer, operate-phase skills for `watch` and `daemon`, and a commercial IBPD skill. The text-and-deeplink Vizor path is not deferred. It is Stage 0.

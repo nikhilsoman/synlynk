@@ -76,6 +76,7 @@ CACHE = {
 def muse_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     directory = tmp_path / ".local" / "share" / "muse" / "model-catalog"
     directory.mkdir(parents=True)
     (directory / "6d657461__p746268.json").write_text(json.dumps(CACHE))
@@ -139,6 +140,7 @@ def test_rates_have_spark_pair_but_never_invent_wonder_or_ember():
 
 def test_muse_settings_reader_returns_configured_model(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     config = tmp_path / ".config" / "muse"
     config.mkdir(parents=True)
     (config / "settings.json").write_text(json.dumps({"model": "muse-spark-1.2"}))
@@ -155,3 +157,53 @@ def test_discovered_uncurated_models_have_no_invented_tier_or_rates(muse_home):
     assert wonder["complexity_tier"] is None
     assert wonder["rate_input_per_mtok"] is None
     assert wonder["rate_output_per_mtok"] is None
+
+
+def test_probe_muse_catalog_survives_malformed_cache_files(muse_home):
+    directory = muse_home / ".local/share/muse/model-catalog"
+    (directory / "a_list.json").write_text(json.dumps([1, 2, 3]))
+    (directory / "b_rows_not_list.json").write_text(
+        json.dumps({"schema_version": 3, "rows": {"model_id": "x"}})
+    )
+    (directory / "c_bad_rows.json").write_text(
+        json.dumps(
+            {
+                "schema_version": 3,
+                "rows": [
+                    "not-a-dict",
+                    None,
+                    {"model_id": 42, "visibility": "visible"},
+                    {"model_id": {"nested": 1}, "visibility": "visible"},
+                    {"model_id": "muse-ok-1.0", "visibility": "visible"},
+                ],
+            }
+        )
+    )
+
+    ids = {model.model_id for model in models.probe_muse_catalog()}
+
+    assert ids == {"muse-wonder-1.0", "muse-spark-1.2", "muse-ok-1.0"}
+
+
+def test_muse_settings_reader_honors_xdg_config_home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    xdg = tmp_path / "xdg"
+    (xdg / "muse").mkdir(parents=True)
+    (xdg / "muse" / "settings.json").write_text(
+        json.dumps({"model": "muse-spark-1.2"})
+    )
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+
+    assert models._CONFIG_MODEL_READERS["muse"]() == "muse-spark-1.2"
+
+
+def test_muse_settings_reader_defaults_when_xdg_config_home_unset(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    config = tmp_path / ".config" / "muse"
+    config.mkdir(parents=True)
+    (config / "settings.json").write_text(json.dumps({"model": "muse-spark-1.3"}))
+
+    assert models._CONFIG_MODEL_READERS["muse"]() == "muse-spark-1.3"
