@@ -181,7 +181,31 @@ def _gh_action_requires_trusted_receipt(args: list) -> bool:
     )
 
 
-_SHADOW_HARNESSES = frozenset({"muse"})
+_SHADOW_FALLBACK = frozenset({"muse"})
+
+# GraphQL mutations that merge a PR or submit a binding review. `gh api graphql`
+# carries these inside the query text, so the REST path checks below miss them.
+_GRAPHQL_MERGE_RE = re.compile(
+    r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b", re.IGNORECASE)
+_GRAPHQL_REVIEW_MUTATION_RE = re.compile(
+    r"\b(addPullRequestReview|submitPullRequestReview)\b", re.IGNORECASE)
+_BINDING_EVENT_RE = re.compile(r"\b(approve|request[_-]?changes)\b", re.IGNORECASE)
+
+
+def _shadow_harnesses() -> frozenset:
+    """Shadow-only harness names from ``capability_policy.shadow_only_harnesses``.
+
+    Same single source of truth the dispatch router reads. Any import or lookup
+    failure falls back to the built-in default so the refusal fails closed.
+    The policy lookup walks up from the current directory, so it is only as
+    reliable as the cwd the shim runs in.
+    """
+    try:
+        from synlynk.capability_probe import _shadow_only_harnesses
+
+        return frozenset(_shadow_only_harnesses())
+    except Exception:
+        return _SHADOW_FALLBACK
 
 
 def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
@@ -212,16 +236,24 @@ def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
 def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Refuse binding review/merge calls from shadow harnesses (P5.3).
 
-    A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse``) is
-    structurally unable to approve, request changes on, or merge a PR through
-    the shim: only ``COMMENT`` reviews are allowed. The
-    ``SYNLYNK_SHADOW_REVIEW_UPGRADED`` flag lifts the refusal for
-    approve/request-changes only; merge stays refused until a separate,
-    later upgrade.
+    A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse`` by default,
+    from ``capability_policy.shadow_only_harnesses``) is refused approve,
+    request-changes and merge through the shim: only ``COMMENT`` reviews are
+    allowed. ``overrides.merge_authority.shadow_review.upgraded`` in policy.json
+    lifts the refusal for approve/request-changes only; merge stays refused
+    until a separate, later upgrade.
+
+    Limits (this is a convention check, not a sandbox): the identity comes from
+    ``SYNLYNK_HARNESS_NAME`` in the job's own environment, so a job that unsets
+    or changes it is not recognised, and a job that calls ``gh`` by absolute path
+    never reaches the shim. A missing identity is allowed on purpose, because
+    failing closed would break every human and non-harness caller. The binding
+    controls are role-token scope, branch protection and the cross-harness
+    review gate, not this function.
     """
     values = env if env is not None else os.environ
     harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
-    if harness not in _SHADOW_HARNESSES:
+    if harness not in _shadow_harnesses():
         return None
     message = (
         f"synlynk gh refused: {harness} is a shadow harness; post a COMMENT "
@@ -246,6 +278,18 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
             return None
         return None
     if positionals[0] == "api":
+        if "graphql" in lowered:
+            joined = "\n".join(tokens)
+            # A query or variables read from a file or stdin cannot be inspected.
+            if any(t == "--input" or re.search(r"(^|=)@", t) for t in tokens):
+                return message
+            if _GRAPHQL_MERGE_RE.search(joined):
+                return message
+            if _GRAPHQL_REVIEW_MUTATION_RE.search(joined) and _BINDING_EVENT_RE.search(joined):
+                if _shadow_review_upgrade_lifts_binding_review(values):
+                    return None
+                return message
+            return None
         is_merge_endpoint = any(
             re.search(r"pulls/\d+/merge\b", token, re.IGNORECASE) for token in tokens
         )
@@ -256,6 +300,8 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
             re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
             for token in tokens
         )
+        if has_reviews_endpoint and "--input" in lowered:
+            return message  # event may be in a file we cannot read
         if has_reviews_endpoint and has_binding_event:
             if _shadow_review_upgrade_lifts_binding_review(values):
                 return None

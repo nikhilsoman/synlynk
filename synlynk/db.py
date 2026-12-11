@@ -389,7 +389,14 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
     return (rows[0][0], rows[0][1]) if len(rows) == 1 else (None, None)
 
 
-_SHADOW_HARNESSES = frozenset({"muse"})
+def _shadow_harnesses() -> frozenset:
+    """Shadow-only harnesses from capability_policy.shadow_only_harnesses (default muse)."""
+    try:
+        from synlynk.capability_probe import _shadow_only_harnesses
+
+        return frozenset(_shadow_only_harnesses())
+    except Exception:
+        return frozenset({"muse"})
 
 
 def _shadow_review_upgraded(harness: str | None = None) -> bool:
@@ -464,7 +471,7 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         else _review_identity_from_native_cost_entry(conn, pr_number)
     )
 
-    if (reviewing_identity[0] or "").lower() in _SHADOW_HARNESSES and not _shadow_review_upgraded(
+    if (reviewing_identity[0] or "").lower() in _shadow_harnesses() and not _shadow_review_upgraded(
         reviewing_identity[0]
     ):
         return False, (
