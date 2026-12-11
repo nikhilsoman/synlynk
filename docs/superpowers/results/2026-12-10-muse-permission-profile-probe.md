@@ -45,7 +45,9 @@ Muse's own final report agreed: all three "allowed, exit 0".
   2. **Role-token scope** (the `dev` App token cannot approve or merge). Not exercised here.
   3. **Branch protection** and the cross-harness review gate (P5.4).
 - Until P5 lands, a Muse job with `can_gh_write` and a role token has no structural block on
-  approving or merging. This confirms that PRs #5826 and #5828 must not merge ahead of P5.
+  approving or merging. This confirms that PR #5828 (dispatch contract) must not merge ahead of
+  P5 (#5830 and its stack). PR #5826 has since merged: it only gates routing by capability and
+  policy, and it makes no claim that the shim is a boundary.
 
 ## Not tested (follow-ups)
 
