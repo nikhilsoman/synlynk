@@ -105,6 +105,7 @@ _HERDR_WORKSPACE_SOP = """\
 - (Local harness — Ornith+Aider+oMLX — is a future extension, not yet wired up.)
 6. Any new harness interactive session also gets its own new tab within the same workspace.
 7. Begin every Claude session with `/rc`.
+- Interactive harness sessions start through `synlynk exec <harness>`, never as a bare binary. A bare binary can reach the personal GitHub login.
 - **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1` before issuing any `herdr` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it.
 - Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
 - Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
