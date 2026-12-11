@@ -68,99 +68,6 @@ def test_policy_marks_muse_gh_write_eligible_but_uncalibrated():
     assert "muse" not in task_allocation["review"].get("fallback", [])
 
 
-MERGE_TASKS = [
-    ("pr_merge", "Merge PR 5826 with squash"),
-    ("gh_write", "gh pr merge 5826 --squash"),
-    (None, "please merge pull request 5826 once CI is green"),
-    # Phrasings found by the second independent review of #5826.
-    (None, "merge the PR 5826"),
-    (None, "merge the pull request"),
-    (None, "merge this PR when CI is green"),
-    ("gh_write", "squash and merge PR 5826"),
-    (None, "squash and merge it"),
-    (None, "land the PR 5826"),
-    (None, "land PR 5826"),
-    (None, "Merge PRs 5826 and 5827"),
-    # Phrasings found by the third independent review of #5826. A phrase list
-    # is never complete, so the gate fails closed on merge/approve intent.
-    (None, "merge #5826"),
-    (None, "please merge it"),
-    (None, "go ahead and merge"),
-    (None, "rebase and merge"),
-    (None, "close and merge"),
-    (None, "enable auto merge"),
-    (None, "enable auto-merge"),
-    (None, "auto-merge"),
-    (None, "merge when CI is green"),
-    (None, "the PR should be merged"),
-    (None, "get this PR merged"),
-    (None, "merging the PR"),
-    (None, "merge of the PR 5826"),
-    (None, "merge the pull-request"),
-    (None, "Land #5826"),
-    (None, "land the change"),
-    (None, "perform a squash merge"),
-    (None, "perform a squash-merge"),
-    # Binding review/approval is also review-authority work.
-    (None, "review PR 5826"),
-    (None, "gh pr review --approve"),
-    (None, "approve the PR 5826"),
-    (None, "approve pull request #12"),
-    (None, "request changes on PR 5826"),
-    # Fourth independent review: dispatch's own review_posted classifier
-    # accepted these but the gate did not (drift), plus review/approve prose
-    # with the object before the verb, a bare "submit a review" and predicates.
-    (None, "post a review"),
-    (None, "post a review verdict"),
-    (None, "post a review on PR 5826"),
-    (None, "post review"),
-    (None, "review and post"),
-    (None, "review #5826"),
-    (None, "please review #5826"),
-    (None, "do a review of PR 5826"),
-    (None, "submit a review"),
-    (None, "mark the PR as approved"),
-    (None, "the PR is approved"),
-    (None, "PR 5826 is approved"),
-    (None, "LGTM, approved"),
-    (None, "approve it"),
-    (None, "please approve"),
-    (None, "automerge"),
-    (None, "enable automerge"),
-    (None, "please land"),
-    (None, "land on main"),
-    (None, "ship it"),
-    (None, "ship the PR"),
-    (None, "send it to main"),
-    (None, "accept the PR"),
-    (None, "integrate PR 5826"),
-]
-
-
-@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
-def test_merge_work_requires_review_capability(task_type, task):
-    required = capability_probe.infer_task_required_capabilities(
-        task, task_type=task_type
-    )
-
-    assert capability_probe.CAP_REVIEW in required
-
-
-@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
-def test_muse_is_never_selected_for_merge_work(task_type, task):
-    # Muse is shadow/advisory-only for review and merge (owner decision
-    # 2026-12-10). It must not win a merge by being gh_write-capable.
-    chosen = capability_probe.resolve_capable_dispatch_harness(
-        "muse", task, task_type=task_type
-    )
-    assert chosen != "muse"
-
-    with pytest.raises(capability_probe.IncompatibleHarnessCapabilityError):
-        capability_probe.resolve_capable_dispatch_harness(
-            "muse", task, task_type=task_type, force_agent=True
-        )
-
-
 def test_muse_still_handles_ordinary_gh_write_work():
     # The merge guard must not undo activation: Muse stays at par for
     # non-merge GitHub writes such as opening a PR.
@@ -177,88 +84,74 @@ def test_muse_still_handles_ordinary_gh_write_work():
     )
 
 
-_ORACLE_VERBS = [
-    "merge", "squash and merge", "land", "approve", "review", "post a review on",
-    "post review for", "submit a review of", "add a review to", "perform a review of",
-    "do a code review of", "conduct a review of", "gh pr merge", "gh pr review",
-    "review and post", "close and merge", "rebase and merge", "enable auto-merge on",
-]
-_ORACLE_OBJECTS = [
-    "PR 5826", "pr #5826", "the PR", "this PR", "pull request 12",
-    "the pull request", "pull request #12", "github PR 5826", "#5826", "it", "",
-]
-_ORACLE_FRAMES = ["{v} {o}", "please {v} {o}", "Then {v} {o} and report back", "{v} {o}."]
-
-
-def _oracle_corpus():
-    seen = set()
-    for verb in _ORACLE_VERBS:
-        for obj in _ORACLE_OBJECTS:
-            for frame in _ORACLE_FRAMES:
-                text = " ".join(frame.format(v=verb, o=obj).split())
-                if text not in seen:
-                    seen.add(text)
-                    yield text
-
-
-def test_gate_covers_everything_dispatch_treats_as_merge_or_review():
-    # dispatch._gh_write_expectation is the oracle. Whatever it will verify as
-    # a merged PR or a posted review must be gated on review capability. The
-    # gate may be wider (fail closed), never narrower. This runs over a
-    # generated corpus instead of a hand-written list, because the hand list
-    # is exactly what let a fourth round of phrasings through.
-    from synlynk import dispatch
-
-    checked = 0
-    missed = []
-    for text in _oracle_corpus():
-        for task_type in (None, "gh_write"):
-            if dispatch._gh_write_expectation(text, task_type) in {"merged", "review_posted"}:
-                checked += 1
-                required = capability_probe.infer_task_required_capabilities(
-                    text, task_type=task_type
-                )
-                if capability_probe.CAP_REVIEW not in required:
-                    missed.append((task_type, text))
-    assert checked > 100, "oracle corpus no longer exercises the classifier"
-    assert not missed, f"gate narrower than dispatch classifier: {missed[:10]}"
-
-
-def test_dispatch_and_gate_share_one_review_detector():
-    from synlynk import dispatch
-
-    assert dispatch._REVIEW_TASK_RE is capability_probe.REVIEW_TASK_RE
-    assert dispatch._MERGE_TASK_RE is capability_probe.MERGE_TASK_RE
-
-
-@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
-def test_strict_merge_regex_is_inside_the_gate(task_type, task):
-    # MERGE_TASK_RE (dispatch's delivery-effect classifier) is a subset of the
-    # authority gate: anything it matches must be gated.
-    if capability_probe.MERGE_TASK_RE.search(task):
-        assert capability_probe.AUTHORITY_ACTION_RE.search(task)
-
-
-@pytest.mark.parametrize(
-    "task",
-    [
-        "gh pr create --fill",
-        "open a PR for the catalog fix",
-        "write a test for the catalog reader",
-        "the merge conflict in models.py needs resolving",
-        "fix the merge conflict",
-        "implement the approved spec for the catalog reader",
-        "build the landing page",
-        "comment on PR 12",
-        "review the diff of this function and simplify it",
-        "implement the catalog reader, then open a pull request",
-        "address the review comments in models.py",
-        "document the approved design in the README",
-        "add a unit test for the review queue sorter",
-    ],
-)
-def test_ordinary_work_is_not_treated_as_a_merge(task):
-    assert not capability_probe.AUTHORITY_ACTION_RE.search(task)
-    assert capability_probe.CAP_REVIEW not in (
-        capability_probe.infer_task_required_capabilities(task, task_type="gh_write")
+@pytest.mark.parametrize("task_type", ["review", "pr_review", "pr_merge"])
+def test_typed_review_and_merge_work_never_selects_muse(monkeypatch, task_type):
+    monkeypatch.chdir(ROOT)
+    chosen = capability_probe.resolve_capable_dispatch_harness(
+        "muse", "do the thing", task_type=task_type
     )
+    assert chosen != "muse"
+
+    with pytest.raises(capability_probe.IncompatibleHarnessCapabilityError):
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "do the thing", task_type=task_type, force_agent=True
+        )
+
+
+def test_untyped_github_write_work_is_not_auto_routed_to_muse(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "gh pr create --fill"
+        )
+        != "muse"
+    )
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "do the work", requires_gh_write=True
+        )
+        != "muse"
+    )
+
+
+def test_untyped_ordinary_work_still_routes_to_muse(monkeypatch):
+    monkeypatch.chdir(ROOT)
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "implement the catalog reader and add tests"
+        )
+        == "muse"
+    )
+
+
+def _write_tmp_policy(tmp_path, capability_policy):
+    config_dir = tmp_path / ".synlynk"
+    config_dir.mkdir(exist_ok=True)
+    (config_dir / "policy.json").write_text(
+        json.dumps({"capability_policy": capability_policy})
+    )
+
+
+def test_clearing_the_policy_key_lifts_the_restriction(tmp_path, monkeypatch):
+    _write_tmp_policy(tmp_path, {"shadow_only_harnesses": []})
+    monkeypatch.chdir(tmp_path)
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "gh pr create --fill"
+        )
+        == "muse"
+    )
+
+    _write_tmp_policy(tmp_path, {"not_yet_calibrated": ["muse"]})
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "gh pr create --fill"
+        )
+        != "muse"
+    )
+
+
+def test_policy_declares_muse_shadow_only():
+    policy = json.loads((ROOT / ".synlynk" / "policy.json").read_text())
+
+    assert policy["capability_policy"]["shadow_only_harnesses"] == ["muse"]

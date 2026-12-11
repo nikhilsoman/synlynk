@@ -26,8 +26,6 @@ from synlynk._constants import (
     augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
-from synlynk.capability_probe import MERGE_TASK_RE as _MERGE_TASK_RE
-from synlynk.capability_probe import REVIEW_TASK_RE as _REVIEW_TASK_RE
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -1673,6 +1671,13 @@ def _setup_shim_zdotdir(shim_dir_path: str) -> str:
         'if [ -n "$SYNLYNK_SHIM_DIR" ]; then\n'
         '  export PATH="$SYNLYNK_SHIM_DIR:$PATH"\n'
         'fi\n'
+        # gh:#5764: the user's rc files are sourced above and may re-export a
+        # personal token (e.g. ~/.zshenv). Strip again after they run, but only
+        # for interactive exec: headless dispatch injects a role App GH_TOKEN
+        # on purpose and must keep it.
+        'if [ -n "$SYNLYNK_STRIP_GH_TOKENS" ]; then\n'
+        '  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN\n'
+        'fi\n'
     )
     zshenv_content = (
         'if [ -f "$HOME/.zshenv" ]; then\n'
@@ -1727,8 +1732,29 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
     shim_dir, _shim_path = _create_exec_gh_shim()
     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
     env = os.environ.copy()
+    # F2 / gh:#5764: an interactive harness must not inherit the operator's
+    # personal GitHub credentials. The opt-in is read from the parent for this
+    # invocation, but is never propagated into the child.
+    for key in (
+        "GH_TOKEN",
+        "GITHUB_TOKEN",
+        "GH_ENTERPRISE_TOKEN",
+        "GITHUB_ENTERPRISE_TOKEN",
+    ):
+        env.pop(key, None)
+    operator_opt_in = _gh_write_allow_host_auth()
+    env.pop("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", None)
+    if operator_opt_in:
+        env.pop("GH_CONFIG_DIR", None)
+    else:
+        env["GH_CONFIG_DIR"] = _isolated_gh_config_dir("exec")
+    env["GIT_CONFIG_COUNT"] = "1"
+    env["GIT_CONFIG_KEY_0"] = "credential.helper"
+    env["GIT_CONFIG_VALUE_0"] = ""
+    env["GIT_TERMINAL_PROMPT"] = "0"
     env["SYNLYNK_HARNESS"] = "1"
     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+    env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
     env["ZDOTDIR"] = zdot_dir
     env["BASH_ENV"] = os.path.join(zdot_dir, ".zshenv")
     env["ENV"] = os.path.join(zdot_dir, ".zshenv")
@@ -1736,15 +1762,17 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
     return env, shim_dir
 
 
-def _isolated_gh_config_dir() -> str:
+def _isolated_gh_config_dir(kind: str = "dispatch") -> str:
     """Return a directory for GH_CONFIG_DIR so `gh` cannot use the host keyring session.
 
     `gh` prefers GH_TOKEN when set, but still consults config under HOME. Pointing
     GH_CONFIG_DIR at an empty synlynk-managed dir isolates host `gh auth login`
-    state from the dispatched child (#569).
+    state from the child. ``kind`` distinguishes headless dispatches from
+    interactive ``synlynk exec`` sessions (#569, #5764).
     """
-    path = os.path.join(os.path.expanduser("~/.synlynk"), "gh-config", "dispatch")
+    path = os.path.join(os.path.expanduser("~/.synlynk"), "gh-config", kind)
     os.makedirs(path, mode=0o700, exist_ok=True)
+    os.chmod(path, 0o700)
     return path
 
 
@@ -2436,8 +2464,18 @@ _GH_ACTION_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 
-# _REVIEW_TASK_RE / _MERGE_TASK_RE live in capability_probe so the dispatch
-# delivery classifier and the Muse capability gate cannot drift apart.
+_REVIEW_TASK_RE = re.compile(
+    r"(?:"
+    r"\breview\s+and\s+post\b|"
+    r"\bpost(?:\s+(?:a|an))?\s+(?:github\s+)?(?:pr|pull\s+request)\s+review\b|"
+    r"\bpost(?:\s+(?:a|an))?\s+review\b|"
+    r"\b(?:pr|pull\s+request)\s+review\b|"
+    r"\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull\s+request)\b|"
+    r"\breview\s+(?:github\s+)?(?:pr|pull\s+request)\s*#?\d+\b"
+    r")",
+    re.IGNORECASE,
+)
+
 _PR_OPEN_TASK_RE = re.compile(
     r"\b(?:gh\s+pr\s+create|(?:create|open)\s+(?:(?:a|an)\s+)?(?:new\s+)?(?:github\s+)?(?:pr|pull\s+request))\b",
     re.IGNORECASE,
@@ -2668,7 +2706,7 @@ def _gh_write_expectation(task: str, task_type: str = None, target: Optional[str
         return "review_posted"
     # Merge before open: prompts often say "Do not open a new PR" after a merge
     # instruction (job-be622768 stored pr_open and never verified the squash).
-    if _MERGE_TASK_RE.search(text):
+    if re.search(r"\b(?:gh\s+)?pr\s+merge\b|\bmerge\s+(?:the\s+)?(?:github\s+)?(?:pr|pull\s+request)\b", text, re.IGNORECASE):
         return "merged"
     if _task_opens_pr(text):
         return "pr_open"

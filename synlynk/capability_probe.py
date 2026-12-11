@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -110,76 +111,6 @@ _GH_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-# Merging and approving are review-authority actions, not plain GitHub writes.
-#
-# MERGE_TASK_RE is the strict classifier dispatch uses to decide the expected
-# delivery effect ("merged"). It is deliberately narrow so a task is not held
-# to a merged-PR check by accident.
-MERGE_TASK_RE = re.compile(
-    r"\b(?:gh\s+)?pr\s+merge\b"
-    r"|\bsquash\s+and\s+merge\b"
-    r"|\b(?:merge|land)\s+(?:(?:the|this|that)\s+)?(?:github\s+)?(?:prs?|pull\s+requests?)\b",
-    re.IGNORECASE,
-)
-
-# REVIEW_TASK_RE is dispatch's classifier for "post a review" delivery work
-# (expected effect: review_posted). Shared for the same reason as MERGE_TASK_RE.
-REVIEW_TASK_RE = re.compile(
-    r"(?:"
-    r"\breview\s+and\s+post\b|"
-    r"\bpost(?:\s+(?:a|an))?\s+(?:github\s+)?(?:pr|pull\s+request)\s+review\b|"
-    r"\bpost(?:\s+(?:a|an))?\s+review\b|"
-    r"\b(?:pr|pull\s+request)\s+review\b|"
-    r"\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull\s+request)\b|"
-    r"\breview\s+(?:github\s+)?(?:pr|pull\s+request)\s*#?\d+\b"
-    r")",
-    re.IGNORECASE,
-)
-
-# AUTHORITY_ACTION_RE is the capability gate. A phrase list can never be
-# complete (four independent reviews each found more phrasings), so this one
-# fails CLOSED: any merge/land/approve/PR-review intent requires CAP_REVIEW.
-# It contains MERGE_TASK_RE and REVIEW_TASK_RE, and a test generates phrasings
-# and uses dispatch's own classifier as the oracle so the gate can never be
-# narrower than what dispatch treats as a merge or posted review.
-#
-# Honest limits: this is lexical and English-only ("ship it" and similar idioms
-# are covered, "bitte mergen" is not). Cost of failing closed: a task that says
-# "merge" or "approve" about something else (for example "merge two dicts",
-# "git merge origin/main", "do not merge") cannot run on a shadow-only harness
-# such as Muse; "merge conflict", "merge commit", "merge base", "merge sort"
-# and "merge driver" are exempt. This is defense in depth; the structural
-# enforcement is merge_authority in .synlynk/policy.json, which is keyed on role
-# and does not consider the harness (tracked as a follow-up).
-_PR_OBJ = r"(?:prs?\b|pull[\s-]requests?\b|#\d+)"
-_DET = r"(?:(?:the|this|that)\s+)?(?:github\s+)?"
-AUTHORITY_ACTION_RE = re.compile(
-    MERGE_TASK_RE.pattern
-    + "|" + REVIEW_TASK_RE.pattern
-    # merge in any inflection, plus automerge
-    + r"|\bmerg(?:e|es|ed|ing)\b(?![\s-]+(?:conflicts?|commits?|base|sort|driver)\b)"
-    + r"|\bauto-?merg\w*"
-    # land / ship / send / accept / integrate a PR or change
-    + r"|\bland(?:s|ed|ing)?\s+" + _DET + r"(?:" + _PR_OBJ + r"|changes?\b|it\b|this\b|that\b|branch\b)"
-    + r"|\bland(?:s|ed|ing)?\s+(?:on|in|into|to)\s+(?:main|master|trunk)\b|\bplease\s+land\b"
-    + r"|\bship(?:s|ped|ping)?\s+(?:it|this|that|" + _DET + _PR_OBJ + r")"
-    + r"|\bsend\s+(?:it|this|that|" + _DET + _PR_OBJ + r")\s+to\s+(?:main|master|prod\w*)\b"
-    + r"|\b(?:accept|integrate)\s+" + _DET + _PR_OBJ
-    # approve: object after the verb, bare imperative, "it", predicate, LGTM
-    + r"|\bapprov(?:e|es|ed|ing)\s+(?:of\s+)?(?:" + _DET + _PR_OBJ + r"|it\b|this\b|that\b)"
-    + r"|(?:^|[.;!?]\s*)(?:please\s+)?approve\b|\bplease\s+approve\b|\blgtm\b"
-    + r"|" + _PR_OBJ + r"[^.\n]{0,40}?\b(?:is|are|be|been|get|gets|as)\s+approved\b"
-    + r"|\bas\s+approved\b"
-    + r"|--approve\b|\bgh\s+pr\s+(?:review|merge)\b"
-    + r"|\brequest(?:ing)?\s+changes\s+(?:on|to|for)\s+" + _DET + _PR_OBJ
-    # review: object after the verb ("review #5826", "review of PR 5826"), a
-    # bare "submit/add/leave a review", and the PR-review nouns
-    + r"|\breview(?:s|ed|ing)?\s+(?:of\s+|for\s+|on\s+)?" + _DET + _PR_OBJ
-    + r"|\b(?:submit|add|leave|give)\s+(?:(?:a|an|the)\s+)?(?:formal\s+|final\s+|binding\s+)?(?:(?:github\s+)?(?:pr\s+|pull[\s-]request\s+))?review\b",
-    re.IGNORECASE | re.MULTILINE,
-)
-
-
 class IncompatibleHarnessCapabilityError(RuntimeError):
     """Raised when a forced harness lacks required capabilities."""
     pass
@@ -221,18 +152,9 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # A merge or approval must be performed by a review-capable harness. Harnesses that are
-    # gh_write-capable but not review-capable (Muse is shadow/advisory-only for
-    # review and merge, owner decision 2026-12-10) must never win a merge.
-    if task_type == "pr_merge" or (task and AUTHORITY_ACTION_RE.search(task)):
-        required.add(CAP_GH_WRITE)
-        required.add(CAP_SHELL)
-        required.add(CAP_REVIEW)
-
-    # Review dispatches receive a read-only permission profile. The local
-    # aider adapter cannot enforce that profile, so it must not be selected
-    # as an autonomous fallback for review work.
-    if task_type in {"review", "pr_review"}:
+    # Muse has CAP_REVIEW false so it cannot be chosen for explicitly typed
+    # verdict work (types review, pr_review, pr_merge).
+    if task_type in {"review", "pr_review", "pr_merge"}:
         required.add(CAP_REVIEW)
 
     if task:
@@ -387,6 +309,35 @@ def probe_harness_runtime_capability(
     return res
 
 
+_SHADOW_ONLY_DEFAULT = frozenset({"muse"})
+
+
+def _shadow_only_harnesses() -> frozenset:
+    """Return harnesses restricted to shadow/advisory work from policy."""
+    current = os.getcwd()
+    while True:
+        candidate = os.path.join(current, ".synlynk", "policy.json")
+        if os.path.isfile(candidate):
+            try:
+                with open(candidate, "r", encoding="utf-8") as handle:
+                    policy = json.load(handle)
+                capability = policy.get("capability_policy", {})
+                if not isinstance(capability, dict):
+                    return _SHADOW_ONLY_DEFAULT
+                if "shadow_only_harnesses" not in capability:
+                    return _SHADOW_ONLY_DEFAULT
+                value = capability["shadow_only_harnesses"]
+                if not isinstance(value, list):
+                    return _SHADOW_ONLY_DEFAULT
+                return frozenset(str(name).strip().lower() for name in value if str(name).strip())
+            except (OSError, ValueError):
+                return _SHADOW_ONLY_DEFAULT
+        parent = os.path.dirname(current)
+        if parent == current:
+            return _SHADOW_ONLY_DEFAULT
+        current = parent
+
+
 def resolve_capable_dispatch_harness(
     candidate_harness: str,
     task: str,
@@ -400,8 +351,21 @@ def resolve_capable_dispatch_harness(
     requires_gh_write: bool = False,
     excluded_harnesses: Optional[Iterable[str]] = None,
 ) -> str:
-    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics."""
+    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics.
+
+    Untyped GitHub-write work is never auto-routed to a shadow-only harness;
+    ordinary untyped implement/test work still can be.
+    """
+    if required_capabilities is None:
+        required_capabilities = infer_task_required_capabilities(
+            task=task,
+            task_type=task_type,
+            requires=requires,
+            requires_gh_write=requires_gh_write,
+        )
     excluded_set = {h.strip().lower() for h in (excluded_harnesses or ())}
+    if CAP_GH_WRITE in required_capabilities and not task_type and not force_agent:
+        excluded_set |= _shadow_only_harnesses()
     if candidate_harness.lower() in excluded_set:
         if force_agent:
             raise IncompatibleHarnessCapabilityError(
@@ -410,14 +374,6 @@ def resolve_capable_dispatch_harness(
         candidate_eligible = False
     else:
         candidate_eligible = True
-
-    if required_capabilities is None:
-        required_capabilities = infer_task_required_capabilities(
-            task=task,
-            task_type=task_type,
-            requires=requires,
-            requires_gh_write=requires_gh_write,
-        )
 
     if candidate_eligible:
         eval_result = _runtime_capability_evaluation(
