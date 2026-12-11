@@ -649,6 +649,17 @@ def test_local_pilot_review_requires_safety_and_persists_a_secret_free_factual_b
     )
 
 
+def test_shadow_only_muse_is_never_selected_as_independent_reviewer(ledger_conn):
+    from synlynk.local_pilot_ledger import select_local_pilot_reviewer
+
+    selection = select_local_pilot_reviewer(
+        ledger_conn, author_harness="local", eligible=["muse", "claude"]
+    )
+    assert selection.candidates == ("claude",)
+    with pytest.raises(ValueError, match="no independent eligible frontier reviewer"):
+        select_local_pilot_reviewer(ledger_conn, author_harness="local", eligible=["muse"])
+
+
 def test_record_local_pilot_review_only_changes_quality_once_for_the_selected_reviewer(ledger_conn):
     """Wrong/duplicate reviews must not mutate safety or operational pilot settings."""
     from synlynk.local_pilot_ledger import (

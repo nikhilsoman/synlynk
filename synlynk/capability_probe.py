@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -61,12 +62,12 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_NET: True,
         CAP_REVIEW: True,
     },
-    # CAP_GH_WRITE and CAP_REVIEW narrowed 2026-10-23 under the Muse
-    # capability-readiness plan (gh:#2554), pending empirical calibration.
+    # CAP_REVIEW remains narrowed under the Muse capability-readiness plan;
+    # review stays non-binding until the shadow-review work is complete.
     "muse": {
         CAP_SHELL: True,
         CAP_WORKSPACE_WRITE: True,
-        CAP_GH_WRITE: False,
+        CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: False,
     },
@@ -110,7 +111,6 @@ _GH_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-
 class IncompatibleHarnessCapabilityError(RuntimeError):
     """Raised when a forced harness lacks required capabilities."""
     pass
@@ -152,10 +152,9 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # Review dispatches receive a read-only permission profile. The local
-    # aider adapter cannot enforce that profile, so it must not be selected
-    # as an autonomous fallback for review work.
-    if task_type in {"review", "pr_review"}:
+    # Muse has CAP_REVIEW false so it cannot be chosen for explicitly typed
+    # verdict work (types review, pr_review, pr_merge).
+    if task_type in {"review", "pr_review", "pr_merge"}:
         required.add(CAP_REVIEW)
 
     if task:
@@ -310,6 +309,37 @@ def probe_harness_runtime_capability(
     return res
 
 
+_SHADOW_ONLY_DEFAULT = frozenset({"muse"})
+
+
+def _shadow_only_harnesses() -> frozenset:
+    """Return harnesses restricted to shadow/advisory work from policy."""
+    current = os.getcwd()
+    while True:
+        candidate = os.path.join(current, ".synlynk", "policy.json")
+        if os.path.isfile(candidate):
+            try:
+                with open(candidate, "r", encoding="utf-8") as handle:
+                    policy = json.load(handle)
+                if not isinstance(policy, dict):
+                    return _SHADOW_ONLY_DEFAULT
+                capability = policy.get("capability_policy", {})
+                if not isinstance(capability, dict):
+                    return _SHADOW_ONLY_DEFAULT
+                if "shadow_only_harnesses" not in capability:
+                    return _SHADOW_ONLY_DEFAULT
+                value = capability["shadow_only_harnesses"]
+                if not isinstance(value, list):
+                    return _SHADOW_ONLY_DEFAULT
+                return frozenset(str(name).strip().lower() for name in value if str(name).strip())
+            except (OSError, ValueError):
+                return _SHADOW_ONLY_DEFAULT
+        parent = os.path.dirname(current)
+        if parent == current:
+            return _SHADOW_ONLY_DEFAULT
+        current = parent
+
+
 def resolve_capable_dispatch_harness(
     candidate_harness: str,
     task: str,
@@ -323,8 +353,21 @@ def resolve_capable_dispatch_harness(
     requires_gh_write: bool = False,
     excluded_harnesses: Optional[Iterable[str]] = None,
 ) -> str:
-    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics."""
+    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics.
+
+    Untyped GitHub-write work is never auto-routed to a shadow-only harness;
+    ordinary untyped implement/test work still can be.
+    """
+    if required_capabilities is None:
+        required_capabilities = infer_task_required_capabilities(
+            task=task,
+            task_type=task_type,
+            requires=requires,
+            requires_gh_write=requires_gh_write,
+        )
     excluded_set = {h.strip().lower() for h in (excluded_harnesses or ())}
+    if CAP_GH_WRITE in required_capabilities and not task_type and not force_agent:
+        excluded_set |= _shadow_only_harnesses()
     if candidate_harness.lower() in excluded_set:
         if force_agent:
             raise IncompatibleHarnessCapabilityError(
@@ -333,14 +376,6 @@ def resolve_capable_dispatch_harness(
         candidate_eligible = False
     else:
         candidate_eligible = True
-
-    if required_capabilities is None:
-        required_capabilities = infer_task_required_capabilities(
-            task=task,
-            task_type=task_type,
-            requires=requires,
-            requires_gh_write=requires_gh_write,
-        )
 
     if candidate_eligible:
         eval_result = _runtime_capability_evaluation(
