@@ -1205,7 +1205,7 @@ def test_wire_charter_content_into_dispatchexecut(project_dir, tmp_path, monkeyp
     assert "Charter injection regression." in context_text
 
 
-def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_allows_tokens(
+def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_strips_inherited_tokens(
     project_dir, tmp_path, monkeypatch, capsys
 ):
     """Hole B: only synlynk exec's child PATH must guard raw gh."""
@@ -1240,19 +1240,27 @@ def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth
     assert "gh-ran" not in refused.out
     assert "synlynk gh --role" in refused.out
 
+    # gh:#5764 (spec 4.2, acceptance (a)): an inherited token is stripped from
+    # the interactive child env, so it is refused and never reaches gh.
     monkeypatch.setenv("GH_TOKEN", "app-token")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:app-token" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    stripped = capsys.readouterr()
+    assert "gh-ran" not in stripped.out
+    assert "app-token" not in stripped.out + stripped.err
 
     monkeypatch.delenv("GH_TOKEN")
     monkeypatch.setenv("GITHUB_TOKEN", "github-token")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    stripped = capsys.readouterr()
+    assert "gh-ran" not in stripped.out
+    assert "github-token" not in stripped.out + stripped.err
 
     monkeypatch.delenv("GITHUB_TOKEN")
+    # Spec 4.2 acceptance (d): the operator opt-in is read by the parent for
+    # this invocation but never propagated, so the child shim still refuses.
     monkeypatch.setenv("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "yes")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    assert "gh-ran" not in capsys.readouterr().out
 
 
 def test_implement_1436_leftover_charter_patch_so_exec_non_gh_command_is_unchanged(

@@ -503,7 +503,7 @@ def cmd_status(
         extra_lines = []
         if reassessment["overdue"]:
             extra_lines.append(
-                "⚠ capability sweep overdue - run `synlynk capability sweep` "
+                "⚠ capability sweep overdue - run `synlynk capability sweep --story <linked-story-id>` "
                 f"({reassessment['jobs_since_sweep']} jobs since last sweep)"
             )
         from synlynk.jobs import _RECONCILE_NOOP_COUNTER

@@ -558,7 +558,25 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
             return None
 
         ticket_id, release_ver, constituent_json, ticket_status = row[0], row[1], row[2], row[3]
-        if not constituent_json:
+
+        if not isinstance(release_ver, str) or not release_ver.strip() or not _is_release_version(release_ver) or not constituent_json:
+            return None
+
+        from synlynk.release_sop import get_current_repo_version
+
+        current_ver = get_current_repo_version(repo_root)
+        if _is_version_stale(release_ver, current_ver):
+            logger.info(
+                "Superseding release ticket %s for %s; repository VERSION is %s",
+                ticket_id,
+                release_ver,
+                current_ver,
+            )
+            conn.execute(
+                "UPDATE approval_tickets SET status='superseded' WHERE id=?",
+                (ticket_id,),
+            )
+            conn.commit()
             return None
 
         try:
@@ -586,6 +604,17 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
 
             try:
                 assert_release_publication_enabled()
+                if _release_commit_exists(release_ver, repo_root):
+                    logger.info(
+                        "Release commit already exists for %s; skipping post-release SOP",
+                        release_ver,
+                    )
+                    conn.execute(
+                        "UPDATE approval_tickets SET status='shipped' WHERE id=?",
+                        (ticket_id,),
+                    )
+                    conn.commit()
+                    return None
                 logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
                 res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
                 return {"release_version": release_ver, "sop_result": res}
@@ -604,6 +633,47 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
     finally:
         if own_conn:
             conn.close()
+
+
+def _release_commit_exists(version: str, repo_root: str) -> bool:
+    """Return whether git history contains the exact release commit for version."""
+    import re
+    import subprocess
+
+    clean_ver = version.lstrip("v").strip()
+    try:
+        result = subprocess.run(
+            [
+                "git", "-C", repo_root, "log", "--format=%s",
+                "--grep=^chore(release):", "--regexp-ignore-case",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+    release_subject = re.compile(
+        rf"(?<![\w.-])v?{re.escape(clean_ver)}(?![\w.-])",
+        re.IGNORECASE,
+    )
+    return any(
+        subject.lower().startswith("chore(release):")
+        and release_subject.search(subject.split(" (", 1)[0]) is not None
+        for subject in result.stdout.splitlines()
+    )
+
+
+def _is_release_version(version: str) -> bool:
+    """Return whether a release ticket identifier is a valid PEP 440 version."""
+    try:
+        from packaging.version import parse as parse_version
+
+        return not parse_version(version.lstrip("v")).__class__.__name__ == "LegacyVersion"
+    except (ImportError, TypeError, ValueError):
+        parts = version.lstrip("v").split(".")
+        return bool(parts) and all(part.isdigit() for part in parts)
 
 
 def poll_and_process_proposal_comments(conn=None) -> Optional[dict]:

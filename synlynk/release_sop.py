@@ -29,7 +29,7 @@ def assert_release_publication_enabled() -> None:
     )
 
 
-def get_current_repo_version(repo_root: str = ".") -> str:
+def get_current_repo_version(repo_root: str = ".") -> Optional[str]:
     """Read the version string from the VERSION file in the repo root."""
     vfile = os.path.join(repo_root, "VERSION")
     if os.path.isfile(vfile):
@@ -38,7 +38,7 @@ def get_current_repo_version(repo_root: str = ".") -> str:
                 return f.read().strip()
         except Exception as exc:
             logger.warning("Failed to read VERSION file: %s", exc)
-    return "0.32.5"
+    return None
 
 
 def extract_release_notes(version: str, repo_root: str = ".") -> str:
@@ -318,6 +318,9 @@ def execute_post_release_sop(
 
     if not version:
         version = get_current_repo_version(repo_root)
+
+    if not version or not version.strip():
+        raise ValueError("release version is required")
 
     clean_ver = version.lstrip("v")
     results: Dict[str, Any] = {
