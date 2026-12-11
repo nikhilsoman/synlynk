@@ -6343,6 +6343,16 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             f"{roadmap_gate_res.get('message')}"
         )
 
+    if pr_number is not None:
+        shadow_block = _shadow_only_review_block(conn, pr_number)
+        if shadow_block:
+            # Not mode-governed, and checked before any merge action below: a shadow
+            # harness review never counts, even when the cross-harness gate is
+            # disabled or in observe mode.
+            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
+            conn.close()
+            raise SystemExit(1)
+
     if _is_github_remote():
         owner, repo = detect_remote_owner_repo()
         if owner and repo:
@@ -6382,13 +6392,6 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
                     )
 
     if pr_number is not None:
-        shadow_block = _shadow_only_review_block(conn, pr_number)
-        if shadow_block:
-            # Not mode-governed: a shadow harness review never counts, even when the
-            # cross-harness gate is disabled or in observe mode.
-            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
-            conn.close()
-            raise SystemExit(1)
         from synlynk.policy_gates import classify_cross_harness_verdict
         cross_harness_ok, cross_harness_message = _cross_harness_review_verdict(conn, pr_number)
         cross_harness_eval = _evaluate_gate(

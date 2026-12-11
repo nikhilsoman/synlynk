@@ -305,8 +305,10 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
             re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
             for token in tokens
         )
-        if has_reviews_endpoint and any(_is_input_flag(t) for t in tokens):
-            return message  # event may be in a file we cannot read
+        if has_reviews_endpoint and any(
+            _is_input_flag(t) or re.search(r"(^|=)@", t) for t in tokens
+        ):
+            return message  # event may come from a file or stdin we cannot read
         if has_reviews_endpoint and has_binding_event:
             if _shadow_review_upgrade_lifts_binding_review(values):
                 return None

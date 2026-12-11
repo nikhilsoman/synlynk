@@ -316,3 +316,41 @@ def test_shadow_only_review_block_is_independent_of_the_required_flag(project_di
     finally:
         conn.close()
     assert ok is False and "shadow" in reason.lower()
+
+
+def test_pr_check_blocks_a_shadow_only_review_before_any_docs_only_merge(
+        project_dir, monkeypatch, capsys):
+    """The shadow block must run before the docs-only qa auto-merge path, not after it."""
+    from synlynk.db import cmd_pr_check
+
+    merge_calls = []
+    monkeypatch.setattr("synlynk.db._is_github_remote", lambda: True)
+    monkeypatch.setattr("synlynk.db.detect_remote_owner_repo", lambda: ("o", "r"))
+    monkeypatch.setattr("synlynk.db.qa_gate_verdict",
+                        lambda *a, **k: {"verdict": "green", "reason": "ci green"})
+    monkeypatch.setattr("synlynk.db._qa_gate_mode", lambda: "merge-restricted-classes")
+    monkeypatch.setattr("synlynk.db._gh_pr_changed_files", lambda _n: ["docs/readme.md"])
+    monkeypatch.setattr("synlynk.merge_oracle.require_merge_oracle",
+                        lambda **k: merge_calls.append("oracle") or {"merge_allowed": True})
+    monkeypatch.setattr("synlynk.policy_cli.cmd_policy_check_merge", lambda role=None: 0)
+    real_run = db.subprocess.run
+
+    def fake_run(cmd, *a, **k):
+        if isinstance(cmd, list) and cmd[:3] == ["gh", "pr", "merge"]:
+            merge_calls.append("merge")
+        return real_run(cmd, *a, **k)
+
+    monkeypatch.setattr("synlynk.db.subprocess.run", fake_run)
+    policy_path = project_dir / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    policy_path.write_text(json.dumps({"overrides": {"merge_authority": {
+        "cross_harness_review_required": True,
+        "cross_harness_review_required_mode": "observe"},
+        "governs_authority": {"require_linked_goal": True, "require_linked_goal_mode": "observe"}}}))
+    _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
+               write_policy=False).close()
+    with pytest.raises(SystemExit) as exc:
+        cmd_pr_check(pr_number=PR_NUMBER)
+    assert exc.value.code == 1
+    assert "shadow-only" in capsys.readouterr().out.lower()
+    assert merge_calls == []
