@@ -24,15 +24,21 @@ MUSE_MODEL = "muse-spark-1.3"
 
 
 def _mock_gh_reviews(monkeypatch):
-    monkeypatch.setattr(
-        "synlynk.db.subprocess.run",
-        lambda *a, **k: SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps(
-                {"reviews": [{"author": {"login": "qa-app[bot]"}, "submittedAt": "2026-10-04T00:01:00Z"}]}
-            ),
-        ),
+    import subprocess
+
+    real_run = subprocess.run
+    canned = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"reviews": [{"author": {"login": "qa-app[bot]"}, "submittedAt": "2026-10-04T00:01:00Z"}]}),
     )
+
+    def fake_run(cmd, *a, **k):
+        # The trusted-policy read shells out to real git; only gh is canned.
+        if isinstance(cmd, (list, tuple)) and cmd and cmd[0] == "git":
+            return real_run(cmd, *a, **k)
+        return canned
+
+    monkeypatch.setattr("synlynk.db.subprocess.run", fake_run)
 
 
 def _write_policy(project_dir, extra_merge_authority=None):
@@ -42,6 +48,24 @@ def _write_policy(project_dir, extra_merge_authority=None):
     policy_path = project_dir / ".synlynk" / "policy.json"
     policy_path.parent.mkdir(parents=True, exist_ok=True)
     policy_path.write_text(json.dumps({"overrides": {"merge_authority": merge_authority}}))
+
+
+def _publish_policy_to_origin_main(directory):
+    """Commit the directory's policy.json and point refs/remotes/origin/main at it.
+
+    The shadow-review upgrade is only honoured when it is on the trusted ref, so
+    tests that expect an upgrade must put the policy there, not just on disk.
+    """
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-f", ".synlynk/policy.json")
+    git("commit", "-q", "-m", "policy")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
 
 
 def _seed_case(project_dir, monkeypatch, *, review_harness, review_model,
@@ -233,6 +257,7 @@ def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, m
     # as binding. This is the policy side of the merge-blocking path: the pr-check
     # merge gate calls _cross_harness_review_verdict, so a False verdict blocks merge.
     _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": True}})
+    _publish_policy_to_origin_main(project_dir)
     conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
                       write_policy=False)
     try:
@@ -248,7 +273,8 @@ def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, m
 import pytest
 
 
-def _pr_check_with_policy(project_dir, monkeypatch, merge_authority, *, review_harness, review_model):
+def _pr_check_with_policy(project_dir, monkeypatch, merge_authority, *, review_harness, review_model,
+                          publish=False):
     from synlynk.db import cmd_pr_check
 
     monkeypatch.setattr("synlynk.db._is_github_remote", lambda: False)
@@ -261,6 +287,8 @@ def _pr_check_with_policy(project_dir, monkeypatch, merge_authority, *, review_h
             "governs_authority": {"require_linked_goal": True, "require_linked_goal_mode": "observe"},
         }
     }))
+    if publish:
+        _publish_policy_to_origin_main(project_dir)
     conn = _seed_case(project_dir, monkeypatch, review_harness=review_harness,
                       review_model=review_model, write_policy=False)
     conn.close()
@@ -299,7 +327,7 @@ def test_pr_check_lets_an_upgraded_muse_review_past_the_shadow_rule(project_dir,
             project_dir, monkeypatch,
             {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe",
              "shadow_review": {"upgraded": True}},
-            review_harness="muse", review_model=MUSE_MODEL)
+            review_harness="muse", review_model=MUSE_MODEL, publish=True)
     except SystemExit:
         pass
     assert "shadow-only" not in capsys.readouterr().out.lower()
@@ -354,3 +382,28 @@ def test_pr_check_blocks_a_shadow_only_review_before_any_docs_only_merge(
     assert exc.value.code == 1
     assert "shadow-only" in capsys.readouterr().out.lower()
     assert merge_calls == []
+
+
+# ---- #5830 round 4: the upgrade flag must come from the trusted ref, not the worktree ----
+
+def test_worktree_edit_cannot_self_upgrade_a_shadow_harness(project_dir, monkeypatch):
+    """origin/main says not upgraded; the caller's own checkout says upgraded -> still blocked."""
+    _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": False}})
+    _publish_policy_to_origin_main(project_dir)
+    _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": True}})  # worktree edit
+    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
+                      write_policy=False)
+    try:
+        assert db._shadow_review_upgraded("muse") is False
+        assert "shadow-only" in (db._shadow_only_review_block(conn, PR_NUMBER) or "")
+        ok, _ = db._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is False
+
+
+def test_upgrade_flag_fails_closed_without_a_trusted_ref(project_dir, monkeypatch):
+    """No git repo / no origin/main: an on-disk upgraded=true is ignored."""
+    _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": True}})
+    monkeypatch.chdir(project_dir)
+    assert db._shadow_review_upgraded("muse") is False

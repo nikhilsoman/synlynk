@@ -450,22 +450,56 @@ def test_other_harnesses_unaffected():
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
 
 
-def _write_shadow_policy(tmp_path, upgraded):
+def _publish_policy_to_origin_main(directory):
+    """Commit the directory's policy.json and point refs/remotes/origin/main at it.
+
+    The shadow-review upgrade is only honoured when it is on the trusted ref, so
+    tests that expect an upgrade must put the policy there, not just on disk.
+    """
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-f", ".synlynk/policy.json")
+    git("commit", "-q", "-m", "policy")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def _write_shadow_policy_file(tmp_path, upgraded):
     import json
 
-    (tmp_path / ".synlynk").mkdir()
     (tmp_path / ".synlynk" / "policy.json").write_text(json.dumps(
         {"overrides": {"merge_authority": {"shadow_review": {"upgraded": upgraded}}}}))
+
+
+def _write_shadow_policy(tmp_path, upgraded):
+    (tmp_path / ".synlynk").mkdir(exist_ok=True)
+    _write_shadow_policy_file(tmp_path, upgraded)
 
 
 def test_policy_upgrade_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
     from synlynk import gh_shim
 
     _write_shadow_policy(tmp_path, True)
+    _publish_policy_to_origin_main(tmp_path)
     monkeypatch.chdir(tmp_path)
     env = {"SYNLYNK_HARNESS_NAME": "muse"}
     assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env) is None
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env=env)
+
+
+def test_worktree_policy_edit_cannot_lift_the_shim_refusal(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    _write_shadow_policy(tmp_path, False)
+    _publish_policy_to_origin_main(tmp_path)
+    _write_shadow_policy_file(tmp_path, True)  # the harness edits its own checkout
+    monkeypatch.chdir(tmp_path)
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"],
+                                          env={"SYNLYNK_HARNESS_NAME": "muse"})
 
 
 def test_env_var_cannot_self_upgrade_a_shadow_harness(tmp_path, monkeypatch):

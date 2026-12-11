@@ -399,24 +399,48 @@ def _shadow_harnesses() -> frozenset:
         return frozenset({"muse"})
 
 
+_TRUSTED_POLICY_REF = "origin/main"
+
+
+def _trusted_policy() -> dict:
+    """Policy as committed on ``origin/main``; ``{}`` (fail closed) on any error.
+
+    The shadow-review upgrade is a promotion decision, so it must not be
+    readable from the caller's own worktree: a shadow harness can edit
+    ``.synlynk/policy.json`` in its checkout, and that edit must never lift the
+    gate. Only a change that has been reviewed and merged into the trusted ref
+    counts. A missing ref, missing file, git failure or malformed JSON all read
+    as "not upgraded".
+    """
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", os.getcwd(), "show", f"{_TRUSTED_POLICY_REF}:.synlynk/policy.json"],
+            stderr=subprocess.DEVNULL, timeout=10, text=True,
+        )
+        policy = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    return policy if isinstance(policy, dict) else {}
+
+
 def _shadow_review_upgraded(harness: str | None = None) -> bool:
     """Return whether a shadow harness review now counts as binding (P5.4).
 
-    Reads ``overrides.merge_authority.shadow_review.upgraded`` from
-    ``policy.json``; default ``False``. Shadow jobs are dispatched with
+    Reads ``overrides.merge_authority.shadow_review.upgraded`` from the policy
+    committed on ``origin/main`` (see ``_trusted_policy``), never from the
+    working tree; default ``False``. Shadow jobs are dispatched with
     ``purpose='shadow_review'``, so they never match ``_review_job_for_pr``
     (``purpose='review'`` only) regardless of this flag.
     """
     try:
-        with open(os.path.join(os.getcwd(), ".synlynk", "policy.json"), encoding="utf-8") as fh:
-            policy = json.load(fh)
         node = (
-            policy.get("overrides", {})
+            _trusted_policy()
+            .get("overrides", {})
             .get("merge_authority", {})
             .get("shadow_review", {})
             .get("upgraded", False)
         )
-    except (OSError, TypeError, ValueError, AttributeError):
+    except (TypeError, AttributeError):
         return False
     if isinstance(node, dict):
         key = (harness or "").lower()
