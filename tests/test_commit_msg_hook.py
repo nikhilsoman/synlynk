@@ -94,3 +94,38 @@ def test_detached_head_skips_the_branch_check_but_not_the_trailer_check(tmp_path
     bad = "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n"
     assert _run(tmp_path / "a", "muse", ok, detach=True).returncode == 0
     assert _run(tmp_path / "b", "muse", bad, detach=True).returncode != 0
+
+
+# ---- #5832 re-review: only the final trailer paragraph counts ----------------------
+
+def test_trailer_in_the_subject_line_is_not_a_trailer(tmp_path):
+    r = _run(tmp_path, "muse", "Co-Authored-By: Muse Spark <noreply@meta.com>\n")
+    assert r.returncode != 0 and "missing required trailer" in r.stderr
+
+
+def test_trailer_in_the_subject_with_a_body_but_no_trailer_is_rejected(tmp_path):
+    body = "Co-Authored-By: Muse Spark <noreply@meta.com>\n\nsome body text\n"
+    assert _run(tmp_path, "muse", body).returncode != 0
+
+
+def test_trailer_in_a_middle_paragraph_is_rejected(tmp_path):
+    body = "feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n\nfinal paragraph\n"
+    assert _run(tmp_path, "muse", body).returncode != 0
+
+
+def test_trailer_in_the_final_paragraph_passes_with_other_trailers(tmp_path):
+    body = ("feat: x\n\nbody\n\nSigned-off-by: T <t@example.com>\n"
+            "Co-Authored-By: Muse Spark <noreply@meta.com>\n")
+    assert _run(tmp_path, "muse", body).returncode == 0
+
+
+def test_comment_lines_and_trailing_blank_lines_are_ignored(tmp_path):
+    body = ("feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n\n"
+            "# Please enter the commit message\n# Co-Authored-By: Codex <x>\n\n")
+    assert _run(tmp_path, "muse", body).returncode == 0
+
+
+def test_another_harness_trailer_in_the_final_paragraph_is_still_rejected(tmp_path):
+    body = ("feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n"
+            "Co-Authored-By: Codex <noreply@openai.com>\n")
+    assert _run(tmp_path, "muse", body).returncode != 0
