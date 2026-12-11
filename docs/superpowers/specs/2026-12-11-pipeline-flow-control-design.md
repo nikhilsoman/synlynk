@@ -1,7 +1,7 @@
 # Pipeline Flow Control: Worktree Lifecycle, WIP Limit, Staleness, Review Fallback
 
 **Date:** 2026-12-11
-**Status:** Amended after the DECIDE panel (`dec` record in `project-docs/decisions/2026-12-11-approve-pipeline-flow-control-spec-docs.md`; claude and grok approve with amendments, codex requested revision). Awaiting Nikhil's sign-off. No plan or code until approved.
+**Status:** Amended after the DECIDE panel (`dec` record in `project-docs/decisions/2026-12-11-approve-pipeline-flow-control-spec-docs.md`; claude and grok approve with amendments, codex requested revision). Approved by Nikhil on 2026-12-11 as written, with the instruction to keep every threshold adjustable as the situation evolves.
 **Scope:** Four changes that keep the dispatch-to-merge pipeline from clogging. Merge authority, the cross-harness review rule and `policy.json` are not touched.
 
 ## 1. Problem
@@ -101,6 +101,10 @@ A PR is **stale** when the clock is 14 days old **and** it conflicts with main o
 - If the eligible set is empty at the start (the solo-harness case, gh:#5355) go straight to `needs-human-review`.
 
 A preflight block (3.1) is not an attempt.
+
+### 3.5 Tunability
+
+Every number in this spec is a default, not a constant: WIP soft and hard, stale days and grace days, worktree max, retry attempts, cache ages and each item's `observe` or `enforce` mode. All live under `flow_control.*` in `.synlynk/config.json`, are read at use time (no restart or code change to adjust), and are shown by `synlynk status` next to the measured value they govern (see the weekly metrics issue). A change to a value is a config edit recorded in the devlog, not a spec amendment.
 
 ## 4. Interactions
 
