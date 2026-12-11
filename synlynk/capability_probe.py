@@ -110,6 +110,12 @@ _GH_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
+# Merging is a review-authority action, not a plain GitHub write.
+_MERGE_PATTERNS = re.compile(
+    r"\b(gh pr merge|merge pr|merge pull request|pr merge|squash[- ]merge)\b",
+    re.IGNORECASE,
+)
+
 
 class IncompatibleHarnessCapabilityError(RuntimeError):
     """Raised when a forced harness lacks required capabilities."""
@@ -151,6 +157,14 @@ def infer_task_required_capabilities(
     if requires_gh_write or task_type in {"gh_write", "pr_review", "pr_merge", "issue_comment"}:
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
+
+    # A merge must be performed by a review-capable harness. Harnesses that are
+    # gh_write-capable but not review-capable (Muse is shadow/advisory-only for
+    # review and merge, owner decision 2026-12-10) must never win a merge.
+    if task_type == "pr_merge" or (task and _MERGE_PATTERNS.search(task)):
+        required.add(CAP_GH_WRITE)
+        required.add(CAP_SHELL)
+        required.add(CAP_REVIEW)
 
     # Review dispatches receive a read-only permission profile. The local
     # aider adapter cannot enforce that profile, so it must not be selected

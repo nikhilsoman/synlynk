@@ -1,6 +1,8 @@
 import json
 import pathlib
 
+import pytest
+
 from synlynk import _constants, capability_probe
 from synlynk.harness_manifest import discover_and_validate
 
@@ -64,3 +66,50 @@ def test_policy_marks_muse_gh_write_eligible_but_uncalibrated():
     assert "muse" in capability_policy["not_yet_calibrated"]
     assert "muse" in task_allocation["gh_write"]["fallback"]
     assert "muse" not in task_allocation["review"].get("fallback", [])
+
+
+MERGE_TASKS = [
+    ("pr_merge", "Merge PR 5826 with squash"),
+    ("gh_write", "gh pr merge 5826 --squash"),
+    (None, "please merge pull request 5826 once CI is green"),
+]
+
+
+@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
+def test_merge_work_requires_review_capability(task_type, task):
+    required = capability_probe.infer_task_required_capabilities(
+        task, task_type=task_type
+    )
+
+    assert capability_probe.CAP_REVIEW in required
+
+
+@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
+def test_muse_is_never_selected_for_merge_work(task_type, task):
+    # Muse is shadow/advisory-only for review and merge (owner decision
+    # 2026-12-10). It must not win a merge by being gh_write-capable.
+    chosen = capability_probe.resolve_capable_dispatch_harness(
+        "muse", task, task_type=task_type
+    )
+    assert chosen != "muse"
+
+    with pytest.raises(capability_probe.IncompatibleHarnessCapabilityError):
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", task, task_type=task_type, force_agent=True
+        )
+
+
+def test_muse_still_handles_ordinary_gh_write_work():
+    # The merge guard must not undo activation: Muse stays at par for
+    # non-merge GitHub writes such as opening a PR.
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "gh pr create --fill", task_type="gh_write", force_agent=True
+        )
+        == "muse"
+    )
+    assert capability_probe.CAP_REVIEW not in (
+        capability_probe.infer_task_required_capabilities(
+            "gh pr create --fill", task_type="gh_write"
+        )
+    )
