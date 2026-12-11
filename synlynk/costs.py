@@ -604,7 +604,7 @@ def extract_tokens(output_text: str, agent: str = None) -> tuple:
     return _TokenCounts(in_tokens, out_tokens, cache_read_tokens, basis)
 
 
-def extract_model_version(output_text: str, agent: str = None) -> str:
+def extract_model_version(output_text: str, agent: str = None, cli_args: list[str] = None) -> str:
     """
     Tier 1: Parse model_version from # synlynk-meta block in harness output.
     Tier 2: read model from the harness profile.
@@ -616,6 +616,11 @@ def extract_model_version(output_text: str, agent: str = None) -> str:
                   re.DOTALL | re.IGNORECASE)
     if m:
         return m.group(1).strip()
+
+    if agent == "muse" and cli_args and "--model" in cli_args:
+        index = cli_args.index("--model")
+        if index + 1 < len(cli_args) and not cli_args[index + 1].startswith("--"):
+            return cli_args[index + 1]
 
     # Tier 2: agent profile override
     if agent:

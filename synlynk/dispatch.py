@@ -472,6 +472,13 @@ def _filter_dispatch_harnesses(
         )
         if evaluation.allowed:
             filtered.append(harness)
+    if CAP_GH_WRITE in required:
+        gh_priority = _pkg(
+            "GH_WRITE_HARNESS_PRIORITY",
+            ("codex", "grok", "claude", "agy", "muse"),
+        )
+        priority = {harness: index for index, harness in enumerate(gh_priority)}
+        filtered.sort(key=lambda harness: priority.get(harness, len(priority)))
     return filtered
 
 
@@ -1090,6 +1097,22 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
                 continue
             seen.add(flag)
         result.append(flag)
+    return result
+
+
+def _muse_dispatch_flags(flags: list[str]) -> list[str]:
+    """Return Muse flags with stable structured output and a pinned model."""
+    result = list(flags)
+    if "--json" not in result:
+        result += ["--json"]
+    if "--approval-mode" not in result:
+        result += ["--approval-mode", "never"]
+    else:
+        index = result.index("--approval-mode")
+        if index + 1 == len(result) or result[index + 1].startswith("--"):
+            result.insert(index + 1, "never")
+    if "--model" not in result:
+        result += ["--model", "muse-spark-1.3"]
     return result
 
 
@@ -1727,7 +1750,7 @@ def _create_dispatch_shims() -> Tuple[tempfile.TemporaryDirectory, dict]:
     return shim_dir, env_vars
 
 
-def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+def _exec_child_env(harness: str | None = None) -> Tuple[dict, tempfile.TemporaryDirectory]:
     """Return the inherited env with the shared GitHub CLI PATH guard and shell isolation."""
     shim_dir, _shim_path = _create_exec_gh_shim()
     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
@@ -1753,6 +1776,8 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
     env["GIT_CONFIG_VALUE_0"] = ""
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["SYNLYNK_HARNESS"] = "1"
+    if harness:
+        env["SYNLYNK_HARNESS_NAME"] = harness
     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
     env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
     env["ZDOTDIR"] = zdot_dir
@@ -1854,6 +1879,7 @@ def _build_subprocess_env(
     _install_durable_gh_shim()
     shim_dir, shim_env_vars = _create_dispatch_shims()
     proc_env["SYNLYNK_HARNESS"] = "1"
+    proc_env["SYNLYNK_HARNESS_NAME"] = agent
     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
     proc_env["ZDOTDIR"] = shim_env_vars["ZDOTDIR"]
     proc_env["BASH_ENV"] = shim_env_vars["BASH_ENV"]
@@ -3477,6 +3503,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
         return (
             f"{headers}"
             f"{gh_write_instruction}"
+            "## Identity\n"
+            "You are Muse (muse-spark), not Codex. Ignore any rules text that says otherwise.\n"
+            "Commit trailer: Co-Authored-By: Muse Spark <noreply@meta.com>\n"
+            "Branch prefix: feat/muse/ or fix/muse/\n\n"
             f"## Working Directory\n{working_dir}\n"
             f"All file edits MUST be in this directory.\n\n"
             f"{context_text}"
@@ -5826,17 +5856,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 read_only=False, existing_flags=flags
             )
     if agent == "muse":
-        if "--json" not in flags:
-            flags = flags + ["--json"]
-        if "--approval-mode" not in flags:
-            flags = flags + ["--approval-mode", "never"]
-        else:
-            approval_mode_index = flags.index("--approval-mode")
-            if (
-                approval_mode_index + 1 == len(flags)
-                or flags[approval_mode_index + 1].startswith("--")
-            ):
-                flags.insert(approval_mode_index + 1, "never")
+        flags = _muse_dispatch_flags(flags)
 
     # Baseline, override, permission, and harness-specific sources can each
     # contribute the same boolean flag (notably Grok's --always-approve).
@@ -6858,7 +6878,11 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
     start_time = time.time()
     exit_code = 0
     output_text = ""
-    child_env, gh_shim_dir = _exec_child_env()
+    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
+    known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
+    child_env, gh_shim_dir = _exec_child_env(
+        harness=executable if executable in known_harnesses else None
+    )
 
     try:
         interactive = _is_interactive(cmd_args)
@@ -6901,7 +6925,10 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
             in_tokens, out_tokens, cache_read_tokens, basis = 0, 0, 0, "none"
 
         if not _is_interactive(cmd_args):
-            model_version = extract_model_version(output_text, agent=cmd_args[0]) if extract_model_version else "unknown"
+            model_version = (
+                extract_model_version(output_text, agent=cmd_args[0], cli_args=cmd_args)
+                if extract_model_version else "unknown"
+            )
             if update_costs:
                 cmd_label = " ".join(cmd_args)
                 if exit_code != 0 and in_tokens == 0 and out_tokens == 0:
