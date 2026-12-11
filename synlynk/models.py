@@ -90,6 +90,7 @@ BUILTIN_FAMILIES = (
     ModelFamily("gpt-6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("gpt-5.6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("grok-4", "xai", ContextGeometry(500_000, 0, True), ("tool_calling", "json_schema", "vision")),
+    ModelFamily("muse-spark", "meta", ContextGeometry(1_007_997, 128_000, True), ("tool_calling", "json_schema")),
     ModelFamily("gemma-2", "meta", ContextGeometry(8_192, 4_096, False), ("tool_calling",)),
     ModelFamily("deepseek-r1", "local", ContextGeometry(128_000, 8_192, True), ("tool_calling",)),
     ModelFamily("qwen2-5", "alibaba", ContextGeometry(128_000, 8_192, False), ("tool_calling",)),
@@ -123,6 +124,8 @@ BUILTIN_MODEL_CATALOG = (
     _remote("grok-4.7-build-fast", "grok-4", "grok", EntitlementTier.METERED_EXTRA_USAGE_ONLY),
     _remote("grok-4.6", "grok-4", "grok", EntitlementTier.INCLUDED_IN_BASE),
     _remote("grok-4.5", "grok-4", "grok", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("muse-spark-1.3", "muse-spark", "muse", EntitlementTier.SUBSCRIPTION_CAPPED),
+    _remote("muse-spark-1.2", "muse-spark", "muse", EntitlementTier.SUBSCRIPTION_CAPPED),
     ModelSpec("Ornith-1.0-9B-4bit", "ornith-1", "local", locality="on_device_local", quantization="4bit", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
     ModelSpec("gemma-2-9b-it-q4", "gemma-2", "local", locality="on_device_local", quantization="Q4_K_M", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
     ModelSpec("deepseek-r1", "deepseek-r1", "local", locality="on_device_local", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
@@ -797,6 +800,56 @@ def probe_cli_harness(harness: str, executable: str | None = None, timeout: floa
     return specs
 
 
+_MUSE_CATALOG_SCHEMA_VERSIONS = {3}
+
+
+def _muse_catalog_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(base) / "muse" / "model-catalog"
+
+
+def probe_muse_catalog() -> list[ModelSpec]:
+    """Read visible models from Muse's verified provider-catalog cache."""
+    specs: list[ModelSpec] = []
+    for path in sorted(_muse_catalog_dir().glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        # The cache is external input: tolerate any malformed shape so one bad
+        # file can never abort model discovery for the other harnesses.
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema_version") not in _MUSE_CATALOG_SCHEMA_VERSIONS:
+            continue
+        rows = data.get("rows")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get("visibility") != "visible":
+                continue
+            model_id = row.get("model_id")
+            if not isinstance(model_id, str) or not model_id:
+                continue
+            specs.append(
+                ModelSpec(
+                    model_id,
+                    "muse-spark",
+                    "muse",
+                    entitlement_tier=EntitlementTier.SUBSCRIPTION_CAPPED,
+                    discovered=True,
+                    discovery_source="provider_catalog",
+                    probe_rates={
+                        "context_window_tokens": row.get("context_limit"),
+                        "max_output_tokens": row.get("output_limit"),
+                        "is_default": bool(row.get("is_default")),
+                        "is_current": bool(row.get("is_current")),
+                    },
+                )
+            )
+    return specs
+
+
 def discovered_model_ids(harness: str) -> list[str]:
     """Return live model ids from the same probe ``discover_models()`` uses.
 
@@ -968,8 +1021,20 @@ def _read_codex_configured_model() -> str | None:
         return None
 
 
+def _read_muse_configured_model() -> str | None:
+    """Read Muse's configured model from ~/.config/muse/settings.json."""
+    try:
+        config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        path = Path(config_home) / "muse" / "settings.json"
+        value = json.loads(path.read_text(encoding="utf-8")).get("model")
+        return value if isinstance(value, str) and value else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 _CONFIG_MODEL_READERS = {
     "codex": _read_codex_configured_model,
+    "muse": _read_muse_configured_model,
 }
 
 
@@ -1120,6 +1185,18 @@ def _discover_native_harness(harness: str) -> list[dict[str, Any]]:
         specs = probe_local_runtimes()
         if specs:
             return _rows_from_probe_specs(specs)
+    elif harness == "muse":
+        specs = probe_muse_catalog()
+        if specs:
+            return _rows_from_probe_specs(specs)
+        reader = _CONFIG_MODEL_READERS.get("muse")
+        configured = reader() if reader else None
+        if configured:
+            return [
+                _discovery_row(
+                    "muse", configured, "config_file", None, from_probe=False
+                )
+            ]
     else:
         reader = _CONFIG_MODEL_READERS.get(harness)
         if reader is not None:
