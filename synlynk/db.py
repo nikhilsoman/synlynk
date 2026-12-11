@@ -389,8 +389,92 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
     return (rows[0][0], rows[0][1]) if len(rows) == 1 else (None, None)
 
 
+def _shadow_harnesses() -> frozenset:
+    """Shadow-only harnesses from capability_policy.shadow_only_harnesses (default muse)."""
+    try:
+        from synlynk.capability_probe import _shadow_only_harnesses
+
+        return frozenset(_shadow_only_harnesses())
+    except Exception:
+        return frozenset({"muse"})
+
+
+_TRUSTED_POLICY_REF = "origin/main"
+
+
+def _trusted_policy() -> dict:
+    """Policy as committed on ``origin/main``; ``{}`` (fail closed) on any error.
+
+    The shadow-review upgrade is a promotion decision, so it must not be
+    readable from the caller's own worktree: a shadow harness can edit
+    ``.synlynk/policy.json`` in its checkout, and that edit must never lift the
+    gate. Only a change that has been reviewed and merged into the trusted ref
+    counts. A missing ref, missing file, git failure or malformed JSON all read
+    as "not upgraded".
+    """
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", os.getcwd(), "show", f"{_TRUSTED_POLICY_REF}:.synlynk/policy.json"],
+            stderr=subprocess.DEVNULL, timeout=10, text=True,
+        )
+        policy = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    return policy if isinstance(policy, dict) else {}
+
+
+def _shadow_review_upgraded(harness: str | None = None) -> bool:
+    """Return whether a shadow harness review now counts as binding (P5.4).
+
+    Reads ``overrides.merge_authority.shadow_review.upgraded`` from the policy
+    committed on ``origin/main`` (see ``_trusted_policy``), never from the
+    working tree; default ``False``. Shadow jobs are dispatched with
+    ``purpose='shadow_review'``, so they never match ``_review_job_for_pr``
+    (``purpose='review'`` only) regardless of this flag.
+    """
+    try:
+        node = (
+            _trusted_policy()
+            .get("overrides", {})
+            .get("merge_authority", {})
+            .get("shadow_review", {})
+            .get("upgraded", False)
+        )
+    except (TypeError, AttributeError):
+        return False
+    if isinstance(node, dict):
+        key = (harness or "").lower()
+        return node.get(key, node.get("muse", False)) is True
+    return node is True
+
+
+def _shadow_only_review_block(conn, pr_number: int) -> str | None:
+    """Return a block message when the PR's review was authored by a shadow-only harness.
+
+    Independent of ``cross_harness_review_required`` and of its observe/enforce
+    mode: a shadow harness's review (not upgraded by policy) never satisfies the
+    non-authoring review gate, so callers treat a non-None result as a hard block.
+    """
+    review = _review_job_for_pr(conn, pr_number)
+    reviewing_identity = (
+        _job_execution_identity(conn, review[0])
+        if review
+        else _review_identity_from_native_cost_entry(conn, pr_number)
+    )
+    harness = (reviewing_identity[0] or "").lower()
+    if harness in _shadow_harnesses() and not _shadow_review_upgraded(reviewing_identity[0]):
+        return (
+            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
+            "the non-authoring review gate"
+        )
+    return None
+
+
 def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     """Verify that the implementation and review jobs use different harness+models."""
+    shadow_block = _shadow_only_review_block(conn, pr_number)
+    if shadow_block:
+        return False, shadow_block
     if not _cross_harness_review_required():
         return True, "cross-harness review policy disabled"
 
@@ -6282,6 +6366,16 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             f"  {_GREEN}✓{_RESET} Roadmap drift check skipped — "
             f"{roadmap_gate_res.get('message')}"
         )
+
+    if pr_number is not None:
+        shadow_block = _shadow_only_review_block(conn, pr_number)
+        if shadow_block:
+            # Not mode-governed, and checked before any merge action below: a shadow
+            # harness review never counts, even when the cross-harness gate is
+            # disabled or in observe mode.
+            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
+            conn.close()
+            raise SystemExit(1)
 
     if _is_github_remote():
         owner, repo = detect_remote_owner_repo()
