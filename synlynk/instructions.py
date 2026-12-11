@@ -1097,10 +1097,17 @@ def install_pre_commit_hook(repo_root: Path) -> None:
             text=True,
         )
         if configured_hooks_path.returncode == 0 and configured_hooks_path.stdout.strip():
+            current_hooks_path = configured_hooks_path.stdout.strip()
             print(
                 f"  core.hooksPath already set to "
-                f"{configured_hooks_path.stdout.strip()!r}; leaving it unchanged"
+                f"{current_hooks_path!r}; leaving it unchanged"
             )
+            if current_hooks_path.rstrip("/") != "githooks":
+                print(
+                    "  note: githooks/commit-msg (harness trailer and branch-namespace "
+                    "identity gate) only runs from that directory; copy or call it from "
+                    f"{current_hooks_path!r} to enforce it"
+                )
         else:
             if configured_hooks_path.returncode not in (0, 1):
                 configured_hooks_path.check_returncode()

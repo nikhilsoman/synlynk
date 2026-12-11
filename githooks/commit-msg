@@ -3,7 +3,7 @@
 #
 # When SYNLYNK_HARNESS_NAME is unset, this is a human commit: allow it.
 # When set, the message must carry that harness's Co-Authored-By trailer
-# prefix and no other harness's trailer prefix. Unknown harness names fail.
+# name and no other harness's trailer. Unknown harness names fail.
 # Enabled via: git config core.hooksPath githooks
 msg_file="$1"
 
@@ -28,19 +28,23 @@ if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
     exit 1
 fi
 
-if ! grep -q "^$expected" "$msg_file"; then
+# Anchored: the trailer name must end at whitespace or end of line, so
+# "Co-Authored-By: Muse SparkX" does not satisfy "Muse Spark".
+if ! grep -Eq "^${expected}([[:space:]]|\$)" "$msg_file"; then
     echo "commit-msg hook: commit message missing required trailer '$expected' for harness '$SYNLYNK_HARNESS_NAME'" >&2
     exit 1
 fi
 
 for other in "Co-Authored-By: Claude" "Co-Authored-By: Codex" "Co-Authored-By: Agy" "Co-Authored-By: Grok" "Co-Authored-By: Muse Spark"; do
-    if [ "$other" != "$expected" ] && grep -q "^$other" "$msg_file"; then
+    if [ "$other" != "$expected" ] && grep -Eq "^${other}([[:space:]]|\$)" "$msg_file"; then
         echo "commit-msg hook: commit message carries another harness's trailer '$other' (expected '$expected')" >&2
         exit 1
     fi
 done
 
 # Branch namespace: feat/, fix/ and dispatch/ branches must carry the harness name.
+# A detached HEAD (merge/rebase/recovery in progress) has no branch name, so it
+# is deliberately not checked; the trailer checks above still apply.
 branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
 case "$branch" in
     feat/*|fix/*|dispatch/*)

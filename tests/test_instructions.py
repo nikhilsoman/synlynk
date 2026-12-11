@@ -96,7 +96,34 @@ def test_install_pre_commit_hook_preserves_existing_hooks_path(tmp_path, monkeyp
         text=True,
     )
     assert configured.stdout.strip() == "custom-hooks"
-    assert "leaving it unchanged" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "leaving it unchanged" in out
+    # The commit-msg identity gate lives in githooks/, so a foreign hooksPath must be told.
+    assert "githooks/commit-msg" in out
+    assert "'custom-hooks'" in out
+
+
+def test_install_pre_commit_hook_does_not_warn_when_hooks_path_is_githooks(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "core.hooksPath", "githooks"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "githooks").mkdir()
+    (tmp_path / "githooks" / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
+
+    from synlynk.instructions import install_pre_commit_hook
+
+    install_pre_commit_hook(repo_root=tmp_path)
+
+    out = capsys.readouterr().out
+    assert "leaving it unchanged" in out
+    assert "githooks/commit-msg" not in out
 
 
 def test_tier0_fixture_only_gets_tier0_and_gateway_phrases():
