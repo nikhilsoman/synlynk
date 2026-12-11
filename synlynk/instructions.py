@@ -1057,14 +1057,14 @@ def install_pre_commit_hook(repo_root: Path) -> None:
     migrated = False
     if _LEGACY_PRE_COMMIT_HOOK_MARKER in content:
         generated = _build_pre_commit_hook_script(Path(repo_root))
-        generated_body = generated.split("\n", 2)[2]
-        content = re.sub(
-            r"^[ \t]*exec .*?-m synlynk instructions status --pre-commit[ \t]*$",
-            generated_body.rstrip("\n"),
+        generated_line = generated.rstrip("\n").split("\n")[-1]
+        content, replacements = re.subn(
+            r"^[^\n]*" + re.escape(_LEGACY_PRE_COMMIT_HOOK_MARKER) + r"[^\n]*$",
+            lambda _: generated_line,
             content,
             flags=re.MULTILINE,
         )
-        migrated = True
+        migrated = replacements > 0
     if content and not content.endswith("\n"):
         content += "\n"
     if not migrated:

@@ -1,6 +1,9 @@
 import json
+import shlex
 import stat
 import subprocess
+import sys
+from pathlib import Path
 
 import pytest
 
@@ -79,11 +82,18 @@ def test_install_pre_commit_hook_upgrades_legacy_status_gate(tmp_path, monkeypat
     hook_dir = tmp_path / ".git" / "hooks"
     hook_dir.mkdir(parents=True)
     hook_path = hook_dir / "pre-commit"
-    hook_path.write_text(
-        "#!/bin/sh\n"
-        "# Installed by synlynk init to gate instruction drift before commit.\n"
-        "exec python3 -m synlynk instructions status --pre-commit\n"
-    )
+    import synlynk.instructions as instructions
+
+    repo_root = shlex.quote(str(tmp_path.resolve()))
+    code_root = shlex.quote(str(Path(instructions.__file__).resolve().parents[1]))
+    python_exe = shlex.quote(sys.executable)
+    hook_path.write_text(f'''#!/bin/sh
+# Installed by synlynk init to gate instruction drift before commit.
+REPO_ROOT={repo_root}
+CODE_ROOT={code_root}
+cd "$REPO_ROOT" || exit 1
+PYTHONPATH="$CODE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}" exec {python_exe} -m synlynk instructions status --pre-commit
+''')
 
     from synlynk.instructions import install_pre_commit_hook
 
@@ -92,6 +102,7 @@ def test_install_pre_commit_hook_upgrades_legacy_status_gate(tmp_path, monkeypat
     text = hook_path.read_text()
     assert "instructions status --pre-commit" not in text
     assert text.count("instructions ack --pre-commit") == 1
+    assert text.count("--pre-commit") == 1
     assert text.count("#!/bin/sh") == 1
 
 
