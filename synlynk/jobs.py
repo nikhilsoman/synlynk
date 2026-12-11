@@ -48,6 +48,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 
@@ -6460,7 +6461,12 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             print(f"No summary for {summary} -- job may still be running or predates this feature")
             return
         with open(summary_path) as f:
-            print(f.read(), end="")
+            summary_text = f.read()
+            print(summary_text, end="" if summary_text.endswith("\n") else "\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(scan_delta)
         return
 
     if stalled:

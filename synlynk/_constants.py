@@ -63,7 +63,7 @@ _CODEX_NETWORK_PERMISSION = "run:install"
 # Measured 2026-10-14 from capability_ratings (14-day AVG(quality), n>=5).
 # This is the shared routing source for GitHub-write dispatch and independent
 # Local-pilot review selection; consumers must not duplicate this ranking.
-GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy")
+GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy", "muse")
 
 # Known baseline capabilities per agent CLI.
 # Roles: "architect" (design/docs), "builder" (implement), "verifier" (test/review),
@@ -216,7 +216,9 @@ HARNESS_CAPABILITY_BASELINES = {
                 "--permission-mode",
                 "--output-format",
                 "--model",
+                "--rules",
                 "--single",
+                "--sandbox",
             ],
             "invalid_flags": ["--yes", "--dangerously-skip-permissions", "--print", "--non-interactive"],
             # Not unconditionally required (gh:#1925 part 1) — added explicitly
@@ -308,7 +310,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "muse": {
         "cli": "muse",
-        "can_gh_write": False,
+        "can_gh_write": True,
         "non_interactive_flags": ["exec"],
         "prompt_via_arg": True,
         "dispatch_flags": {
@@ -343,7 +345,7 @@ HARNESS_CAPABILITY_BASELINES = {
                 "missing api key",
             ],
         },
-        "roles": ["builder"],
+        "roles": ["builder", "verifier"],
         "env_passthrough": ["MUSE_API_KEY", "META_API_KEY"],
         "strengths": ["surgical refactoring", "algorithmic synthesis", "automated unit testing", "high throughput"],
     },

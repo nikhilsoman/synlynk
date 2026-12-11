@@ -28,6 +28,24 @@ def test_init_yes_completes_with_closed_stdin_without_input(tmp_path, monkeypatc
     assert "Auto-selected defaults:" in capsys.readouterr().out
 
 
+def test_init_yes_preserves_discovered_agents_in_output_and_config(tmp_path, monkeypatch, capsys):
+    _init_git_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(
+        synlynk,
+        "discover_agents",
+        lambda **_: [{"name": "codex", "functional": True, "roles": [], "version": "test", "cli": "codex"}],
+    )
+    monkeypatch.setattr(synlynk, "probe_all_configured_harnesses", lambda agents: {})
+
+    synlynk.init(non_interactive=True)
+
+    output = capsys.readouterr().out
+    assert "codex" in output
+    assert "No agents detected" not in output
+    assert synlynk.load_config()["workgroup_agents"] == ["codex"]
+
+
 def test_init_yes_subprocess_with_closed_stdin_exits_zero(tmp_path):
     _init_git_repo(tmp_path)
     repo_root = Path(__file__).resolve().parents[1]
@@ -82,3 +100,19 @@ def test_init_keeps_prompting_with_a_terminal(tmp_path, monkeypatch):
     config = synlynk.load_config()
     assert config.get("workgroup_invite_email") == "person@example.com"
     assert config.get("industry") == "ott"
+
+
+def test_init_yes_probes_explicit_agents(tmp_path, monkeypatch):
+    _init_git_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **_: [])
+    probed = []
+    monkeypatch.setattr(
+        synlynk,
+        "probe_all_configured_harnesses",
+        lambda agents: probed.append(agents) or {},
+    )
+
+    synlynk.init(agents=["codex"], non_interactive=True)
+
+    assert probed == [["codex"]]
