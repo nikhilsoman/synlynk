@@ -849,16 +849,18 @@ def test_resolve_dispatch_permissions_returns_role_defaults():
 
 
 def test_gh_write_harness_priority_follows_measured_quality():
-    """2026-10-14 capability_ratings: codex, grok, claude, agy."""
+    """2026-10-14 capability_ratings: codex, grok, claude, agy. Muse is appended
+    last (2026-12-10 owner decision: onboarded at par, but unmeasured)."""
     from synlynk.dispatch import _GH_WRITE_HARNESS_PRIORITY, _harness_for_org_role
     from synlynk.policy import DEFAULT_WORKSPACE_POLICY
 
-    assert _GH_WRITE_HARNESS_PRIORITY == ("codex", "grok", "claude", "agy")
+    assert _GH_WRITE_HARNESS_PRIORITY == ("codex", "grok", "claude", "agy", "muse")
     baselines_map = {
         "agy": {"roles": ["builder"], "can_gh_write": True},
         "claude": {"roles": ["builder"], "can_gh_write": True},
         "codex": {"roles": ["builder"], "can_gh_write": True},
         "grok": {"roles": ["builder"], "can_gh_write": True},
+        "muse": {"roles": ["builder"], "can_gh_write": True},
     }
     picked = _harness_for_org_role("dev", baselines_map, requires_gh_write=True)
     assert picked == "codex"

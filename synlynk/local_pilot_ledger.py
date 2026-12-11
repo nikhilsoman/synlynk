@@ -382,9 +382,11 @@ def select_local_pilot_reviewer(
     del conn  # Selection is derived only from current routing inputs.
     author = str(author_harness or "").strip().casefold()
     available = {str(name).strip().casefold() for name in eligible if str(name).strip()}
+    # Muse is shadow/advisory-only for review (2026-12-10 owner decision): being
+    # gh_write-capable must not make it an independent frontier reviewer.
     candidates = tuple(
         harness for harness in GH_WRITE_HARNESS_PRIORITY
-        if harness in available and harness not in {"local", author}
+        if harness in available and harness not in {"local", "muse", author}
     )
     if not candidates:
         raise ValueError("no independent eligible frontier reviewer")
