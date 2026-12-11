@@ -1,0 +1,154 @@
+# Pipeline Flow Control: Worktree Lifecycle, WIP Limit, Staleness, Review Fallback
+
+**Date:** 2026-12-11
+**Status:** Draft, awaiting Nikhil's sign-off and a DECIDE panel. No code until approved.
+**Scope:** Four changes that keep the dispatch-to-merge pipeline from clogging. Merge authority, the cross-harness review rule and `policy.json` are not touched.
+
+## 1. Problem
+
+Between 2026-12-06 and 2026-12-11 a PR sweep merged 35 and closed 28 PRs from a backlog of 84 that had built up over weeks. Four failure modes, each seen directly in that sweep, kept the work slow:
+
+| # | Observed | Evidence |
+|---|---|---|
+| 1 | Dispatch hard-stops at 150 worktrees and nothing removes finished ones | Blocked on 2026-12-09 and again on 2026-12-11. 59 clean worktrees removed by hand each time |
+| 2 | PRs are opened faster than they are reviewed | 84 open on 2026-12-06. Many generated against a legacy roadmap label (v0.25.x, v0.28.x) and stale before anyone looked |
+| 3 | PRs sit open with no owner and no decision | 14 of 84 were archive-only on triage. 5 more were found already superseded on main |
+| 4 | A review job exits 0 and posts no review | #5677 and #5679: Claude `FAILED_NOOP_DENIED`, Grok `PENDING_VERIFICATION`, twice each. #5818: Codex exit 0, nothing posted |
+
+### 1.1 Root cause of failure 1 (verified)
+
+`_cleanup_noop_worktree` in `synlynk/jobs.py` removes a clean worktree only if `git diff --quiet origin/main HEAD` shows no difference. Review and fix jobs are based on the PR's own branch, not on main. Their `HEAD` equals the PR head, which differs from main, so the cleanup never fires for them.
+
+Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head are both `987e22ce`, the tree is clean, and the diff against main exits 1. Across all 63 clean job worktrees at that time, the existing cleanup would have removed 0. The pile-up is a defect in that comparison, not an absence of cleanup.
+
+## 2. Goals and non-goals
+
+**Goals**
+- Worktree count stays below the limit with no manual intervention.
+- Open dispatch-generated PRs stay at a level review can clear within about two days.
+- A PR with no owner and no activity gets a decision instead of aging.
+- A review that did not post is retried on another eligible harness, and the failure is recorded.
+
+**Non-goals**
+- No change to `merge_authority`, `check-merge`, `pr check`, or the cross-harness+model rule.
+- No automatic deletion of branches. Branch removal stays under the Worktree Hygiene Protocol.
+- No dollar caps (superseded decision, 2026-12-06). Only the existing per-job circuit breaker applies.
+- No change to `.synlynk/policy.json`. New settings live in `.synlynk/config.json`.
+
+## 3. Design
+
+### 3.1 Worktree lifecycle
+
+**Fix the comparison.** A job's worktree is a no-op when it is clean and `HEAD` equals the job's recorded base commit (the `base` shown at dispatch, for example `origin/dispatch/codex/job-4d5e57fd @ 987e22ce`). Comparing to `origin/main` stays as a second accepted condition for main-based jobs.
+
+**Removal rules, by terminal job outcome.** A worktree is removed only if the job is terminal and the tree is clean.
+
+| Job type | Remove when |
+|---|---|
+| Review | clean and `HEAD` equals base, in every terminal status including failed and no-op |
+| Fix / implement | clean and `HEAD` is reachable from a remote ref (pushed), or its PR is merged or closed |
+| Any | never while the job is running, never if dirty, never a worktree marked protected in `synlynk/worktree.py` |
+
+Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree.
+
+**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The reuse point is `worktree_prune.reap_merged_worktree` plus the corrected no-op test. The block message states how many were pruned and why the rest are retained.
+
+**Named failure.** A preflight block surfaces as `PREFLIGHT_BLOCKED` with its reason in `synlynk jobs`, so a batch caller cannot mistake it for a completed job. It does not count as an attempt in 3.4.
+
+**Settings:** `flow_control.worktrees.max` (default 150, unchanged) and `flow_control.worktrees.prune_on_preflight` (default true after rollout).
+
+### 3.2 WIP limit
+
+**Counted set.** Open, non-draft PRs created by the synlynk role Apps (dispatch output), excluding those labelled `parked`, `held`, `release` or `keep-open`.
+
+**Thresholds (initial, to be tuned).** `soft = 15`, `hard = 30`. The sweep merged and closed about 63 PRs in roughly 5 days, near 10 to 12 per day at peak and about 8 per day on average, so 15 is roughly two days of review capacity.
+
+| Level | Behaviour |
+|---|---|
+| Below soft | Normal |
+| At or over soft | Sweep and wake defer new implement dispatches. Stories stay ready, and the sweep puts review and merge ahead of new work |
+| At or over hard | Preflight refuses new implement dispatches with the count and threshold. Review, fix, merge and docs-only dispatches are always allowed |
+
+An operator can override with `--override-wip "<reason>"`. Each use writes an audit event, the same way the host-auth fallback does (gh:#1992).
+
+**Count source.** GitHub, cached for 5 minutes. If GitHub is unreachable the check fails open with a warning, because a gh outage must not stop all work. This is an open question in section 8.
+
+### 3.3 Staleness rule
+
+Owned by the MAINTAINER sweep. A PR is **stale** when it has had no commit, review or comment for 14 days **and** at least one of: its goal has no placed roadmap phase, or it conflicts with main.
+
+1. **Supersession check first.** If the change is already on main under another name, close it as superseded and name the landing commit (the pattern used this week).
+2. **First pass:** label `stale` and comment with a 7-day notice stating what would resolve it.
+3. **Second pass**, 7 days later with still no activity: close with a comment naming the reason. The branch is kept.
+
+**Never auto-closed:** release PRs, anything labelled `parked`, `held`, `keep-open` or `security`, anything touching `policy.json`, version files or CI, and any PR with an approving review on its current head. Closing uses the `pm` role identity.
+
+**Settings:** `flow_control.stale.days` (14), `flow_control.stale.grace_days` (7).
+
+### 3.4 Review fallback
+
+**Verify the effect.** After a review job reaches a terminal status, check that a review exists on the PR with `commit.oid` equal to the head at dispatch (the same check `_review_job_for_pr` already performs for `gh_write_expect=review_posted`). If it is missing the job's outcome is `review_not_posted`, whatever its exit code.
+
+**Retry on the next eligible harness.** Eligibility is the existing rule: a different harness and model from the PR's author. Also exclude any harness that already failed on this PR head. A harness with a quota-exhausted signal is skipped without using up an attempt.
+
+- At most 3 attempts per PR head, in different harnesses.
+- Each attempt is recorded in `state.db`: job id, harness, terminal status, reason.
+- After the last attempt, label `needs-human-review`, comment with the three outcomes, and exclude the PR from sweep re-dispatch for 7 days.
+- If the eligible set is empty at the start (the solo-harness case, gh:#5355) go straight to `needs-human-review`.
+
+A preflight block (3.1) is not an attempt.
+
+## 4. Interactions
+
+| Existing mechanism | Relationship |
+|---|---|
+| `dispatch_circuit_breaker` | Extended by 3.1 and 3.2. Its disk check is unchanged |
+| `_cleanup_noop_worktree`, `worktree_prune.reap_merged_worktree` | Reused and corrected, not replaced |
+| `gh_write_expect=review_posted` | Becomes the trigger for 3.4 |
+| `synlynk worktree clean --apply` | Remains the manual path |
+| `check-merge`, `pr check`, Roadmap Drift Gate | Untouched |
+| Worktree Hygiene Protocol in CLAUDE.md | Updated by the implementation PR for 3.1 to describe automatic pruning, keeping the branch-deletion rules |
+
+## 5. Rollout
+
+Each item ships in `observe` mode first, matching the enforcement-maturity approach in `2026-10-07-policy-enforcement-maturity-design.md`: it logs what it would have done and does nothing. It moves to `enforce` after a clean-pass streak.
+
+| Item | Observe means | Streak before enforce |
+|---|---|---|
+| 3.1 | Log the worktrees it would prune and the recount | 20 dispatches with no worktree that was later found needed |
+| 3.2 | Log when a dispatch would have been deferred or refused | 1 week |
+| 3.3 | Post the notice comment only, no closing | 1 sweep cycle with no false positive |
+| 3.4 | Record `review_not_posted` and the harness it would try next, no automatic dispatch | 10 reviews |
+
+## 6. Tests
+
+- **3.1:** a review worktree with `HEAD` equal to its base is removed. A dirty one is kept. An unpushed fix worktree is kept. A running job's worktree is kept. The branch survives every removal. Preflight at the limit prunes, recounts, and dispatches. When pruning frees nothing it blocks with `PREFLIGHT_BLOCKED`.
+- **3.2:** below, at and over soft and hard. Review, fix and docs dispatches pass at hard. Override writes the audit event. A gh failure fails open with the warning.
+- **3.3:** stale and non-stale fixtures. Each exemption (release, `parked`, approved head, `policy.json`) is never closed. Superseded detection beats the notice. The grace period is honoured.
+- **3.4:** review job exits 0 with no review gives `review_not_posted`. Retry skips the author's harness and a previously failed one. A quota-exhausted harness uses no attempt. The third failure labels `needs-human-review`. An empty eligible set escalates immediately.
+
+## 7. Success measures
+
+Read from `state.db` and GitHub, not estimated:
+- Worktree count below 100 at steady state with no manual removals for two weeks.
+- No `PREFLIGHT_BLOCKED` from worktree count in a week.
+- Open dispatch PRs at or under the soft limit, and median PR age at open-to-resolution under 7 days.
+- `review_not_posted` events that end in a posted review on a later attempt.
+
+## 8. Open questions for Nikhil
+
+1. Are `soft = 15` and `hard = 30` the right starting thresholds?
+2. Is 14 days stale plus 7 days grace right, or should it be shorter?
+3. Should the WIP count fail open when GitHub is unreachable, or fail closed?
+4. Does PR staleness belong to the MAINTAINER sweep as written, or to TPM?
+5. Is `--override-wip` acceptable as an operator escape hatch, with an audit event?
+
+## 9. Implementation split
+
+Four independent PRs, each TDD with a cross-harness review. Order: 3.1 first because it has the verified defect and is the smallest; 3.4 next; 3.2 and 3.3 share the `flow_control` config block, so the first of them adds it. Out of scope here and filed separately: moving the sweep tooling into the repo, and showing throughput, queue age and worktree count in `synlynk status`.
+
+## 10. Evidence
+
+- Sweep results: devlog entry 2026-12-09 (`project-docs/devlogs/claude.md`), cohort of 86 PRs: 33 merged, 25 closed, 28 open on 2026-12-10.
+- Worktree test on 2026-12-11: 63 clean job worktrees, 0 matching `diff --quiet origin/main HEAD`.
+- Failed review jobs: `job-8fdb0829` and `job-6b8ea366` (`FAILED_NOOP_DENIED`), `job-f0658bbb` and `job-9f8ec939` (`PENDING_VERIFICATION`).
