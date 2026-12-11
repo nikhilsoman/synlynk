@@ -1,7 +1,7 @@
 # Pipeline Flow Control: Worktree Lifecycle, WIP Limit, Staleness, Review Fallback
 
 **Date:** 2026-12-11
-**Status:** Draft, awaiting Nikhil's sign-off and a DECIDE panel. No code until approved.
+**Status:** Amended after the DECIDE panel (`dec` record in `project-docs/decisions/2026-12-11-approve-pipeline-flow-control-spec-docs.md`; claude and grok approve with amendments, codex requested revision). Awaiting Nikhil's sign-off. No plan or code until approved.
 **Scope:** Four changes that keep the dispatch-to-merge pipeline from clogging. Merge authority, the cross-harness review rule and `policy.json` are not touched.
 
 ## 1. Problem
@@ -39,19 +39,21 @@ Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head a
 
 ### 3.1 Worktree lifecycle
 
-**Fix the comparison.** A job's worktree is a no-op when it is clean and `HEAD` equals the job's recorded base commit (the `base` shown at dispatch, for example `origin/dispatch/codex/job-4d5e57fd @ 987e22ce`). Comparing to `origin/main` stays as a second accepted condition for main-based jobs.
+**Fix the comparison.** A job's worktree is a no-op when it is clean and `HEAD` equals the job's recorded base commit (the `base` shown at dispatch, for example `origin/dispatch/codex/job-4d5e57fd @ 987e22ce`). Comparing to `origin/main` stays as a second accepted condition for main-based jobs. A job with no recorded base keeps its worktree. The base SHA is recorded at dispatch and treated as immutable.
 
 **Removal rules, by terminal job outcome.** A worktree is removed only if the job is terminal and the tree is clean.
 
 | Job type | Remove when |
 |---|---|
 | Review | clean and `HEAD` equals base, in every terminal status including failed and no-op |
-| Fix / implement | clean and `HEAD` is reachable from a remote ref (pushed), or its PR is merged or closed |
+| Fix / implement | clean and `HEAD` is reachable from the job's own push ref (after a `git fetch`), or its PR is merged or closed. An unrelated remote ref does not count |
 | Any | never while the job is running, never if dirty, never a worktree marked protected in `synlynk/worktree.py` |
 
-Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree.
+Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree. Immediately before removing, the job is re-read as still terminal and the tree re-checked as clean, so a job that restarted or a tree that became dirty is skipped.
 
-**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The reuse point is `worktree_prune.reap_merged_worktree` plus the corrected no-op test. The block message states how many were pruned and why the rest are retained.
+**New branch-preserving removal path.** `worktree_prune.reap_merged_worktree` cannot be reused for this: it runs `git branch -D` and `git push origin --delete` (verified at `synlynk/worktree_prune.py`). 3.1 adds a separate function that only runs `git worktree remove`. The reaper keeps its current behaviour for merged branches.
+
+**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The reuse point is the corrected no-op test and the new branch-preserving removal path above. The block message states how many were pruned and why the rest are retained.
 
 **Named failure.** A preflight block surfaces as `PREFLIGHT_BLOCKED` with its reason in `synlynk jobs`, so a batch caller cannot mistake it for a completed job. It does not count as an attempt in 3.4.
 
@@ -71,13 +73,15 @@ Removal never deletes the branch. A fix job whose commits are unpushed keeps its
 
 An operator can override with `--override-wip "<reason>"`. Each use writes an audit event, the same way the host-auth fallback does (gh:#1992).
 
-**Count source.** GitHub, cached for 5 minutes. If GitHub is unreachable the check fails open with a warning, because a gh outage must not stop all work. This is an open question in section 8.
+**Count source.** GitHub, cached for 5 minutes. If GitHub is unreachable the check reuses a cached count younger than 30 minutes, and otherwise fails open with a visible warning, because a gh outage must not stop all work. PRs not opened by a role App are not counted. That is a known gap, recorded rather than fixed here. The worktree limit stays as the hard backstop.
 
 ### 3.3 Staleness rule
 
-Owned by the MAINTAINER sweep. A PR is **stale** when it has had no commit, review or comment for 14 days **and** at least one of: its goal has no placed roadmap phase, or it conflicts with main.
+Owned by the MAINTAINER sweep. **Activity clock.** Last human or non-notice event: a commit, a review, or a comment that is not the bot's own stale notice. A human comment or push during the grace period clears the countdown early.
 
-1. **Supersession check first.** If the change is already on main under another name, close it as superseded and name the landing commit (the pattern used this week).
+A PR is **stale** when the clock is 14 days old **and** it conflicts with main or is superseded. A missing roadmap placement flags the PR for review but does not by itself justify closing. If roadmap or conflict state cannot be determined, the PR is not closed.
+
+1. **Supersession check first, on every PR idle 14 days,** including one with a roadmap phase and a clean merge. If the change is already on main under another name, close it as superseded and name the landing commit (the pattern used this week).
 2. **First pass:** label `stale` and comment with a 7-day notice stating what would resolve it.
 3. **Second pass**, 7 days later with still no activity: close with a comment naming the reason. The branch is kept.
 
@@ -87,11 +91,11 @@ Owned by the MAINTAINER sweep. A PR is **stale** when it has had no commit, revi
 
 ### 3.4 Review fallback
 
-**Verify the effect.** After a review job reaches a terminal status, check that a review exists on the PR with `commit.oid` equal to the head at dispatch (the same check `_review_job_for_pr` already performs for `gh_write_expect=review_posted`). If it is missing the job's outcome is `review_not_posted`, whatever its exit code.
+**Verify the effect.** After a review job reaches a terminal status, check that a review exists on the PR with `commit.oid` equal to the head at dispatch and that the review is attributable to this attempt (reviewer identity and submission after the job started). `_review_job_for_pr` in `synlynk/db.py` checks author and timing only and does not check `commit.oid`, so 3.4 adds the head check there or beside it. If a review is confirmed missing the job's outcome is `review_not_posted`, whatever its exit code. A gh API error is not a missing review: it is recorded as `review_check_unavailable` and triggers no retry.
 
 **Retry on the next eligible harness.** Eligibility is the existing rule: a different harness and model from the PR's author. Also exclude any harness that already failed on this PR head. A harness with a quota-exhausted signal is skipped without using up an attempt.
 
-- At most 3 attempts per PR head, in different harnesses.
+- At most 3 attempts per PR head, in different harnesses. If the head moves mid-retry the count resets and a review is required at the new head. The head is rechecked before each retry and before escalating.
 - Each attempt is recorded in `state.db`: job id, harness, terminal status, reason.
 - After the last attempt, label `needs-human-review`, comment with the three outcomes, and exclude the PR from sweep re-dispatch for 7 days.
 - If the eligible set is empty at the start (the solo-harness case, gh:#5355) go straight to `needs-human-review`.
@@ -111,7 +115,7 @@ A preflight block (3.1) is not an attempt.
 
 ## 5. Rollout
 
-Each item ships in `observe` mode first, matching the enforcement-maturity approach in `2026-10-07-policy-enforcement-maturity-design.md`: it logs what it would have done and does nothing. It moves to `enforce` after a clean-pass streak.
+Each item has a `flow_control.<item>.mode` setting (`observe` or `enforce`), so this table is configuration, not prose. Each item ships in `observe` mode first, matching the enforcement-maturity approach in `2026-10-07-policy-enforcement-maturity-design.md`: it logs what it would have done and does nothing. It moves to `enforce` after a clean-pass streak.
 
 | Item | Observe means | Streak before enforce |
 |---|---|---|
@@ -119,6 +123,8 @@ Each item ships in `observe` mode first, matching the enforcement-maturity appro
 | 3.2 | Log when a dispatch would have been deferred or refused | 1 week |
 | 3.3 | Post the notice comment only, no closing | 1 sweep cycle with no false positive |
 | 3.4 | Record `review_not_posted` and the harness it would try next, no automatic dispatch | 10 reviews |
+
+Accountable owner for promotion: the TPM role. Promotion needs the streak evidence in the table, read from `state.db` and GitHub, recorded in the promotion PR.
 
 ## 6. Tests
 
@@ -139,8 +145,8 @@ Read from `state.db` and GitHub, not estimated:
 
 1. Are `soft = 15` and `hard = 30` the right starting thresholds?
 2. Is 14 days stale plus 7 days grace right, or should it be shorter?
-3. Should the WIP count fail open when GitHub is unreachable, or fail closed?
-4. Does PR staleness belong to the MAINTAINER sweep as written, or to TPM?
+3. WIP count on a GitHub outage: reuse a cache under 30 minutes, then fail open with a warning (panel agreed). Confirm?
+4. Staleness is owned by the MAINTAINER sweep (panel agreed) and promotion by TPM. Confirm?
 5. Is `--override-wip` acceptable as an operator escape hatch, with an audit event?
 
 ## 9. Implementation split
