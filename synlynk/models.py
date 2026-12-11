@@ -816,14 +816,24 @@ def probe_muse_catalog() -> list[ModelSpec]:
             data = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
+        # The cache is external input: tolerate any malformed shape so one bad
+        # file can never abort model discovery for the other harnesses.
+        if not isinstance(data, dict):
+            continue
         if data.get("schema_version") not in _MUSE_CATALOG_SCHEMA_VERSIONS:
             continue
-        for row in data.get("rows") or []:
-            if row.get("visibility") != "visible" or not row.get("model_id"):
+        rows = data.get("rows")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get("visibility") != "visible":
+                continue
+            model_id = row.get("model_id")
+            if not isinstance(model_id, str) or not model_id:
                 continue
             specs.append(
                 ModelSpec(
-                    row["model_id"],
+                    model_id,
                     "muse-spark",
                     "muse",
                     entitlement_tier=EntitlementTier.SUBSCRIPTION_CAPPED,
@@ -1014,7 +1024,8 @@ def _read_codex_configured_model() -> str | None:
 def _read_muse_configured_model() -> str | None:
     """Read Muse's configured model from ~/.config/muse/settings.json."""
     try:
-        path = Path(os.path.expanduser("~/.config/muse/settings.json"))
+        config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        path = Path(config_home) / "muse" / "settings.json"
         value = json.loads(path.read_text(encoding="utf-8")).get("model")
         return value if isinstance(value, str) and value else None
     except (OSError, ValueError, AttributeError):
