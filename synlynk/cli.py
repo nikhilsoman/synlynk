@@ -341,6 +341,7 @@ _TOP_LEVEL_COMMANDS = (
     "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
+    "shadow-review",
     "board", "concierge", "addon", "autonomy", "context",
     "gateway", "spec", "onboard",
 )
@@ -1685,6 +1686,28 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "backfill-capability-ratings",
         help="Resolve/create story_ids for completed jobs missing one and write their capability ratings",
     )
+
+    shadow_review_parser = subparsers.add_parser(
+        "shadow-review",
+        help="Record and report non-binding shadow reviews (muse)",
+    )
+    shadow_review_sub = shadow_review_parser.add_subparsers(dest="shadow_review_action")
+    shadow_run_parser = shadow_review_sub.add_parser(
+        "run", help="Dispatch a muse shadow-review job for a PR")
+    shadow_run_parser.add_argument("pr", type=int, help="PR number to shadow-review")
+    shadow_run_parser.add_argument("--job-estimate", type=float, default=1.0,
+        help="Estimated job cost in USD (default: 1.0)")
+    shadow_resolve_parser = shadow_review_sub.add_parser(
+        "resolve", help="Fill shadow rows for a PR with the binding verdict")
+    shadow_resolve_parser.add_argument("pr", type=int, help="PR number to resolve")
+    shadow_resolve_parser.add_argument("--verdict", default=None,
+        help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
+    shadow_resolve_parser.add_argument("--reviewer", default=None,
+        help="Binding reviewer harness; required")
+    shadow_resolve_parser.add_argument("--head-sha", default=None,
+        help="Commit the binding verdict reviewed (>=7 chars); required, only matching shadow rows resolve")
+    shadow_review_sub.add_parser(
+        "report", help="Print the shadow-review upgrade decision")
 
     shell_parser = subparsers.add_parser(
         "shell", help="Spawn a subshell with synlynk context injected")
@@ -3404,6 +3427,25 @@ def _dispatch_command(argv=None) -> None:
             help_parsers.get("agent", parser).print_help()
     elif args.command == "backfill-capability-ratings":
         cmd_backfill_capability_ratings()
+    elif args.command == "shadow-review":
+        from synlynk.shadow_review import (
+            cmd_shadow_review_report,
+            cmd_shadow_review_resolve,
+            cmd_shadow_review_run,
+        )
+        action = getattr(args, "shadow_review_action", None)
+        if action == "run":
+            raise SystemExit(cmd_shadow_review_run(
+                args.pr, job_estimate=getattr(args, "job_estimate", 1.0)))
+        elif action == "resolve":
+            raise SystemExit(cmd_shadow_review_resolve(
+                args.pr, verdict=getattr(args, "verdict", None),
+                reviewer=getattr(args, "reviewer", None),
+                head_sha=getattr(args, "head_sha", None)))
+        elif action == "report":
+            raise SystemExit(cmd_shadow_review_report())
+        else:
+            parser.parse_args(["shadow-review", "--help"])
     elif args.command == "charters":
         if getattr(args, "charters_action", None) == "adapt":
             cmd_charters_adapt(threshold=args.threshold, dry_run=not args.write_proposals)
