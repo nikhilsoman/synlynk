@@ -224,6 +224,11 @@ def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
         return False
 
 
+def _is_input_flag(token: str) -> bool:
+    """True for ``--input`` in separated or ``--input=FILE`` form."""
+    return token == "--input" or token.startswith("--input=")
+
+
 def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
     """Return whether any combined single-dash flag includes *letter* (case-sensitive)."""
     for token in tokens:
@@ -281,7 +286,7 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
         if "graphql" in lowered:
             joined = "\n".join(tokens)
             # A query or variables read from a file or stdin cannot be inspected.
-            if any(t == "--input" or re.search(r"(^|=)@", t) for t in tokens):
+            if any(_is_input_flag(t) or re.search(r"(^|=)@", t) for t in tokens):
                 return message
             if _GRAPHQL_MERGE_RE.search(joined):
                 return message
@@ -300,7 +305,7 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
             re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
             for token in tokens
         )
-        if has_reviews_endpoint and "--input" in lowered:
+        if has_reviews_endpoint and any(_is_input_flag(t) for t in tokens):
             return message  # event may be in a file we cannot read
         if has_reviews_endpoint and has_binding_event:
             if _shadow_review_upgrade_lifts_binding_review(values):

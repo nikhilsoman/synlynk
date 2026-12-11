@@ -420,8 +420,8 @@ def _shadow_review_upgraded(harness: str | None = None) -> bool:
         return False
     if isinstance(node, dict):
         key = (harness or "").lower()
-        return bool(node.get(key, node.get("muse", False)))
-    return bool(node)
+        return node.get(key, node.get("muse", False)) is True
+    return node is True
 
 
 def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:

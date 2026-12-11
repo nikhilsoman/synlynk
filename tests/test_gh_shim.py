@@ -489,6 +489,8 @@ _MUSE = {"SYNLYNK_HARNESS_NAME": "muse"}
     ["api", "graphql", "-F", "query=@mutation.graphql"],
     ["api", "graphql", "--input", "-"],
     ["api", "repos/o/r/pulls/12/reviews", "--input", "review.json"],
+    ["api", "graphql", "--input=-"],
+    ["api", "repos/o/r/pulls/12/reviews", "--input=review.json"],
 ])
 def test_muse_cannot_use_graphql_or_input_files_for_binding_actions(args):
     from synlynk import gh_shim
