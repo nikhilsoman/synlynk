@@ -80,26 +80,22 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
     },
 }
 
-# Harnesses whose capability is tracked but not yet binding: the signal is
-# recorded for the upgrade decision without influencing live routing.
-# CAP_REVIEW stays False for muse in HARNESS_CAPABILITY_PROFILES above.
-SHADOW_CAPABILITIES = frozenset({
-    ("muse", CAP_REVIEW),
-})
-
-
 def capability_status(harness: str, capability: str) -> str:
     """Report a harness capability as capable, shadow, or incapable.
 
-    Shadow entries (e.g. muse review) are tracked for evidence but must not
-    gate live dispatch decisions.
+    A review capability the harness lacks is "shadow" when the harness is listed
+    in ``capability_policy.shadow_only_harnesses`` (single source of truth, shared
+    with dispatch routing): it is tracked for evidence but must not gate live
+    dispatch decisions.
     """
     harness_key = harness.strip().lower()
     norm_cap = normalize_capability_name(capability)
-    if (harness_key, norm_cap) in SHADOW_CAPABILITIES:
-        return "shadow"
     profile = HARNESS_CAPABILITY_PROFILES.get(harness_key, {})
-    return "capable" if profile.get(norm_cap, False) else "incapable"
+    if profile.get(norm_cap, False):
+        return "capable"
+    if norm_cap == CAP_REVIEW and harness_key in _shadow_only_harnesses():
+        return "shadow"
+    return "incapable"
 
 
 # Standard Capability Aliases

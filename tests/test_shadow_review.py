@@ -125,3 +125,109 @@ def test_run_never_dispatches_even_when_enabled(monkeypatch, capsys):
     monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
     assert shadow_review.cmd_shadow_review_run(1) == 1
     assert "not wired" in capsys.readouterr().out
+
+
+# ---- boundaries and review fixes --------------------------------------------------
+
+def test_verdict_with_two_lines_is_rejected():
+    assert sr.parse_shadow_verdict("VERDICT: WOULD-APPROVE\nVERDICT: WOULD-REQUEST-CHANGES\n") is None
+    assert sr.parse_shadow_verdict("VERDICT: WOULD-APPROVE\nVERDICT: WOULD-APPROVE\n") is None
+    assert sr.parse_shadow_verdict("VERDICT: LGTM\nVERDICT: WOULD-APPROVE\n") is None
+    assert sr.parse_shadow_verdict("x\nVERDICT: WOULD-NOT-MERGE\n") == "WOULD-NOT-MERGE"
+
+
+def test_review_count_boundary_nine_vs_ten():
+    # 9 reviews over 5 PRs is short; 10 is enough
+    nine = _rows(5, 2, True)[:9]
+    assert sr.upgrade_decision(nine)["eligible"] is False
+    assert sr.upgrade_decision(_rows(5, 2, True))["eligible"] is True
+
+
+def test_distinct_pr_boundary_four_vs_five():
+    assert sr.upgrade_decision(_rows(4, 3, True))["distinct_prs"] == 4
+    assert sr.upgrade_decision(_rows(4, 3, True))["eligible"] is False
+    assert sr.upgrade_decision(_rows(5, 2, True))["distinct_prs"] == 5
+
+
+def test_agreement_boundary_89_vs_90_percent():
+    def with_disagreements(total_prs, per_pr, n_disagree):
+        rows = _rows(total_prs, per_pr, True)
+        for r in rows[:n_disagree]:
+            r["agreement"] = 0
+        return rows
+
+    assert sr.upgrade_decision(with_disagreements(5, 2, 1))["eligible"] is True     # 9/10 = 90%
+    assert sr.upgrade_decision(with_disagreements(5, 2, 2))["eligible"] is False    # 8/10 = 80%
+    # 9 agree of 10 is exactly the threshold; 89/100 is below it
+    assert sr.upgrade_decision(with_disagreements(10, 10, 11))["eligible"] is False
+    assert sr.upgrade_decision(with_disagreements(10, 10, 10))["eligible"] is True
+
+
+def test_false_approval_in_window_blocks_even_with_perfect_agreement():
+    rows = _rows(6, 3, True, false_approvals=1)
+    rows[0]["resolved_at"] = "2026-12-14T00:00:00"                     # the false approval is the newest
+    result = sr.upgrade_decision(rows)
+    assert result["eligible"] is False and result["reviews"] == 0
+
+
+def test_median_cost_tie_at_threshold_is_allowed_and_above_is_not():
+    assert sr.upgrade_decision(_rows(5, 2, True, cost=3.0))["eligible"] is True
+    assert sr.upgrade_decision(_rows(5, 2, True, cost=3.01))["eligible"] is False
+
+
+def test_median_cost_even_count_averages_the_middle_pair():
+    rows = _rows(5, 2, True)
+    for r, c in zip(rows, [1, 1, 1, 1, 2.9, 3.1, 9, 9, 9, 9]):
+        r["cost_usd"] = c                                              # median = (2.9+3.1)/2 = 3.0
+    assert sr.upgrade_decision(rows)["eligible"] is True
+
+
+def test_no_data_is_not_eligible():
+    result = sr.upgrade_decision([])
+    assert result["eligible"] is False and result["reviews"] == 0
+
+
+def test_week_spend_counts_only_trailing_seven_days(conn):
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+
+    def insert(days_ago, cost, job):
+        when = (now - dt.timedelta(days=days_ago)).isoformat()
+        conn.execute(
+            "INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+            " VALUES (1, 'a', ?, ?, ?)", (cost, job, when))
+
+    insert(1, 4.0, "j1")
+    insert(6, 6.0, "j2")
+    insert(8, 50.0, "j3")                                              # outside the window
+    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(10.0)
+
+
+def test_week_spend_accepts_sqlite_default_timestamp_format(conn):
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 2.5, 'j', '2026-12-13 10:00:00')")
+    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.5)
+
+
+def test_run_enforces_the_weekly_cap_from_recorded_spend(monkeypatch, capsys, conn):
+    from synlynk import shadow_review
+
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 24.5, 'j', ?)", (now,))
+    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_run(2, job_estimate=1.0) == 1
+    assert "budget exceeded" in capsys.readouterr().out
+
+
+def test_shadow_status_follows_the_policy_key_not_a_second_constant(tmp_path, monkeypatch):
+    (tmp_path / ".synlynk").mkdir()
+    policy = tmp_path / ".synlynk" / "policy.json"
+    monkeypatch.chdir(tmp_path)
+    policy.write_text('{"capability_policy": {"shadow_only_harnesses": []}}')
+    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "incapable"
+    policy.write_text('{"capability_policy": {"shadow_only_harnesses": ["muse"]}}')
+    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
+    assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "capable"
+    assert not hasattr(capability_probe, "SHADOW_CAPABILITIES")

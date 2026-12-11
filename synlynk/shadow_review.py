@@ -11,13 +11,14 @@ import json
 import os
 import re
 import statistics
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 SHADOW_PREFIX = "SHADOW (muse):"
 VERDICTS = ("WOULD-APPROVE", "WOULD-REQUEST-CHANGES", "WOULD-MERGE", "WOULD-NOT-MERGE")
 _VERDICT_RE = re.compile(r"^VERDICT:\s*(WOULD-APPROVE|WOULD-REQUEST-CHANGES|WOULD-MERGE|WOULD-NOT-MERGE)\s*$",
                          re.MULTILINE)
+_ANY_VERDICT_LINE_RE = re.compile(r"^VERDICT:", re.MULTILINE)
 
 MIN_REVIEWS = 10
 MIN_DISTINCT_PRS = 5
@@ -29,7 +30,15 @@ MAX_CONSECUTIVE_FAILURES = 2
 
 
 def parse_shadow_verdict(body: str) -> Optional[str]:
-    match = _VERDICT_RE.search(body or "")
+    """Return the verdict token, or None unless the body has exactly one VERDICT line.
+
+    Two verdict lines (even identical, or one malformed) are ambiguous: recording
+    either would let a body pick its own agreement outcome.
+    """
+    body = body or ""
+    if len(_ANY_VERDICT_LINE_RE.findall(body)) != 1:
+        return None
+    match = _VERDICT_RE.search(body)
     return match.group(1) if match else None
 
 
@@ -68,6 +77,23 @@ def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failure
     if job_estimate > PER_JOB_CAP:
         return False
     return week_spend + job_estimate <= WEEKLY_CAP
+
+
+def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
+    """Sum shadow review cost recorded in the trailing 7 days (the $25 weekly cap input)."""
+    now = now or datetime.now(timezone.utc)
+    cutoff = now - timedelta(days=7)
+    total = 0.0
+    for cost, created_at in conn.execute("SELECT cost_usd, created_at FROM shadow_reviews"):
+        try:
+            when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=timezone.utc)
+        if when >= cutoff:
+            total += float(cost or 0.0)
+    return total
 
 
 def assert_reviewable(implementer_harness: str) -> None:
@@ -157,8 +183,11 @@ def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
         print("shadow review is disabled until the shim refusal ships"
               " (set SYNLYNK_SHADOW_REVIEW_ENABLED=1 to run)")
         return 1
+    from synlynk import _get_db
+
     print(f"estimated_cost={job_estimate}")
-    if not shadow_budget_ok(week_spend=0.0, job_estimate=job_estimate, consecutive_failures=0):
+    week_spend = shadow_week_spend(_get_db())
+    if not shadow_budget_ok(week_spend=week_spend, job_estimate=job_estimate, consecutive_failures=0):
         print("shadow review budget exceeded")
         return 1
     print("shadow review dispatch is not wired yet: needs a role-token diff fetch and a Muse role token")
