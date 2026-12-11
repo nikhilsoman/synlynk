@@ -8,8 +8,12 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from synlynk.autonomy import AutonomyLevel, get_agent_autonomy_level
+from synlynk.cycle_sla import enforce_cycle_slas
 from synlynk.maintainer_taxonomy import cluster_keywords, remediation_topics
+from synlynk.node_health import run_node_health_check
 from synlynk.sentinel import _iter_sentinel_alerts, _normalize_sentinel_severity
+from synlynk.worktree_hygiene import run_tiered_worktree_hygiene
 
 SEVERITY_RANKS = {
     "CRITICAL": 4,
@@ -845,7 +849,10 @@ def _notify_slack_on_promotion(proposal: dict, repo_root: str = ".") -> None:
 
 
 def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str = "") -> dict:
-    groups = triage_sentinel_alerts(max_age_days=7)
+    groups = triage_sentinel_alerts(
+        path=os.path.join(repo_root, ".synlynk", "sentinel.md"),
+        max_age_days=7,
+    )
     proposals = []
     for group in groups:
         severity_label = "critical" if group["severity"] == "CRITICAL" else (
@@ -951,6 +958,69 @@ register_action(
 )
 
 
+def _load_workspace_config(repo_root: str) -> dict:
+    """Read `.synlynk/workspace.json` if present, returning {} on missing/invalid files."""
+    import json
+
+    ws_path = os.path.join(repo_root, ".synlynk", "workspace.json")
+    try:
+        with open(ws_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+
+
+def _parse_goal_timestamp(raw_ts: object) -> Optional[float]:
+    """Parse numeric or ISO/SQLite timestamp strings into UTC epoch seconds."""
+    if raw_ts is None:
+        return None
+    if isinstance(raw_ts, (int, float)):
+        return float(raw_ts)
+    text = str(raw_ts).strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _load_active_goals_for_sla() -> list[dict]:
+    """Load active goals from state.db formatted for `enforce_cycle_slas`."""
+    try:
+        from synlynk import _get_db
+
+        conn = _get_db()
+    except Exception:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT goal_id, created_at FROM goals WHERE status = 'active'"
+        ).fetchall()
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+    goals: list[dict] = []
+    for row in rows:
+        goal_id = row[0]
+        started_at = _parse_goal_timestamp(row[1])
+        if started_at is None:
+            continue
+        goals.append({
+            "goal_id": goal_id,
+            "stage": "goal",
+            "started_at": started_at,
+            "pause_intervals": [],
+        })
+    return goals
+
+
 def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
     """Run Maintainer's autonomous wake-cycle SOP: sentinel triage, backlog
     burndown, mesh sweep -- mirroring run_tpm_wake_cycle()'s shape (spec §5.1).
@@ -996,6 +1066,52 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
         results["goal_bucket_drift"] = {"findings": findings}
     except Exception:
         pass
+
+    ws_config = _load_workspace_config(repo_root)
+    synlynk_home = os.path.join(repo_root, ".synlynk")
+    sentinel_path = os.path.join(synlynk_home, "sentinel.md")
+
+    try:
+        autonomy_level = get_agent_autonomy_level("maintainer")
+    except Exception:
+        autonomy_level = AutonomyLevel.L1_ADVISORY
+
+    maintainer_cfg = ws_config.get("maintainer") if isinstance(ws_config.get("maintainer"), dict) else {}
+    try:
+        stale_ttl_days = int(maintainer_cfg.get("stale_worktree_ttl_days") or 7)
+        results["worktree_hygiene"] = run_tiered_worktree_hygiene(
+            repo_root=repo_root,
+            autonomy_level=autonomy_level,
+            stale_ttl_days=stale_ttl_days,
+        )
+    except Exception as exc:
+        results["worktree_hygiene"] = {"error": str(exc)}
+
+    sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
+    try:
+        active_goals = _load_active_goals_for_sla()
+        sla_actions = enforce_cycle_slas(
+            goals=active_goals,
+            now=time.time(),
+            config=sla_cfg,
+            autonomy_level=autonomy_level,
+            sentinel_path=sentinel_path,
+        )
+        results["cycle_slas"] = {"actions": sla_actions, "breached": len(sla_actions)}
+    except Exception as exc:
+        results["cycle_slas"] = {"error": str(exc)}
+
+    node_health_cfg = ws_config.get("node_health") if isinstance(ws_config.get("node_health"), dict) else None
+    try:
+        results["node_health"] = run_node_health_check(
+            repo_root=repo_root,
+            synlynk_home=synlynk_home,
+            autonomy_level=autonomy_level,
+            config=node_health_cfg,
+            sentinel_path=sentinel_path,
+        )
+    except Exception as exc:
+        results["node_health"] = {"error": str(exc)}
 
     return results
 

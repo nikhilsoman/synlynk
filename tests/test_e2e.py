@@ -18,6 +18,7 @@ import os
 import subprocess
 import sqlite3
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -240,6 +241,11 @@ def test_exec_writes_telemetry_event(cli):
 # Feature: sentinel
 # ---------------------------------------------------------------------------
 
+def _recent_sentinel_ts(minutes_ago: int = 0) -> str:
+    """Return a UTC timestamp within the active sentinel TTL window."""
+    return (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).strftime("%Y-%m-%d %H:%M")
+
+
 def test_sentinel_list_empty_on_fresh_project(cli):
     result = cli.run("sentinel", "list")
     assert result.returncode == 0
@@ -250,7 +256,7 @@ def test_sentinel_list_shows_alert_after_write(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("sentinel", "list")
     assert result.returncode == 0
@@ -261,8 +267,8 @@ def test_sentinel_clear_removes_all_alerts(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     clear_result = cli.run("sentinel", "clear")
     assert clear_result.returncode == 0
@@ -274,8 +280,8 @@ def test_sentinel_clear_severity_removes_only_matching(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     cli.run("sentinel", "clear", "--severity", "WARN")
     result = cli.run("sentinel", "list")
@@ -287,8 +293,8 @@ def test_sentinel_clear_code_removes_only_matching(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
-        "- [WARN] [2026-06-10 14:24] STALL: stalled\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [WARN] [{_recent_sentinel_ts(1)}] STALL: stalled\n"
     )
     cli.run("sentinel", "clear", "--code", "STALL")
     result = cli.run("sentinel", "list")
@@ -304,7 +310,7 @@ def test_exec_blocked_by_critical_alert(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("exec", "echo", "hello")
     assert result.returncode != 0
@@ -316,7 +322,7 @@ def test_exec_force_bypasses_critical_alert(cli):
     cli.write_file(
         ".synlynk/sentinel.md",
         "# Sentinel Alerts\n"
-        "- [CRITICAL] [2026-06-10 14:23] ZOMBIE_DAEMON: daemon dead\n"
+        f"- [CRITICAL] [{_recent_sentinel_ts(2)}] ZOMBIE_DAEMON: daemon dead\n"
     )
     result = cli.run("exec", "--force", "echo", "hello")
     assert result.returncode == 0

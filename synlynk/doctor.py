@@ -1555,6 +1555,68 @@ def _hc_dual_ledger_sync() -> HealthCheck:
     return HealthCheck("dual_ledger_sync", "ok", sync_res["detail"])
 
 
+def _gh_auth_status_text() -> str:
+    """Return the local GitHub CLI authentication status without mutating it."""
+    if shutil.which("gh") is None:
+        return ""
+    try:
+        result = subprocess.run(
+            ["gh", "auth", "status"],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return (result.stdout or "") + (result.stderr or "")
+
+
+_GH_TOKEN_ENV_VARS = (
+    "GH_TOKEN",
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+)
+
+
+def _check_gh_exposure() -> dict:
+    """Report whether this shell can reach a personal GitHub CLI login."""
+    # `gh` prefers a token env var over any config dir, so an isolated
+    # GH_CONFIG_DIR does not protect a shell that still exports one.
+    exposed_vars = [name for name in _GH_TOKEN_ENV_VARS if os.environ.get(name)]
+    if exposed_vars:
+        return {
+            "status": "warn",
+            "detail": (
+                f"{', '.join(exposed_vars)} set in this shell; `gh` uses it regardless "
+                "of GH_CONFIG_DIR. Start harness sessions with `synlynk exec <harness>`"
+            ),
+        }
+    config_dir = os.environ.get("GH_CONFIG_DIR", "")
+    managed_root = os.path.realpath(os.path.expanduser("~/.synlynk/gh-config"))
+    if config_dir:
+        config_path = os.path.realpath(os.path.expanduser(config_dir))
+        if config_path == managed_root or config_path.startswith(managed_root + os.sep):
+            return {"status": "ok", "detail": "gh config is isolated by synlynk"}
+
+    auth_text = _gh_auth_status_text()
+    if not auth_text or "not logged in" in auth_text.lower():
+        return {"status": "ok", "detail": "personal gh login is not reachable"}
+    return {
+        "status": "warn",
+        "detail": (
+            "personal gh login reachable from this shell; start harness sessions "
+            "with `synlynk exec <harness>`"
+        ),
+    }
+
+
+def _hc_gh_exposure() -> HealthCheck:
+    result = _check_gh_exposure()
+    return HealthCheck("gh_exposure", result["status"], result["detail"])
+
+
 def _hc_product_state_db_leftover() -> HealthCheck:
     """Warn about the legacy repo graph after product migration."""
     try:
@@ -1639,7 +1701,7 @@ def _hc_capability_reassessment() -> HealthCheck:
             "warn",
             f"capability sweep overdue ({status['jobs_since_sweep']} jobs since last sweep; "
             f"threshold {status['job_threshold']} or {status['max_age_days']} days)",
-            fix="Run: synlynk capability sweep",
+            fix="Run: synlynk capability sweep --story <linked-story-id>",
         )
     except Exception as exc:
         return HealthCheck("capability_reassessment", "warn", f"cadence check unavailable: {exc}")
@@ -1824,6 +1886,31 @@ def _hc_daemon_liveness() -> HealthCheck:
     )
 
 
+def _hc_pytest_retention() -> HealthCheck:
+    """Check that pytest.ini or pyproject.toml sets tmp_path_retention_policy."""
+    from synlynk.node_health import check_pytest_ini_retention
+
+    res = check_pytest_ini_retention(os.getcwd())
+    if not res.get("applicable"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            "No pytest.ini or pyproject.toml found; check skipped",
+        )
+    if res.get("configured"):
+        return HealthCheck(
+            "pytest_retention",
+            "ok",
+            f"{res['source']} sets tmp_path_retention_policy = {res['policy']}",
+        )
+    return HealthCheck(
+        "pytest_retention",
+        "warn",
+        res.get("message") or "tmp_path_retention_policy = failed is not configured",
+        fix="Add 'tmp_path_retention_policy = failed' under [pytest] in pytest.ini (or [tool.pytest.ini_options] in pyproject.toml)",
+    )
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -1851,6 +1938,7 @@ HEALTH_CHECKS = [
     _hc_pr_review_cycles,
     _hc_version_current,
     _hc_dual_ledger_sync,
+    _hc_gh_exposure,
     _hc_product_state_db_leftover,
     _hc_product_policy_merge_types,
     _hc_product_specialist_apps,
@@ -1862,6 +1950,7 @@ HEALTH_CHECKS = [
     _hc_daemon_service,
     _hc_daemon_liveness,
     _hc_task_leases_integrity,
+    _hc_pytest_retention,
     _hc_graphify_dependency,
 ]
 
