@@ -286,6 +286,19 @@ def test_week_spend_keeps_a_larger_estimate_over_a_smaller_captured_cost(conn):
     assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.0)
 
 
+def test_week_spend_prefers_the_effective_cost_view_over_raw_ledger_rows(conn):
+    """Superseded/duplicate raw rows must not inflate spend; the effective view wins."""
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
+    conn.execute("INSERT INTO cost_entries VALUES ('job-z', 2.0)")
+    conn.execute("INSERT INTO cost_entries VALUES ('job-z', 2.0)")          # duplicate row
+    conn.execute("CREATE VIEW cost_entries_effective AS "
+                 "SELECT job_id, MAX(total_cost_usd) AS total_cost_usd FROM cost_entries GROUP BY job_id")
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 0.0, 'job-z', ?)", ((now - dt.timedelta(days=1)).isoformat(),))
+    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.0)
+
+
 def test_shadow_policy_takes_precedence_over_a_static_capable_profile(tmp_path, monkeypatch):
     (tmp_path / ".synlynk").mkdir()
     monkeypatch.chdir(tmp_path)

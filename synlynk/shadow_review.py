@@ -104,13 +104,20 @@ def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failure
 
 
 def _job_costs(conn) -> dict:
-    """Authoritative per-job spend from cost_entries (empty if the table is absent)."""
-    try:
-        return {job: float(total or 0.0) for job, total in conn.execute(
-            "SELECT job_id, SUM(total_cost_usd) FROM cost_entries"
-            " WHERE job_id IS NOT NULL GROUP BY job_id")}
-    except sqlite3.Error:
-        return {}
+    """Authoritative per-job spend, empty if no cost table exists.
+
+    Prefers ``cost_entries_effective`` (superseded and duplicate ledger rows
+    already resolved) and only falls back to raw ``cost_entries`` where the view
+    is absent, e.g. a minimal test database.
+    """
+    for table in ("cost_entries_effective", "cost_entries"):
+        try:
+            return {job: float(total or 0.0) for job, total in conn.execute(
+                f"SELECT job_id, SUM(total_cost_usd) FROM {table}"
+                " WHERE job_id IS NOT NULL GROUP BY job_id")}
+        except sqlite3.Error:
+            continue
+    return {}
 
 
 def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
