@@ -104,19 +104,21 @@ def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failure
 
 
 def _job_costs(conn) -> dict:
-    """Authoritative per-job spend, empty if no cost table exists.
+    """Authoritative per-job spend; empty only when no cost table exists.
 
     Prefers ``cost_entries_effective`` (superseded and duplicate ledger rows
-    already resolved) and only falls back to raw ``cost_entries`` where the view
-    is absent, e.g. a minimal test database.
+    already resolved) and falls back to raw ``cost_entries`` only when the view
+    is absent, e.g. a minimal test database. Once a source exists, a failing
+    query propagates: swallowing it would undercount spend and let the weekly
+    cap and the qualification median pass on missing data.
     """
+    present = {name for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type IN ('table', 'view')")}
     for table in ("cost_entries_effective", "cost_entries"):
-        try:
+        if table in present:
             return {job: float(total or 0.0) for job, total in conn.execute(
                 f"SELECT job_id, SUM(total_cost_usd) FROM {table}"
                 " WHERE job_id IS NOT NULL GROUP BY job_id")}
-        except sqlite3.Error:
-            continue
     return {}
 
 
@@ -214,12 +216,22 @@ def resolve_shadow_review(conn, row_id: int, binding_verdict: str, binding_revie
 
 
 def _resolved_rows(conn) -> list:
+    """Resolved reviews for the qualification decision.
+
+    ``cost_usd`` is the larger of the dispatch estimate and the captured job
+    cost (same rule as the weekly cap), so an understated estimate cannot make
+    the median cost look cheaper than the ledger says. With no captured cost the
+    estimate stands.
+    """
+    actual = _job_costs(conn)
     cols = ["pr_number", "agreement", "false_approval", "cost_usd", "resolved_at"]
-    return [dict(zip(cols, row)) for row in
-            conn.execute(
-                "SELECT pr_number, agreement, false_approval, cost_usd, resolved_at"
-                " FROM shadow_reviews WHERE resolved_at IS NOT NULL"
-            ).fetchall()]
+    rows = []
+    for pr, agreement, false_approval, estimate, resolved_at, job_id in conn.execute(
+            "SELECT pr_number, agreement, false_approval, cost_usd, resolved_at, job_id"
+            " FROM shadow_reviews WHERE resolved_at IS NOT NULL").fetchall():
+        cost = max(float(estimate or 0.0), actual.get(job_id, 0.0))
+        rows.append(dict(zip(cols, (pr, agreement, false_approval, cost, resolved_at))))
+    return rows
 
 
 def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
@@ -246,8 +258,14 @@ def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
 
 
 def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
-                              reviewer: Optional[str] = None) -> int:
-    """Fill shadow rows for a PR with the binding verdict (supplied explicitly).
+                              reviewer: Optional[str] = None,
+                              head_sha: Optional[str] = None) -> int:
+    """Fill shadow rows for one PR revision with the binding verdict (supplied explicitly).
+
+    A binding verdict belongs to the revision it reviewed, so only rows whose
+    ``head_sha`` matches ``--head-sha`` (full or abbreviated) are resolved; a
+    shadow review of an earlier or later revision stays unresolved instead of
+    being scored against a verdict that was never about it.
 
     The verdict is not read from GitHub here: that would need ``gh`` and this
     code must never use the personal token. Pass ``--verdict`` and ``--reviewer``
@@ -261,14 +279,21 @@ def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
     if not reviewer:
         print("--verdict APPROVE|REQUEST_CHANGES and --reviewer are required")
         return 1
+    head_sha = (head_sha or "").strip().lower()
+    if len(head_sha) < 7:
+        print("--head-sha (the reviewed commit, at least 7 characters) is required")
+        return 1
     conn = _get_db()
-    rows = conn.execute(
-        "SELECT id FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
-        (pr_number,),
-    ).fetchall()
-    for (rid,) in rows:
+    rows = [
+        rid for rid, sha in conn.execute(
+            "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
+            (pr_number,),
+        ).fetchall()
+        if (sha or "").lower().startswith(head_sha) or head_sha.startswith((sha or "").lower() or "\0")
+    ]
+    for rid in rows:
         resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer)
-    print(f"resolved {len(rows)} shadow review(s) for PR #{pr_number} with {verdict}")
+    print(f"resolved {len(rows)} shadow review(s) for PR #{pr_number} at {head_sha} with {verdict}")
     return 0
 
 

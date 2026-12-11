@@ -306,3 +306,81 @@ def test_shadow_policy_takes_precedence_over_a_static_capable_profile(tmp_path, 
         '{"capability_policy": {"shadow_only_harnesses": ["claude"]}}')
     assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "shadow"
     assert capability_probe.capability_status("codex", capability_probe.CAP_REVIEW) == "capable"
+
+
+# ---- round-4 review fixes ---------------------------------------------------------
+
+def test_week_spend_fails_closed_when_the_effective_view_exists_but_errors(conn):
+    """A broken view must not silently fall back to raw rows and undercount spend."""
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
+    conn.execute("INSERT INTO cost_entries VALUES ('job-q', 9.0)")
+    conn.execute("CREATE VIEW cost_entries_effective AS SELECT nope FROM missing_table")
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 0.0, 'job-q', ?)", ((now - dt.timedelta(days=1)).isoformat(),))
+    with pytest.raises(sqlite3.Error):
+        sr.shadow_week_spend(conn, now=now)
+
+
+def _resolved_review(conn, pr, job, estimate, binding="APPROVE"):
+    rid = sr.record_shadow_review(conn, pr_number=pr, head_sha=f"sha{pr}", implementer=("codex", "m"),
+                                  muse_verdict="WOULD-APPROVE", review_url="u", cost_usd=estimate, job_id=job)
+    sr.resolve_shadow_review(conn, rid, binding_verdict=binding, binding_reviewer="claude")
+
+
+def test_qualification_median_uses_captured_cost_not_the_dispatch_estimate(conn):
+    """Ten reviews estimated at $1 but really costing $4 must not qualify."""
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
+    for i in range(10):
+        _resolved_review(conn, pr=i // 2 + 1, job=f"job-{i}", estimate=1.0)
+        conn.execute("INSERT INTO cost_entries VALUES (?, 4.0)", (f"job-{i}",))
+    decision = sr.upgrade_decision(sr._resolved_rows(conn))
+    assert decision["median_cost"] == pytest.approx(4.0)
+    assert decision["eligible"] is False
+
+
+def test_qualification_median_keeps_the_estimate_when_no_cost_was_captured(conn):
+    for i in range(10):
+        _resolved_review(conn, pr=i // 2 + 1, job=f"job-{i}", estimate=1.0)
+    decision = sr.upgrade_decision(sr._resolved_rows(conn))
+    assert decision["median_cost"] == pytest.approx(1.0)
+    assert decision["eligible"] is True
+
+
+def _record(conn, pr, sha, verdict, job):
+    return sr.record_shadow_review(conn, pr_number=pr, head_sha=sha, implementer=("codex", "m"),
+                                   muse_verdict=verdict, review_url="u", cost_usd=1.0, job_id=job)
+
+
+def test_resolve_only_touches_rows_for_the_reviewed_head_sha(monkeypatch, capsys, conn):
+    """A binding verdict on one revision must not be applied to a different revision's review."""
+    from synlynk import shadow_review
+
+    old = _record(conn, 7, "aaa1111", "WOULD-APPROVE", "job-old")
+    new = _record(conn, 7, "bbb2222", "WOULD-APPROVE", "job-new")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="bbb2222") == 0
+    rows = dict(conn.execute("SELECT id, resolved_at IS NOT NULL FROM shadow_reviews"))
+    assert rows[new] == 1 and rows[old] == 0
+    assert conn.execute("SELECT false_approval FROM shadow_reviews WHERE id=?", (new,)).fetchone()[0] == 0
+
+
+def test_resolve_requires_a_head_sha(monkeypatch, capsys, conn):
+    from synlynk import shadow_review
+
+    _record(conn, 7, "aaa1111", "WOULD-APPROVE", "job-old")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(7, verdict="APPROVE", reviewer="claude") == 1
+    assert "head-sha" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews WHERE resolved_at IS NOT NULL").fetchone()[0] == 0
+
+
+def test_resolve_accepts_an_abbreviated_head_sha(monkeypatch, conn):
+    from synlynk import shadow_review
+
+    rid = _record(conn, 7, "bbb222ccc333", "WOULD-APPROVE", "job-new")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="bbb222c") == 0
+    assert conn.execute("SELECT resolved_at IS NOT NULL FROM shadow_reviews WHERE id=?", (rid,)).fetchone()[0] == 1

@@ -1704,6 +1704,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
     shadow_resolve_parser.add_argument("--reviewer", default=None,
         help="Binding reviewer harness; required")
+    shadow_resolve_parser.add_argument("--head-sha", default=None,
+        help="Commit the binding verdict reviewed (>=7 chars); required, only matching shadow rows resolve")
     shadow_review_sub.add_parser(
         "report", help="Print the shadow-review upgrade decision")
 
@@ -3438,7 +3440,8 @@ def _dispatch_command(argv=None) -> None:
         elif action == "resolve":
             raise SystemExit(cmd_shadow_review_resolve(
                 args.pr, verdict=getattr(args, "verdict", None),
-                reviewer=getattr(args, "reviewer", None)))
+                reviewer=getattr(args, "reviewer", None),
+                head_sha=getattr(args, "head_sha", None)))
         elif action == "report":
             raise SystemExit(cmd_shadow_review_report())
         else:
