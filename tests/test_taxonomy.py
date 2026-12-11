@@ -74,6 +74,18 @@ def test_entries_up_to_tier_includes_lower_tiers_only():
     assert "relay start" not in commands
 
 
+def test_entries_up_to_tier_always_includes_orientation_gateway():
+    from synlynk.taxonomy import COMMAND_TAXONOMY
+
+    expected_gateways = {
+        entry["command"] for entry in COMMAND_TAXONOMY if entry["orientation_gateway"]
+    }
+    commands = {entry["command"] for entry in entries_up_to_tier(-1)}
+    assert commands == expected_gateways
+    assert {"status", "watch", "viz"} <= commands
+    assert "dispatch" not in commands
+
+
 def test_tiered_help_uses_core_taxonomy_entries():
     commands = {entry["command"] for entry in entries_for_help()}
     assert commands == {"init", "scan", "dispatch", "jobs", "status", "doctor", "heal", "probe"}
