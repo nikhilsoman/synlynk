@@ -2,6 +2,8 @@
 
 ## Status
 
+Initiative authority is `docs/strategy/2026-12-11-native-skill-initiative.md`. This file is the design. The goal is `goal-483f99a3`. Do not open another goal for this work.
+
 Accepted with cuts, 2026-12-09, by decide panel `dec-977d461f` (claude, codex, grok). Agy was probed with `agy -p` immediately before the sitting and returned `RESOURCE_EXHAUSTED` (HTTP 429). No Agy vote is counted. The record is `project-docs/decisions/2026-12-09-assess-the-revised-consolidated-synlynk.md`. This accepts the revision of the inventory in `dec-c2381de2`. It is not implementation approval.
 
 The panel's conditions, now part of this spec: `skills/` in the sparse cone has a test that asserts it; the fence card names which skill to load for ideate, build, operate, and sustain; proposal verbs are thin wrappers that use the same role and merge-authority gates as the studio, with refusal tests for a wrong role and for a Companion-originated call. The autonomy ladder stays out of Stage 0. Claude asked for that cut. Codex and grok did not argue it. The recorded decision still lists it as a cut, and this spec follows that record.
