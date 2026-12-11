@@ -486,7 +486,7 @@ def test_probe_records_new_model_without_importing_or_dispatching_calibration(tm
         ("codex", "gpt-5.5"),
     ).fetchone()
     assert row == ("active", "self_report")
-    assert "run `synlynk capability sweep` to calibrate" in capsys.readouterr().out
+    assert "run `synlynk capability sweep --story <linked-story-id>` to calibrate" in capsys.readouterr().out
     assert conn.in_transaction is False
     conn.close()
 

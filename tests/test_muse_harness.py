@@ -31,8 +31,8 @@ def test_muse_baseline_schema_tc0():
     baseline = HARNESS_CAPABILITY_BASELINES["muse"]
 
     assert baseline["cli"] == "muse"
-    assert baseline["can_gh_write"] is False
-    assert baseline["roles"] == ["builder"]
+    assert baseline["can_gh_write"] is True  # 2026-12-10 owner decision
+    assert baseline["roles"] == ["builder", "verifier"]  # spec 2026-12-10 section 4.3
     assert baseline["non_interactive_flags"] == ["exec"]
     assert "prompt_flag" not in baseline
     assert baseline["prompt_via_arg"] is True

@@ -625,6 +625,17 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - Open question: intake destination (public GH issue vs private-first). Spec not yet written.
 [@claude]
 
+## 2026-11-20 — Bug-report intake spec, Vizor banner fix shipped, two tooling bugs found
+
+- Supersedes the 11-19 open questions: destination decided as **public GitHub issues**; allowlist-not-scrubbing collector, mandatory preview (no `--yes`), default-on local flight recorder. Spec on PR #5420 (epic gh:#5419), awaiting Nikhil's sign-off before the plan is written.
+- DECIDE panel (claude/agy/codex/grok, dec-049b4dbf) approved with 8 conditions, all folded into the spec: salted per-install identity hash; write-time redaction in the recorder; recorder off-switch (`report --clear-flight`, config flag); git remote `owner/repo` shown and individually droppable; public-permanence warning + whole-body secret scan; fingerprint normalization and a previewed `fingerprint:` line; frozen bundle/fingerprint contract in PR 1; smaller items (URL-fallback cap, comment-only triage, interactive/non-interactive e2e tests).
+- Vizor banner (gh:#5368) shipped via PR #5421 (merge 0240bf51): Codex implemented (job-ba353186), Claude requested changes (gate keys `pending_approvable_prs`/`reviewer_dispatch` were never populated, so the banner could never render; persistence test only matched substrings), Codex reworked (job-4052895c), Claude approved, qa merged via Grok (job-45220baf). Duplicate PR #5422 closed. Goal goal-db652d93, story story-8e60426a, v0.39.0 phase 17.
+- Found: `synlynk roadmap add --phase-title ... --goal-id ...` silently ignores `--goal-id`, which cost two blocked dispatches. Use `synlynk governs rephase <goal> --phase-id N --reason ...` to place a goal. Filed gh:#5423.
+- Found: `test_e2e.py::test_init_force_reruns_without_error` is flaky on main (about 1 in 3). Cause: `init --force` rollback stash conflicts on ephemeral `.codex/tmp/arg0-macos/*` files created by the codex discovery probe. Filed gh:#5424; goal-7ddc0d0e, story-ef4299fd, v0.39.0 phase 15.
+- Ops lessons: role App token cache went stale (restart the daemon refreshes it; `daemon --install-service` is the durable fix); git push needs the role token via `http.extraheader` because the credential helper goes through the gh shim; `synlynk pr check` needs `GH_TOKEN` set to the role token or its sentinel check fails closed; zsh `GID` is a read-only variable.
+- Cost: native PM work logged for #5420 (450K in / 45K out, est.) and #5421 (150K in / 10K out, est.).
+[@claude]
+
 ## 2026-11-23 — gh:#5443 (LIVE-34) item 3 shipped: PR #5459 merged, two harness failures worked around
 
 - Fixed the `github_sync_map` entity_id drift bug for roadmap arcs/phases (`synlynk/roadmap_identity.py` —
@@ -756,4 +767,14 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - **Data:** only the synlynk workspace has job data (~4,450 story-linked jobs); type_id NULL on 4,490/4,493 rows; pr_review_cycles never populated. Grok has 671 ratings (224 backend, 186 testing) yet is still labelled not_yet_calibrated.
 - **Filed:** #5751 (task type + pr_review_cycles not recorded), #5752 (instruction-surface discovery epic, Stage A0 prerequisite), #5753 (local/gateway/model-server discovery epic). Evidence comments on #5381 and #5353.
 - **Owed:** #1826 comment (`--force-harness` needed or dispatch ignores the requested harness); cost log for the canary and review jobs; a decide panel on the amendment is optional; then amend plan Tasks 20-23, create GOVERNS stories under goal-75aba14e, dispatch A0 first.
+[@claude]
+
+## 2026-12-09 — open-PR sweep: 33 merged, 25 closed, 28 open (audited cohort)
+- **Cohort (auditable):** the 84 PRs open at the 2026-12-06 triage, plus #5775 (roadmap-park docs PR) and #5818 (this devlog PR) opened during the sweep = 86. Outcome on 2026-12-10, from `gh pr list --state all`: **33 merged, 25 closed unmerged, 28 open.** Merged: 2357 2368 2369 2493 2517 5243 5244 5412 5414 5425 5481 5482 5539 5543 5546 5547 5550 5583 5601 5604 5606 5662 5663 5665 5667 5676 5678 5680 5681 5684 5686 5775, and 5756 (merged outside this sweep). Closed: 2444 2489 2491 2516 2519 2520 2521 2523 2542 2609 2657 5053 5340 5427 5429 5435 5477 5664 5666 5675 5685 5687 5689 5725 5729. (PRs #5741-#5743 merged before triage and are not in the cohort.)
+- **Open 28 = 5 release PRs for Nikhil** (5607 5611 5688 5701 5723) **+ 11 DEFER** (2367 2436 5495 5496 5497 5668 5669 5671 5672 5682 5683) **+ 9 PARK** (2338 2408 2533 2540 5021 5670 5673 5677 5679) **+ #5605 held by Nikhil + #5750 parked + #5818 this PR.**
+- **Pipeline:** non-author review (agy/codex/claude/grok) -> Codex fix rounds (max 2, then to Nikhil) -> re-review -> `check-merge` + `pr check` -> squash merge as qa, sequentially.
+- **Closed superseded (QA verdict + landing evidence on main):** 2444, 2489, 2491, 5340, 5666, 5689 and the 14 archive PRs. **Closed and re-scoped:** #5664 (3 failed reviews, structural; gh:#5813), #5685 (test defects only; gh:#5817), #5687 (mis-scoped, issue #5636 closed). **Parked:** #5750 until the Structured Receipt Evidence spec (#5725) is signed off. **Held:** #5605 (state.db migration).
+- **Lessons:** (1) Codex rebases when resolving conflicts, giving a non-fast-forward fix; fix briefs now say merge origin/main, never rebase/amend/force-push. (2) Stale-base CI failures (sentinel e2e) cleared after `update-branch`; main has a flaky `test_concurrent_extract_fails_closed_when_lock_held` (gh:#5814). (3) Dispatch preflight blocks at 150 worktrees; removed 48 clean worktrees, branches kept; 102 branches with unmerged commits and no PR need an archive-or-delete decision. (4) Agy exhausted its quota 2026-12-09 (exit 3, no review posted); reviewers rerouted to claude/grok/codex, never the author's harness. (5) `synlynk dispatch` exit 0 only means dispatched; verify via `gh pr view --json reviews`.
+- **Open items:** blockers #2607, #5276; supervised sweep/wake dry run; 307 in_progress stories; 102 unmerged no-PR branches; 9 PARK PRs; agy quota.
+- **Cost:** dispatched jobs are auto-captured. Native PM session 9c48d081 captured via `synlynk cost capture-session` + `reprice` at $21.66 API-equivalent (84.5M tokens), mid-session; re-capture with `--final` at session end.
 [@claude]
