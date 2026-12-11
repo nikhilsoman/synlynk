@@ -155,3 +155,40 @@ def test_policy_declares_muse_shadow_only():
     policy = json.loads((ROOT / ".synlynk" / "policy.json").read_text())
 
     assert policy["capability_policy"]["shadow_only_harnesses"] == ["muse"]
+
+
+@pytest.mark.parametrize(
+    "raw",
+    ["[]", "null", "42", '"muse"', "{not json", '{"capability_policy": []}',
+     '{"capability_policy": {"shadow_only_harnesses": "muse"}}'],
+)
+def test_malformed_policy_falls_back_to_the_fail_closed_default(
+    tmp_path, monkeypatch, raw
+):
+    config_dir = tmp_path / ".synlynk"
+    config_dir.mkdir()
+    (config_dir / "policy.json").write_text(raw)
+    monkeypatch.chdir(tmp_path)
+
+    assert capability_probe._shadow_only_harnesses() == frozenset({"muse"})
+    assert (
+        capability_probe.resolve_capable_dispatch_harness(
+            "muse", "gh pr create --fill"
+        )
+        != "muse"
+    )
+
+
+def test_policy_lookup_walks_up_from_a_nested_directory(tmp_path, monkeypatch):
+    _write_tmp_policy(tmp_path, {"shadow_only_harnesses": ["muse", " Grok "]})
+    nested = tmp_path / "a" / "b"
+    nested.mkdir(parents=True)
+    monkeypatch.chdir(nested)
+
+    assert capability_probe._shadow_only_harnesses() == frozenset({"muse", "grok"})
+
+
+def test_no_policy_file_anywhere_uses_the_fail_closed_default(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    assert capability_probe._shadow_only_harnesses() == frozenset({"muse"})

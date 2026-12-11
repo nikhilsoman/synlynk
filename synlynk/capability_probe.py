@@ -321,6 +321,8 @@ def _shadow_only_harnesses() -> frozenset:
             try:
                 with open(candidate, "r", encoding="utf-8") as handle:
                     policy = json.load(handle)
+                if not isinstance(policy, dict):
+                    return _SHADOW_ONLY_DEFAULT
                 capability = policy.get("capability_policy", {})
                 if not isinstance(capability, dict):
                     return _SHADOW_ONLY_DEFAULT
