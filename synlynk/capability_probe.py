@@ -122,26 +122,61 @@ MERGE_TASK_RE = re.compile(
     re.IGNORECASE,
 )
 
+# REVIEW_TASK_RE is dispatch's classifier for "post a review" delivery work
+# (expected effect: review_posted). Shared for the same reason as MERGE_TASK_RE.
+REVIEW_TASK_RE = re.compile(
+    r"(?:"
+    r"\breview\s+and\s+post\b|"
+    r"\bpost(?:\s+(?:a|an))?\s+(?:github\s+)?(?:pr|pull\s+request)\s+review\b|"
+    r"\bpost(?:\s+(?:a|an))?\s+review\b|"
+    r"\b(?:pr|pull\s+request)\s+review\b|"
+    r"\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull\s+request)\b|"
+    r"\breview\s+(?:github\s+)?(?:pr|pull\s+request)\s*#?\d+\b"
+    r")",
+    re.IGNORECASE,
+)
+
 # AUTHORITY_ACTION_RE is the capability gate. A phrase list can never be
-# complete (three independent reviews each found more phrasings), so this one
+# complete (four independent reviews each found more phrasings), so this one
 # fails CLOSED: any merge/land/approve/PR-review intent requires CAP_REVIEW.
-# It is a strict superset of MERGE_TASK_RE (enforced by a test). Cost of
-# failing closed: a task that says "merge" about something else (for example
-# "merge two dicts") cannot run on a shadow-only harness such as Muse; "merge
-# conflict" and "merge commit" are exempt. This is defense in depth; the
-# structural enforcement is merge_authority in .synlynk/policy.json.
+# It contains MERGE_TASK_RE and REVIEW_TASK_RE, and a test generates phrasings
+# and uses dispatch's own classifier as the oracle so the gate can never be
+# narrower than what dispatch treats as a merge or posted review.
+#
+# Honest limits: this is lexical and English-only ("ship it" and similar idioms
+# are covered, "bitte mergen" is not). Cost of failing closed: a task that says
+# "merge" or "approve" about something else (for example "merge two dicts",
+# "git merge origin/main", "do not merge") cannot run on a shadow-only harness
+# such as Muse; "merge conflict", "merge commit", "merge base", "merge sort"
+# and "merge driver" are exempt. This is defense in depth; the structural
+# enforcement is merge_authority in .synlynk/policy.json, which is keyed on role
+# and does not consider the harness (tracked as a follow-up).
 _PR_OBJ = r"(?:prs?\b|pull[\s-]requests?\b|#\d+)"
 _DET = r"(?:(?:the|this|that)\s+)?(?:github\s+)?"
 AUTHORITY_ACTION_RE = re.compile(
     MERGE_TASK_RE.pattern
+    + "|" + REVIEW_TASK_RE.pattern
+    # merge in any inflection, plus automerge
     + r"|\bmerg(?:e|es|ed|ing)\b(?![\s-]+(?:conflicts?|commits?|base|sort|driver)\b)"
+    + r"|\bauto-?merg\w*"
+    # land / ship / send / accept / integrate a PR or change
     + r"|\bland(?:s|ed|ing)?\s+" + _DET + r"(?:" + _PR_OBJ + r"|changes?\b|it\b|this\b|that\b|branch\b)"
-    + r"|\bapprov(?:e|es|ed|ing)\s+(?:of\s+)?" + _DET + _PR_OBJ
+    + r"|\bland(?:s|ed|ing)?\s+(?:on|in|into|to)\s+(?:main|master|trunk)\b|\bplease\s+land\b"
+    + r"|\bship(?:s|ped|ping)?\s+(?:it|this|that|" + _DET + _PR_OBJ + r")"
+    + r"|\bsend\s+(?:it|this|that|" + _DET + _PR_OBJ + r")\s+to\s+(?:main|master|prod\w*)\b"
+    + r"|\b(?:accept|integrate)\s+" + _DET + _PR_OBJ
+    # approve: object after the verb, bare imperative, "it", predicate, LGTM
+    + r"|\bapprov(?:e|es|ed|ing)\s+(?:of\s+)?(?:" + _DET + _PR_OBJ + r"|it\b|this\b|that\b)"
+    + r"|(?:^|[.;!?]\s*)(?:please\s+)?approve\b|\bplease\s+approve\b|\blgtm\b"
+    + r"|" + _PR_OBJ + r"[^.\n]{0,40}?\b(?:is|are|be|been|get|gets|as)\s+approved\b"
+    + r"|\bas\s+approved\b"
     + r"|--approve\b|\bgh\s+pr\s+(?:review|merge)\b"
     + r"|\brequest(?:ing)?\s+changes\s+(?:on|to|for)\s+" + _DET + _PR_OBJ
-    + r"|\breview(?:ing)?\s+" + _DET + r"(?:prs?\b|pull[\s-]requests?\b)"
-    + r"|\b(?:pr|pull[\s-]request)\s+review\b|\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull)",
-    re.IGNORECASE,
+    # review: object after the verb ("review #5826", "review of PR 5826"), a
+    # bare "submit/add/leave a review", and the PR-review nouns
+    + r"|\breview(?:s|ed|ing)?\s+(?:of\s+|for\s+|on\s+)?" + _DET + _PR_OBJ
+    + r"|\b(?:submit|add|leave|give)\s+(?:(?:a|an|the)\s+)?(?:formal\s+|final\s+|binding\s+)?(?:(?:github\s+)?(?:pr\s+|pull[\s-]request\s+))?review\b",
+    re.IGNORECASE | re.MULTILINE,
 )
 
 

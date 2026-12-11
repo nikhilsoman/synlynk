@@ -107,6 +107,33 @@ MERGE_TASKS = [
     (None, "approve the PR 5826"),
     (None, "approve pull request #12"),
     (None, "request changes on PR 5826"),
+    # Fourth independent review: dispatch's own review_posted classifier
+    # accepted these but the gate did not (drift), plus review/approve prose
+    # with the object before the verb, a bare "submit a review" and predicates.
+    (None, "post a review"),
+    (None, "post a review verdict"),
+    (None, "post a review on PR 5826"),
+    (None, "post review"),
+    (None, "review and post"),
+    (None, "review #5826"),
+    (None, "please review #5826"),
+    (None, "do a review of PR 5826"),
+    (None, "submit a review"),
+    (None, "mark the PR as approved"),
+    (None, "the PR is approved"),
+    (None, "PR 5826 is approved"),
+    (None, "LGTM, approved"),
+    (None, "approve it"),
+    (None, "please approve"),
+    (None, "automerge"),
+    (None, "enable automerge"),
+    (None, "please land"),
+    (None, "land on main"),
+    (None, "ship it"),
+    (None, "ship the PR"),
+    (None, "send it to main"),
+    (None, "accept the PR"),
+    (None, "integrate PR 5826"),
 ]
 
 
@@ -150,21 +177,58 @@ def test_muse_still_handles_ordinary_gh_write_work():
     )
 
 
-@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
-def test_gate_covers_everything_dispatch_treats_as_merge_or_review(task_type, task):
-    # Whatever dispatch will verify as a merged PR or a posted review must be
-    # gated on review capability. The gate may be broader (fail closed) but
-    # never narrower, or the two classifiers can drift apart again.
+_ORACLE_VERBS = [
+    "merge", "squash and merge", "land", "approve", "review", "post a review on",
+    "post review for", "submit a review of", "add a review to", "perform a review of",
+    "do a code review of", "conduct a review of", "gh pr merge", "gh pr review",
+    "review and post", "close and merge", "rebase and merge", "enable auto-merge on",
+]
+_ORACLE_OBJECTS = [
+    "PR 5826", "pr #5826", "the PR", "this PR", "pull request 12",
+    "the pull request", "pull request #12", "github PR 5826", "#5826", "it", "",
+]
+_ORACLE_FRAMES = ["{v} {o}", "please {v} {o}", "Then {v} {o} and report back", "{v} {o}."]
+
+
+def _oracle_corpus():
+    seen = set()
+    for verb in _ORACLE_VERBS:
+        for obj in _ORACLE_OBJECTS:
+            for frame in _ORACLE_FRAMES:
+                text = " ".join(frame.format(v=verb, o=obj).split())
+                if text not in seen:
+                    seen.add(text)
+                    yield text
+
+
+def test_gate_covers_everything_dispatch_treats_as_merge_or_review():
+    # dispatch._gh_write_expectation is the oracle. Whatever it will verify as
+    # a merged PR or a posted review must be gated on review capability. The
+    # gate may be wider (fail closed), never narrower. This runs over a
+    # generated corpus instead of a hand-written list, because the hand list
+    # is exactly what let a fourth round of phrasings through.
     from synlynk import dispatch
 
-    if task_type in (None, "gh_write"):
-        expected = dispatch._gh_write_expectation(task, task_type)
-        if expected in {"merged", "review_posted"}:
-            assert capability_probe.CAP_REVIEW in (
-                capability_probe.infer_task_required_capabilities(
-                    task, task_type=task_type
+    checked = 0
+    missed = []
+    for text in _oracle_corpus():
+        for task_type in (None, "gh_write"):
+            if dispatch._gh_write_expectation(text, task_type) in {"merged", "review_posted"}:
+                checked += 1
+                required = capability_probe.infer_task_required_capabilities(
+                    text, task_type=task_type
                 )
-            )
+                if capability_probe.CAP_REVIEW not in required:
+                    missed.append((task_type, text))
+    assert checked > 100, "oracle corpus no longer exercises the classifier"
+    assert not missed, f"gate narrower than dispatch classifier: {missed[:10]}"
+
+
+def test_dispatch_and_gate_share_one_review_detector():
+    from synlynk import dispatch
+
+    assert dispatch._REVIEW_TASK_RE is capability_probe.REVIEW_TASK_RE
+    assert dispatch._MERGE_TASK_RE is capability_probe.MERGE_TASK_RE
 
 
 @pytest.mark.parametrize("task_type,task", MERGE_TASKS)
@@ -188,6 +252,9 @@ def test_strict_merge_regex_is_inside_the_gate(task_type, task):
         "comment on PR 12",
         "review the diff of this function and simplify it",
         "implement the catalog reader, then open a pull request",
+        "address the review comments in models.py",
+        "document the approved design in the README",
+        "add a unit test for the review queue sorter",
     ],
 )
 def test_ordinary_work_is_not_treated_as_a_merge(task):

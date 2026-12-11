@@ -27,6 +27,7 @@ from synlynk._constants import (
 )
 from synlynk._lazy import pkg as _pkg
 from synlynk.capability_probe import MERGE_TASK_RE as _MERGE_TASK_RE
+from synlynk.capability_probe import REVIEW_TASK_RE as _REVIEW_TASK_RE
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -2435,18 +2436,8 @@ _GH_ACTION_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 
-_REVIEW_TASK_RE = re.compile(
-    r"(?:"
-    r"\breview\s+and\s+post\b|"
-    r"\bpost(?:\s+(?:a|an))?\s+(?:github\s+)?(?:pr|pull\s+request)\s+review\b|"
-    r"\bpost(?:\s+(?:a|an))?\s+review\b|"
-    r"\b(?:pr|pull\s+request)\s+review\b|"
-    r"\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull\s+request)\b|"
-    r"\breview\s+(?:github\s+)?(?:pr|pull\s+request)\s*#?\d+\b"
-    r")",
-    re.IGNORECASE,
-)
-
+# _REVIEW_TASK_RE / _MERGE_TASK_RE live in capability_probe so the dispatch
+# delivery classifier and the Muse capability gate cannot drift apart.
 _PR_OPEN_TASK_RE = re.compile(
     r"\b(?:gh\s+pr\s+create|(?:create|open)\s+(?:(?:a|an)\s+)?(?:new\s+)?(?:github\s+)?(?:pr|pull\s+request))\b",
     re.IGNORECASE,
