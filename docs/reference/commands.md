@@ -201,6 +201,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
 - `capability regen` (secondary) — sustain
+- `shadow-review run` (secondary) — sustain
+- `shadow-review resolve` (secondary) — sustain
+- `shadow-review report` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain
