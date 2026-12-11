@@ -384,3 +384,42 @@ def test_resolve_accepts_an_abbreviated_head_sha(monkeypatch, conn):
     assert shadow_review.cmd_shadow_review_resolve(
         7, verdict="APPROVE", reviewer="claude", head_sha="bbb222c") == 0
     assert conn.execute("SELECT resolved_at IS NOT NULL FROM shadow_reviews WHERE id=?", (rid,)).fetchone()[0] == 1
+
+
+def test_resolve_refuses_a_prefix_that_matches_two_different_heads(monkeypatch, capsys, conn):
+    """A short prefix shared by two commits must not resolve either of them."""
+    from synlynk import shadow_review
+
+    a = _record(conn, 7, "abcdef0123456789", "WOULD-APPROVE", "job-a")
+    b = _record(conn, 7, "abcdef0fedcba987", "WOULD-APPROVE", "job-b")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0") == 1
+    assert "ambiguous" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews WHERE resolved_at IS NOT NULL").fetchone()[0] == 0
+    # A longer SHA that identifies one revision resolves only that one.
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0123") == 0
+    rows = dict(conn.execute("SELECT id, resolved_at IS NOT NULL FROM shadow_reviews"))
+    assert rows[a] == 1 and rows[b] == 0
+
+
+def test_resolve_treats_a_stored_abbreviation_and_its_full_sha_as_one_revision(monkeypatch, conn):
+    from synlynk import shadow_review
+
+    short = _record(conn, 7, "abcdef0", "WOULD-APPROVE", "job-s")
+    full = _record(conn, 7, "abcdef0123456789", "WOULD-APPROVE", "job-f")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0123456789") == 0
+    rows = dict(conn.execute("SELECT id, resolved_at IS NOT NULL FROM shadow_reviews"))
+    assert rows[short] == 1 and rows[full] == 1
+
+
+def test_resolve_does_not_let_a_stub_stored_sha_match_every_head(monkeypatch, conn):
+    from synlynk import shadow_review
+
+    stub = _record(conn, 7, "a", "WOULD-APPROVE", "job-stub")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    shadow_review.cmd_shadow_review_resolve(7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0123")
+    assert conn.execute("SELECT resolved_at IS NOT NULL FROM shadow_reviews WHERE id=?", (stub,)).fetchone()[0] == 0

@@ -284,13 +284,27 @@ def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
         print("--head-sha (the reviewed commit, at least 7 characters) is required")
         return 1
     conn = _get_db()
-    rows = [
-        rid for rid, sha in conn.execute(
-            "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
-            (pr_number,),
-        ).fetchall()
-        if (sha or "").lower().startswith(head_sha) or head_sha.startswith((sha or "").lower() or "\0")
-    ]
+    matched = []
+    for rid, sha in conn.execute(
+        "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
+        (pr_number,),
+    ).fetchall():
+        stored = (sha or "").lower()
+        # Only a stored SHA of >=7 characters may match by being a prefix of the
+        # supplied one; a stub like "a" must not match every revision.
+        if stored.startswith(head_sha) or (len(stored) >= 7 and head_sha.startswith(stored)):
+            matched.append((rid, stored))
+    distinct = sorted({stored for _, stored in matched})
+    # One prefix may only select one revision: two stored SHAs that are not
+    # prefixes of each other are different commits, so refuse instead of
+    # scoring a verdict against a head it never reviewed.
+    for i, a in enumerate(distinct):
+        for b in distinct[i + 1:]:
+            if not (a.startswith(b) or b.startswith(a)):
+                print(f"--head-sha {head_sha} is ambiguous for PR #{pr_number}: "
+                      f"matches {', '.join(distinct)}; pass a longer SHA")
+                return 1
+    rows = [rid for rid, _ in matched]
     for rid in rows:
         resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer)
     print(f"resolved {len(rows)} shadow review(s) for PR #{pr_number} at {head_sha} with {verdict}")
