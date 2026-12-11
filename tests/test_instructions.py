@@ -144,6 +144,58 @@ def test_tier2_fixture_gets_tier0_through_tier2_phrases():
     assert "rate this agent's output" not in section
 
 
+def test_fenced_ai_instructions_contains_tier_scoped_trigger_registry(tmp_path, monkeypatch):
+    from synlynk.instructions import (
+        _build_templates,
+        _extract_synlynk_section,
+        _write_instruction_manifest,
+        cmd_instructions_update,
+    )
+
+    tier0 = _build_templates(trigger_tier=0)["AI_INSTRUCTIONS.md"]
+    assert "## Trigger registry" in tier0
+    tier0_registry = tier0.split("## Trigger registry", 1)[1].split(
+        "## Lifecycle checkpoint directives", 1
+    )[0]
+    assert "set up synlynk here" in tier0_registry
+    assert "where are we" in tier0_registry
+    assert "let's build X" not in tier0_registry
+    assert "rate this agent's output" not in tier0_registry
+    assert "`synlynk instructions ack`" not in tier0_registry
+    assert "`synlynk checkpoint`" not in tier0_registry
+
+    default_tmpl = _build_templates()["AI_INSTRUCTIONS.md"]
+    assert "## Trigger registry" in default_tmpl
+    assert "let's build X" in default_tmpl
+    assert "rate this agent's output" not in default_tmpl
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    ai_path = tmp_path / "AI_INSTRUCTIONS.md"
+    ai_path.write_text(
+        "# User Header\n"
+        '<!-- synlynk:start version="0.1.0" tool="universal" -->\n'
+        "stale body\n"
+        "<!-- synlynk:end -->\n"
+        "# User Footer\n",
+        encoding="utf-8",
+    )
+    _write_instruction_manifest({"AI_INSTRUCTIONS.md": {"tool": "universal", "sha": "0" * 16}})
+
+    cmd_instructions_update("AI_INSTRUCTIONS.md")
+
+    updated = ai_path.read_text(encoding="utf-8")
+    assert "# User Header" in updated
+    assert "# User Footer" in updated
+    fenced = _extract_synlynk_section(updated, "html")
+    assert fenced is not None
+    assert "## Trigger registry" in fenced
+    assert "let's build X" in fenced
+    assert "set up synlynk here" in fenced
+    assert "where are we" in fenced
+    assert "rate this agent's output" not in fenced
+
+
 def test_render_lifecycle_checkpoint_section_returns_fixed_block():
     from synlynk.instructions import render_lifecycle_checkpoint_section
 

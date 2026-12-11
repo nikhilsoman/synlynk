@@ -1739,8 +1739,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE capability_calibration_results ADD COLUMN quality_verified INTEGER")
             except sqlite3.OperationalError:
                 pass
-        from synlynk.capability_sweep import _seed_calibration_tasks
-        _seed_calibration_tasks(conn)
+        from synlynk.capability_tasks import seed_calibration_tasks
+        seed_calibration_tasks(conn)
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS capability_ledger (
                 model_id TEXT NOT NULL,
