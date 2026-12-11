@@ -72,6 +72,15 @@ MERGE_TASKS = [
     ("pr_merge", "Merge PR 5826 with squash"),
     ("gh_write", "gh pr merge 5826 --squash"),
     (None, "please merge pull request 5826 once CI is green"),
+    # Phrasings found by the second independent review of #5826.
+    (None, "merge the PR 5826"),
+    (None, "merge the pull request"),
+    (None, "merge this PR when CI is green"),
+    ("gh_write", "squash and merge PR 5826"),
+    (None, "squash and merge it"),
+    (None, "land the PR 5826"),
+    (None, "land PR 5826"),
+    (None, "Merge PRs 5826 and 5827"),
 ]
 
 
@@ -112,4 +121,32 @@ def test_muse_still_handles_ordinary_gh_write_work():
         capability_probe.infer_task_required_capabilities(
             "gh pr create --fill", task_type="gh_write"
         )
+    )
+
+
+@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
+def test_dispatch_and_capability_gate_agree_on_what_a_merge_is(task_type, task):
+    # One definition of "merge": whatever dispatch will verify as a merged PR
+    # must also be gated on review capability, or the two can drift apart.
+    from synlynk import dispatch
+
+    if task_type in (None, "gh_write"):
+        assert dispatch._gh_write_expectation(task, task_type) == "merged"
+    assert capability_probe.MERGE_TASK_RE.search(task)
+
+
+@pytest.mark.parametrize(
+    "task",
+    [
+        "gh pr create --fill",
+        "document the squash-merge button in the README",
+        "open a PR for the catalog fix",
+        "write a test for the catalog reader",
+        "the merge conflict in models.py needs resolving",
+    ],
+)
+def test_ordinary_work_is_not_treated_as_a_merge(task):
+    assert not capability_probe.MERGE_TASK_RE.search(task)
+    assert capability_probe.CAP_REVIEW not in (
+        capability_probe.infer_task_required_capabilities(task, task_type="gh_write")
     )

@@ -110,9 +110,16 @@ _GH_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-# Merging is a review-authority action, not a plain GitHub write.
-_MERGE_PATTERNS = re.compile(
-    r"\b(gh pr merge|merge pr|merge pull request|pr merge|squash[- ]merge)\b",
+# Merging is a review-authority action, not a plain GitHub write. This is the
+# single definition of "merge work": dispatch uses it to decide the expected
+# delivery effect and this module uses it to require CAP_REVIEW, so the two can
+# never disagree. Bare "squash-merge"/"merge" prose is deliberately not matched
+# (e.g. "document the squash-merge button"); an imperative needs a PR object,
+# "gh pr merge", or "squash and merge".
+MERGE_TASK_RE = re.compile(
+    r"\b(?:gh\s+)?pr\s+merge\b"
+    r"|\bsquash\s+and\s+merge\b"
+    r"|\b(?:merge|land)\s+(?:(?:the|this|that)\s+)?(?:github\s+)?(?:prs?|pull\s+requests?)\b",
     re.IGNORECASE,
 )
 
@@ -161,7 +168,7 @@ def infer_task_required_capabilities(
     # A merge must be performed by a review-capable harness. Harnesses that are
     # gh_write-capable but not review-capable (Muse is shadow/advisory-only for
     # review and merge, owner decision 2026-12-10) must never win a merge.
-    if task_type == "pr_merge" or (task and _MERGE_PATTERNS.search(task)):
+    if task_type == "pr_merge" or (task and MERGE_TASK_RE.search(task)):
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
         required.add(CAP_REVIEW)

@@ -26,6 +26,7 @@ from synlynk._constants import (
     augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
+from synlynk.capability_probe import MERGE_TASK_RE as _MERGE_TASK_RE
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -2676,7 +2677,7 @@ def _gh_write_expectation(task: str, task_type: str = None, target: Optional[str
         return "review_posted"
     # Merge before open: prompts often say "Do not open a new PR" after a merge
     # instruction (job-be622768 stored pr_open and never verified the squash).
-    if re.search(r"\b(?:gh\s+)?pr\s+merge\b|\bmerge\s+(?:the\s+)?(?:github\s+)?(?:pr|pull\s+request)\b", text, re.IGNORECASE):
+    if _MERGE_TASK_RE.search(text):
         return "merged"
     if _task_opens_pr(text):
         return "pr_open"
