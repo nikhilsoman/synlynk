@@ -424,8 +424,33 @@ def _shadow_review_upgraded(harness: str | None = None) -> bool:
     return node is True
 
 
+def _shadow_only_review_block(conn, pr_number: int) -> str | None:
+    """Return a block message when the PR's review was authored by a shadow-only harness.
+
+    Independent of ``cross_harness_review_required`` and of its observe/enforce
+    mode: a shadow harness's review (not upgraded by policy) never satisfies the
+    non-authoring review gate, so callers treat a non-None result as a hard block.
+    """
+    review = _review_job_for_pr(conn, pr_number)
+    reviewing_identity = (
+        _job_execution_identity(conn, review[0])
+        if review
+        else _review_identity_from_native_cost_entry(conn, pr_number)
+    )
+    harness = (reviewing_identity[0] or "").lower()
+    if harness in _shadow_harnesses() and not _shadow_review_upgraded(reviewing_identity[0]):
+        return (
+            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
+            "the non-authoring review gate"
+        )
+    return None
+
+
 def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     """Verify that the implementation and review jobs use different harness+models."""
+    shadow_block = _shadow_only_review_block(conn, pr_number)
+    if shadow_block:
+        return False, shadow_block
     if not _cross_harness_review_required():
         return True, "cross-harness review policy disabled"
 
@@ -470,14 +495,6 @@ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
         if review
         else _review_identity_from_native_cost_entry(conn, pr_number)
     )
-
-    if (reviewing_identity[0] or "").lower() in _shadow_harnesses() and not _shadow_review_upgraded(
-        reviewing_identity[0]
-    ):
-        return False, (
-            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
-            "the non-authoring review gate"
-        )
 
     if not implementation_job_id and not any(implementing_identity):
         _emit_missing_provenance_hint(pr_number)
@@ -6365,6 +6382,13 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
                     )
 
     if pr_number is not None:
+        shadow_block = _shadow_only_review_block(conn, pr_number)
+        if shadow_block:
+            # Not mode-governed: a shadow harness review never counts, even when the
+            # cross-harness gate is disabled or in observe mode.
+            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
+            conn.close()
+            raise SystemExit(1)
         from synlynk.policy_gates import classify_cross_harness_verdict
         cross_harness_ok, cross_harness_message = _cross_harness_review_verdict(conn, pr_number)
         cross_harness_eval = _evaluate_gate(

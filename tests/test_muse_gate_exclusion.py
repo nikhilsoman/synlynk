@@ -139,9 +139,9 @@ def test_binding_reviewer_still_passes_when_a_shadow_review_also_exists(project_
 
 
 def test_pr_check_merge_gate_blocks_pr_whose_only_approved_review_is_muse(project_dir, monkeypatch):
-    # Policy check-merge regression: the pr-check merge gate enforces
-    # _cross_harness_review_verdict, so a PR whose only APPROVED review is
-    # authored by a Muse job must fail closed here (merge blocked).
+    # Verdict-level regression only (calls _cross_harness_review_verdict directly).
+    # The real cmd_pr_check path, in every gate mode, is covered by
+    # test_pr_check_blocks_a_muse_only_review_in_every_gate_mode below.
     import synlynk.db as db_module
     from types import SimpleNamespace as _NS
 
@@ -241,3 +241,78 @@ def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, m
     finally:
         conn.close()
     assert ok is True
+
+
+# ---- #5830 re-review: exclusion must hold through the real pr-check path, any mode ----
+
+import pytest
+
+
+def _pr_check_with_policy(project_dir, monkeypatch, merge_authority, *, review_harness, review_model):
+    from synlynk.db import cmd_pr_check
+
+    monkeypatch.setattr("synlynk.db._is_github_remote", lambda: False)
+    _mock_gh_reviews(monkeypatch)
+    policy_path = project_dir / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    policy_path.write_text(json.dumps({
+        "overrides": {
+            "merge_authority": merge_authority,
+            "governs_authority": {"require_linked_goal": True, "require_linked_goal_mode": "observe"},
+        }
+    }))
+    conn = _seed_case(project_dir, monkeypatch, review_harness=review_harness,
+                      review_model=review_model, write_policy=False)
+    conn.close()
+    cmd_pr_check(pr_number=PR_NUMBER)
+
+
+@pytest.mark.parametrize("merge_authority", [
+    {"cross_harness_review_required": True, "cross_harness_review_required_mode": "enforce"},
+    {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe"},
+    {"cross_harness_review_required": False},
+])
+def test_pr_check_blocks_a_muse_only_review_in_every_gate_mode(
+        project_dir, monkeypatch, capsys, merge_authority):
+    with pytest.raises(SystemExit) as exc:
+        _pr_check_with_policy(project_dir, monkeypatch, merge_authority,
+                              review_harness="muse", review_model=MUSE_MODEL)
+    assert exc.value.code == 1
+    assert "shadow-only" in capsys.readouterr().out.lower()
+
+
+def test_pr_check_does_not_block_a_binding_reviewer_via_the_shadow_rule(project_dir, monkeypatch, capsys):
+    # Positive control: the shadow block must not fire for a non-shadow reviewer.
+    try:
+        _pr_check_with_policy(
+            project_dir, monkeypatch,
+            {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe"},
+            review_harness="claude", review_model="claude-sonnet-5")
+    except SystemExit:
+        pass
+    assert "shadow-only" not in capsys.readouterr().out.lower()
+
+
+def test_pr_check_lets_an_upgraded_muse_review_past_the_shadow_rule(project_dir, monkeypatch, capsys):
+    try:
+        _pr_check_with_policy(
+            project_dir, monkeypatch,
+            {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe",
+             "shadow_review": {"upgraded": True}},
+            review_harness="muse", review_model=MUSE_MODEL)
+    except SystemExit:
+        pass
+    assert "shadow-only" not in capsys.readouterr().out.lower()
+
+
+def test_shadow_only_review_block_is_independent_of_the_required_flag(project_dir, monkeypatch):
+    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
+                      write_policy=False)
+    (project_dir / ".synlynk" / "policy.json").write_text(
+        json.dumps({"overrides": {"merge_authority": {"cross_harness_review_required": False}}}))
+    try:
+        assert "shadow-only" in (db._shadow_only_review_block(conn, PR_NUMBER) or "")
+        ok, reason = db._cross_harness_review_verdict(conn, PR_NUMBER)
+    finally:
+        conn.close()
+    assert ok is False and "shadow" in reason.lower()
