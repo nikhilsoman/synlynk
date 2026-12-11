@@ -129,3 +129,14 @@ def test_another_harness_trailer_in_the_final_paragraph_is_still_rejected(tmp_pa
     body = ("feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n"
             "Co-Authored-By: Codex <noreply@openai.com>\n")
     assert _run(tmp_path, "muse", body).returncode != 0
+
+
+def test_transport_harnesses_are_not_unknown(tmp_path):
+    for name in ("local", "openrouter"):
+        r = _run(tmp_path / name, name, "feat: x\n\nbody\n", branch="feat/%s/t" % name)
+        assert r.returncode == 0, (name, r.stderr)
+
+
+def test_transport_harness_still_cannot_use_another_harness_trailer(tmp_path):
+    r = _run(tmp_path, "local", "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n")
+    assert r.returncode != 0 and "another harness" in r.stderr

@@ -17,6 +17,7 @@ case "$SYNLYNK_HARNESS_NAME" in
     agy) expected="Co-Authored-By: Agy" ;;
     grok) expected="Co-Authored-By: Grok" ;;
     muse) expected="Co-Authored-By: Muse Spark" ;;
+    local|openrouter) expected="" ;;  # transport harnesses: no trailer policy of their own
     *)
         echo "commit-msg hook: unknown SYNLYNK_HARNESS_NAME='$SYNLYNK_HARNESS_NAME'; refusing commit (expected trailer unknown)" >&2
         exit 1
@@ -24,7 +25,7 @@ case "$SYNLYNK_HARNESS_NAME" in
 esac
 
 if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
-    echo "commit-msg hook: commit message file missing; refusing commit (expected trailer '$expected')" >&2
+    echo "commit-msg hook: commit message file missing; refusing commit (expected trailer '${expected:-none}')" >&2
     exit 1
 fi
 
@@ -40,7 +41,7 @@ trailers=$(awk '
 
 # Anchored: the trailer name must end at whitespace or end of line, so
 # "Co-Authored-By: Muse SparkX" does not satisfy "Muse Spark".
-if ! printf '%s\n' "$trailers" | grep -Eq "^${expected}([[:space:]]|\$)"; then
+if [ -n "$expected" ] && ! printf '%s\n' "$trailers" | grep -Eq "^${expected}([[:space:]]|\$)"; then
     echo "commit-msg hook: commit message missing required trailer '$expected' for harness '$SYNLYNK_HARNESS_NAME' (it must be in the final trailer paragraph, not the subject)" >&2
     exit 1
 fi
@@ -51,6 +52,12 @@ for other in "Co-Authored-By: Claude" "Co-Authored-By: Codex" "Co-Authored-By: A
         exit 1
     fi
 done
+
+# Transport harnesses (local, openrouter) have no namespaced branches; the
+# trailer rejection above still stops them impersonating another harness.
+if [ -z "$expected" ]; then
+    exit 0
+fi
 
 # Branch namespace: feat/, fix/ and dispatch/ branches must carry the harness name.
 # A detached HEAD (merge/rebase/recovery in progress) has no branch name, so it
