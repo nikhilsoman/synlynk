@@ -81,6 +81,32 @@ MERGE_TASKS = [
     (None, "land the PR 5826"),
     (None, "land PR 5826"),
     (None, "Merge PRs 5826 and 5827"),
+    # Phrasings found by the third independent review of #5826. A phrase list
+    # is never complete, so the gate fails closed on merge/approve intent.
+    (None, "merge #5826"),
+    (None, "please merge it"),
+    (None, "go ahead and merge"),
+    (None, "rebase and merge"),
+    (None, "close and merge"),
+    (None, "enable auto merge"),
+    (None, "enable auto-merge"),
+    (None, "auto-merge"),
+    (None, "merge when CI is green"),
+    (None, "the PR should be merged"),
+    (None, "get this PR merged"),
+    (None, "merging the PR"),
+    (None, "merge of the PR 5826"),
+    (None, "merge the pull-request"),
+    (None, "Land #5826"),
+    (None, "land the change"),
+    (None, "perform a squash merge"),
+    (None, "perform a squash-merge"),
+    # Binding review/approval is also review-authority work.
+    (None, "review PR 5826"),
+    (None, "gh pr review --approve"),
+    (None, "approve the PR 5826"),
+    (None, "approve pull request #12"),
+    (None, "request changes on PR 5826"),
 ]
 
 
@@ -125,28 +151,47 @@ def test_muse_still_handles_ordinary_gh_write_work():
 
 
 @pytest.mark.parametrize("task_type,task", MERGE_TASKS)
-def test_dispatch_and_capability_gate_agree_on_what_a_merge_is(task_type, task):
-    # One definition of "merge": whatever dispatch will verify as a merged PR
-    # must also be gated on review capability, or the two can drift apart.
+def test_gate_covers_everything_dispatch_treats_as_merge_or_review(task_type, task):
+    # Whatever dispatch will verify as a merged PR or a posted review must be
+    # gated on review capability. The gate may be broader (fail closed) but
+    # never narrower, or the two classifiers can drift apart again.
     from synlynk import dispatch
 
     if task_type in (None, "gh_write"):
-        assert dispatch._gh_write_expectation(task, task_type) == "merged"
-    assert capability_probe.MERGE_TASK_RE.search(task)
+        expected = dispatch._gh_write_expectation(task, task_type)
+        if expected in {"merged", "review_posted"}:
+            assert capability_probe.CAP_REVIEW in (
+                capability_probe.infer_task_required_capabilities(
+                    task, task_type=task_type
+                )
+            )
+
+
+@pytest.mark.parametrize("task_type,task", MERGE_TASKS)
+def test_strict_merge_regex_is_inside_the_gate(task_type, task):
+    # MERGE_TASK_RE (dispatch's delivery-effect classifier) is a subset of the
+    # authority gate: anything it matches must be gated.
+    if capability_probe.MERGE_TASK_RE.search(task):
+        assert capability_probe.AUTHORITY_ACTION_RE.search(task)
 
 
 @pytest.mark.parametrize(
     "task",
     [
         "gh pr create --fill",
-        "document the squash-merge button in the README",
         "open a PR for the catalog fix",
         "write a test for the catalog reader",
         "the merge conflict in models.py needs resolving",
+        "fix the merge conflict",
+        "implement the approved spec for the catalog reader",
+        "build the landing page",
+        "comment on PR 12",
+        "review the diff of this function and simplify it",
+        "implement the catalog reader, then open a pull request",
     ],
 )
 def test_ordinary_work_is_not_treated_as_a_merge(task):
-    assert not capability_probe.MERGE_TASK_RE.search(task)
+    assert not capability_probe.AUTHORITY_ACTION_RE.search(task)
     assert capability_probe.CAP_REVIEW not in (
         capability_probe.infer_task_required_capabilities(task, task_type="gh_write")
     )

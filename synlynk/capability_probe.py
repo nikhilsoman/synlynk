@@ -110,16 +110,37 @@ _GH_WRITE_PATTERNS = re.compile(
     re.IGNORECASE,
 )
 
-# Merging is a review-authority action, not a plain GitHub write. This is the
-# single definition of "merge work": dispatch uses it to decide the expected
-# delivery effect and this module uses it to require CAP_REVIEW, so the two can
-# never disagree. Bare "squash-merge"/"merge" prose is deliberately not matched
-# (e.g. "document the squash-merge button"); an imperative needs a PR object,
-# "gh pr merge", or "squash and merge".
+# Merging and approving are review-authority actions, not plain GitHub writes.
+#
+# MERGE_TASK_RE is the strict classifier dispatch uses to decide the expected
+# delivery effect ("merged"). It is deliberately narrow so a task is not held
+# to a merged-PR check by accident.
 MERGE_TASK_RE = re.compile(
     r"\b(?:gh\s+)?pr\s+merge\b"
     r"|\bsquash\s+and\s+merge\b"
     r"|\b(?:merge|land)\s+(?:(?:the|this|that)\s+)?(?:github\s+)?(?:prs?|pull\s+requests?)\b",
+    re.IGNORECASE,
+)
+
+# AUTHORITY_ACTION_RE is the capability gate. A phrase list can never be
+# complete (three independent reviews each found more phrasings), so this one
+# fails CLOSED: any merge/land/approve/PR-review intent requires CAP_REVIEW.
+# It is a strict superset of MERGE_TASK_RE (enforced by a test). Cost of
+# failing closed: a task that says "merge" about something else (for example
+# "merge two dicts") cannot run on a shadow-only harness such as Muse; "merge
+# conflict" and "merge commit" are exempt. This is defense in depth; the
+# structural enforcement is merge_authority in .synlynk/policy.json.
+_PR_OBJ = r"(?:prs?\b|pull[\s-]requests?\b|#\d+)"
+_DET = r"(?:(?:the|this|that)\s+)?(?:github\s+)?"
+AUTHORITY_ACTION_RE = re.compile(
+    MERGE_TASK_RE.pattern
+    + r"|\bmerg(?:e|es|ed|ing)\b(?![\s-]+(?:conflicts?|commits?|base|sort|driver)\b)"
+    + r"|\bland(?:s|ed|ing)?\s+" + _DET + r"(?:" + _PR_OBJ + r"|changes?\b|it\b|this\b|that\b|branch\b)"
+    + r"|\bapprov(?:e|es|ed|ing)\s+(?:of\s+)?" + _DET + _PR_OBJ
+    + r"|--approve\b|\bgh\s+pr\s+(?:review|merge)\b"
+    + r"|\brequest(?:ing)?\s+changes\s+(?:on|to|for)\s+" + _DET + _PR_OBJ
+    + r"|\breview(?:ing)?\s+" + _DET + r"(?:prs?\b|pull[\s-]requests?\b)"
+    + r"|\b(?:pr|pull[\s-]request)\s+review\b|\bcode\s+review\s+of\s+(?:github\s+)?(?:pr|pull)",
     re.IGNORECASE,
 )
 
@@ -165,10 +186,10 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # A merge must be performed by a review-capable harness. Harnesses that are
+    # A merge or approval must be performed by a review-capable harness. Harnesses that are
     # gh_write-capable but not review-capable (Muse is shadow/advisory-only for
     # review and merge, owner decision 2026-12-10) must never win a merge.
-    if task_type == "pr_merge" or (task and MERGE_TASK_RE.search(task)):
+    if task_type == "pr_merge" or (task and AUTHORITY_ACTION_RE.search(task)):
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
         required.add(CAP_REVIEW)
