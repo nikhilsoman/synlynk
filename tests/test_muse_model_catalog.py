@@ -76,6 +76,7 @@ CACHE = {
 def muse_home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     directory = tmp_path / ".local" / "share" / "muse" / "model-catalog"
     directory.mkdir(parents=True)
     (directory / "6d657461__p746268.json").write_text(json.dumps(CACHE))
@@ -139,6 +140,7 @@ def test_rates_have_spark_pair_but_never_invent_wonder_or_ember():
 
 def test_muse_settings_reader_returns_configured_model(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     config = tmp_path / ".config" / "muse"
     config.mkdir(parents=True)
     (config / "settings.json").write_text(json.dumps({"model": "muse-spark-1.2"}))
