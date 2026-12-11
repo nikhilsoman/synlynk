@@ -111,6 +111,13 @@ def test_parse_args_defaults():
     assert args.projects_root == Path.home() / ".synlynk" / "projects"
 
 
+def test_parse_args_defaults_follow_current_home(monkeypatch, tmp_path):
+    from scripts.cleanup_legacy_project_shards import parse_args
+
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    assert parse_args([]).projects_root == tmp_path / "home" / ".synlynk" / "projects"
+
+
 def test_parse_args_overrides():
     from scripts.cleanup_legacy_project_shards import parse_args
 

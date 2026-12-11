@@ -341,6 +341,7 @@ _TOP_LEVEL_COMMANDS = (
     "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
+    "shadow-review",
     "board", "concierge", "addon", "autonomy", "context",
     "gateway", "spec", "onboard",
 )
@@ -436,6 +437,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
                              help="GitHub repository name (stored in .synlynk/config.json)")
     init_parser.add_argument("--project-id", default=None, dest="project_id",
                              help="GitHub Projects v2 node ID (fills TODO: PROJECT_ID in harness files)")
+    init_parser.add_argument("--issue-tracking", choices=["github", "state_db_only", "both"],
+                             default=None,
+                             help="Where bugs/stories are filed (default: GitHub when a GitHub origin exists, otherwise state DB only)")
     init_parser.add_argument("--docs-dir", default=None, dest="docs_dir",
                              help="Directory for project docs (default: project-docs). "
                                   "Use '.' for repos that keep docs at the repo root.")
@@ -1159,7 +1163,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     gh_parser.add_argument(
         "--shim-env",
         action="store_true",
-        help="Install the raw-gh harness shim and print a PATH export",
+        help="Install the raw-gh harness shim and print PATH and SYNLYNK_GH_ROLE exports",
     )
     gh_parser.add_argument(
         "--shim-install",
@@ -1683,6 +1687,28 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Resolve/create story_ids for completed jobs missing one and write their capability ratings",
     )
 
+    shadow_review_parser = subparsers.add_parser(
+        "shadow-review",
+        help="Record and report non-binding shadow reviews (muse)",
+    )
+    shadow_review_sub = shadow_review_parser.add_subparsers(dest="shadow_review_action")
+    shadow_run_parser = shadow_review_sub.add_parser(
+        "run", help="Dispatch a muse shadow-review job for a PR")
+    shadow_run_parser.add_argument("pr", type=int, help="PR number to shadow-review")
+    shadow_run_parser.add_argument("--job-estimate", type=float, default=1.0,
+        help="Estimated job cost in USD (default: 1.0)")
+    shadow_resolve_parser = shadow_review_sub.add_parser(
+        "resolve", help="Fill shadow rows for a PR with the binding verdict")
+    shadow_resolve_parser.add_argument("pr", type=int, help="PR number to resolve")
+    shadow_resolve_parser.add_argument("--verdict", default=None,
+        help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
+    shadow_resolve_parser.add_argument("--reviewer", default=None,
+        help="Binding reviewer harness; required")
+    shadow_resolve_parser.add_argument("--head-sha", default=None,
+        help="Commit the binding verdict reviewed (>=7 chars); required, only matching shadow rows resolve")
+    shadow_review_sub.add_parser(
+        "report", help="Print the shadow-review upgrade decision")
+
     shell_parser = subparsers.add_parser(
         "shell", help="Spawn a subshell with synlynk context injected")
     shell_parser.add_argument("--story", default=None, dest="story_id",
@@ -2183,6 +2209,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         dest="harness",
         help="Run calibration sweep only for the specified harness (e.g. codex, claude, agy)",
     )
+    sweep_parser.add_argument("--story", required=True, help="GOVERNS-linked story for sweep dispatches")
 
     report_parser = capability_sub.add_parser(
         "report",
@@ -2833,6 +2860,7 @@ def _dispatch_command(argv=None) -> None:
             wizard_init(
                 dry_run=getattr(args, "dry_run", False),
                 discover=getattr(args, "discover", False),
+                issue_tracking=getattr(args, "issue_tracking", None),
             )
         else:
             agents = [a.strip() for a in args.agents.split(",") if a.strip()]
@@ -2842,6 +2870,7 @@ def _dispatch_command(argv=None) -> None:
                 _update_config({"project_docs_dir": args.docs_dir})
             init(force=args.force, agents=agents, mode=args.mode,
                  org=args.org, repo=args.repo, project_id=args.project_id,
+                 issue_tracking=getattr(args, "issue_tracking", None),
                  non_interactive=getattr(args, "non_interactive", False),
                  dry_run=getattr(args, "dry_run", False),
                  replace_generated_docs=getattr(args, "replace_generated_docs", False))
@@ -2886,7 +2915,7 @@ def _dispatch_command(argv=None) -> None:
         if getattr(args, "shim_env", False) or getattr(args, "shim_install", False):
             from synlynk import gh_shim
             if getattr(args, "shim_env", False):
-                print(gh_shim.shim_env())
+                print(gh_shim.shim_env(role=getattr(args, "role", None)))
             else:
                 print(f"Installed gh shim in {gh_shim.install_shim()}")
             sys.exit(0)
@@ -3406,6 +3435,25 @@ def _dispatch_command(argv=None) -> None:
             help_parsers.get("agent", parser).print_help()
     elif args.command == "backfill-capability-ratings":
         cmd_backfill_capability_ratings()
+    elif args.command == "shadow-review":
+        from synlynk.shadow_review import (
+            cmd_shadow_review_report,
+            cmd_shadow_review_resolve,
+            cmd_shadow_review_run,
+        )
+        action = getattr(args, "shadow_review_action", None)
+        if action == "run":
+            raise SystemExit(cmd_shadow_review_run(
+                args.pr, job_estimate=getattr(args, "job_estimate", 1.0)))
+        elif action == "resolve":
+            raise SystemExit(cmd_shadow_review_resolve(
+                args.pr, verdict=getattr(args, "verdict", None),
+                reviewer=getattr(args, "reviewer", None),
+                head_sha=getattr(args, "head_sha", None)))
+        elif action == "report":
+            raise SystemExit(cmd_shadow_review_report())
+        else:
+            parser.parse_args(["shadow-review", "--help"])
     elif args.command == "charters":
         if getattr(args, "charters_action", None) == "adapt":
             cmd_charters_adapt(threshold=args.threshold, dry_run=not args.write_proposals)
@@ -3980,6 +4028,7 @@ def _dispatch_command(argv=None) -> None:
             cmd_capability_sweep(
                 cost_cap_override=getattr(args, "cost_cap", None),
                 harness=getattr(args, "harness", None),
+                story_id=args.story,
             )
         elif args.capability_action == "regen":
             from synlynk.capability_regen import cmd_capability_regen

@@ -10,6 +10,7 @@ using their real or test ``gh`` binary.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -32,6 +33,11 @@ KNOWN_ROLES = (
     "dev", "qa", "pm", "architect", "tpm", "designer", "marketing", "synlynk-bot",
 )
 REFUSAL = "synlynk gh refused: use synlynk gh --role <role> -- …; host identity is not used"
+
+# Global flags that consume the following argument. Everything else that
+# starts with "-" is treated as a boolean flag so `gh pr merge` and
+# `gh pr review --approve` are recognized with repo/host overrides present.
+_GH_GLOBAL_WITH_VALUE = {"--repo", "-R", "--hostname", "--jq"}
 
 
 def _is_harness_session(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -125,12 +131,247 @@ def install_shim() -> str:
     return shim_dir
 
 
-def shim_env() -> str:
-    return f'export PATH="{install_shim()}:$PATH"'
+def shim_env(role: Optional[str] = None) -> str:
+    """Print exports for ``eval "$(synlynk gh --shim-env)"``.
+
+    When ``role`` is set, also export ``SYNLYNK_GH_ROLE`` so git's
+    ``credential.helper`` invocation of the shim can resolve a role token
+    (gh:#5242). ``--shim-env`` previously dropped ``--role``.
+    """
+    lines = [f'export PATH="{install_shim()}:$PATH"']
+    if role:
+        lines.append(f"export SYNLYNK_GH_ROLE={shlex.quote(role)}")
+    return "\n".join(lines)
+
+
+def _gh_positionals(args: list) -> tuple:
+    """Return (positional commands, raw tokens) from a gh argv."""
+    positionals = []
+    tokens = [str(item) for item in args]
+    index = 0
+    while index < len(tokens):
+        token = tokens[index]
+        if token == "--":
+            positionals.extend(tokens[index + 1:])
+            break
+        if token in _GH_GLOBAL_WITH_VALUE:
+            index += 2
+            continue
+        if token.startswith("-"):
+            index += 1
+            continue
+        positionals.append(token)
+        index += 1
+    return positionals, tokens
+
+
+def _gh_action_requires_trusted_receipt(args: list) -> bool:
+    """True for the unattended merge/approve actions the receipt gate names."""
+    positionals, tokens = _gh_positionals(args)
+    if len(positionals) < 2 or positionals[0] != "pr":
+        return False
+    if positionals[1] == "merge":
+        return True
+    if positionals[1] != "review":
+        return False
+    return any(
+        token == "--approve"
+        or (token.startswith("-") and not token.startswith("--") and "a" in token[1:])
+        for token in tokens
+    )
+
+
+_SHADOW_FALLBACK = frozenset({"muse"})
+
+# GraphQL mutations that merge a PR or submit a binding review. `gh api graphql`
+# carries these inside the query text, so the REST path checks below miss them.
+_GRAPHQL_MERGE_RE = re.compile(
+    r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b", re.IGNORECASE)
+_GRAPHQL_REVIEW_MUTATION_RE = re.compile(
+    r"\b(addPullRequestReview|submitPullRequestReview)\b", re.IGNORECASE)
+_BINDING_EVENT_RE = re.compile(r"\b(approve|request[_-]?changes)\b", re.IGNORECASE)
+
+
+def _shadow_harnesses() -> frozenset:
+    """Shadow-only harness names from ``capability_policy.shadow_only_harnesses``.
+
+    Same single source of truth the dispatch router reads. Any import or lookup
+    failure falls back to the built-in default so the refusal fails closed.
+    The policy lookup walks up from the current directory, so it is only as
+    reliable as the cwd the shim runs in.
+    """
+    try:
+        from synlynk.capability_probe import _shadow_only_harnesses
+
+        return frozenset(_shadow_only_harnesses())
+    except Exception:
+        return _SHADOW_FALLBACK
+
+
+def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
+    """Return whether policy.json marks the shadow harness review as binding.
+
+    Deliberately NOT read from the environment: a shadow harness controls its own
+    shell env and could self-upgrade with ``VAR=1 gh pr review --approve``. Only
+    ``overrides.merge_authority.shadow_review.upgraded`` in policy.json counts.
+    """
+    harness = (env.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    try:
+        from synlynk.db import _shadow_review_upgraded
+
+        return bool(_shadow_review_upgraded(harness))
+    except Exception:
+        return False
+
+
+def _is_input_flag(token: str) -> bool:
+    """True for ``--input`` in separated or ``--input=FILE`` form."""
+    return token == "--input" or token.startswith("--input=")
+
+
+def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
+    """Return whether any combined single-dash flag includes *letter* (case-sensitive)."""
+    for token in tokens:
+        if token.startswith("-") and not token.startswith("--") and token != "-":
+            if letter in token[1:]:
+                return True
+    return False
+
+
+def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Refuse binding review/merge calls from shadow harnesses (P5.3).
+
+    A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse`` by default,
+    from ``capability_policy.shadow_only_harnesses``) is refused approve,
+    request-changes and merge through the shim: only ``COMMENT`` reviews are
+    allowed. ``overrides.merge_authority.shadow_review.upgraded`` in policy.json
+    lifts the refusal for approve/request-changes only; merge stays refused
+    until a separate, later upgrade.
+
+    Limits (this is a convention check, not a sandbox): the identity comes from
+    ``SYNLYNK_HARNESS_NAME`` in the job's own environment, so a job that unsets
+    or changes it is not recognised, and a job that calls ``gh`` by absolute path
+    never reaches the shim. A missing identity is allowed on purpose, because
+    failing closed would break every human and non-harness caller. The binding
+    controls are role-token scope, branch protection and the cross-harness
+    review gate, not this function.
+    """
+    values = env if env is not None else os.environ
+    harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    if harness not in _shadow_harnesses():
+        return None
+    message = (
+        f"synlynk gh refused: {harness} is a shadow harness; post a COMMENT "
+        f'review prefixed "SHADOW ({harness}):" instead'
+    )
+    positionals, tokens = _gh_positionals(args)
+    if not positionals:
+        return None
+    lowered = [token.lower() for token in tokens]
+    if positionals[0] == "pr":
+        if len(positionals) >= 2 and positionals[1] == "merge":
+            return message
+        if len(positionals) >= 2 and positionals[1] == "review":
+            is_approve = "--approve" in lowered or _tokens_include_short_flag(tokens, "a")
+            is_request_changes = (
+                "--request-changes" in lowered or _tokens_include_short_flag(tokens, "r")
+            )
+            if is_approve or is_request_changes:
+                if _shadow_review_upgrade_lifts_binding_review(values):
+                    return None
+                return message
+            return None
+        return None
+    if positionals[0] == "api":
+        if "graphql" in lowered:
+            joined = "\n".join(tokens)
+            # A query or variables read from a file or stdin cannot be inspected.
+            if any(_is_input_flag(t) or re.search(r"(^|=)@", t) for t in tokens):
+                return message
+            if _GRAPHQL_MERGE_RE.search(joined):
+                return message
+            if _GRAPHQL_REVIEW_MUTATION_RE.search(joined) and _BINDING_EVENT_RE.search(joined):
+                if _shadow_review_upgrade_lifts_binding_review(values):
+                    return None
+                return message
+            return None
+        is_merge_endpoint = any(
+            re.search(r"pulls/\d+/merge\b", token, re.IGNORECASE) for token in tokens
+        )
+        if is_merge_endpoint:
+            return message
+        has_reviews_endpoint = any("/reviews" in token.lower() for token in tokens)
+        has_binding_event = any(
+            re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
+            for token in tokens
+        )
+        if has_reviews_endpoint and any(
+            _is_input_flag(t) or re.search(r"(^|=)@", t) for t in tokens
+        ):
+            return message  # event may come from a file or stdin we cannot read
+        if has_reviews_endpoint and has_binding_event:
+            if _shadow_review_upgrade_lifts_binding_review(values):
+                return None
+            return message
+        return None
+    return None
+
+
+def _read_instruction_receipt_text(env: Mapping[str, str]) -> str:
+    """Read the live receipt file and job log, whichever the child has written."""
+    chunks = []
+    for key in ("SYNLYNK_INSTRUCTION_RECEIPT_FILE", "SYNLYNK_JOB_LOG"):
+        path = (env.get(key) or "").strip()
+        if not path:
+            continue
+        try:
+            with open(path, encoding="utf-8", errors="replace") as handle:
+                chunks.append(handle.read())
+        except OSError:
+            continue
+    return "\n".join(chunks)
+
+
+def instruction_receipt_merge_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Refuse merge/approve while this job's instruction receipt is untrusted.
+
+    ``synlynk jobs`` already downgrades a finished job and prints
+    "unattended completion/merge blocked", but that runs after the job's own
+    shell can call ``gh pr merge``. This is the check that runs first.
+    Jobs with no expected instruction version keep the legacy allow path.
+    """
+    if not _gh_action_requires_trusted_receipt(args):
+        return None
+    values = env if env is not None else os.environ
+    expected = (values.get("SYNLYNK_EXPECTED_INSTRUCTION_VERSION") or "").strip()
+    if not expected:
+        return None
+    from synlynk.jobs import _check_instruction_receipt, _instruction_receipt_is_trusted
+
+    text = _read_instruction_receipt_text(values)
+    status = _check_instruction_receipt(text, expected)
+    if status is None:
+        status = "absent"
+    waived = bool((values.get("SYNLYNK_INSTRUCTION_RECEIPT_WAIVER") or "").strip())
+    if _instruction_receipt_is_trusted(status, expected, waived=waived):
+        return None
+    return (
+        "synlynk gh refused: instruction receipt is untrusted "
+        f"(status={status!r}, expected={expected!r}) "
+        "— unattended completion/merge blocked"
+    )
 
 
 def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
     child_env = dict(env if env is not None else os.environ)
+    refusal = instruction_receipt_merge_refusal(args, env=child_env)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+    refusal = shadow_harness_refusal(args, env=child_env)
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
     current_shim_dir = shim_dir or os.path.dirname(os.path.realpath(sys.argv[0]))
     harness = _is_harness_session(child_env)
     role = child_env.get("SYNLYNK_GH_ROLE", "")
@@ -178,6 +419,16 @@ def run_gh(args: list, *, env: Optional[Mapping[str, str]] = None, **kwargs):
     its cached App token before invoking the real binary.
     """
     child_env = dict(env if env is not None else os.environ)
+    refusal = instruction_receipt_merge_refusal(args, env=child_env)
+    if refusal:
+        return subprocess.CompletedProcess(
+            ["gh"] + list(args), 1, "", refusal + "\n"
+        )
+    refusal = shadow_harness_refusal(args, env=child_env)
+    if refusal:
+        return subprocess.CompletedProcess(
+            ["gh"] + list(args), 1, "", refusal + "\n"
+        )
     if _is_harness_session(child_env) and not (
         child_env.get("GH_TOKEN") or child_env.get("GITHUB_TOKEN")
     ):
@@ -208,4 +459,14 @@ def main(args: Optional[list] = None, shim_dir: Optional[str] = None) -> int:
     return run_shim(list(sys.argv[1:] if args is None else args), shim_dir=shim_dir)
 
 
-__all__ = ["_is_harness_session", "install_shim", "main", "run_gh", "run_shim", "shim_env", "write_shim"]
+__all__ = [
+    "_is_harness_session",
+    "install_shim",
+    "instruction_receipt_merge_refusal",
+    "main",
+    "run_gh",
+    "run_shim",
+    "shadow_harness_refusal",
+    "shim_env",
+    "write_shim",
+]

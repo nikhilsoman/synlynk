@@ -164,7 +164,34 @@ def test_install_pre_commit_hook_preserves_existing_hooks_path(tmp_path, monkeyp
         text=True,
     )
     assert configured.stdout.strip() == "custom-hooks"
-    assert "leaving it unchanged" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "leaving it unchanged" in out
+    # The commit-msg identity gate lives in githooks/, so a foreign hooksPath must be told.
+    assert "githooks/commit-msg" in out
+    assert "'custom-hooks'" in out
+
+
+def test_install_pre_commit_hook_does_not_warn_when_hooks_path_is_githooks(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "config", "core.hooksPath", "githooks"],
+        cwd=tmp_path,
+        check=True,
+        capture_output=True,
+    )
+    (tmp_path / "githooks").mkdir()
+    (tmp_path / "githooks" / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
+
+    from synlynk.instructions import install_pre_commit_hook
+
+    install_pre_commit_hook(repo_root=tmp_path)
+
+    out = capsys.readouterr().out
+    assert "leaving it unchanged" in out
+    assert "githooks/commit-msg" not in out
 
 
 def test_tier0_fixture_only_gets_tier0_and_gateway_phrases():
@@ -183,6 +210,58 @@ def test_tier2_fixture_gets_tier0_through_tier2_phrases():
     assert "let's build X" in section
     assert "set up synlynk here" in section
     assert "rate this agent's output" not in section
+
+
+def test_fenced_ai_instructions_contains_tier_scoped_trigger_registry(tmp_path, monkeypatch):
+    from synlynk.instructions import (
+        _build_templates,
+        _extract_synlynk_section,
+        _write_instruction_manifest,
+        cmd_instructions_update,
+    )
+
+    tier0 = _build_templates(trigger_tier=0)["AI_INSTRUCTIONS.md"]
+    assert "## Trigger registry" in tier0
+    tier0_registry = tier0.split("## Trigger registry", 1)[1].split(
+        "## Lifecycle checkpoint directives", 1
+    )[0]
+    assert "set up synlynk here" in tier0_registry
+    assert "where are we" in tier0_registry
+    assert "let's build X" not in tier0_registry
+    assert "rate this agent's output" not in tier0_registry
+    assert "`synlynk instructions ack`" not in tier0_registry
+    assert "`synlynk checkpoint`" not in tier0_registry
+
+    default_tmpl = _build_templates()["AI_INSTRUCTIONS.md"]
+    assert "## Trigger registry" in default_tmpl
+    assert "let's build X" in default_tmpl
+    assert "rate this agent's output" not in default_tmpl
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    ai_path = tmp_path / "AI_INSTRUCTIONS.md"
+    ai_path.write_text(
+        "# User Header\n"
+        '<!-- synlynk:start version="0.1.0" tool="universal" -->\n'
+        "stale body\n"
+        "<!-- synlynk:end -->\n"
+        "# User Footer\n",
+        encoding="utf-8",
+    )
+    _write_instruction_manifest({"AI_INSTRUCTIONS.md": {"tool": "universal", "sha": "0" * 16}})
+
+    cmd_instructions_update("AI_INSTRUCTIONS.md")
+
+    updated = ai_path.read_text(encoding="utf-8")
+    assert "# User Header" in updated
+    assert "# User Footer" in updated
+    fenced = _extract_synlynk_section(updated, "html")
+    assert fenced is not None
+    assert "## Trigger registry" in fenced
+    assert "let's build X" in fenced
+    assert "set up synlynk here" in fenced
+    assert "where are we" in fenced
+    assert "rate this agent's output" not in fenced
 
 
 def test_render_lifecycle_checkpoint_section_returns_fixed_block():
@@ -378,13 +457,18 @@ def test_tool_templates_point_to_canonical_shared_protocol():
     from synlynk.instructions import _build_templates
 
     templates = _build_templates()
-    for name in ("CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md"):
+    for name in ("CLAUDE.md", "GEMINI.md", "GROK.md"):
         tmpl = templates[name]
         assert "## Identity & Attribution" in tmpl
         assert "## Shared synlynk Protocol" in tmpl
         assert "Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol" in tmpl
         assert "## Operating Mode: Home vs. Away" not in tmpl
         assert "## Live Issues SOP" not in tmpl
+    # AGENTS.md is shared: identity resolves per-harness from its own block.
+    agents_tmpl = templates["AGENTS.md"]
+    assert "## Harness resolution (read first)" in agents_tmpl
+    assert "## Shared synlynk Protocol" in agents_tmpl
+    assert "## Identity & Attribution" not in agents_tmpl
 
 
 def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
@@ -394,7 +478,6 @@ def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
     expected = {
         "CLAUDE.md": "claude",
         "GEMINI.md": "agy",
-        "AGENTS.md": "codex",
         "GROK.md": "grok",
     }
 
@@ -664,3 +747,42 @@ def test_synlynk_init_installs_pre_commit_hook(tmp_path, monkeypatch):
     assert "-m synlynk instructions ack --pre-commit" in hook_path.read_text()
     assert (tmp_path / ".synlynk" / "instructions.json").exists()
 
+def test_agents_md_is_harness_neutral_with_resolution_block(tmp_path, monkeypatch):
+    """Shared AGENTS.md carries a resolution block, not one harness's identity."""
+    monkeypatch.chdir(tmp_path)
+    from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+    from synlynk.instructions import _build_templates, _write_instruction_file
+
+    tmpl = _build_templates()["AGENTS.md"]
+    assert "## Harness resolution (read first)" in tmpl
+    assert "SYNLYNK_HARNESS_NAME" in tmpl
+    assert "Muse: also load MUSE.md." in tmpl
+    # No single-harness operational directives.
+    assert "synlynk Codex Instructions" not in tmpl
+    assert "Co-Authored-By: Codex <noreply@openai.com>" not in tmpl.split("|")[0]
+    assert "## Your Role" not in tmpl
+    # One row per AGENTS.md-loading harness with an identity convention.
+    loaders = sorted(
+        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file") == "AGENTS.md"
+    )
+    assert set(loaders) >= {"codex", "muse"}
+    assert "| codex | Codex (openai-codex) |" in tmpl
+    assert "| muse" in tmpl and "Muse (muse-spark)" in tmpl
+    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in tmpl
+    assert "feat/codex/" in tmpl and "feat/muse/" in tmpl
+
+    # The generated output keeps its constitution citation for the gate.
+    from synlynk.constitution_gate import scan_file_for_citations
+
+    _write_instruction_file("AGENTS.md", "codex", tmpl, "html")
+    assert "law-1" in scan_file_for_citations("AGENTS.md")
+
+    # Doctor reports no drift and no sharing warning for the new output.
+    from synlynk.doctor import _hc_instruction_files, _hc_instruction_file_sharing
+
+    for fname, tool in (("CLAUDE.md", "claude"), ("GEMINI.md", "agy"), ("GROK.md", "grok")):
+        with open(fname, "w", encoding="utf-8") as f:
+            f.write(f"<!-- synlynk:start version=\"test\" tool=\"{tool}\" -->\n# {fname}\n<!-- synlynk:end -->\n")
+    assert _hc_instruction_files().status == "ok"
+    assert _hc_instruction_file_sharing().status == "ok"

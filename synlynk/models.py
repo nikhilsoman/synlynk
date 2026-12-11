@@ -85,9 +85,12 @@ def _remote(model_id: str, family_id: str, harness: str, tier=EntitlementTier.ME
 
 BUILTIN_FAMILIES = (
     ModelFamily("claude-5", "anthropic", ContextGeometry(200_000, 16_384, True), ("tool_calling", "json_schema", "vision", "prompt_caching")),
+    ModelFamily("gemini-4", "google", ContextGeometry(1_000_000, 32_768, True), ("tool_calling", "json_schema", "vision")),
     ModelFamily("gemini-3", "google", ContextGeometry(1_000_000, 32_768, True), ("tool_calling", "json_schema", "vision")),
+    ModelFamily("gpt-6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("gpt-5.6", "openai", ContextGeometry(400_000, 32_768, True), ("tool_calling", "json_schema")),
     ModelFamily("grok-4", "xai", ContextGeometry(500_000, 0, True), ("tool_calling", "json_schema", "vision")),
+    ModelFamily("muse-spark", "meta", ContextGeometry(1_007_997, 128_000, True), ("tool_calling", "json_schema")),
     ModelFamily("gemma-2", "meta", ContextGeometry(8_192, 4_096, False), ("tool_calling",)),
     ModelFamily("deepseek-r1", "local", ContextGeometry(128_000, 8_192, True), ("tool_calling",)),
     ModelFamily("qwen2-5", "alibaba", ContextGeometry(128_000, 8_192, False), ("tool_calling",)),
@@ -104,18 +107,25 @@ BUILTIN_MODEL_CATALOG = (
     _remote("claude-haiku-4-5-20251001", "claude-5", "claude", EntitlementTier.INCLUDED_IN_BASE),
     # Live `agy models` roster as of 2026-10-14 (gh:#2268). The previous
     # gemini-3.7-flash-medium / gemini-3.1-pro-* ids are rejected by the CLI.
+    _remote("gemini-4-hydrogen-low", "gemini-4", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gemini-4-hydrogen-medium", "gemini-4", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gemini-4-hydrogen-high", "gemini-4", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
+    _remote("gemini-4-hydrogen-xhigh", "gemini-4", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("gemini-3.8-flash-low", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-medium", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-high", "gemini-3", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("claude-sonnet-4-6", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("claude-opus-4-6-thinking", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("gpt-oss-120b-medium", "gpt-5.6", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gpt-6.1-terra", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-5.6-luna", "gpt-5.6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     # Live `grok models` roster as of 2026-10-21 (gh:#2457).
     _remote("grok-4.7", "grok-4", "grok", EntitlementTier.METERED_EXTRA_USAGE_ONLY),
     _remote("grok-4.7-build-fast", "grok-4", "grok", EntitlementTier.METERED_EXTRA_USAGE_ONLY),
     _remote("grok-4.6", "grok-4", "grok", EntitlementTier.INCLUDED_IN_BASE),
     _remote("grok-4.5", "grok-4", "grok", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("muse-spark-1.3", "muse-spark", "muse", EntitlementTier.SUBSCRIPTION_CAPPED),
+    _remote("muse-spark-1.2", "muse-spark", "muse", EntitlementTier.SUBSCRIPTION_CAPPED),
     ModelSpec("Ornith-1.0-9B-4bit", "ornith-1", "local", locality="on_device_local", quantization="4bit", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
     ModelSpec("gemma-2-9b-it-q4", "gemma-2", "local", locality="on_device_local", quantization="Q4_K_M", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
     ModelSpec("deepseek-r1", "deepseek-r1", "local", locality="on_device_local", entitlement_tier=EntitlementTier.ZERO_COST_LOCAL),
@@ -149,7 +159,7 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
         "tiers": {
             "fast": {
                 "claude": "claude-haiku-4-5-20251001",
-                "agy": "gemini-3.8-flash-medium",
+                "agy": "gemini-4-hydrogen-medium",
                 "codex": "gpt-5.6-luna",
                 "grok": "grok-4.6",
                 "local": "Ornith-1.0-9B-4bit",
@@ -157,8 +167,8 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
             },
             "pro": {
                 "claude": "claude-sonnet-5",
-                "agy": "gemini-3.8-flash-high",
-                "codex": "gpt-5.6-luna",
+                "agy": "gemini-4-hydrogen-high",
+                "codex": "gpt-6.1-terra",
                 "grok": "grok-4.7",
                 "local": "Ornith-1.0-9B-4bit",
                 "muse": "muse-spark-1.3",
@@ -182,9 +192,9 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
 # Heads match `agy models` on 2026-10-14; the heuristic below covers the
 # next rename without another hardcoded-only failure (gh:#2268).
 _AGY_TIER_DISCOVERY_PREFERENCE = {
-    "fast": ("gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-3.8-flash-high"),
-    "pro": ("gemini-3.8-flash-high", "gemini-3.8-flash-medium", "claude-sonnet-4-6"),
-    "reasoning": ("claude-opus-4-6-thinking", "gemini-3.8-flash-high", "claude-sonnet-4-6"),
+    "fast": ("gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-3.8-flash-high"),
+    "pro": ("gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "claude-sonnet-4-6"),
+    "reasoning": ("gemini-4-hydrogen-xhigh", "claude-opus-4-6-thinking", "gemini-4-hydrogen-high", "gemini-3.8-flash-high", "claude-sonnet-4-6"),
 }
 
 # Preference order when a catalog id is absent from the live Grok roster (gh:#2291).
@@ -200,7 +210,7 @@ _GROK_TIER_DISCOVERY_PREFERENCE = {
 # (gh:#2291, gh:#2552).
 _CODEX_TIER_DISCOVERY_PREFERENCE = {
     "fast": ("gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-6-luna"),
-    "pro": ("gpt-5.6-terra",),
+    "pro": ("gpt-6.1-terra", "gpt-5.6-terra"),
     "reasoning": ("gpt-5.6-sol", "gpt-6.1-sol"),
 }
 
@@ -354,6 +364,36 @@ def _pick_discovered_tier_model(harness: str, tier: str, configured: str, discov
     return configured
 
 
+def _pick_unclassified_tier_model(
+    harness: str, tier: str, configured: str, candidates: list[str],
+) -> str:
+    """Use unclassified rows only when they carry an unambiguous tier signal."""
+    if configured in candidates:
+        return configured
+    preferences = {
+        "agy": _AGY_TIER_DISCOVERY_PREFERENCE,
+        "grok": _GROK_TIER_DISCOVERY_PREFERENCE,
+        "codex": _CODEX_TIER_DISCOVERY_PREFERENCE,
+    }.get(harness, {})
+    preference_tiers = {
+        candidate: sum(candidate in values for values in preferences.values())
+        for values in preferences.values()
+        for candidate in values
+    }
+    for candidate in preferences.get(tier, ()):
+        if candidate in candidates and preference_tiers.get(candidate, 0) == 1:
+            return candidate
+    if len(candidates) < 2:
+        return configured
+    heuristic = (
+        _heuristic_agy_tier_model(tier, candidates) if harness == "agy"
+        else _heuristic_grok_tier_model(tier, candidates) if harness == "grok"
+        else _heuristic_codex_tier_model(tier, candidates) if harness == "codex"
+        else None
+    )
+    return heuristic or configured
+
+
 # A scraped log fragment is not a model id (gh:#2441). Execution-log rows
 # have been observed with values such as "'unknown'\nsynlynk/db.py:3772:",
 # 'job.get("model_version")', and '_pkg("extract_model_version")(log_text,'.
@@ -432,6 +472,31 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
                 if live_models and harness in ("agy", "grok", "codex"):
                     return _pick_discovered_tier_model(harness, tier, model_id, live_models)
                 return model_id
+        if harness in ("agy", "grok", "codex") and not live_models:
+            unclassified_models = [
+                row["model_id"]
+                for row in get_active_harness_models(conn, harness=harness)
+                if row.get("complexity_tier") in (None, "low", "medium", "high")
+                and is_plausible_model_id(row.get("model_id"))
+                and row["model_id"] in allowlisted
+            ]
+            if unclassified_models:
+                configured = _static_tier_model(tier, harness, repo_path)
+                fallback_candidates = unclassified_models
+                static_tiers = {
+                    _static_tier_model(name, harness, repo_path)
+                    for name in ("fast", "pro", "reasoning")
+                }
+                if tier != "fast" and len(static_tiers) == 1 and configured in unclassified_models:
+                    fallback_candidates = [
+                        model_id for model_id in unclassified_models
+                        if model_id != configured
+                    ]
+                fallback = _pick_unclassified_tier_model(
+                    harness, tier, configured, fallback_candidates
+                )
+                if fallback:
+                    return fallback
         # No allowlisted discovery row: fall through to the curated static
         # fallback below instead of returning a scraped or retired model.
 
@@ -735,6 +800,56 @@ def probe_cli_harness(harness: str, executable: str | None = None, timeout: floa
     return specs
 
 
+_MUSE_CATALOG_SCHEMA_VERSIONS = {3}
+
+
+def _muse_catalog_dir() -> Path:
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return Path(base) / "muse" / "model-catalog"
+
+
+def probe_muse_catalog() -> list[ModelSpec]:
+    """Read visible models from Muse's verified provider-catalog cache."""
+    specs: list[ModelSpec] = []
+    for path in sorted(_muse_catalog_dir().glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        # The cache is external input: tolerate any malformed shape so one bad
+        # file can never abort model discovery for the other harnesses.
+        if not isinstance(data, dict):
+            continue
+        if data.get("schema_version") not in _MUSE_CATALOG_SCHEMA_VERSIONS:
+            continue
+        rows = data.get("rows")
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, dict) or row.get("visibility") != "visible":
+                continue
+            model_id = row.get("model_id")
+            if not isinstance(model_id, str) or not model_id:
+                continue
+            specs.append(
+                ModelSpec(
+                    model_id,
+                    "muse-spark",
+                    "muse",
+                    entitlement_tier=EntitlementTier.SUBSCRIPTION_CAPPED,
+                    discovered=True,
+                    discovery_source="provider_catalog",
+                    probe_rates={
+                        "context_window_tokens": row.get("context_limit"),
+                        "max_output_tokens": row.get("output_limit"),
+                        "is_default": bool(row.get("is_default")),
+                        "is_current": bool(row.get("is_current")),
+                    },
+                )
+            )
+    return specs
+
+
 def discovered_model_ids(harness: str) -> list[str]:
     """Return live model ids from the same probe ``discover_models()`` uses.
 
@@ -906,8 +1021,20 @@ def _read_codex_configured_model() -> str | None:
         return None
 
 
+def _read_muse_configured_model() -> str | None:
+    """Read Muse's configured model from ~/.config/muse/settings.json."""
+    try:
+        config_home = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+        path = Path(config_home) / "muse" / "settings.json"
+        value = json.loads(path.read_text(encoding="utf-8")).get("model")
+        return value if isinstance(value, str) and value else None
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
 _CONFIG_MODEL_READERS = {
     "codex": _read_codex_configured_model,
+    "muse": _read_muse_configured_model,
 }
 
 
@@ -1058,6 +1185,18 @@ def _discover_native_harness(harness: str) -> list[dict[str, Any]]:
         specs = probe_local_runtimes()
         if specs:
             return _rows_from_probe_specs(specs)
+    elif harness == "muse":
+        specs = probe_muse_catalog()
+        if specs:
+            return _rows_from_probe_specs(specs)
+        reader = _CONFIG_MODEL_READERS.get("muse")
+        configured = reader() if reader else None
+        if configured:
+            return [
+                _discovery_row(
+                    "muse", configured, "config_file", None, from_probe=False
+                )
+            ]
     else:
         reader = _CONFIG_MODEL_READERS.get(harness)
         if reader is not None:

@@ -48,6 +48,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 
@@ -977,8 +978,9 @@ def _push_worktree_branch_if_needed(
     worktree_branch: Optional[str],
     git_state: dict,
     force_push: bool = False,
+    env: Optional[dict] = None,
 ) -> bool:
-    """Pushes the worktree branch when it is ahead of origin or we just created a commit."""
+    """Push the worktree branch without falling back to the host GitHub identity."""
     if not worktree_path or not worktree_branch:
         return False
 
@@ -996,6 +998,7 @@ def _push_worktree_branch_if_needed(
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
     except FileNotFoundError:
         print(f"  ⚠ git push skipped for {worktree_branch}: git binary not available")
@@ -1604,6 +1607,7 @@ def _finalize_completed_worktree_job(job: dict, git_state: Optional[dict]) -> No
             worktree_branch,
             git_state,
             force_push=created_commit or git_state.get("commits_ahead", 0) > 0,
+            env=_role_gh_env_for_job(job),
         )
         if job.get("scope_paths") and not job.get("requires_gh_write"):
             print(
@@ -6457,7 +6461,12 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             print(f"No summary for {summary} -- job may still be running or predates this feature")
             return
         with open(summary_path) as f:
-            print(f.read(), end="")
+            summary_text = f.read()
+            print(summary_text, end="" if summary_text.endswith("\n") else "\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(scan_delta)
         return
 
     if stalled:

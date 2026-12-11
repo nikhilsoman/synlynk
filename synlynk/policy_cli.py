@@ -42,7 +42,26 @@ def cmd_policy_check_merge(role: str) -> int:
     Intended to be run by a dispatched reviewer agent before it calls
     `gh pr merge` itself, per the project's PR Review Discipline convention
     ("the reviewer alone must merge"). Non-zero exit means: do not merge.
+    An untrusted instruction receipt blocks here as well as in the gh shim,
+    so a reviewer that does run this check cannot treat the warning as advisory.
     """
+    from synlynk.gh_shim import instruction_receipt_merge_refusal
+
+    refusal = instruction_receipt_merge_refusal(["pr", "merge"], env=os.environ)
+    if refusal:
+        print(f"BLOCKED: {refusal}")
+        return 1
+    # Shadow-harness (P5.4) merge refusal: this check takes no PR number, but the
+    # calling harness identity is in the environment. A shadow job must never
+    # clear the merge check. Unlike approve/request-changes, the review upgrade
+    # flag does NOT lift this: merge stays refused until a separate upgrade.
+    from synlynk.db import _shadow_harnesses
+
+    harness = (os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    if harness in _shadow_harnesses():
+        print(f"BLOCKED: harness {harness!r} is shadow-only and cannot merge "
+              "— post a COMMENT review instead")
+        return 1
     result = check_authority("merge", role=role, repo_path=os.getcwd())
     if not result.allowed:
         print(f"BLOCKED: role {role!r} is not authorized to merge — {result.reason}")

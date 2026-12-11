@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -61,12 +62,12 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_NET: True,
         CAP_REVIEW: True,
     },
-    # CAP_GH_WRITE and CAP_REVIEW narrowed 2026-10-23 under the Muse
-    # capability-readiness plan (gh:#2554), pending empirical calibration.
+    # CAP_REVIEW remains narrowed under the Muse capability-readiness plan;
+    # review stays non-binding until the shadow-review work is complete.
     "muse": {
         CAP_SHELL: True,
         CAP_WORKSPACE_WRITE: True,
-        CAP_GH_WRITE: False,
+        CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: False,
     },
@@ -78,6 +79,25 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_REVIEW: False,
     },
 }
+
+def capability_status(harness: str, capability: str) -> str:
+    """Report a harness capability as capable, shadow, or incapable.
+
+    A review capability the harness lacks is "shadow" when the harness is listed
+    in ``capability_policy.shadow_only_harnesses`` (single source of truth, shared
+    with dispatch routing): it is tracked for evidence but must not gate live
+    dispatch decisions.
+    """
+    harness_key = harness.strip().lower()
+    norm_cap = normalize_capability_name(capability)
+    profile = HARNESS_CAPABILITY_PROFILES.get(harness_key, {})
+    # Shadow policy takes precedence over a static "capable" profile.
+    if norm_cap == CAP_REVIEW and harness_key in _shadow_only_harnesses():
+        return "shadow"
+    if profile.get(norm_cap, False):
+        return "capable"
+    return "incapable"
+
 
 # Standard Capability Aliases
 _CAP_ALIASES = {
@@ -109,7 +129,6 @@ _GH_WRITE_PATTERNS = re.compile(
     r"\b(gh pr|gh issue|review pr|merge pr|create pr|open pr|approve pr|pr review)\b",
     re.IGNORECASE,
 )
-
 
 class IncompatibleHarnessCapabilityError(RuntimeError):
     """Raised when a forced harness lacks required capabilities."""
@@ -152,10 +171,9 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # Review dispatches receive a read-only permission profile. The local
-    # aider adapter cannot enforce that profile, so it must not be selected
-    # as an autonomous fallback for review work.
-    if task_type in {"review", "pr_review"}:
+    # Muse has CAP_REVIEW false so it cannot be chosen for explicitly typed
+    # verdict work (types review, pr_review, pr_merge).
+    if task_type in {"review", "pr_review", "pr_merge"}:
         required.add(CAP_REVIEW)
 
     if task:
@@ -211,18 +229,77 @@ def evaluate_harness_capabilities(
     return CapabilityEvaluationResult(allowed=True, missing_capabilities=[], reason=None)
 
 
-# In-memory fast probe cache: (harness, capability) -> (timestamp, is_capable)
-_PROBE_CACHE: Dict[tuple[str, str], tuple[float, bool]] = {}
+def _runtime_capability_evaluation(
+    harness: str,
+    required_capabilities: Set[str],
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
+) -> CapabilityEvaluationResult:
+    """Apply the live capability gate after static profile evaluation."""
+    static_result = evaluate_harness_capabilities(
+        harness, required_capabilities, grants=grants, revokes=revokes
+    )
+    if not static_result.allowed:
+        return static_result
+
+    missing = [
+        normalize_capability_name(capability)
+        for capability in required_capabilities
+        if not probe_harness_runtime_capability(
+            harness, capability, grants=grants, revokes=revokes
+        )
+    ]
+    if missing:
+        return CapabilityEvaluationResult(
+            allowed=False,
+            missing_capabilities=sorted(set(missing)),
+            reason=(
+                f"Harness '{harness}' failed runtime capability probe: "
+                f"{', '.join(sorted(set(missing)))}"
+            ),
+        )
+    return static_result
+
+
+# In-memory fast probe cache includes overrides to avoid stale grant results.
+_PROBE_CACHE: Dict[
+    tuple[str, str, tuple[str, ...], tuple[str, ...], bool, bool, bool], tuple[float, bool]
+] = {}
 
 
 def probe_harness_runtime_capability(
     harness: str,
     capability: str,
     ttl_seconds: float = 300.0,
+    grants: Optional[Iterable[str]] = None,
+    revokes: Optional[Iterable[str]] = None,
 ) -> bool:
     """Probe whether the harness runtime environment currently satisfies the capability."""
+    harness_key = harness.strip().lower()
     norm_cap = normalize_capability_name(capability)
-    cache_key = (harness, norm_cap)
+    grant_keys = tuple(sorted(normalize_capability_name(str(g)) for g in (grants or ()) if g))
+    revoke_keys = tuple(sorted(normalize_capability_name(str(r)) for r in (revokes or ()) if r))
+    grok_shell_disabled = (
+        harness_key == "grok"
+        and norm_cap == CAP_SHELL
+        and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1"
+    )
+    pytest_mode = bool(os.environ.get("PYTEST_CURRENT_TEST"))
+    cli_name = harness_key
+    if harness_key == "local":
+        cli_name = "aider"
+    elif harness_key == "agy":
+        cli_name = "agy"
+    has_binary = shutil.which(cli_name) is not None
+    cache_key = (
+        harness_key,
+        norm_cap,
+        grant_keys,
+        revoke_keys,
+        grok_shell_disabled,
+        pytest_mode,
+        has_binary,
+    )
     now = time.time()
 
     if cache_key in _PROBE_CACHE:
@@ -231,30 +308,55 @@ def probe_harness_runtime_capability(
             return cached_val
 
     # Check baseline static profile first
-    static_eval = evaluate_harness_capabilities(harness, {norm_cap})
+    static_eval = evaluate_harness_capabilities(
+        harness_key, {norm_cap}, grants=grant_keys, revokes=revoke_keys
+    )
     if not static_eval.allowed:
         _PROBE_CACHE[cache_key] = (now, False)
         return False
 
     # Check runtime overrides (e.g. environment or binary existence)
     if norm_cap == CAP_SHELL:
-        if harness == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
+        if harness_key == "grok" and os.environ.get("SYNLYNK_GROK_SHELL_DISABLED") == "1":
             allowed = False
             _PROBE_CACHE[cache_key] = (now, allowed)
             return allowed
 
-    # Check CLI binary existence in PATH
-    cli_name = harness
-    if harness == "local":
-        cli_name = "aider"
-    elif harness == "agy":
-        cli_name = "agy"
-
-    has_binary = shutil.which(cli_name) is not None
     # If binary is found or standard mock/test mode, accept True
     res = True if has_binary or os.environ.get("PYTEST_CURRENT_TEST") else False
     _PROBE_CACHE[cache_key] = (now, res)
     return res
+
+
+_SHADOW_ONLY_DEFAULT = frozenset({"muse"})
+
+
+def _shadow_only_harnesses() -> frozenset:
+    """Return harnesses restricted to shadow/advisory work from policy."""
+    current = os.getcwd()
+    while True:
+        candidate = os.path.join(current, ".synlynk", "policy.json")
+        if os.path.isfile(candidate):
+            try:
+                with open(candidate, "r", encoding="utf-8") as handle:
+                    policy = json.load(handle)
+                if not isinstance(policy, dict):
+                    return _SHADOW_ONLY_DEFAULT
+                capability = policy.get("capability_policy", {})
+                if not isinstance(capability, dict):
+                    return _SHADOW_ONLY_DEFAULT
+                if "shadow_only_harnesses" not in capability:
+                    return _SHADOW_ONLY_DEFAULT
+                value = capability["shadow_only_harnesses"]
+                if not isinstance(value, list):
+                    return _SHADOW_ONLY_DEFAULT
+                return frozenset(str(name).strip().lower() for name in value if str(name).strip())
+            except (OSError, ValueError):
+                return _SHADOW_ONLY_DEFAULT
+        parent = os.path.dirname(current)
+        if parent == current:
+            return _SHADOW_ONLY_DEFAULT
+        current = parent
 
 
 def resolve_capable_dispatch_harness(
@@ -270,8 +372,21 @@ def resolve_capable_dispatch_harness(
     requires_gh_write: bool = False,
     excluded_harnesses: Optional[Iterable[str]] = None,
 ) -> str:
-    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics."""
+    """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics.
+
+    Untyped GitHub-write work is never auto-routed to a shadow-only harness;
+    ordinary untyped implement/test work still can be.
+    """
+    if required_capabilities is None:
+        required_capabilities = infer_task_required_capabilities(
+            task=task,
+            task_type=task_type,
+            requires=requires,
+            requires_gh_write=requires_gh_write,
+        )
     excluded_set = {h.strip().lower() for h in (excluded_harnesses or ())}
+    if CAP_GH_WRITE in required_capabilities and not task_type and not force_agent:
+        excluded_set |= _shadow_only_harnesses()
     if candidate_harness.lower() in excluded_set:
         if force_agent:
             raise IncompatibleHarnessCapabilityError(
@@ -281,16 +396,8 @@ def resolve_capable_dispatch_harness(
     else:
         candidate_eligible = True
 
-    if required_capabilities is None:
-        required_capabilities = infer_task_required_capabilities(
-            task=task,
-            task_type=task_type,
-            requires=requires,
-            requires_gh_write=requires_gh_write,
-        )
-
     if candidate_eligible:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -299,7 +406,7 @@ def resolve_capable_dispatch_harness(
         if eval_result.allowed:
             return candidate_harness
     else:
-        eval_result = evaluate_harness_capabilities(
+        eval_result = _runtime_capability_evaluation(
             candidate_harness,
             required_capabilities,
             grants=grants,
@@ -309,10 +416,10 @@ def resolve_capable_dispatch_harness(
     # Candidate does NOT satisfy requirements (or is excluded and force_agent is False)
     if force_agent:
         missing_str = ", ".join(eval_result.missing_capabilities)
-        raise IncompatibleHarnessCapabilityError(
-            f"Dispatch refused: forced harness '{candidate_harness}' lacks required capabilities: {missing_str}. "
-            f"Set explicit grants or choose a capable harness."
+        reason = eval_result.reason or (
+            f"Harness '{candidate_harness}' lacks required capabilities: {missing_str}"
         )
+        raise IncompatibleHarnessCapabilityError(f"Dispatch refused: {reason}")
 
     # Autonomous rerouting through fallback chain
     if fallback_chain is None:
@@ -322,7 +429,7 @@ def resolve_capable_dispatch_harness(
     for alt_harness in fallback_chain:
         if alt_harness == candidate_harness or alt_harness.lower() in excluded_set:
             continue
-        alt_eval = evaluate_harness_capabilities(
+        alt_eval = _runtime_capability_evaluation(
             alt_harness,
             required_capabilities,
             grants=grants,

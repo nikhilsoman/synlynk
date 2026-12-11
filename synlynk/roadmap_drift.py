@@ -183,3 +183,41 @@ def classify_roadmap_drift(
         return "pass", "no roadmap drift detected"
     summary = "; ".join(f["detail"] for f in findings)
     return "warn", summary
+
+
+def backlog_disposition_report(conn) -> list[dict[str, Any]]:
+    """Return deterministic dispositions for active stories needing review.
+
+    Completed stories and stories with both a goal and GitHub issue are already
+    accounted for and are omitted.  The remaining rows are the auditable v0.29
+    consolidation surface; no state is mutated.
+    """
+    rows = conn.execute(
+        "SELECT story_id, title, status, goal_id, gh_issue, superseded_by "
+        "FROM stories WHERE COALESCE(status, 'open') NOT IN "
+        "('done', 'closed', 'archived', 'cancelled') "
+        "AND (superseded_by IS NOT NULL OR goal_id IS NULL OR gh_issue IS NULL) "
+        "ORDER BY story_id"
+    ).fetchall()
+    report: list[dict[str, Any]] = []
+    for story_id, title, status, goal_id, gh_issue, successor_id in rows:
+        if successor_id:
+            disposition = "superseded"
+        elif goal_id is None and gh_issue is None:
+            disposition = "needs_goal_and_issue"
+        elif goal_id is None:
+            disposition = "needs_goal"
+        else:
+            disposition = "needs_issue"
+        report.append(
+            {
+                "story_id": story_id,
+                "title": title,
+                "status": status,
+                "goal_id": goal_id,
+                "gh_issue": gh_issue,
+                "successor_id": successor_id,
+                "disposition": disposition,
+            }
+        )
+    return report

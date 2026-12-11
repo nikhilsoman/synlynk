@@ -63,7 +63,7 @@ _CODEX_NETWORK_PERMISSION = "run:install"
 # Measured 2026-10-14 from capability_ratings (14-day AVG(quality), n>=5).
 # This is the shared routing source for GitHub-write dispatch and independent
 # Local-pilot review selection; consumers must not duplicate this ranking.
-GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy")
+GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy", "muse")
 
 # Known baseline capabilities per agent CLI.
 # Roles: "architect" (design/docs), "builder" (implement), "verifier" (test/review),
@@ -71,6 +71,7 @@ GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy")
 HARNESS_CAPABILITY_BASELINES = {
     "claude": {
         "cli": "claude",
+        "instruction_file": "CLAUDE.md",
         "can_gh_write": True,
         "non_interactive_flags": ["--print"],
         "dispatch_flags": {
@@ -111,6 +112,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "codex": {
         "cli": "codex",
+        "instruction_file": "AGENTS.md",
         "can_gh_write": True,
         # 'exec' subcommand + '-' reads prompt from stdin without requiring a TTY.
         # 'codex exec' sets approval:never by default — no bypass flag needed.
@@ -162,6 +164,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "agy": {
         "cli": "agy",
+        "instruction_file": "GEMINI.md",
         "can_gh_write": True,
         "non_interactive_flags": [],
         "prompt_flag": "-p",     # placed last: agy -p "$PROMPT"
@@ -204,6 +207,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "grok": {
         "cli": "grok",
+        "instruction_file": "GROK.md",
         # Live TC-9 retest passed on 2026-10-04 (gh:#2034) after LIVE-13
         # permission-bypass fixes in PRs #1734/#1735.
         "can_gh_write": True,
@@ -216,7 +220,9 @@ HARNESS_CAPABILITY_BASELINES = {
                 "--permission-mode",
                 "--output-format",
                 "--model",
+                "--rules",
                 "--single",
+                "--sandbox",
             ],
             "invalid_flags": ["--yes", "--dangerously-skip-permissions", "--print", "--non-interactive"],
             # Not unconditionally required (gh:#1925 part 1) — added explicitly
@@ -249,6 +255,9 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "local": {
         "cli": "aider",
+        # Local/gateway harnesses run against the repo root, where the shared
+        # AGENTS.md is the operative convention file for sharing-drift checks.
+        "instruction_file": "AGENTS.md",
         "can_gh_write": False,
         "non_interactive_flags": [],
         "dispatch_flags": {
@@ -279,6 +288,9 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "openrouter": {
         "cli": "synlynk",
+        # Gateway dispatch operates on the repo; AGENTS.md declared so the
+        # instruction-file sharing check covers it.
+        "instruction_file": "AGENTS.md",
         "can_gh_write": False,
         # "gateway dispatch" is the real subcommand (synlynk/cli.py:598-603).
         # --model is appended generically by dispatch_agent() when a model
@@ -308,7 +320,8 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "muse": {
         "cli": "muse",
-        "can_gh_write": False,
+        "instruction_file": "AGENTS.md",
+        "can_gh_write": True,
         "non_interactive_flags": ["exec"],
         "prompt_via_arg": True,
         "dispatch_flags": {
@@ -343,7 +356,7 @@ HARNESS_CAPABILITY_BASELINES = {
                 "missing api key",
             ],
         },
-        "roles": ["builder"],
+        "roles": ["builder", "verifier"],
         "env_passthrough": ["MUSE_API_KEY", "META_API_KEY"],
         "strengths": ["surgical refactoring", "algorithmic synthesis", "automated unit testing", "high throughput"],
     },

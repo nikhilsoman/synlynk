@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional
 ROLE_TASK_TYPE_COMPAT: Dict[str, List[str]] = {
     "dev": [
         "implement", "test", "css", "templates", "content", "subpages",
-        "canvas", "js", "infra", "refactor", "cli-plumbing",
+        "canvas", "js", "infra", "refactor", "cli-plumbing", "calibration",
     ],
     "qa": ["review", "test"],
     "architect": ["review"],
@@ -30,12 +30,14 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
     "org": {"org_id": None, "teams": [], "sso_provider": None, "seat_limits": None},
     "defaults": {
         "role_task_type_compat": ROLE_TASK_TYPE_COMPAT,
+        "workspace_discretion": {"governs": 3, "review": 3, "charter": 3},
         "roadmap_authority": {
             "can_edit_roadmap": ["pm"],
             "can_create_goals": ["pm", "architect"],
         },
         "dev_authority": {
             "task_allocation": {
+                "calibration": {"harness": "codex", "fallback": ["grok", "agy", "claude"]},
                 "implement": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "test": {"harness": "codex", "fallback": ["grok", "agy"]},
                 "css": {"harness": "agy", "fallback": []},
@@ -99,6 +101,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
                     "network",
                     "modify_git_config",
                     "host_files",
+                ],
+            },
+            "muse": {
+                "allowed_tools": [
+                    "read_file", "write_file", "replace_file_content",
+                    "run_command:pytest", "run_command:python",
+                    "run_command:git status", "run_command:git add",
+                    "run_command:git commit", "run_command:git diff",
+                    "run_command:synlynk pr check",
+                    "run_command:synlynk gh --role",
+                ],
+                "prohibited": [
+                    "network", "modify_git_config", "host_files",
+                    "run_command:gh pr merge",
+                    "run_command:gh pr review --approve",
+                    "run_command:gh pr review --request-changes",
                 ],
             },
             "qa": {
@@ -200,7 +218,10 @@ def load_policy(repo_path: str, workspace_name: str = None) -> Dict[str, Any]:
         for key, value in repo_raw.get("overrides", {}).items():
             if key in {"merge_authority", "connector_authority"}:
                 continue
-            merged[key] = value
+            if key == "workspace_discretion" and isinstance(value, dict):
+                merged[key] = {**merged.get(key, {}), **value}
+            else:
+                merged[key] = value
 
     return merged
 
@@ -367,7 +388,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
     policy = load_policy(repo_path=repo_path)
     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
-    return profiles.get(role, profiles.get("dev", {}))
+    profile = profiles.get(role, profiles.get("dev", {}))
+    if role == "muse":
+        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
+        return {
+            "allowed_tools": list(dict.fromkeys(
+                profile.get("allowed_tools", []) + required["allowed_tools"]
+            )),
+            "prohibited": list(dict.fromkeys(
+                profile.get("prohibited", []) + required["prohibited"]
+            )),
+        }
+    return profile
 
 
 DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]

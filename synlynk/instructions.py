@@ -117,6 +117,15 @@ RELOAD_TIER_BY_FILE = {
     "GROK.md": RELOAD_TIER_PER_TURN,
 }
 
+# Identity rows for harnesses sharing AGENTS.md. Engines/trailers mirror the
+# canonical values in _tool_header and dispatch identity headers. Only
+# harnesses with a commit-trailer/branch-prefix convention appear here;
+# transport harnesses (local/openrouter) take no branches or trailers.
+_SHARED_AGENTS_IDENTITY_ROWS = {
+    "codex": ("Codex (openai-codex)", "Co-Authored-By: Codex <noreply@openai.com>"),
+    "muse": ("Muse (muse-spark)", "Co-Authored-By: Muse Spark <noreply@meta.com>"),
+}
+
 
 def resolve_file_reload_tier(name: str) -> str:
     """Return the reload tier ("session" or "per-turn") for a target file or harness.
@@ -549,11 +558,13 @@ def _extract_gh_ids(content: str) -> dict:
     return result
 
 def _build_templates(org: str = None, repo: str = None, project_id: str = None,
-                     owner: str = None, agent_slots: dict = None) -> dict:
+                     owner: str = None, agent_slots: dict = None,
+                     trigger_tier: Optional[int] = None) -> dict:
     """Returns TEMPLATES dict with parameterized values filled in."""
     _pid = project_id or "TODO: PROJECT_ID"
     _agent_slots = agent_slots or {"claude": "claude", "agy": "agy", "codex": "codex", "grok": "grok"}
-    _trigger_registry_section = render_trigger_phrase_section(_current_trigger_registry_tier())
+    _tier = _current_trigger_registry_tier() if trigger_tier is None else trigger_tier
+    _trigger_registry_section = render_trigger_phrase_section(_tier)
     _lifecycle_checkpoint_section = render_lifecycle_checkpoint_section()
     _session_protocol = """\
 ## Session Start (every session, no exceptions)
@@ -724,12 +735,30 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
         )
     )
 
+    _agents_loaders = sorted(
+        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file") == "AGENTS.md"
+        and name in _SHARED_AGENTS_IDENTITY_ROWS
+    )
+    _agents_rows = "\n".join(
+        f"| {name} | {_SHARED_AGENTS_IDENTITY_ROWS[name][0]} "
+        f"| `{_SHARED_AGENTS_IDENTITY_ROWS[name][1]}` "
+        f"| `feat/{name}/` or `fix/{name}/` |"
+        for name in _agents_loaders
+    )
     _agents_md = (
-        _tool_header(
-            "synlynk Codex Instructions", "openai-codex",
-            "Co-Authored-By: Codex <noreply@openai.com>",
-            "codex",
-        )
+        "# synlynk AGENTS Instructions\n"
+        "\n"
+        "<!-- constitution: law-1 -->\n"
+        "## Harness resolution (read first)\n"
+        "This file is read by more than one harness. Determine your harness from the SYNLYNK_HARNESS_NAME environment variable, or from your own product name if it is unset, then use only that row. Muse: also load MUSE.md.\n"
+        "\n"
+        "| Harness | Identity | Commit trailer | Branch prefix |\n"
+        "|:---|:---|:---|:---|\n"
+        f"{_agents_rows}\n"
+        "\n"
+        + _proposal_approval_continuity
+        + _shared_protocol_pointer
     )
 
     _grok_md = (
@@ -1083,10 +1112,17 @@ def install_pre_commit_hook(repo_root: Path) -> None:
             text=True,
         )
         if configured_hooks_path.returncode == 0 and configured_hooks_path.stdout.strip():
+            current_hooks_path = configured_hooks_path.stdout.strip()
             print(
                 f"  core.hooksPath already set to "
-                f"{configured_hooks_path.stdout.strip()!r}; leaving it unchanged"
+                f"{current_hooks_path!r}; leaving it unchanged"
             )
+            if current_hooks_path.rstrip("/") != "githooks":
+                print(
+                    "  note: githooks/commit-msg (harness trailer and branch-namespace "
+                    "identity gate) only runs from that directory; copy or call it from "
+                    f"{current_hooks_path!r} to enforce it"
+                )
         else:
             if configured_hooks_path.returncode not in (0, 1):
                 configured_hooks_path.check_returncode()
