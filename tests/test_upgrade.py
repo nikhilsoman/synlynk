@@ -344,6 +344,25 @@ def test_resolve_max_semver_release_tag_returns_none_when_gh_fails(monkeypatch):
     assert resolve_max_semver_release_tag() is None
 
 
+def test_resolve_max_semver_release_tag_ignores_non_semver_tags(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    list_output = (
+        '[{"tagName":"latest","isDraft":false,"isPrerelease":false},'
+        '{"tagName":"v0.40.0-rc1","isDraft":false,"isPrerelease":false},'
+        '{"tagName":"v0.40","isDraft":false,"isPrerelease":false}]'
+    )
+
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda args, **kwargs: subprocess.CompletedProcess(args, 0, stdout=list_output, stderr=""),
+    )
+
+    assert resolve_max_semver_release_tag() is None
+
+
 def test_upgrade_dry_run_skips_daemon_install(monkeypatch):
     import importlib
 
