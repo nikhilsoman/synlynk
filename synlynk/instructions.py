@@ -549,11 +549,13 @@ def _extract_gh_ids(content: str) -> dict:
     return result
 
 def _build_templates(org: str = None, repo: str = None, project_id: str = None,
-                     owner: str = None, agent_slots: dict = None) -> dict:
+                     owner: str = None, agent_slots: dict = None,
+                     trigger_tier: Optional[int] = None) -> dict:
     """Returns TEMPLATES dict with parameterized values filled in."""
     _pid = project_id or "TODO: PROJECT_ID"
     _agent_slots = agent_slots or {"claude": "claude", "agy": "agy", "codex": "codex", "grok": "grok"}
-    _trigger_registry_section = render_trigger_phrase_section(_current_trigger_registry_tier())
+    _tier = _current_trigger_registry_tier() if trigger_tier is None else trigger_tier
+    _trigger_registry_section = render_trigger_phrase_section(_tier)
     _lifecycle_checkpoint_section = render_lifecycle_checkpoint_section()
     _session_protocol = """\
 ## Session Start (every session, no exceptions)

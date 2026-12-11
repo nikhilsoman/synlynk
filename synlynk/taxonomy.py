@@ -835,9 +835,15 @@ def entries_for_tier(tier) -> list:
 
 
 def entries_up_to_tier(tier: int) -> list:
+    """Return taxonomy entries visible up to `tier`, always keeping orientation gateways."""
     return [
         entry for entry in COMMAND_TAXONOMY
-        if isinstance(entry["maturity_tier"], int) and entry["maturity_tier"] <= tier
+        if entry.get("orientation_gateway")
+        or (
+            isinstance(entry["maturity_tier"], int)
+            and not isinstance(entry["maturity_tier"], bool)
+            and entry["maturity_tier"] <= tier
+        )
     ]
 
 
