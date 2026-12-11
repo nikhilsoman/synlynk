@@ -404,16 +404,32 @@ def test_resolve_refuses_a_prefix_that_matches_two_different_heads(monkeypatch, 
     assert rows[a] == 1 and rows[b] == 0
 
 
-def test_resolve_treats_a_stored_abbreviation_and_its_full_sha_as_one_revision(monkeypatch, conn):
+def test_resolve_refuses_when_a_stored_abbreviation_and_a_full_sha_share_the_prefix(monkeypatch, capsys, conn):
+    """An abbreviated stored SHA cannot prove it is the same commit as a longer one."""
     from synlynk import shadow_review
 
     short = _record(conn, 7, "abcdef0", "WOULD-APPROVE", "job-s")
     full = _record(conn, 7, "abcdef0123456789", "WOULD-APPROVE", "job-f")
     monkeypatch.setattr("synlynk._get_db", lambda: conn)
     assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0") == 1
+    assert "ambiguous" in capsys.readouterr().out
+    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews WHERE resolved_at IS NOT NULL").fetchone()[0] == 0
+    # A longer supplied SHA resolves only the full row; the abbreviation stays unresolved.
+    assert shadow_review.cmd_shadow_review_resolve(
         7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0123456789") == 0
     rows = dict(conn.execute("SELECT id, resolved_at IS NOT NULL FROM shadow_reviews"))
-    assert rows[short] == 1 and rows[full] == 1
+    assert rows[full] == 1 and rows[short] == 0
+
+
+def test_resolve_strips_whitespace_on_stored_shas(monkeypatch, conn):
+    from synlynk import shadow_review
+
+    rid = _record(conn, 7, " abcdef0123 ", "WOULD-APPROVE", "job-w")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
+    assert shadow_review.cmd_shadow_review_resolve(
+        7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0") == 0
+    assert conn.execute("SELECT resolved_at IS NOT NULL FROM shadow_reviews WHERE id=?", (rid,)).fetchone()[0] == 1
 
 
 def test_resolve_does_not_let_a_stub_stored_sha_match_every_head(monkeypatch, conn):

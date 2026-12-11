@@ -263,7 +263,8 @@ def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
     """Fill shadow rows for one PR revision with the binding verdict (supplied explicitly).
 
     A binding verdict belongs to the revision it reviewed, so only rows whose
-    ``head_sha`` matches ``--head-sha`` (full or abbreviated) are resolved; a
+    stored ``head_sha`` starts with ``--head-sha`` (and all share one identical
+    stored value) are resolved; a
     shadow review of an earlier or later revision stays unresolved instead of
     being scored against a verdict that was never about it.
 
@@ -289,21 +290,20 @@ def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
         "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
         (pr_number,),
     ).fetchall():
-        stored = (sha or "").lower()
-        # Only a stored SHA of >=7 characters may match by being a prefix of the
-        # supplied one; a stub like "a" must not match every revision.
-        if stored.startswith(head_sha) or (len(stored) >= 7 and head_sha.startswith(stored)):
+        stored = (sha or "").strip().lower()
+        # The supplied SHA must be a prefix of (or equal to) the stored one. A stored
+        # abbreviation never matches a longer supplied SHA: it cannot prove it names
+        # the same commit, so that row stays unresolved rather than risk mis-scoring.
+        if stored.startswith(head_sha):
             matched.append((rid, stored))
     distinct = sorted({stored for _, stored in matched})
-    # One prefix may only select one revision: two stored SHAs that are not
-    # prefixes of each other are different commits, so refuse instead of
-    # scoring a verdict against a head it never reviewed.
-    for i, a in enumerate(distinct):
-        for b in distinct[i + 1:]:
-            if not (a.startswith(b) or b.startswith(a)):
-                print(f"--head-sha {head_sha} is ambiguous for PR #{pr_number}: "
-                      f"matches {', '.join(distinct)}; pass a longer SHA")
-                return 1
+    # One --head-sha may select exactly one stored revision identity. Any two
+    # different stored values (even when one prefixes the other) might be two
+    # commits, so refuse before updating any row.
+    if len(distinct) > 1:
+        print(f"--head-sha {head_sha} is ambiguous for PR #{pr_number}: "
+              f"matches {', '.join(distinct)}; pass a longer SHA")
+        return 1
     rows = [rid for rid, _ in matched]
     for rid in rows:
         resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer)
