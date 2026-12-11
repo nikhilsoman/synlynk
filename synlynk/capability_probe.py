@@ -91,10 +91,11 @@ def capability_status(harness: str, capability: str) -> str:
     harness_key = harness.strip().lower()
     norm_cap = normalize_capability_name(capability)
     profile = HARNESS_CAPABILITY_PROFILES.get(harness_key, {})
-    if profile.get(norm_cap, False):
-        return "capable"
+    # Shadow policy takes precedence over a static "capable" profile.
     if norm_cap == CAP_REVIEW and harness_key in _shadow_only_harnesses():
         return "shadow"
+    if profile.get(norm_cap, False):
+        return "capable"
     return "incapable"
 
 

@@ -1701,9 +1701,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "resolve", help="Fill shadow rows for a PR with the binding verdict")
     shadow_resolve_parser.add_argument("pr", type=int, help="PR number to resolve")
     shadow_resolve_parser.add_argument("--verdict", default=None,
-        help="Binding verdict (APPROVE or REQUEST_CHANGES); reads GitHub reviews if omitted")
+        help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
     shadow_resolve_parser.add_argument("--reviewer", default=None,
-        help="Binding reviewer harness; read from GitHub with the verdict if omitted")
+        help="Binding reviewer harness; required")
     shadow_review_sub.add_parser(
         "report", help="Print the shadow-review upgrade decision")
 

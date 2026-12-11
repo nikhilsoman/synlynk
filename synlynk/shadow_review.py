@@ -8,17 +8,20 @@ evidence accumulates.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import sqlite3
 import statistics
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 SHADOW_PREFIX = "SHADOW (muse):"
 VERDICTS = ("WOULD-APPROVE", "WOULD-REQUEST-CHANGES", "WOULD-MERGE", "WOULD-NOT-MERGE")
-_VERDICT_RE = re.compile(r"^VERDICT:\s*(WOULD-APPROVE|WOULD-REQUEST-CHANGES|WOULD-MERGE|WOULD-NOT-MERGE)\s*$",
-                         re.MULTILINE)
-_ANY_VERDICT_LINE_RE = re.compile(r"^VERDICT:", re.MULTILINE)
+_VERDICT_RE = re.compile(r"^VERDICT:\s*(WOULD-APPROVE|WOULD-REQUEST-CHANGES|WOULD-MERGE|WOULD-NOT-MERGE)\s*$")
+# Anything that looks like a verdict line, in any case, quoted, bulleted or fenced.
+_VERDICT_LIKE_RE = re.compile(r"^[\s>*+\-|#]*verdict\s*:", re.IGNORECASE)
+_FENCE_RE = re.compile(r"^\s{0,3}(```|~~~)")
 
 MIN_REVIEWS = 10
 MIN_DISTINCT_PRS = 5
@@ -30,16 +33,29 @@ MAX_CONSECUTIVE_FAILURES = 2
 
 
 def parse_shadow_verdict(body: str) -> Optional[str]:
-    """Return the verdict token, or None unless the body has exactly one VERDICT line.
+    """Return the verdict token, or None unless the body has exactly one verdict line.
 
-    Two verdict lines (even identical, or one malformed) are ambiguous: recording
-    either would let a body pick its own agreement outcome.
+    The single verdict line must be unquoted, unfenced, upper-case and exact.
+    Any other verdict-like line (lower-case, quoted, bulleted, inside a code
+    fence, or a second line) makes the body ambiguous, and recording either
+    would let the body pick its own agreement outcome.
     """
-    body = body or ""
-    if len(_ANY_VERDICT_LINE_RE.findall(body)) != 1:
+    in_fence = False
+    like = 0
+    accepted = []
+    for line in (body or "").splitlines():
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            continue
+        if not _VERDICT_LIKE_RE.match(line):
+            continue
+        like += 1
+        match = _VERDICT_RE.match(line)
+        if match and not in_fence:
+            accepted.append(match.group(1))
+    if like != 1 or len(accepted) != 1:
         return None
-    match = _VERDICT_RE.search(body)
-    return match.group(1) if match else None
+    return accepted[0]
 
 
 def agrees(muse: str, binding: str) -> bool:
@@ -54,24 +70,32 @@ def is_false_approval(muse: str, binding: str) -> bool:
 
 
 def upgrade_decision(rows: list, cap_hit: bool = False) -> dict:
-    """rows: resolved shadow reviews (dicts with pr_number, agreement, false_approval, cost_usd, resolved_at)."""
-    ordered = sorted(rows, key=lambda r: r["resolved_at"])
-    reset_at = None
-    for r in ordered:
-        if r["false_approval"]:
-            reset_at = r["resolved_at"]
-    window = [r for r in ordered if reset_at is None or r["resolved_at"] > reset_at]
+    """rows: resolved shadow reviews (dicts with pr_number, agreement, false_approval, cost_usd, resolved_at).
+
+    A false approval anywhere in the evidence blocks eligibility: there is no
+    reset policy, so an old false approval cannot be diluted by later agreement.
+    """
+    window = list(rows)
+    false_approvals = sum(1 for r in window if r["false_approval"])
     distinct = len({r["pr_number"] for r in window})
     agreement = (sum(r["agreement"] for r in window) / len(window)) if window else 0.0
     median_cost = statistics.median(r["cost_usd"] for r in window) if window else 0.0
     eligible = (len(window) >= MIN_REVIEWS and distinct >= MIN_DISTINCT_PRS
-                and agreement >= MIN_AGREEMENT and median_cost <= MAX_MEDIAN_COST)
+                and agreement >= MIN_AGREEMENT and median_cost <= MAX_MEDIAN_COST
+                and false_approvals == 0)
     status = "eligible" if eligible else ("insufficient evidence" if cap_hit else "not yet")
     return {"eligible": eligible, "status": status, "reviews": len(window), "distinct_prs": distinct,
-            "agreement": agreement, "median_cost": median_cost, "window_reset_at": reset_at}
+            "agreement": agreement, "median_cost": median_cost, "false_approvals": false_approvals}
+
+
+def _valid_cost(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) \
+        and math.isfinite(value) and value > 0
 
 
 def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failures: int) -> bool:
+    if not _valid_cost(job_estimate):
+        return False
     if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
         return False
     if job_estimate > PER_JOB_CAP:
@@ -79,12 +103,30 @@ def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failure
     return week_spend + job_estimate <= WEEKLY_CAP
 
 
+def _job_costs(conn) -> dict:
+    """Authoritative per-job spend from cost_entries (empty if the table is absent)."""
+    try:
+        return {job: float(total or 0.0) for job, total in conn.execute(
+            "SELECT job_id, SUM(total_cost_usd) FROM cost_entries"
+            " WHERE job_id IS NOT NULL GROUP BY job_id")}
+    except sqlite3.Error:
+        return {}
+
+
 def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
-    """Sum shadow review cost recorded in the trailing 7 days (the $25 weekly cap input)."""
+    """Sum shadow review spend in the trailing 7 days (the $25 weekly cap input).
+
+    Each row counts the larger of its recorded estimate and the captured
+    ``cost_entries`` total for the same job, so a zero or understated estimate
+    cannot hide real spend. Rows are written at dispatch time, so failed jobs
+    are included.
+    """
     now = now or datetime.now(timezone.utc)
     cutoff = now - timedelta(days=7)
+    actual = _job_costs(conn)
     total = 0.0
-    for cost, created_at in conn.execute("SELECT cost_usd, created_at FROM shadow_reviews"):
+    for cost, created_at, job_id in conn.execute(
+            "SELECT cost_usd, created_at, job_id FROM shadow_reviews"):
         try:
             when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
         except ValueError:
@@ -92,7 +134,7 @@ def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
         if when >= cutoff:
-            total += float(cost or 0.0)
+            total += max(float(cost or 0.0), actual.get(job_id, 0.0))
     return total
 
 
@@ -133,6 +175,8 @@ def record_shadow_review(conn, pr_number: int, head_sha: str, implementer: tuple
     """Insert a shadow review row at dispatch time; returns the row id."""
     harness, model = implementer
     assert_reviewable(harness)
+    if not _valid_cost(cost_usd):
+        raise ValueError(f"shadow review cost estimate must be a positive finite number, got {cost_usd!r}")
     cur = conn.execute(
         "INSERT INTO shadow_reviews (pr_number, head_sha, implementer_harness, implementer_model,"
         " muse_verdict, muse_review_url, cost_usd, job_id, created_at)"

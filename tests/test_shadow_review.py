@@ -57,12 +57,12 @@ def test_upgrade_requires_90_percent_agreement():
     assert sr.upgrade_decision(rows)["eligible"] is False
 
 
-def test_false_approval_resets_the_window():
-    rows = _rows(5, 3, True, false_approvals=1)
-    rows[0]["resolved_at"] = "2026-12-12T00:00:00"
+def test_false_approval_is_never_diluted_by_later_agreement():
+    rows = _rows(5, 20, True, false_approvals=1)         # 100 reviews, one false approval
+    rows[0]["resolved_at"] = "2026-12-01T00:00:00"        # the oldest row
     result = sr.upgrade_decision(rows)
-    assert result["eligible"] is False        # only reviews after the false approval count
-    assert result["window_reset_at"] == "2026-12-12T00:00:00"
+    assert result["eligible"] is False
+    assert result["false_approvals"] == 1
 
 
 def test_median_cost_over_three_dollars_blocks_upgrade():
@@ -119,10 +119,11 @@ def test_resolve_requires_explicit_verdict_and_never_shells_out_to_gh(monkeypatc
     assert "required" in capsys.readouterr().out
 
 
-def test_run_never_dispatches_even_when_enabled(monkeypatch, capsys):
+def test_run_never_dispatches_even_when_enabled(monkeypatch, capsys, conn):
     from synlynk import shadow_review
 
     monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
+    monkeypatch.setattr("synlynk._get_db", lambda: conn)
     assert shadow_review.cmd_shadow_review_run(1) == 1
     assert "not wired" in capsys.readouterr().out
 
@@ -163,11 +164,11 @@ def test_agreement_boundary_89_vs_90_percent():
     assert sr.upgrade_decision(with_disagreements(10, 10, 10))["eligible"] is True
 
 
-def test_false_approval_in_window_blocks_even_with_perfect_agreement():
+def test_false_approval_blocks_even_with_perfect_agreement_elsewhere():
     rows = _rows(6, 3, True, false_approvals=1)
     rows[0]["resolved_at"] = "2026-12-14T00:00:00"                     # the false approval is the newest
     result = sr.upgrade_decision(rows)
-    assert result["eligible"] is False and result["reviews"] == 0
+    assert result["eligible"] is False and result["reviews"] == 18
 
 
 def test_median_cost_tie_at_threshold_is_allowed_and_above_is_not():
@@ -231,3 +232,64 @@ def test_shadow_status_follows_the_policy_key_not_a_second_constant(tmp_path, mo
     assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
     assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "capable"
     assert not hasattr(capability_probe, "SHADOW_CAPABILITIES")
+
+
+# ---- #5831 re-review fixes ---------------------------------------------------------
+
+@pytest.mark.parametrize("body", [
+    "```\nVERDICT: WOULD-APPROVE\n```\n",                                   # sole verdict in a fence
+    "~~~\nVERDICT: WOULD-APPROVE\n~~~",
+    "> VERDICT: WOULD-APPROVE\n",                                            # quoted
+    "- VERDICT: WOULD-APPROVE\n",                                            # bulleted
+    "VERDICT: WOULD-APPROVE\nverdict: WOULD-REQUEST-CHANGES\n",             # lower-case competitor
+    "Verdict: WOULD-APPROVE\n",                                              # wrong case
+    "VERDICT: WOULD-APPROVE\n```\nVERDICT: WOULD-REQUEST-CHANGES\n```\n",  # fenced competitor
+    "VERDICT: WOULD-APPROVE\n> VERDICT: WOULD-REQUEST-CHANGES\n",           # quoted competitor
+])
+def test_adversarial_verdict_bodies_are_rejected(body):
+    assert sr.parse_shadow_verdict(body) is None
+
+
+def test_clean_verdict_after_an_unrelated_fence_is_accepted():
+    body = "```python\nx = 1\n```\nlooks fine\nVERDICT: WOULD-REQUEST-CHANGES\n"
+    assert sr.parse_shadow_verdict(body) == "WOULD-REQUEST-CHANGES"
+
+
+@pytest.mark.parametrize("estimate", [0, 0.0, -1.0, float("nan"), float("inf"), None, True])
+def test_budget_rejects_invalid_estimates(estimate):
+    assert sr.shadow_budget_ok(week_spend=0.0, job_estimate=estimate, consecutive_failures=0) is False
+
+
+def test_record_rejects_a_non_positive_cost_estimate(conn):
+    with pytest.raises(ValueError, match="positive"):
+        sr.record_shadow_review(conn, pr_number=1, head_sha="a", implementer=("codex", "m"),
+                                muse_verdict="WOULD-APPROVE", review_url="u", cost_usd=0, job_id="j")
+
+
+def test_week_spend_uses_authoritative_job_cost_over_an_understated_estimate(conn):
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+    when = (now - dt.timedelta(days=1)).isoformat()
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 0.0, 'job-x', ?)", (when,))             # failed job, zero estimate
+    conn.execute("INSERT INTO cost_entries VALUES ('job-x', 2.5)")
+    conn.execute("INSERT INTO cost_entries VALUES ('job-x', 1.0)")
+    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(3.5)
+
+
+def test_week_spend_keeps_a_larger_estimate_over_a_smaller_captured_cost(conn):
+    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
+    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
+    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
+                 " VALUES (1, 'a', 2.0, 'job-y', ?)", ((now - dt.timedelta(days=1)).isoformat(),))
+    conn.execute("INSERT INTO cost_entries VALUES ('job-y', 0.5)")
+    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.0)
+
+
+def test_shadow_policy_takes_precedence_over_a_static_capable_profile(tmp_path, monkeypatch):
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk" / "policy.json").write_text(
+        '{"capability_policy": {"shadow_only_harnesses": ["claude"]}}')
+    assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "shadow"
+    assert capability_probe.capability_status("codex", capability_probe.CAP_REVIEW) == "capable"
