@@ -312,3 +312,20 @@ def test_agent_verb_no_longer_recognized(tmp_path, monkeypatch):
             synlynk.main()
     finally:
         sys.argv = old_argv
+
+
+def test_cmd_roles_fix_skips_role_fence_for_shared_directive_file(tmp_path, monkeypatch, capsys):
+    """--fix must not write one harness's role row into shared AGENTS.md."""
+    monkeypatch.chdir(tmp_path)
+    _write_config(
+        tmp_path,
+        workgroup_agents=["codex", "muse"],
+        roles={"codex": ["implement", "test", "refactor"], "muse": ["implement", "test"]},
+    )
+    agents_md = tmp_path / "AGENTS.md"
+    agents_md.write_text("# synlynk AGENTS Instructions\n")
+    synlynk.cmd_roles(fix=True)
+    out = capsys.readouterr().out
+    content = agents_md.read_text()
+    assert "## Your Role" not in content
+    assert "shared by codex, muse" in out

@@ -1005,16 +1005,23 @@ def cmd_roles(fix: bool = False) -> None:
         print(f"  {agent:<10}  {roles_str:<40}  {file_status:<12}  {fence_status}")
 
         if fix and file_exists and not fence_present:
-            roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
-            try:
-                _upsert_harness_fence(
-                    fname,
-                    harness_version="roles",
-                    body=f"## Your Role\n{roles_line}\n",
-                )
-                print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
-            except Exception as exc:
-                print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
+            # A shared directive file (AGENTS.md) must not carry a single
+            # harness's role row: each loader resolves identity from the
+            # file's harness-resolution block instead.
+            sharers = [a for a in visible_agents if _directive_file_for_agent(a) == fname]
+            if len(sharers) > 1:
+                print(f"    {_DIM}· {fname} is shared by {', '.join(sorted(sharers))} — skipping single-harness role fence{_RESET}")
+            else:
+                roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
+                try:
+                    _upsert_harness_fence(
+                        fname,
+                        harness_version="roles",
+                        body=f"## Your Role\n{roles_line}\n",
+                    )
+                    print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
+                except Exception as exc:
+                    print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
 
     if fix:
         try:
@@ -1197,6 +1204,8 @@ _AGENT_DIRECTIVE_FILES = {
     "agy": "GEMINI.md",
     "grok": "GROK.md",
     "codex": "AGENTS.md",
+    # Shared file: codex and muse both resolve identity from its resolution block.
+    "muse": "AGENTS.md",
 }
 
 
