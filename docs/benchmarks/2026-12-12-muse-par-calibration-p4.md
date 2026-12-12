@@ -62,7 +62,7 @@ Ledger figures are API-equivalent estimates. Muse is billed as a flat $8/month s
 
 ## Outcome
 
-PR #5853 (merged 2026-12-12, `7efb96c8`) records `calibration_overrides.muse` in `.synlynk/policy.json` (scope implement, test, gh_write; review excluded) and makes `capability_regen.py` preserve it. No routing changed: Muse was already a fallback for those three task types, and `shadow_only_harnesses` still blocks only review and approve. Reviewed cross-harness (Codex implemented, Grok reviewed).
+PR #5853 (merged 2026-12-12, `7efb96c8`) records `calibration_overrides.muse` in `.synlynk/policy.json` (scope implement, test, gh_write; review excluded) and makes `capability_regen.py` preserve it. No routing changed, and `CAP_GH_WRITE` for Muse was already `True` on main and was left unchanged. Muse was already a fallback for those three task types, and `shadow_only_harnesses` still blocks only review and approve. Reviewed cross-harness (Codex implemented, Grok reviewed).
 
 ## Open decisions (owner)
 
