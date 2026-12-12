@@ -127,15 +127,23 @@ def test_builtin_catalog_has_both_spark_models():
     assert {"muse-spark-1.2", "muse-spark-1.3"} <= ids
 
 
-def test_rates_have_spark_pair_but_never_invent_wonder_or_ember():
+def test_muse_rates_match_published_vendor_prices():
     rates = json.loads(
         (pathlib.Path(models.__file__).parent / "model_rates.json").read_text()
     )["models"]
 
-    assert {"muse-spark-1.2", "muse-spark-1.3"} <= set(rates)
-    assert rates["muse-spark-1.2"]["input"] == rates["muse-spark-1.3"]["input"]
-    assert "estimate" in rates["muse-spark-1.2"]["source"].lower()
-    assert not any(key.startswith(("muse-wonder", "muse-ember")) for key in rates)
+    expected = {
+        "muse-spark-1.3": (1.25, 4.25, 0.15, 1.5625),
+        "muse-spark-1.2": (1.25, 4.25, 0.15, 1.25),
+        "muse-wonder-1.0": (4.0, 20.0, 0.20, 4.0),
+        "muse-ember-1.1": (0.07, 0.35, 0.002, 0.07),
+        "muse-ember-1.0": (0.10, 0.50, 0.004, 0.10),
+    }
+    for model, values in expected.items():
+        rate = rates[model]
+        assert tuple(rate[key] for key in ("input", "output", "cache_read", "cache_write")) == values
+        assert rate["source"] == "https://dev.meta.ai/docs/pricing-rate-limits"
+        assert rate["effective_date"] == "2026-12-12"
 
 
 def test_muse_settings_reader_returns_configured_model(tmp_path, monkeypatch):
