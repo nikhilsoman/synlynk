@@ -56,8 +56,8 @@ def test_repair_cost_entry_family_models_is_dry_run_and_idempotent():
         "INSERT INTO model_families (family_id, provider) VALUES ('muse-spark', 'meta')"
     )
     conn.executemany(
-        "INSERT INTO daemon_jobs (job_id, agent, task, status, enqueued_at, resolved_model) "
-        "VALUES (?, 'muse', 'test', 'done', '2026-12-12T00:00:00', ?)",
+        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model) "
+        "VALUES (?, 'muse', 'muse', 'test', 'done', '2026-12-12T00:00:00', ?)",
         [
             ("job-spark", "muse-spark-1.3"),
             ("job-ember", "muse-ember-1.1"),
@@ -65,7 +65,7 @@ def test_repair_cost_entry_family_models_is_dry_run_and_idempotent():
         ],
     )
     conn.executemany(
-        "INSERT INTO cost_entries (id, job_id, model) VALUES (?, ?, ?)",
+        "INSERT INTO cost_entries (id, job_id, model, harness) VALUES (?, ?, ?, 'muse')",
         [
             (1, "job-spark", "muse-spark"),
             (2, "job-ember", "muse-spark"),
@@ -74,7 +74,7 @@ def test_repair_cost_entry_family_models_is_dry_run_and_idempotent():
     )
 
     preview = cost_audit_module.repair_cost_entry_family_models(conn)
-    assert preview == {"matched": 1, "updated": 0, "dry_run": True}
+    assert preview == {"matched": 2, "updated": 0, "dry_run": True}
     assert conn.execute(
         "SELECT model FROM cost_entries WHERE job_id='job-spark'"
     ).fetchone()[0] == "muse-spark"
@@ -82,11 +82,11 @@ def test_repair_cost_entry_family_models_is_dry_run_and_idempotent():
     applied = cost_audit_module.repair_cost_entry_family_models(conn, dry_run=False)
     repeated = cost_audit_module.repair_cost_entry_family_models(conn, dry_run=False)
 
-    assert applied == {"matched": 1, "updated": 1, "dry_run": False}
+    assert applied == {"matched": 2, "updated": 2, "dry_run": False}
     assert repeated == {"matched": 0, "updated": 0, "dry_run": False}
     assert dict(conn.execute("SELECT job_id, model FROM cost_entries")) == {
         "job-spark": "muse-spark-1.3",
-        "job-ember": "muse-spark",
+        "job-ember": "muse-ember-1.1",
         "job-exact": "muse-spark",
     }
 

@@ -3126,6 +3126,17 @@ def _update_cost_entry_models(conn, replacements) -> int:
     return conn.total_changes - before
 
 
+def _update_cost_entry_estimates(conn, replacements) -> int:
+    """Apply guarded estimated-cost corrections through the ledger chokepoint."""
+    before = conn.total_changes
+    conn.executemany(
+        "UPDATE cost_entries SET total_cost_usd=? WHERE id=? AND model=? "
+        "AND total_cost_usd IS ? AND cost_source='estimated_token_rate'",
+        replacements,
+    )
+    return conn.total_changes - before
+
+
 def repoint_cost_entries_phase_id(conn: sqlite3.Connection, old_phase_id: int, new_goal_id: int) -> int:
     """Repoint cost_entries.phase_id from a legacy phase id to a goal id."""
     res = conn.execute("UPDATE cost_entries SET phase_id = ? WHERE phase_id = ?", (new_goal_id, old_phase_id))

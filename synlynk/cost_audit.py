@@ -1013,9 +1013,8 @@ def repair_cost_entry_family_models(
 ) -> dict[str, int | bool]:
     """Replace bare family models with matching daemon-job resolved models.
 
-    Only registered model families qualify, and the resolved model must extend
-    the family with a hyphen-delimited version suffix. The default is a
-    read-only preview; applying the repair is safe to repeat.
+    Only registered model families with matching job harnesses qualify.
+    The default is a read-only preview; applying the repair is safe to repeat.
     """
     rows = conn.execute(
         """SELECT ce.id, ce.model, dj.resolved_model
@@ -1024,12 +1023,13 @@ def repair_cost_entry_family_models(
              JOIN model_families mf ON mf.family_id=ce.model
             WHERE ce.model IS NOT NULL
               AND dj.resolved_model IS NOT NULL
+              AND dj.resolved_model<>''
+              AND ce.harness=dj.harness
               AND ce.model<>dj.resolved_model"""
     ).fetchall()
     matches = [
         (row[2], row[0], row[1])
         for row in rows
-        if str(row[2]).startswith(f"{row[1]}-")
     ]
     updated = 0
     if not dry_run and matches:
@@ -1038,6 +1038,54 @@ def repair_cost_entry_family_models(
         updated = _update_cost_entry_models(conn, matches)
         conn.commit()
     return {"matched": len(matches), "updated": updated, "dry_run": dry_run}
+
+
+def recompute_estimated_cost_entries(conn, *, model_prefix="muse-", dry_run=True):
+    """Reprice estimated entries with known rates, leaving small differences alone."""
+    from synlynk.pricing import price_usd
+
+    rows = conn.execute(
+        """SELECT id, model, input_tokens, output_tokens, cache_read_tokens, total_cost_usd
+           FROM cost_entries_effective WHERE cost_source='estimated_token_rate'
+           AND substr(model, 1, length(?))=?""", (model_prefix, model_prefix)
+    ).fetchall()
+    changes = []
+    before = after = 0.0
+    for ident, model, inputs, outputs, cached, old in rows:
+        # pricing.py charges cache reads separately; it does not subtract them
+        # from input_tokens. The ledger has no cache-creation token count.
+        new = price_usd(model, inputs or 0, outputs or 0, cached or 0, 0)
+        if new is None or abs(new - (old or 0)) <= 0.0001:
+            continue
+        changes.append((new, ident, model, old))
+        before += old or 0
+        after += new
+    updated = 0
+    if changes and not dry_run:
+        from synlynk.db import _update_cost_entry_estimates
+        updated = _update_cost_entry_estimates(conn, changes)
+        conn.commit()
+    return {"matched": len(changes), "updated": updated, "total_before": before,
+            "total_after": after, "dry_run": dry_run}
+
+
+def cmd_cost_audit_repair_muse(*, apply=False):
+    from synlynk import _get_db
+    conn = _get_db()
+    try:
+        if not apply:
+            preview = sqlite3.connect(":memory:")
+            conn.backup(preview)
+            conn.close()
+            conn = preview
+        models = repair_cost_entry_family_models(conn, dry_run=False)
+        costs = recompute_estimated_cost_entries(conn, dry_run=False)
+        if not apply:
+            models.update(updated=0, dry_run=True)
+            costs.update(updated=0, dry_run=True)
+        return {"models": models, "costs": costs}
+    finally:
+        conn.close()
 
 
 def cmd_cost_audit_reconcile() -> dict[str, int]:
