@@ -34,3 +34,18 @@ The platform direction is sound. The team has repeatedly converted failures into
 ## Decide panel status
 
 The Claude, Codex and Agy panel exited before synthesis. Claude's auth probe failed and the sandbox prevented the other two CLIs from starting. Automatic approval review rejected the Codex/Agy retry because private repository and roadmap context would be shared without destination-specific authorization. The priorities above are review recommendations. No panel verdict or canonical roadmap change was recorded.
+
+### Completed advisory panel
+
+Grok, Muse, Codex, and Claude all responded in the subsequent Decide run. Grok synthesized. The panel adopted the review's evidence sequence and recommended qualifying a bounded slice of the existing arc charters.
+
+1. Identify one installable candidate by commit, tree, and manifest digest. Verify fail-closed publication. Run a thin first-run probe alongside a scheduled single-repository cycle.
+2. Set thresholds for interventions, stale-state duration, reviewer time, and cost per accepted change before running. Exercise quota pause, failed publication, and restart. Require convergence across Git, job status, and the ledger, with cleanup ownership and distinct approvals for work, acceptance, and release. Repeat without manual reclassification.
+3. Have an independent operator reconstruct the same cycle and its labeled cost gaps on a second machine from a digest-bound receipt.
+4. After those gates, add one repository and a second operator with separate credentials. Cover dispatch authorization paths with contract tests before widening write authority.
+
+The 5×2 matrix remains the public preview gate. Native skill Stage 0 gates a skill-based entry point. The narrow first-run probe and evidence export can proceed independently of Stage 0.
+
+Muse favored holding arc-20 milestones for Stage 0 and the matrix. Codex favored parallel handover and earlier cross-repo work. Grok favored dropping broad arc-3 and arc-18 resumption. Claude favored the original sequence with numeric thresholds, parallel first-run testing, and stronger operator independence. The synthesis kept the activation probe parallel, made reconstruction depend on the completed cycle, and limited early cross-repo activity to read-only observation.
+
+This is an advisory result. No canonical arc status or approval changed.
