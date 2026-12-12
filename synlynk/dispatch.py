@@ -4506,7 +4506,7 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
 
 
 def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
-    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    """Invoke preflight with the keyword arguments its signature accepts."""
     import inspect
 
     try:
@@ -5939,10 +5939,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             "task_type": task_type,
             "override_wip": override_wip,
         }
-        if preflight_fn is _preflight_dispatch:
-            preflight = preflight_fn(**preflight_kwargs)
-        else:
-            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
+        preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
     else:
         preflight = _dispatch_wip_preflight(task_type, task, override_wip)
     if isinstance(preflight, dict):
