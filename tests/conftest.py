@@ -240,6 +240,18 @@ def isolate_review_gh_runner(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_wip_gh_runner(monkeypatch):
+    """Dispatch WIP checks must not contact GitHub during unrelated tests."""
+    import subprocess
+    from synlynk import wip_limit
+
+    def unavailable(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(wip_limit, "_gh_runner", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def stub_webbrowser_open(monkeypatch):
     """Prevent tests from launching browser windows on developer or CI machines.
 

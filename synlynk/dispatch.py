@@ -4522,6 +4522,17 @@ def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> 
     return preflight_fn(**accepted)
 
 
+def _dispatch_wip_preflight(task_type, task, override_wip):
+    from synlynk.wip_limit import preflight_block_reason
+
+    if not task_type and task:
+        task_type = _infer_task_type(task) or "implement"
+    reason = preflight_block_reason(task_type, override_wip)
+    if reason:
+        return {"passed": False, "sentinel": PREFLIGHT_BLOCKED, "reason": reason}
+    return None
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4535,6 +4546,8 @@ def _preflight_dispatch(
     issue: Optional[int] = None,
     pr: Optional[int] = None,
     governs_story_id=_UNSUPPLIED,
+    task_type: Optional[str] = None,
+    override_wip: Optional[str] = None,
 ) -> dict:
     import socket as _socket
     from synlynk._constants import CORE_FLEET as _CORE_FLEET, CORE_INSTRUCTION_FILES as _CORE_INSTRUCTION_FILES
@@ -4780,6 +4793,10 @@ def _preflight_dispatch(
     headless_failure = _preflight_headless_permission_check(harness_name, permissions or [], dispatch_flags or [])
     if headless_failure:
         return headless_failure
+
+    wip_block = _dispatch_wip_preflight(task_type, _task_hint, override_wip)
+    if wip_block:
+        return wip_block
 
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
@@ -5160,11 +5177,15 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    override: bool = False,
                    full_context: bool = False,
                    pin_harness: bool = False,
-                   review_head: Optional[str] = None) -> dict:
+                   review_head: Optional[str] = None,
+                   override_wip: Optional[str] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
         )
+
+    if override_wip is not None and not override_wip.strip():
+        raise ValueError("--override-wip requires a non-empty reason")
 
     def frontier_fallback(reason: str, receipt: Optional[dict] = None) -> dict:
         """Refuse Local and continue only on the frontier selected for this task."""
@@ -5187,7 +5208,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             task_domain=task_domain, criticality=criticality, lambda_=lambda_,
             db_conn=None, _startup_failover=_startup_failover, pr=pr,
             skip_permissions=skip_permissions, container_image=None,
-            local_pilot_requested=False, override=override,
+            local_pilot_requested=False, override=override, override_wip=override_wip,
         )
     if local_pilot_receipt:
         if (
@@ -5915,26 +5936,30 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             "issue": issue,
             "pr": pr,
             "governs_story_id": caller_story_id,
+            "task_type": task_type,
+            "override_wip": override_wip,
         }
         if preflight_fn is _preflight_dispatch:
             preflight = preflight_fn(**preflight_kwargs)
         else:
             preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
-        if isinstance(preflight, dict):
-            if not preflight.get("passed", False):
-                sentinel_path = os.path.join(".synlynk", "sentinel.md")
-                write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-                write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
-                if preflight["sentinel"] == PREFLIGHT_BLOCKED:
-                    error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
-                    _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
-                    raise RuntimeError(error)
-                raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
-        elif preflight:
+    else:
+        preflight = _dispatch_wip_preflight(task_type, task, override_wip)
+    if isinstance(preflight, dict):
+        if not preflight.get("passed", False):
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-            write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
-            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
+            write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            if preflight["sentinel"] == PREFLIGHT_BLOCKED:
+                error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
+                _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
+                raise RuntimeError(error)
+            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
+    elif preflight:
+        sentinel_path = os.path.join(".synlynk", "sentinel.md")
+        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+        write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
     profile = load_profile(agent) if load_profile else {}
@@ -6618,6 +6643,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 skip_permissions=skip_permissions,
                 routing_fallback=failover_route,
                 override=override,
+                override_wip=override_wip,
             )
 
     if local_pilot_receipt:
