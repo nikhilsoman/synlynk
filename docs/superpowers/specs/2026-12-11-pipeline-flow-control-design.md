@@ -47,13 +47,13 @@ Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head a
 |---|---|
 | Review | clean and `HEAD` equals base, in every terminal status including failed and no-op |
 | Fix / implement | clean, and either (a) `HEAD` is reachable from the job's own push ref (after a `git fetch`), or (b) its PR is merged (sufficient on its own, since squash merges break ancestry). A closed-but-unmerged PR is not sufficient: it still needs (a), so unpushed local commits are kept for archive review. An unrelated remote ref does not count |
-| Any | never while the job is running, never if dirty, never a worktree marked protected in `synlynk/worktree.py` |
+| Any | never while the job is running, never if dirty, never a worktree that `_is_protected_entry` in `synlynk/worktree_hygiene.py` protects (protected branch names, the vscode-extension-design path, an active lease) |
 
 Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree. Immediately before removing, the job is re-read as still terminal and the tree re-checked as clean, so a job that restarted or a tree that became dirty is skipped.
 
 **New branch-preserving removal path.** `worktree_prune.reap_merged_worktree` cannot be reused for this: it runs `git branch -D` and `git push origin --delete` (verified at `synlynk/worktree_prune.py`). 3.1 adds a separate function that only runs `git worktree remove`. The reaper keeps its current behaviour for merged branches. The existing `_cleanup_noop_worktree` is reused only for its corrected comparison: the flow-control path drops its trailing `git branch -d` step, and the result of a branch delete is never the success signal (on an unmerged PR branch `-d` would fail after the worktree is already gone).
 
-**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The prune uses the corrected no-op test and the new branch-preserving removal path above, never `reap_merged_worktree`. The block message states how many were pruned and why the rest are retained.
+**Prune before block.** `check_dispatch_worktree_circuit_breaker` in `synlynk/dispatch_circuit_breaker.py` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The prune uses the corrected no-op test and the new branch-preserving removal path above, never `reap_merged_worktree`. The block message states how many were pruned and why the rest are retained.
 
 **Named failure.** A preflight block surfaces as `PREFLIGHT_BLOCKED` with its reason in `synlynk jobs`, so a batch caller cannot mistake it for a completed job. It does not count as an attempt in 3.4.
 
@@ -111,7 +111,7 @@ Every number in this spec is a default, not a constant: WIP soft and hard, stale
 
 | Existing mechanism | Relationship |
 |---|---|
-| `dispatch_circuit_breaker` | Extended by 3.1 and 3.2. Its disk check is unchanged |
+| `check_dispatch_worktree_circuit_breaker` (`synlynk/dispatch_circuit_breaker.py`) | Extended by 3.1 and 3.2. Its disk check is unchanged |
 | `_cleanup_noop_worktree` | Reused and corrected (base-SHA comparison), not replaced |
 | `worktree_prune.reap_merged_worktree` | Not used by flow-control cleanup. It deletes branches, so it keeps its current merged-branch behaviour and is left untouched |
 | `gh_write_expect=review_posted` | Becomes the trigger for 3.4 |

@@ -114,4 +114,7 @@ Synthesis of the panel (claude, codex, grok):
 ## Decision
 **Decision:** Approve the pipeline flow control spec conditionally. It is not approved as written. The amendments above must be folded into `docs/superpowers/specs/2026-12-11-pipeline-flow-control-design.md` first, and Codex's two code-level claims should be confirmed against the source while doing so. Once the amended spec is committed, Nikhil's sign-off makes it approved, and no plan or dispatch should start before that. Implementation order is 3.1, 3.4, 3.2, 3.3. Every control ships in observe mode, with MAINTAINER owning staleness, 15 and 30 as the initial WIP thresholds, and 14 plus 7 days as the initial staleness windows. Each control moves to enforce only after a week of observe-mode data supports it.
 
+## Addendum
+Addendum (2026-12-12, spec review round 3): the 3.1 amendment above that treats reachability as 'the job's own push ref, or a merged or closed PR' is replaced. In the final spec a worktree is removable when its HEAD is reachable from the job's own push ref, or its PR is merged. A closed-but-unmerged PR is not sufficient on its own, so unpushed local commits are kept for archive review. The panel inputs and synthesis above are left unchanged as the historical record.
+
 > Signatures: see 2026-12-11-approve-pipeline-flow-control-spec-docs.json
