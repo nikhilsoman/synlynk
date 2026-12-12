@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from synlynk.sentinel import _write_sentinel_alert
 from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.fleet import terminal_status_for_unknown_exit
 from synlynk.events import emit_event
 from synlynk.gh_verify import (
@@ -6330,6 +6331,7 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     ensure_worktree_columns(conn, {
         "worktree_path": "TEXT",
         "worktree_branch": "TEXT",
+        "blocked_reason": "TEXT",
     })
     try:
         running_count = conn.execute(
@@ -6415,14 +6417,20 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     force_agent=True,
                     job_id=job_id,
                 )
-            except (RuntimeError, ValueError):
+            except (RuntimeError, ValueError) as exc:
                 # Preflight/worktree/unknown-harness failures: fail the queue row so
                 # the daemon does not spin forever on an unlaunchable job.
-                _settle_daemon_job_terminal(
-                    conn, job_id, "failed", 1, now, only_running=False,
-                    process_state=_terminal_process_state(conn, job_id),
-                    effect_state="not_required",
-                )
+                with conn:
+                    if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+                        conn.execute(
+                            "UPDATE daemon_jobs SET blocked_reason=? WHERE job_id=?",
+                            (str(exc), job_id),
+                        )
+                    _settle_daemon_job_terminal(
+                        conn, job_id, "failed", 1, now, only_running=False,
+                        process_state=_terminal_process_state(conn, job_id),
+                        effect_state="not_required",
+                    )
                 continue
 
             if isinstance(job, dict) and job.get("deferred"):
@@ -6583,10 +6591,17 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 conn.close()
             return
         routing_sql = ""
+        blocked_by_job = {}
         try:
             job_cols = {row[1] for row in conn.execute("PRAGMA table_info(daemon_jobs)")}
             if {"requested_harness", "actual_harness"} <= job_cols:
                 routing_sql = ", requested_harness, actual_harness"
+            if "blocked_reason" in job_cols:
+                blocked_by_job = dict(conn.execute(
+                    "SELECT job_id, blocked_reason FROM daemon_jobs "
+                    "WHERE status='failed' AND blocked_reason LIKE ?",
+                    (f"{PREFLIGHT_BLOCKED}:%",),
+                ))
         except Exception:
             routing_sql = ""
         try:
@@ -6701,6 +6716,8 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 f"{color}{status:22}{_RESET}  {ctx:6}  {age:8}  {exit_str:4}  "
                 f"{gh_write_display:^8} {verify_display:7}  {evidence_display}{route}"
             )
+            if job_id in blocked_by_job:
+                print(f"    {blocked_by_job[job_id]}")
 
     if watch:
         try:

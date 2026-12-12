@@ -9,9 +9,12 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+from collections import Counter
+from contextlib import closing
 from typing import Optional
 
 _DATA_VOLUME_PATH = "/System/Volumes/Data"
+PREFLIGHT_BLOCKED = "PREFLIGHT_BLOCKED"
 
 
 def _measure_free_gb(repo_root: str) -> float:
@@ -66,6 +69,26 @@ def _count_git_worktrees(repo_root: str) -> int:
     return len(lines)
 
 
+def _flow_mode() -> str:
+    from synlynk import flow_control
+
+    return flow_control.mode("worktrees")
+
+
+def _record(kind: str, detail: dict) -> None:
+    from synlynk import flow_control
+
+    flow_control.record_event("worktrees", kind, detail)
+
+
+def _prune(repo_root: str, apply: bool) -> dict:
+    from synlynk import _get_db, worktree_flow_prune
+
+    with closing(_get_db(read_only=True)) as conn:
+        jobs = worktree_flow_prune.load_jobs_by_worktree(conn)
+    return worktree_flow_prune.prune_safe_worktrees(repo_root, apply=apply, jobs=jobs)
+
+
 def check_dispatch_worktree_circuit_breaker(
     repo_root: str,
     min_free_gb: float = 20.0,
@@ -75,7 +98,7 @@ def check_dispatch_worktree_circuit_breaker(
 ) -> dict:
     """Evaluate pre-dispatch disk and worktree-count safety limits.
 
-    Returns a dict with ``allowed``, ``reason``, ``free_gb``, and ``worktree_count``.
+    Returns the decision, reason, measurements, and sentinel for a block.
     """
     free_gb = (
         float(free_gb_override)
@@ -88,19 +111,61 @@ def check_dispatch_worktree_circuit_breaker(
         else _count_git_worktrees(repo_root)
     )
 
+    effective_max = max_worktrees
+    mode = "observe"
+    prune_result = None
+    prune_error = None
+    try:
+        from synlynk import flow_control
+
+        mode = _flow_mode()
+        apply = mode == "enforce"
+        if apply:
+            effective_max = int(flow_control.setting("worktrees.max", max_worktrees))
+        if (
+            worktree_count_override is None
+            and worktree_count >= effective_max
+            and flow_control.setting("worktrees.prune_on_preflight")
+        ):
+            result = _prune(repo_root, apply)
+            if apply:
+                worktree_count = _count_git_worktrees(repo_root)
+                prune_result = result
+                _record("pruned", {"removed": result["removed"], "kept": result["kept"]})
+            else:
+                candidates = result["candidates"]
+                _record("would_prune", {
+                    "candidates": candidates,
+                    "projected_count": worktree_count - len(candidates),
+                    "count": worktree_count,
+                })
+    except Exception as exc:
+        try:
+            _record("prune_error", {"error": str(exc)})
+        except Exception:
+            pass
+        if mode == "enforce":
+            prune_error = str(exc)
+
     reasons: list[str] = []
+    if prune_error is not None:
+        reasons.append(f"worktree prune unavailable: {prune_error}")
     if free_gb < min_free_gb:
         reasons.append(
             f"low disk space: {free_gb:.2f} GB free (< {min_free_gb:.1f} GB minimum)"
         )
-    if worktree_count >= max_worktrees:
-        reasons.append(
-            f"excessive git worktrees: {worktree_count} active (>= {max_worktrees} limit)"
-        )
+    if worktree_count >= effective_max:
+        reason = f"excessive git worktrees: {worktree_count} active (>= {effective_max} limit)"
+        if prune_result is not None:
+            kept = Counter(prune_result["kept"].values())
+            details = ", ".join(f"{count} {why}" for why, count in sorted(kept.items()))
+            reason += f"; pruned {len(prune_result['removed'])}; retained: {details or 'no other eligible jobs'}"
+        reasons.append(reason)
 
     return {
         "allowed": len(reasons) == 0,
         "reason": "; ".join(reasons) if reasons else "ok",
         "free_gb": free_gb,
         "worktree_count": worktree_count,
+        "sentinel": PREFLIGHT_BLOCKED if reasons else None,
     }

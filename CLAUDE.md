@@ -158,6 +158,8 @@ Enforced by discipline (Claude/PM checks it as part of PR housekeeping), not CI 
 
 ## Worktree Hygiene Protocol
 
+At the worktree cap, dispatch preflight reports safe prune candidates in observe mode. In enforce mode, it removes eligible worktrees before rechecking the cap. Both modes preserve branches.
+
 **Clean up a worktree and its branch the moment the PR that owns them lands — same turn as the merge, not deferred.** This includes worktrees nested under a parent worktree (dispatch sub-jobs): when the parent's PR merges, sweep every nested `worktrees/job-*` inside it too, since their work was folded into the parent branch before merge.
 
 1. **On merge (Option 1/finishing-a-development-branch, or a PR merge you perform directly):** remove the worktree (`git worktree remove`, `cd` to main repo root first) and delete the local branch (`git branch -d`). Delete the remote branch too if `git ls-remote --heads origin <branch>` shows it still exists.
