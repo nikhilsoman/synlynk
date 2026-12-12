@@ -35,7 +35,10 @@ def decide(count: int, task_type: str | None, *, soft: int = 15, hard: int = 30)
 
 def _cached_count():
     try:
-        with closing(flow_control._get_db()) as conn:
+        conn = flow_control._get_db()
+        if conn is None:
+            return None
+        with closing(conn):
             return conn.execute(
                 "SELECT pr_count, fetched_at FROM flow_control_wip_cache WHERE id = 1"
             ).fetchone()
@@ -45,7 +48,10 @@ def _cached_count():
 
 def _store_count(count: int, fetched_at: float) -> None:
     try:
-        with closing(flow_control._get_db()) as conn, conn:
+        conn = flow_control._get_db()
+        if conn is None:
+            return
+        with closing(conn), conn:
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS flow_control_wip_cache ("
                 "id INTEGER PRIMARY KEY, pr_count INTEGER NOT NULL, fetched_at REAL NOT NULL)"

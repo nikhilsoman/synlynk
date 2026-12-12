@@ -103,6 +103,17 @@ def test_missing_cache_and_github_failure_warn_and_fail_open(clock, capsys):
     assert "WIP" in capsys.readouterr().err
 
 
+def test_count_still_works_when_database_is_unavailable(monkeypatch):
+    from synlynk import wip_limit
+
+    monkeypatch.setattr(flow_control, "_get_db", lambda: None)
+
+    def gh(args, **kwargs):
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps([[REST_PR]]))
+
+    assert wip_limit.current_count(gh_runner=gh) == 1
+
+
 @pytest.fixture
 def preflight(monkeypatch, tmp_path):
     from synlynk import wip_limit
