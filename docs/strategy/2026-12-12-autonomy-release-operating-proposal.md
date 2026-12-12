@@ -2,6 +2,51 @@
 
 December 12, 2026. Proposed operating sequence following the [four-harness advisory panel](2026-12-12-autonomy-progress-and-roadmap-reconciliation.md). Release names below are working titles. Candidate identity and version are assigned through release governance.
 
+## Execution schedule
+
+### 1. Establish the workspace and run supervised wakes
+
+The workspace operator runs the following from the canonical Synlynk workspace.
+
+```bash
+synlynk status
+synlynk daemon status
+synlynk state inventory --all
+synlynk maintainer burndown --dry-run
+```
+
+Confirm the canonical database and designate one scheduler owner. Set the registered Maintainer actions to `dry_run` and TPM to L1 Advisory for the first wakes. Inspect existing proposal approvals and any pending post-release work. `synlynk tpm wake` is live in Advisory mode and may file a proposal, advance approved stories, or evaluate post-release work. `synlynk maintainer wake` uses the modes of its registered actions.
+
+Run one `synlynk maintainer wake` and resolve findings that would make the release inventory unreliable or prevent safe recovery.
+
+### 2. Prepare and publish Merged Baseline
+
+1. The release owner identifies the last published artifact and pins a candidate commit on `main`. TPM builds the inventory and gives each merged change a disposition.
+2. Stage one Merged Baseline proposal. Run `synlynk tpm wake` and compare the proposal it produces or picks up with the intended inventory. The wake command takes no release identifier. Resolve any mismatch before approval.
+3. The human release owner comments `/approve` on the matching proposal to authorize the work. A subsequent wake consumes the decision. Independent QA verifies the artifact and publication controls. Obtain separate publication authorization for that exact candidate.
+4. Record the published artifact, source revision, and final scope. Use this as the candidate lineage for the proof release.
+
+### 3. Groom and execute Governed Autonomy Proof
+
+Track all six items under one proposal and reuse existing stories with matching acceptance criteria.
+
+| Item | Dependency and completion evidence |
+|---|---|
+| Define the proof | Select the existing repository, candidate, reviewer, and independent operator. Set thresholds for operator interventions, stale-state duration, reviewer time, and cost per accepted change. |
+| Check first run | After definition, run the lightweight install and onboarding check on the named candidate. This runs alongside workflow preparation. |
+| Prepare the scheduled workflow | After definition, establish evidence from intent through independent review, Git disposition, cleanup, and cost. Provide a controlled publication-failure path. |
+| Run and repeat | After workflow preparation, exercise quota pause, failed publication, and restart. Repeat without manual reclassification. Git, job state, and the canonical ledger agree. |
+| Reconstruct on a second machine | After the repeat run, an independent operator reconstructs the same delivery and identifies any missing or estimated costs. |
+| Add one repository | After the repeat and reconstruction pass, a second operator using separate credentials repeats the workflow on one additional repository. |
+
+Review the full dependency graph, budget, and authority, then approve the proof proposal with `/approve`. Run one supervised `synlynk tpm wake` and confirm dispatch is limited to eligible stories. Verify the publication gate and scheduler retry behavior before handing off to the existing autonomous daemon. If no daemon is running and this workspace is the designated owner, use `synlynk daemon start --autonomous`.
+
+The first scheduled wake should pick up ready work, a later wake should reconcile the result, and a restart should avoid duplicate dispatch. TPM continues approved work without per-story approval. The 5×2 first-run matrix remains the public-preview gate.
+
+### 4. Start the parallel tracks
+
+Reconcile the Native Skill plan under `goal-483f99a3`, select one reference domain pack, and scope the capacity sprint to one harness and two authorized profiles. Track these under separate goals from the proof release. Start independent module operation with a reviewable Model Catalog snapshot. Begin modularization with the lifecycle and delivery evidence contract exercised by the proof.
+
 ## Merged Baseline
 
 Use Maintainer in staging mode to inventory the scheduler, registered actions, outstanding proposals, stale jobs, worktrees, and release controls. Check that only one scheduler owns each wake cycle and that a restart can resume safely. Use a TPM sweep to reconcile the last published artifact to a fixed candidate on main. Group merged changes by capability, reconcile closed goals and duplicate tags, and record migrations, upgrade impact, gates, docs and artifacts. Give every merged change a disposition and route unfinished work back to its existing goal. Work still gated by configuration gets a release-note entry with its actual availability.
