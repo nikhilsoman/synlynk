@@ -107,6 +107,6 @@ def test_legacy_grok_and_muse_models_remain_priced():
         "output": 4.25,
         "cache_read": 0.15,
         "cache_write": 1.5625,
-        "source": "legacy hardcoded rate; no published vendor pricing page found",
-        "effective_date": "2026-12-05",
+        "source": "https://dev.meta.ai/docs/pricing-rate-limits",
+        "effective_date": "2026-12-12",
     }

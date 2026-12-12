@@ -3116,6 +3116,16 @@ def _insert_cost_row(
         conn.close()
 
 
+def _update_cost_entry_models(conn, replacements) -> int:
+    """Apply guarded model corrections through the cost ledger chokepoint."""
+    before = conn.total_changes
+    conn.executemany(
+        "UPDATE cost_entries SET model=? WHERE id=? AND model=?",
+        replacements,
+    )
+    return conn.total_changes - before
+
+
 def repoint_cost_entries_phase_id(conn: sqlite3.Connection, old_phase_id: int, new_goal_id: int) -> int:
     """Repoint cost_entries.phase_id from a legacy phase id to a goal id."""
     res = conn.execute("UPDATE cost_entries SET phase_id = ? WHERE phase_id = ?", (new_goal_id, old_phase_id))
