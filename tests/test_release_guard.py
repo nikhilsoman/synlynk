@@ -2,7 +2,26 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "release_guard.py"
+
+
+@pytest.mark.parametrize("tag", ["v1.2.3-rc.1", "v1.2.3junk", "vv1.2.3", "v01.2.3"])
+def test_release_guard_rejects_nonstable_tags(tmp_path, tag):
+    result = subprocess.run([sys.executable, str(SCRIPT), tag], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "semver tag" in result.stdout
+
+
+def test_release_guard_ignores_prerelease_for_monotonicity(tmp_path):
+    _init_repo(tmp_path)
+    _commit_version_file(tmp_path, "1.2.3-rc.1")
+    subprocess.run(["git", "tag", "v1.2.3-rc.1"], cwd=tmp_path, check=True)
+    sha = _commit_version_file(tmp_path, "1.2.3")
+    subprocess.run(["git", "tag", "-a", "v1.2.3", "-m", f"synlynk-release: {sha}"], cwd=tmp_path, check=True)
+    result = subprocess.run([sys.executable, str(SCRIPT), "v1.2.3"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def _init_repo(tmp_path):

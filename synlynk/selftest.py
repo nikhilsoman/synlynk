@@ -1111,14 +1111,14 @@ def _scenario_upgrade(entry: dict, ctx: ScenarioContext) -> ScenarioResult:
     def fake_run(args, *_, **__):
         recorded_calls.append(list(args))
         if args and args[0] == "gh":
-            # fetch_latest_remote_version resolves max semver from `gh release list --json`.
+            # fetch_latest_remote_version resolves max semver from paginated releases.
             return Result(
                 returncode=0,
-                stdout=json.dumps([{
-                    "tagName": "v9.9.9",
-                    "isDraft": False,
-                    "isPrerelease": False,
-                }]),
+                stdout=json.dumps([[{
+                    "tag_name": "v9.9.9",
+                    "draft": False,
+                    "prerelease": False,
+                }]]),
             )
         if args and args[0] == "pipx":
             return Result(returncode=0)
