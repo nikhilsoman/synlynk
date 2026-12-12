@@ -128,7 +128,7 @@ def record_event(item: str, kind: str, detail: dict) -> bool:
         return False
 ```
 
-- [ ] **Step 4: Verify the config location.** Run `python3 -c "from synlynk import load_config; print(load_config().get('flow_control'))"` in a scratch repo after writing `{"flow_control":{"worktrees":{"max":90}}}` to `.synlynk/workspace.json`. If it prints `None`, add `flow_control` to the keys `load_workspace()` passes through (find them with `grep -n "def load_workspace" synlynk/__init__.py`) and add a test `test_flow_control_survives_load_config` that writes the file and asserts `load_config()["flow_control"]["worktrees"]["max"] == 90`. The spec says `.synlynk/config.json`; `load_config()` composes `workspace.json`, `billing.json` and policy and only reads `config.json` as a legacy fallback. Decide in this task: store `flow_control` in `.synlynk/workspace.json` (the live composed file) and record in the PR that this supersedes the spec wording. Also wire every spec 3.5 setting through `flow_control.setting`, with these defaults: `worktrees.max` 150, `worktrees.prune_on_preflight` true, `wip.soft` 15, `wip.hard` 30, `wip.cache_minutes` 5, `wip.stale_cache_minutes` 30, `review.max_attempts` 3, `stale.days` 14, `stale.grace_days` 7, and `<item>.min_observe_days` 7.
+- [ ] **Step 4: Verify the config location.** Run `python3 -c "from synlynk import load_config; print(load_config().get('flow_control'))"` in a scratch repo after writing `{"flow_control":{"worktrees":{"max":90}}}` to `.synlynk/workspace.json`. If it prints `None`, add `flow_control` to the keys `load_workspace()` passes through (find them with `grep -n "def load_workspace" synlynk/__init__.py`) and add a test `test_flow_control_survives_load_config` that writes the file and asserts `load_config()["flow_control"]["worktrees"]["max"] == 90`. The spec says `.synlynk/config.json`; `load_config()` composes `workspace.json`, `billing.json` and policy and only reads `config.json` as a legacy fallback. Decide in this task: store `flow_control` in `.synlynk/workspace.json` (the live composed file) and record in the PR AND in the devlog (spec 3.5 requires config changes to be logged) that this supersedes the spec wording; get the user's acknowledgement in the PR thread before merging. Wrap all `flow_control.setting`/`mode` reads inside the preflight and observe paths in the same exception guard as the prune call so a config read failure keeps today's decision. Also wire every spec 3.5 setting through `flow_control.setting`, with these defaults: `worktrees.max` 150, `worktrees.prune_on_preflight` true, `wip.soft` 15, `wip.hard` 30, `wip.cache_minutes` 5, `wip.stale_cache_minutes` 30, `review.max_attempts` 3, `stale.days` 14, `stale.grace_days` 7, `<item>.min_observe_days` 7 and `review.exclusion_days` 7.
 
 - [ ] **Step 5: Run tests, commit**
 
@@ -513,18 +513,20 @@ def test_observe_mode_still_blocks_and_logs(monkeypatch):
 
 
 def test_observe_mode_swallows_prune_errors_and_keeps_baseline(monkeypatch):
+    events = []
     monkeypatch.setattr(cb, "_flow_mode", lambda: "observe")
     monkeypatch.setattr(cb, "_prune", lambda root, apply: (_ for _ in ()).throw(RuntimeError("db")))
-    monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: events.append(kind))
     monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
     res = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100, max_worktrees=150)
     assert res["allowed"] is False  # same decision as today's cap
+    assert "prune_error" in events
 
 
 def test_enforce_mode_prunes_recounts_and_allows(monkeypatch):
     counts = iter([150, 148])
     monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
-    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": ["a", "b"], "removed": ["a", "b"]})
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": ["a", "b"], "removed": ["a", "b"], "kept": {}})
     monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: next(counts))
     monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
     res = cb.check_dispatch_worktree_circuit_breaker(
@@ -534,7 +536,7 @@ def test_enforce_mode_prunes_recounts_and_allows(monkeypatch):
 
 def test_enforce_still_blocks_when_prune_frees_nothing(monkeypatch):
     monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
-    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": [], "removed": []})
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": [], "removed": [], "kept": {"/w": "dirty"}})
     monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
     monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
     res = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100, max_worktrees=150)
@@ -542,9 +544,10 @@ def test_enforce_still_blocks_when_prune_frees_nothing(monkeypatch):
 
 
 def test_below_limit_never_prunes(monkeypatch):
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 10)
     monkeypatch.setattr(cb, "_prune", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pruned")))
     res = cb.check_dispatch_worktree_circuit_breaker(
-        "/r", free_gb_override=100, worktree_count_override=10, max_worktrees=150)
+        "/r", free_gb_override=100, max_worktrees=150)
     assert res["allowed"] is True
 ```
 
@@ -619,6 +622,8 @@ git commit -m "feat(flow): prune safe worktrees before blocking dispatch (gh:#<s
 
 ### Task B1: verify the effect
 
+Signature: `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None, now=None)`. The hook obtains `head_oid` from the head recorded on the `review_attempts` row at dispatch time (store it there, do not re-read it later) and `next_attempt_started_at` from the next `review_attempts` row for the same PR and head, if any. Add `from datetime import datetime, timezone` to the module.
+
 - [ ] **Step 1: Failing tests** for `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None)` which returns one of `"posted"`, `"review_not_posted"`:
 
 ```python
@@ -679,8 +684,10 @@ def review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at,
         end = _parse_iso8601(completed_at, naive_as="local")
     elif next_attempt_started_at:
         end = _parse_iso8601(next_attempt_started_at, naive_as="local")
-    elif now is not None:
-        end = now  # never leave the window open-ended
+    else:
+        end = now if now is not None else datetime.now(timezone.utc)  # never open-ended
+    if start is None or (completed_at and end is None):
+        return "review_not_posted"  # unparsable timestamps fail closed
     for rev in reviews or []:
         if (rev.get("commit") or {}).get("oid") != head_oid:
             continue
@@ -704,13 +711,15 @@ def review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at,
 - [ ] **Step 3: Implement**:
 
 ```python
-MAX_ATTEMPTS = 3
+def max_attempts() -> int:
+    from synlynk import flow_control
+    return int(flow_control.setting("review.max_attempts", 3))
 
 
 def next_attempt(state, *, eligible, author_harness, head_oid):
     attempts = state.get("attempts", []) if state.get("head_oid") == head_oid else []
     counted = [a for a in attempts if a["status"] not in ("quota", "preflight_blocked")]
-    if len(counted) >= MAX_ATTEMPTS:
+    if len(counted) >= max_attempts():
         return ("escalate", "attempts_exhausted")
     tried = {a["harness"] for a in attempts if a["status"] not in ("quota", "preflight_blocked")}
     for harness in eligible:
@@ -738,12 +747,13 @@ from synlynk import wip_limit as w
 
 def test_counts_only_role_app_non_draft_unlabelled():
     prs = [
-        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": False, "labels": []},
-        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": True, "labels": []},
-        {"author": {"login": "nikhilsoman"}, "isDraft": False, "labels": []},
-        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": False, "labels": [{"name": "parked"}]},
+        {"user": {"login": "synlynk-synlynk-dev[bot]"}, "draft": False, "labels": []},   # REST shape
+        {"user": {"login": "synlynk-synlynk-dev[bot]"}, "draft": True, "labels": []},
+        {"user": {"login": "nikhilsoman"}, "draft": False, "labels": []},
+        {"user": {"login": "synlynk-synlynk-dev[bot]"}, "draft": False, "labels": [{"name": "parked"}]},
+        {"author": {"login": "app/synlynk-synlynk-dev"}, "isDraft": False, "labels": []},  # gh pr shape
     ]
-    assert w.count_open_dispatch_prs(prs) == 1
+    assert w.count_open_dispatch_prs(prs) == 2
 
 def test_thresholds():
     assert w.decide(14, "implement") == "allow"
@@ -756,7 +766,7 @@ def test_review_fix_docs_always_allowed_at_hard():
 ```
 
 - [ ] **Step 2: Implement** both functions (role-App detection: login starts with `synlynk-synlynk-`; confirm against `synlynk gh --role dev -- api user --jq .login` output in a scratch run and note it in the PR).
-- [ ] **Step 3: Count source with cache.** `current_count()` reads open PRs through `synlynk gh --role qa -- api --paginate repos/nikhilsoman/synlynk/pulls?state=open&per_page=100` (paginate fully; a fixed 200-item cap can omit qualifying PRs when earlier results are excluded). The role App login GitHub returns for PR authors is `app/synlynk-synlynk-dev` in `gh pr` output and `synlynk-synlynk-dev[bot]` in the REST API; the detector must accept both and a test must cover both formats, caches the count 5 minutes in `state.db` or a small JSON under `.synlynk/`; on gh failure reuse a cache younger than 30 minutes, else return `None` (fail open with a printed warning). Tests: fresh cache avoids a gh call; stale-but-under-30-min used on failure; no cache and failure returns `None`.
+- [ ] **Step 3: Count source with cache.** `current_count()` reads open PRs through `synlynk gh --role qa -- api --paginate repos/nikhilsoman/synlynk/pulls?state=open&per_page=100` (paginate fully; a fixed 200-item cap can omit qualifying PRs when earlier results are excluded). The role App login GitHub returns for PR authors is `app/synlynk-synlynk-dev` in `gh pr` output and `synlynk-synlynk-dev[bot]` in the REST API; the detector reads `user.login` or `author.login`, `draft` or `isDraft`, strips a trailing `[bot]` and a leading `app/`, then matches the `synlynk-synlynk-` prefix; the fixture above covers both payload shapes, caches the count 5 minutes in `state.db` or a small JSON under `.synlynk/`; on gh failure reuse a cache younger than 30 minutes, else return `None` (fail open with a printed warning). Tests: fresh cache avoids a gh call; stale-but-under-30-min used on failure; no cache and failure returns `None`.
 - [ ] **Step 4: Wire preflight.** In observe mode record `would_defer`/`would_refuse`; in enforce mode `defer` leaves the story ready and returns a visible message, `refuse` fails preflight with the count and threshold. `--override-wip "<reason>"` bypasses and writes an audit event through `flow_control.record_event("wip", "override", {"reason": ...})`; refuse an empty reason. Tests for each branch, including that the override writes the event.
 - [ ] **Step 5: Full suite, commit** (`feat(flow): WIP limit on open dispatch PRs (gh:#<story>)`).
 
@@ -791,7 +801,7 @@ def test_policy_and_version_files_exempt():
         assert ps.classify(pr(files=[f]), now=NOW, main_contains_change=False, mode="enforce") == "skip"
 
 def test_approved_head_exempt_even_if_superseded():
-    assert ps.classify(pr(approved_on_head=True), now=NOW, main_contains_change=True, mode="enforce") == "skip"
+    assert ps.classify(pr(approved_on_head=True), now=NOW, main_contains_change="abc1234", mode="enforce") == "skip"
 
 def test_fresh_pr_skipped():
     assert ps.classify(pr(last_activity=NOW - timedelta(days=3)), now=NOW,
@@ -809,10 +819,10 @@ def test_activity_after_notice_clears_countdown():
     assert ps.classify(p, now=NOW, main_contains_change=False, mode="enforce") == "skip"
 
 def test_superseded_skips_notice_in_enforce():
-    assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change=True, mode="enforce") == "close_superseded"
+    assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change="abc1234", mode="enforce") == "close_superseded"
 
 def test_observe_mode_never_closes():
-    assert ps.classify(pr(), now=NOW, main_contains_change=True, mode="observe") == "observe_log"
+    assert ps.classify(pr(), now=NOW, main_contains_change="abc1234", mode="observe") == "observe_log"
 
 def test_unknown_state_is_not_closed():
     assert ps.classify(pr(conflicts=None), now=NOW, main_contains_change=None, mode="enforce") == "skip"
@@ -820,6 +830,17 @@ def test_unknown_state_is_not_closed():
 def test_no_conflict_not_superseded_is_not_stale():
     assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change=False, mode="enforce") == "skip"
 ```
+
+`main_contains_change` is `None` (unknown), `False` or a landing SHA string. Add this test, which would fail if `classify` compared with `is True`:
+
+```python
+def test_superseded_uses_sha_truthiness_and_returns_it():
+    assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change="abc1234",
+                       mode="enforce") == "close_superseded"
+    assert ps.landing_sha_for_comment("abc1234") == "abc1234"
+```
+
+`classify` must test `bool(main_contains_change)`, never identity with `True`; the sweep passes the SHA to `apply(action, pr, landing_sha=...)`.
 
 - [ ] **Step 2: Implement** `classify` with `EXEMPT_LABELS`, `EXEMPT_PATHS` (`.synlynk/policy.json`, `VERSION`, `pyproject.toml`, anything under `.github/`), days and grace from `flow_control.stale.days` (14) and `flow_control.stale.grace_days` (7), `None` for unknown conflict/supersession meaning skip. A PR is stale only when idle beyond the days AND (`conflicts is True` OR `main_contains_change is True`).
 - [ ] **Step 3: Activity clock.** `last_activity(pr_events, bot_login)` takes the max timestamp of commits, reviews and comments excluding comments by the bot whose body contains the marker `<!-- synlynk:stale-notice -->`. Test that the bot's own notice does not reset the clock and that a human comment does.
@@ -843,7 +864,7 @@ Owned by the TPM role. Each item moves to `enforce` only after BOTH the tunable 
 
 ## Self-review
 
-- **Spec coverage:** 3.1 → A0-A3 (base-SHA test, branch-preserving removal, log preservation, prune-before-block, `PREFLIGHT_BLOCKED`, settings). 3.2 → C1 (counted set, thresholds, override audit, cache and fail-open). 3.3 → D1 (activity clock, exemptions, supersession, grace, observe). 3.4 → B1-B2 (effect verification, attempt budget 3, eligibility, escalation, observe). 3.5 → A0. Rollout modes → `flow_control.mode`. Spec 3.1 rule (b) is now covered by A2c. Earlier note: spec 3.1's rule (b), "PR merged and local HEAD is an ancestor of the PR's final head", is not implemented in `classify`; add it in A2 as a follow-on branch using `gh pr view --json mergedAt,headRefOid` with a stubbed gh runner and a test that a local descendant of the PR head is kept. The tests above cover only rule (a).
+- **Spec coverage:** 3.1 → A0-A3 (base-SHA test, branch-preserving removal, log preservation, prune-before-block, `PREFLIGHT_BLOCKED`, settings). 3.2 → C1 (counted set, thresholds, override audit, cache and fail-open). 3.3 → D1 (activity clock, exemptions, supersession, grace, observe). 3.4 → B1-B2 (effect verification, attempt budget 3, eligibility, escalation, observe). 3.5 → A0. Rollout modes → `flow_control.mode`. Spec 3.1 rule (b) is covered by task A2c.
 - **Placeholders:** `gh:#<story>` in commit subjects is filled from the story ids generated after this plan is committed. Steps that say "find with grep" name the exact command because the symbol locations were not all verified at plan time (migration pattern, sweep entry point, `WorktreeEntry` fields, `daemon_jobs` columns); each has a test that fails if the guess is wrong.
 - **Type consistency:** `prune_safe_worktrees(repo_root, *, apply, jobs)` and `load_jobs_by_worktree(conn)` are used with the same signatures in A2 and A3; `flow_control.mode(item)` and `flow_control.setting(path, default)` are used the same way in every PR; `review_posted_for_attempt` and `next_attempt` keep their keyword names across B1/B2.
 
@@ -855,9 +876,9 @@ Fixed inline above: the A1 positive test now asserts the branch is kept and no l
 
 Added steps (each follows the same red-run, implement, green-run, commit cycle; every task in C1 and D1 must show a failing run before implementation):
 
-- **A2b, prune safety.** In `prune_safe_worktrees` (a) run `git fetch --quiet origin <branch>` (best effort) before trusting `refs/remotes/origin/<branch>`, treat a failed fetch as "keep"; (b) restrict the push-ref rule to `implement`, `fix` and `test` task types and keep everything else; (c) re-read the job row from `state.db` immediately before removal (not the cached dict) and keep the worktree if the status changed; (d) after copying the log, update `daemon_jobs.log_path` to the central copy, as `_cleanup_noop_worktree` does. One test per point.
+- **A2b, prune safety.** In `prune_safe_worktrees` (a) in ENFORCE mode only, run `git fetch --quiet origin <branch>` (best effort) before trusting `refs/remotes/origin/<branch>`, treat a failed fetch as "keep"; in OBSERVE mode never fetch or touch refs: candidate discovery is read-only and uses the refs already present; (b) restrict the push-ref rule to `implement`, `fix` and `test` task types and keep everything else; (c) re-read the job row from `state.db` immediately before removal (not the cached dict) and keep the worktree if the status changed; (d) after copying the log, update `daemon_jobs.log_path` to the central copy, as `_cleanup_noop_worktree` does. One test per point.
 - **A2c, spec 3.1 rule (b).** Add the merged-PR rule: keep unless `gh pr view --json state,headRefOid` shows MERGED and local `HEAD` is an ancestor of the PR's final head; a local descendant of the PR head is kept. Stub the gh runner in tests.
 - **A3b, observe recount.** In observe mode record the projected recount (`worktree_count - len(candidates)`) in the `would_prune` event.
-- **B2b, wiring.** Persist attempts in the sweep path (including the zero-attempt solo-harness path that never reaches a terminal-job hook), re-read the PR head and recompute eligibility immediately before each retry and before escalation, and consume the 7-day sweep exclusion. Test each.
-- **C1b, wiring.** Soft deferral applies in sweep and wake and gives review/merge work priority; hard refusal applies only to implement preflight. Test the three task-type paths.
+- **B2b, wiring.** All escalation side effects (the `needs-human-review` label, the comment, the sweep exclusion row, the zero-attempt path) are gated on `enforce`; in observe they only record events. Add a test that observe mode never labels, comments or excludes a PR, and a test where a quota-exhausted harness would otherwise be selected and is skipped without spending the attempt.  Persist attempts in the sweep path (including the zero-attempt solo-harness path that never reaches a terminal-job hook), re-read the PR head and recompute eligibility immediately before each retry and before escalation, and consume the 7-day sweep exclusion. Test each.
+- **C1b, wiring.** Remove soft deferral from dispatch preflight in C1 (preflight only hard-refuses implement work in enforce mode); deferral lives only in sweep and wake.  Soft deferral applies in sweep and wake and gives review/merge work priority; hard refusal applies only to implement preflight. Test the three task-type paths.
 - **D1b, wiring.** Thread roadmap placement into `classify`: unknown placement prevents closing, missing placement flags for review. Define observe mode as posting the notice comment only (no label, no close). Add the concrete sweep integration (`synlynk pr stale --dry-run` plus the sweep call site found by the grep in D1) and test it.
