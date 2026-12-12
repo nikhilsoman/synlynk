@@ -219,8 +219,8 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
     try:
         res = subprocess.run(
             [
-                "gh", "release", "list", "--limit", "100",
-                "--json", "tagName,isLatest,isDraft,isPrerelease",
+                "gh", "api", "--paginate", "--slurp",
+                "repos/{owner}/{repo}/releases?per_page=100",
             ],
             cwd=repo_root,
             capture_output=True,
@@ -229,20 +229,30 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
         )
         if res.returncode != 0:
             return False, f"gh release list failed: {res.stderr.strip()}"
-        releases = _json.loads(res.stdout)
+        releases = [release for page in _json.loads(res.stdout) for release in page]
     except Exception as exc:
         return False, f"reconcile_latest_release exception: {exc}"
 
-    eligible = [r for r in releases if not r.get("isDraft") and not r.get("isPrerelease")]
+    eligible = [r for r in releases if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")]
     if not eligible:
         return True, "no eligible releases to reconcile"
 
-    max_release = max(eligible, key=lambda r: _ver_tuple(r["tagName"].lstrip("v")))
-    if max_release.get("isLatest"):
-        return True, f"{max_release['tagName']} is already latest"
+    max_release = max(eligible, key=lambda r: _ver_tuple(r["tag_name"].lstrip("v")))
+    tag = max_release["tag_name"]
+    try:
+        view_res = subprocess.run(
+            ["gh", "api", "repos/{owner}/{repo}/releases/latest"],
+            cwd=repo_root, capture_output=True, text=True, timeout=30,
+        )
+        if view_res.returncode != 0:
+            return False, f"gh latest release lookup failed: {view_res.stderr.strip()}"
+        if _json.loads(view_res.stdout).get("tag_name") == tag:
+            return True, f"{tag} is already latest"
+    except Exception as exc:
+        return False, f"reconcile_latest_release exception: {exc}"
 
     edit_res = subprocess.run(
-        ["gh", "release", "edit", max_release["tagName"], "--latest"],
+        ["gh", "release", "edit", tag, "--latest"],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -250,7 +260,7 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
     )
     if edit_res.returncode != 0:
         return False, f"gh release edit --latest failed: {edit_res.stderr.strip()}"
-    return True, f"promoted {max_release['tagName']} to latest"
+    return True, f"promoted {tag} to latest"
 
 
 def mark_milestone_shipped_in_db(

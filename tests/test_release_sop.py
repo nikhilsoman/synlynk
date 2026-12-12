@@ -312,18 +312,44 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
     assert "synlynk-release: abc1234" in tag_create_calls[0][tag_msg_index]
 
 
+def test_reconcile_latest_release_fetches_all_pages(monkeypatch):
+    import json
+    import subprocess
+    from synlynk.release_sop import reconcile_latest_release
+
+    pages = [[{"tag_name": f"v1.0.{i}", "draft": False, "prerelease": False} for i in range(100)],
+             [{"tag_name": "v9.0.0", "draft": False, "prerelease": False}]]
+    edits = []
+
+    def fake_run(args, **kwargs):
+        if args[:3] == ["gh", "release", "edit"]:
+            edits.append(args[3])
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if args[-1].endswith("/releases/latest"):
+            return subprocess.CompletedProcess(args, 0, stdout='{"tag_name": "v1.0.99"}', stderr="")
+        data = pages if "--paginate" in args and "--slurp" in args else pages[:1]
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    ok, msg = reconcile_latest_release()
+    assert ok, msg
+    assert edits == ["v9.0.0"]
+
+
 def test_reconcile_latest_release_promotes_max_semver(monkeypatch):
     import subprocess as subprocess_mod
     from synlynk.release_sop import reconcile_latest_release
 
     list_output = (
-        '[{"tagName":"v0.40.0","isLatest":false,"isDraft":false,"isPrerelease":false},'
-        '{"tagName":"v0.39.7","isLatest":true,"isDraft":false,"isPrerelease":false}]'
+        '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false},'
+        '{"tag_name":"v0.39.7","draft":false,"prerelease":false}]]'
     )
     edit_calls = []
 
     def fake_run(args, **kwargs):
-        if args[:3] == ["gh", "release", "list"]:
+        if args[-1].endswith("/releases/latest"):
+            return subprocess_mod.CompletedProcess(args, 0, stdout='{"tag_name":"v0.39.7"}', stderr="")
+        if args[:2] == ["gh", "api"]:
             return subprocess_mod.CompletedProcess(args, 0, stdout=list_output, stderr="")
         if args[:3] == ["gh", "release", "edit"]:
             edit_calls.append(args)
@@ -341,10 +367,12 @@ def test_reconcile_latest_release_noop_when_already_correct(monkeypatch):
     import subprocess as subprocess_mod
     from synlynk.release_sop import reconcile_latest_release
 
-    list_output = '[{"tagName":"v0.40.0","isLatest":true,"isDraft":false,"isPrerelease":false}]'
+    list_output = '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false}]]'
 
     def fake_run(args, **kwargs):
-        if args[:3] == ["gh", "release", "list"]:
+        if args[-1].endswith("/releases/latest"):
+            return subprocess_mod.CompletedProcess(args, 0, stdout='{"tag_name":"v0.40.0"}', stderr="")
+        if args[:2] == ["gh", "api"]:
             return subprocess_mod.CompletedProcess(args, 0, stdout=list_output, stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 
