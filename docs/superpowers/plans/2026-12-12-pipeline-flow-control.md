@@ -20,6 +20,18 @@
 - `synlynk/gh_verify.py:247 gh_write_verified(...)` already checks `review_posted` effects; `_parse_iso8601` and `_gh_logins_match` are reusable.
 - `synlynk/__init__.py:1575 load_config()` composes settings from `.synlynk/workspace.json`, `billing.json` and policy. The spec says `.synlynk/config.json`; Task A0 settles where `flow_control` actually lives and pins it with a test.
 
+
+## Resolve before implementing (open review findings, 2026-12-12)
+
+Five static review rounds (Codex) found these items still open when the plan was accepted for merge. The implementer of each task MUST resolve its items, and the implementation PR's reviewer must confirm. Where this list and a recipe disagree, this list wins.
+
+- **A1:** never run `git branch -d` in A1's paths (spec 3.1: flow-control cleanup never deletes branches); define `repo_root` before its use in `_cleanup_noop_worktree` (a moved head currently raises at jobs.py ~L1165); the positive test must exercise the main-based fallback and assert the branch outcome (kept); update the existing branch-deletion assertion in `tests/test_noop_worktree_cleanup.py` (L18-30) accordingly, not only `base_sha`.
+- **A2:** add rule 3.1(b) (merged-PR ancestry, PR identity loaded with the job) and the ledger's full terminal-state set; apply the push-ref rule to `implement` and `fix` only; fetch/verify the push ref fresh in enforce mode and re-read the job row from `state.db` immediately before each removal, not the cached dict.
+- **A3:** in enforce mode honour a configured `worktrees.max` even below today's cap (e.g. 90 at count 100) and when `prune_on_preflight` is false; capture the mode once before pruning and reuse it in the exception handler so a second config read cannot turn an observe error into a dispatch error.
+- **B2:** carry enforce-only escalation, the `review.exclusion_days` read, and the head/eligibility re-read before retry or escalation into the recipe steps themselves.
+- **D1:** the enforce sweep entry is `synlynk pr stale` without `--dry-run`; add `test_renewed_activity_resets_notice` covering a PR that goes idle again after fresh activity.
+- **All tasks:** record the red and green test runs in the PR; settle the `workspace.json` vs `config.json` location with the user's acknowledgement in the PR thread; section 9 metrics and out-of-repo sweep migration are follow-ups, not part of these PRs.
+
 ---
 
 # PR-A: 3.1 Worktree lifecycle
