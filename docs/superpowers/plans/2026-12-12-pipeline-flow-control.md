@@ -140,7 +140,7 @@ git commit -m "feat(flow): settings helper for flow_control (gh:#<story>)"
 
 ### Task A1: base-SHA no-op test
 
-Replaces the `origin/main`-only comparison in `_cleanup_noop_worktree` with: clean tree AND (`HEAD` == job `base_sha` OR no diff vs `origin/main`). A job with neither a recorded base nor a main match keeps its worktree.
+Replaces the `origin/main`-only comparison in `_cleanup_noop_worktree` with: clean tree AND a RECORDED `base_sha` AND either (a) `HEAD` == `base_sha` (any base, including a PR branch) or (b) the job is main-based (`base_sha` is an ancestor of `origin/main`) and has no diff vs `origin/main`. A job with no recorded base is always kept. Branch handling: the branch is deleted with `git branch -d` only on path (b); on path (a) it is kept. A failed `branch -d` after the worktree is gone is a warning and the function still returns True.
 
 **Files:**
 - Modify: `synlynk/jobs.py` (new helper above `_cleanup_noop_worktree`, then use it at the diff check, lines ~1141-1152)
@@ -172,23 +172,32 @@ def test_review_worktree_at_recorded_base_is_removed(git_worktree_repo):
     assert _git(repo, "show-ref", "--verify", "refs/heads/dispatch/codex/rev1").returncode == 0
 
 
-def test_review_worktree_without_recorded_base_is_kept(git_worktree_repo):
+def test_main_equivalent_worktree_without_recorded_base_is_kept(git_worktree_repo):
     import synlynk.jobs as jobs
 
     repo = git_worktree_repo
-    _git(repo, "checkout", "-q", "-b", "pr-head2")
-    (repo / "pr2.txt").write_text("x")
-    _git(repo, "add", "pr2.txt")
-    _git(repo, "commit", "-q", "-m", "pr work 2")
-    _git(repo, "checkout", "-q", "-")
-    path = repo / "worktrees" / "rev2"
-    _git(repo, "worktree", "add", "-b", "dispatch/codex/rev2", str(path), "pr-head2")
+    path = _job_worktree(repo, "dispatch/codex/nobase")   # branched from main, no changes
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
-    job = {"id": "job-rev2", "worktree_path": str(path),
-           "worktree_branch": "dispatch/codex/rev2"}
+    job = {"id": "job-nobase", "worktree_path": str(path),
+           "worktree_branch": "dispatch/codex/nobase"}     # NO base_sha
 
+    assert _git(path, "diff", "--quiet", "origin/main", "HEAD").returncode == 0  # truly main-equivalent
     assert jobs._cleanup_noop_worktree(job) is False
     assert path.exists()
+
+
+def test_main_based_noop_with_base_is_removed_and_branch_deleted(git_worktree_repo):
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    path = _job_worktree(repo, "dispatch/codex/mainbased")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    base = _git(path, "rev-parse", "HEAD").stdout.strip()
+    job = {"id": "job-mb", "worktree_path": str(path),
+           "worktree_branch": "dispatch/codex/mainbased", "base_sha": base}
+
+    assert jobs._cleanup_noop_worktree(job) is True
+    assert not path.exists()
 
 
 def test_head_moved_past_base_is_kept(git_worktree_repo):
@@ -210,7 +219,7 @@ def test_head_moved_past_base_is_kept(git_worktree_repo):
 - [ ] **Step 2: Run to verify failure**
 
 Run: `pytest -q tests/test_noop_worktree_cleanup.py`
-Expected: the first test FAILS (worktree kept because it differs from main); the other two already pass, which pins them as regression guards.
+Expected: the first test FAILS (worktree kept because it differs from main); the others pass or fail only where the recorded-base requirement is new (`test_main_equivalent_worktree_without_recorded_base_is_kept` FAILS against today's code, which removes main-equivalent trees without a base). Existing tests in this file whose job dicts lack `base_sha` and expect removal must be given a `base_sha` equal to the worktree's starting HEAD.
 
 - [ ] **Step 3: Implement.** Add above `_cleanup_noop_worktree`:
 
@@ -234,11 +243,31 @@ def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str])
     return bool(head) and head == base
 ```
 
-Then in `_cleanup_noop_worktree` replace the block that runs `git diff --quiet origin/main HEAD` and returns False on `diff.returncode != 0` with:
+Add a second helper next to it:
 
 ```python
-    at_base = _worktree_matches_recorded_base(worktree_path, job.get("base_sha"))
+def _base_is_main_based(repo_root: str, base_sha: Optional[str]) -> bool:
+    """True when the recorded base is reachable from origin/main (a main-based job)."""
+    recorded = (base_sha or "").strip()
+    if not recorded:
+        return False
+    r = subprocess.run(
+        ["git", "-C", repo_root, "merge-base", "--is-ancestor", recorded, "origin/main"],
+        capture_output=True, text=True, check=False,
+    )
+    return r.returncode == 0
+```
+
+Then in `_cleanup_noop_worktree`, replace the block that runs `git diff --quiet origin/main HEAD` and returns False on `diff.returncode != 0` with:
+
+```python
+    base_sha = (job.get("base_sha") or "").strip()
+    if not base_sha:
+        return False  # no recorded base: never prove no-op from main equivalence alone
+    at_base = _worktree_matches_recorded_base(worktree_path, base_sha)
     if not at_base:
+        if not _base_is_main_based(repo_root, base_sha):
+            return False
         try:
             diff = subprocess.run(
                 ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
@@ -250,22 +279,22 @@ Then in `_cleanup_noop_worktree` replace the block that runs `git diff --quiet o
             return False
 ```
 
-After the worktree is removed, branch handling depends on how the no-op was proven. When the worktree matched the main diff (existing behaviour) keep `git branch -d` as is. When it was proven only by `at_base` (a review/fix job based on a PR branch), do NOT run `branch -d` (it would refuse an unmerged branch and the function would return False after the worktree is already gone). Implement by replacing the `deleted = subprocess.run(... "branch", "-d" ...)` block with:
+Then replace the `deleted = subprocess.run(... "branch", "-d" ...)` block (after the worktree is removed) with:
 
 ```python
     if at_base:
-        print(f"  🧹 removed no-op worktree; kept branch {branch} (based on a PR branch)")
+        print(f"  🧹 removed no-op worktree; kept branch {branch}")
     else:
         deleted = subprocess.run(
             ["git", "-C", repo_root, "branch", "-d", branch],
             capture_output=True, text=True, check=False,
         )
         if deleted.returncode != 0:
-            print(f"  ⚠ no-op branch cleanup failed for {branch}: {(deleted.stderr or '').strip()}")
-            return False
+            # the worktree is already gone; report the leftover branch, do not report failure
+            print(f"  ⚠ removed worktree but could not delete branch {branch}: {(deleted.stderr or '').strip()}")
 ```
 
-and keep the lease release and final `return True` after it.
+Keep the lease release and the final `return True` after it.
 
 - [ ] **Step 4: Run tests, commit**
 
@@ -512,6 +541,14 @@ def test_observe_mode_still_blocks_and_logs(monkeypatch):
     assert res["allowed"] is False and "would_prune" in events
 
 
+def test_config_read_error_in_observe_keeps_baseline(monkeypatch):
+    monkeypatch.setattr(cb, "_flow_mode", lambda: (_ for _ in ()).throw(RuntimeError("cfg")))
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    res = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100, max_worktrees=150)
+    assert res["allowed"] is False  # baseline decision, no exception
+
+
 def test_observe_mode_swallows_prune_errors_and_keeps_baseline(monkeypatch):
     events = []
     monkeypatch.setattr(cb, "_flow_mode", lambda: "observe")
@@ -580,28 +617,36 @@ def _prune(repo_root: str, apply: bool) -> dict:
     return w.prune_safe_worktrees(repo_root, apply=apply, jobs=jobs)
 ```
 
-In `check_dispatch_worktree_circuit_breaker`, when `worktree_count_override is None` and the count is at or over `max_worktrees` and `setting("worktrees.prune_on_preflight", True)`:
+In `check_dispatch_worktree_circuit_breaker`, wrap EVERY flow-control read (settings, mode) and the prune in one guard, so a config or prune error in observe mode leaves today's decision untouched:
 
 ```python
-    if worktree_count >= max_worktrees and worktree_count_override is None:
-        from synlynk import flow_control
-        if flow_control.setting("worktrees.prune_on_preflight", True):
-            apply = _flow_mode() == "enforce"
-            try:
+    effective_max = max_worktrees          # today's cap by default
+    if worktree_count_override is None and worktree_count >= max_worktrees:
+        try:
+            from synlynk import flow_control
+            mode = _flow_mode()
+            if flow_control.setting("worktrees.prune_on_preflight", True):
+                apply = mode == "enforce"
                 result = _prune(repo_root, apply)
-            except Exception as exc:  # observe must never change today's decision
-                if apply:
-                    raise
+                if not apply:
+                    _record("would_prune", {"candidates": result["candidates"],
+                                            "projected_count": worktree_count - len(result["candidates"]),
+                                            "count": worktree_count})
+                else:
+                    _record("pruned", {"removed": result["removed"], "kept": result.get("kept", {})})
+                    worktree_count = _count_git_worktrees(repo_root)
+                    effective_max = int(flow_control.setting("worktrees.max", max_worktrees))
+        except Exception as exc:
+            try:
                 _record("prune_error", {"error": str(exc)})
-                result = {"candidates": [], "removed": []}
-            if not apply and result["candidates"]:
-                _record("would_prune", {"candidates": result["candidates"], "count": worktree_count})
-            elif apply:
-                _record("pruned", {"removed": result["removed"]})
-                worktree_count = _count_git_worktrees(repo_root)
+            except Exception:
+                pass
+            if _safe_mode() == "enforce":
+                raise
+            # observe (or unknown mode): fall through with the baseline count and cap
 ```
 
-and add `"sentinel": "PREFLIGHT_BLOCKED" if reasons else None` to the returned dict. Pass the configured `flow_control.setting("worktrees.max", 150)` cap from the two `dispatch.py` call sites ONLY when `flow_control.mode("worktrees") == "enforce"`; in observe mode keep today's default cap so observe never changes an allow/block decision. Add a test that with mode `observe` and a configured max of 90 and 100 worktrees, the result is still allowed (default 150 applies). The block message should include the pruned count and the reasons candidates were kept (from `result["kept"]`). Where `dispatch.py` raises `RuntimeError(f"Dispatch circuit breaker tripped: ...")`, prefix the message with `PREFLIGHT_BLOCKED:` so batch callers can recognize it, and make sure `synlynk jobs` shows that string for a job that failed this way (find where the failed job status is rendered with `grep -n "circuit breaker tripped" synlynk/*.py` and add a test asserting the prefix).
+where `_safe_mode()` is a helper that returns `_flow_mode()` and returns `"observe"` if that call itself raises. Use `effective_max` in the existing limit comparison. and add `"sentinel": "PREFLIGHT_BLOCKED" if reasons else None` to the returned dict. The configured `worktrees.max` is applied only inside the guarded enforce branch above (`effective_max`), never in observe. Add a test that with mode `observe` and a configured max of 90 and 100 worktrees, the result is still allowed (default 150 applies). The block message should include the pruned count and the reasons candidates were kept (from `result["kept"]`). Both block paths must carry the `PREFLIGHT_BLOCKED` sentinel into the jobs outcome: where `dispatch.py` raises `RuntimeError(f"Dispatch circuit breaker tripped: ...")` prefix the message with `PREFLIGHT_BLOCKED:`, and where the structured preflight return (`dispatch.py` ~L4831-4837, `result["sentinel"]`) is turned into a failed job, store the same prefix in the job's error/outcome text, and and make sure `synlynk jobs` shows that string for a job that failed this way (find where the failed job status is rendered with `grep -n "circuit breaker tripped" synlynk/*.py` and add a test asserting the prefix).
 
 - [ ] **Step 4: Run tests, then the wider suite**
 
@@ -626,7 +671,7 @@ git commit -m "feat(flow): prune safe worktrees before blocking dispatch (gh:#<s
 
 Signature: `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None, now=None)`. The hook obtains `head_oid` from the head recorded on the `review_attempts` row at dispatch time (store it there, do not re-read it later) and `next_attempt_started_at` from the next `review_attempts` row for the same PR and head, if any. Add `from datetime import datetime, timezone` to the module.
 
-- [ ] **Step 1: Failing tests** for `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None)` which returns one of `"posted"`, `"review_not_posted"`:
+- [ ] **Step 1: Failing tests** for `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None, now=None)` which returns one of `"posted"`, `"review_not_posted"` (the full signature, including `now=None`, is given above). Verify `_parse_iso8601`'s actual signature at `gh_verify.py` L121 first; if it has no `naive_as` keyword, implement the local-naive handling in a small wrapper in `review_fallback.py` with a test:
 
 ```python
 from synlynk import review_fallback as rf
@@ -659,6 +704,14 @@ def test_review_after_upper_bound_is_rejected_even_when_same_author_and_head():
                                         started_at=T0, completed_at=None,
                                         next_attempt_started_at=T1) == "review_not_posted"
 
+def test_malformed_next_start_falls_back_to_now_and_rejects_late_review():
+    from datetime import datetime, timezone
+    late = dict(REV, submittedAt="2026-12-12T10:30:00Z")
+    now = datetime(2026, 12, 12, 10, 5, tzinfo=timezone.utc)
+    assert rf.review_posted_for_attempt([late], head_oid="abc", expected_author="synlynk-synlynk-qa",
+                                        started_at=T0, completed_at=None,
+                                        next_attempt_started_at="not-a-time", now=now) == "review_not_posted"
+
 def test_missing_head_or_start_is_not_posted():
     assert rf.review_posted_for_attempt([REV], head_oid=None, expected_author="synlynk-synlynk-qa",
                                         started_at=T0, completed_at=T1) == "review_not_posted"
@@ -681,15 +734,17 @@ def review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at,
         return "review_not_posted"
     # Same local-naive timestamp semantics as the ledger (see gh_verify.py L121-129).
     start = _parse_iso8601(started_at, naive_as="local")
+    if start is None:
+        return "review_not_posted"  # unparsable start fails closed
     end = None
-    if completed_at:
-        end = _parse_iso8601(completed_at, naive_as="local")
-    elif next_attempt_started_at:
-        end = _parse_iso8601(next_attempt_started_at, naive_as="local")
-    else:
-        end = now if now is not None else datetime.now(timezone.utc)  # never open-ended
-    if start is None or (completed_at and end is None):
-        return "review_not_posted"  # unparsable timestamps fail closed
+    for candidate in (completed_at, next_attempt_started_at):
+        if candidate:
+            parsed = _parse_iso8601(candidate, naive_as="local")
+            if parsed is not None:   # a malformed bound is treated as absent, never as open-ended
+                end = parsed
+                break
+    if end is None:
+        end = now if now is not None else datetime.now(timezone.utc)
     for rev in reviews or []:
         if (rev.get("commit") or {}).get("oid") != head_oid:
             continue
@@ -730,7 +785,7 @@ def next_attempt(state, *, eligible, author_harness, head_oid):
     return ("escalate", "no_eligible")
 ```
 
-- [ ] **Step 4: Persist and escalate.** Add `review_attempts(pr_number, head_oid, job_id, harness, status, reason, ts)` to `state.db` through the project's migration mechanism (copy the pattern of the latest file under `synlynk/migrations/`; add the migration plus a schema test), and `escalate(pr_number, outcomes, reason)` which, using `synlynk gh --role pm`, adds label `needs-human-review`, posts a comment listing the attempts actually made (zero to three) and the reason, and records a 7-day sweep-exclusion row. Test with a stubbed gh runner that the comment lists exactly the recorded attempts and that a solo-harness PR (eligible empty before attempt 1) reports zero attempts.
+- [ ] **Step 4: Persist and escalate.** Add `review_attempts(pr_number, head_oid, job_id, harness, status, reason, started_at, completed_at)` where `head_oid` and `started_at` are written by the code that DISPATCHES the review (at dispatch time, from the PR head read at that moment), `completed_at` and `status` are written at the terminal-job hook, and the next attempt's `started_at` for the same PR and head is what B1 receives as `next_attempt_started_at`. A quota failure discovered while dispatching is written as status `quota` (not counted, see `next_attempt`) and the harness is excluded from eligibility on the immediate re-pick. Add to `state.db` through the project's migration mechanism (copy the pattern of the latest file under `synlynk/migrations/`; add the migration plus a schema test), and `escalate(pr_number, outcomes, reason)` which, using `synlynk gh --role pm`, adds label `needs-human-review`, posts a comment listing the attempts actually made (zero to three) and the reason, and records a 7-day sweep-exclusion row. Test with a stubbed gh runner that the comment lists exactly the recorded attempts and that a solo-harness PR (eligible empty before attempt 1) reports zero attempts.
 - [ ] **Step 5: Wire in observe mode.** At the terminal-job hook, call `review_posted_for_attempt`; on `review_not_posted` in `observe` mode record `review_not_posted` and the harness it would try next (via `flow_control.record_event("review", ...)`) and dispatch nothing; in `enforce` mode dispatch the retry with `synlynk dispatch <harness> --role qa --task-type review --force-harness --requires-gh-write` built by the existing dispatch helper. A gh API error records `review_check_unavailable` and triggers no retry (test it).
 - [ ] **Step 6: Full suite, commit.** `pytest -q`; commit `feat(flow): review fallback retry and escalation (gh:#<story>)`.
 
@@ -769,7 +824,7 @@ def test_review_fix_docs_always_allowed_at_hard():
 
 - [ ] **Step 2: Implement** both functions (role-App detection: login starts with `synlynk-synlynk-`; confirm against `synlynk gh --role dev -- api user --jq .login` output in a scratch run and note it in the PR).
 - [ ] **Step 3: Count source with cache.** `current_count()` reads open PRs through `synlynk gh --role qa -- api --paginate repos/nikhilsoman/synlynk/pulls?state=open&per_page=100` (paginate fully; a fixed 200-item cap can omit qualifying PRs when earlier results are excluded). The role App login GitHub returns for PR authors is `app/synlynk-synlynk-dev` in `gh pr` output and `synlynk-synlynk-dev[bot]` in the REST API; the detector reads `user.login` or `author.login`, `draft` or `isDraft`, strips a trailing `[bot]` and a leading `app/`, then matches the `synlynk-synlynk-` prefix; the fixture above covers both payload shapes, caches the count 5 minutes in `state.db` or a small JSON under `.synlynk/`; on gh failure reuse a cache younger than 30 minutes, else return `None` (fail open with a printed warning). Tests: fresh cache avoids a gh call; stale-but-under-30-min used on failure; no cache and failure returns `None`.
-- [ ] **Step 4: Wire preflight.** In observe mode record `would_defer`/`would_refuse`; in enforce mode `defer` leaves the story ready and returns a visible message, `refuse` fails preflight with the count and threshold. `--override-wip "<reason>"` bypasses and writes an audit event through `flow_control.record_event("wip", "override", {"reason": ...})`; refuse an empty reason. Tests for each branch, including that the override writes the event.
+- [ ] **Step 4: Wire preflight.** Dispatch preflight does NOT defer. In preflight: observe mode records `would_refuse` for implement work at the hard limit; enforce mode refuses implement work at the hard limit with the count and threshold. Soft deferral (`would_defer`/`defer`) and review/merge priority are applied only by the sweep and wake paths in C1b. `--override-wip "<reason>"` bypasses and writes an audit event through `flow_control.record_event("wip", "override", {"reason": ...})`; refuse an empty reason. Tests for each branch, including that the override writes the event.
 - [ ] **Step 5: Full suite, commit** (`feat(flow): WIP limit on open dispatch PRs (gh:#<story>)`).
 
 ---
@@ -899,3 +954,5 @@ Additional required tests and contracts (each needs a red run before its impleme
 - **C1:** C1 contains no preflight deferral; C1b adds deferral in sweep and wake only. Reconcile any remaining C1 wording to this.
 - **D1:** add `test_renewed_activity_resets_notice`: a PR with a persisted notice whose `last_activity` is newer than the notice is classified from scratch (notice invalidated, label removed, 7-day grace restarts). The enforce sweep entry is `synlynk pr stale` without `--dry-run`; `--dry-run` stays the observe-safe default.
 - **X1/X2:** X1 also shows the spec 3.5 settings alongside measured values; X2 records every promotion edit in the devlog.
+
+**Round 4 note:** the A1 recipe and intro, the A3 guarded code, the B1 end-of-window code and tests, the B2 persistence step, and the C1 preflight step were rewritten in place so the recipe text itself matches these amendments. Where an amendment above and a recipe disagree, the recipe is now authoritative and the amendment is explanatory.
