@@ -457,6 +457,52 @@ def test_cmd_release_auto_publish_commits_before_tagging_and_publishes_atomicall
     assert guard.returncode == 0, guard.stdout + guard.stderr
 
 
+def test_commit_release_files_does_not_add_hard_coded_codex_trailer(tmp_path):
+    import synlynk as synlynk_init
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "VERSION").write_text("0.10.1\n")
+
+    ok, _ = synlynk_init._commit_release_files(str(tmp_path), "0.10.1")
+
+    assert ok is True
+    message = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "Co-Authored-By: Codex <noreply@openai.com>" not in message
+
+
+def test_cmd_release_auto_publish_skips_publication_and_closeout_when_commit_fails(
+    tmp_path, monkeypatch
+):
+    import synlynk as synlynk_init
+    import synlynk.release_marketing as release_marketing
+    import synlynk.release_sop as release_sop
+
+    (tmp_path / "VERSION").write_text("0.10.0\n")
+    (tmp_path / "CHANGELOG.md").write_text("# Changelog\n")
+    _write_synced_readme(tmp_path, "0.10.1")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(synlynk_init.policy, "check_authority", lambda *a, **k: type("A", (), {"allowed": True})())
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr(release_marketing, "execute_release_ceremony", lambda **k: type("C", (), {"ok": True, "errors": [], "docs_updated": [], "website_updated": False})())
+    monkeypatch.setattr(synlynk_init, "_commit_release_files", lambda *a, **k: (False, "commit failed"))
+    calls = []
+    monkeypatch.setattr(release_sop, "create_and_push_git_tag", lambda *a, **k: calls.append("tag"))
+    monkeypatch.setattr(release_sop, "publish_github_release", lambda *a, **k: calls.append("release"))
+    monkeypatch.setattr(synlynk_init, "_mark_roadmap_arc_shipped", lambda *a, **k: calls.append("closeout"))
+
+    cmd_release(version="0.10.1", auto_publish=True, role="pm")
+
+    assert calls == []
+
+
 @pytest.mark.parametrize("tag_ok,gh_ok,expected_closeout", [(False, True, False), (True, False, False)])
 def test_cmd_release_auto_publish_fails_closed_before_roadmap_closeout(
     tmp_path, monkeypatch, tag_ok, gh_ok, expected_closeout

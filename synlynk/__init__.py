@@ -3053,7 +3053,6 @@ def _commit_release_files(root: str, version: str) -> tuple[bool, str]:
         commit_res = subprocess.run(
             [
                 "git", "commit", "-m", f"chore(release): prepare v{version.lstrip('v')}",
-                "-m", "Co-Authored-By: Codex <noreply@openai.com>",
             ],
             cwd=root, capture_output=True, text=True,
         )
