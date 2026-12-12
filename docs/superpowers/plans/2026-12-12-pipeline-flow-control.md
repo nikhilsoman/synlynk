@@ -30,6 +30,10 @@ Five static review rounds (Codex) found these items still open when the plan was
 - **A3:** in enforce mode honour a configured `worktrees.max` even below today's cap (e.g. 90 at count 100) and when `prune_on_preflight` is false; capture the mode once before pruning and reuse it in the exception handler so a second config read cannot turn an observe error into a dispatch error.
 - **B2:** carry enforce-only escalation, the `review.exclusion_days` read, and the head/eligibility re-read before retry or escalation into the recipe steps themselves.
 - **D1:** the enforce sweep entry is `synlynk pr stale` without `--dry-run`; add `test_renewed_activity_resets_notice` covering a PR that goes idle again after fresh activity.
+- **A1 (more):** the main-based fallback requires recorded main-base provenance (the recorded `base_sha` must be an ancestor of `origin/main`); its positive test must use a worktree whose HEAD differs from the recorded base but has no diff vs `origin/main`.
+- **A2 (more):** after preserving a job log centrally and before removing the worktree, update `daemon_jobs.log_path` to the central copy; test that the path points at the copy after removal.
+- **A3 (more):** add a regression test for a configured cap below 150 with `prune_on_preflight` false in enforce mode (the cap still applies).
+- **B1/B2 (more):** the next review attempt on the same PR (any head) bounds the previous attempt's attribution window; the retry budget stays keyed to the head.
 - **All tasks:** record the red and green test runs in the PR; settle the `workspace.json` vs `config.json` location with the user's acknowledgement in the PR thread; section 9 metrics and out-of-repo sweep migration are follow-ups, not part of these PRs.
 
 ---
