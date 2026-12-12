@@ -545,10 +545,12 @@ def test_enforce_still_blocks_when_prune_frees_nothing(monkeypatch):
 
 def test_below_limit_never_prunes(monkeypatch):
     monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 10)
-    monkeypatch.setattr(cb, "_prune", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pruned")))
+    called = []
+    monkeypatch.setattr(cb, "_prune", lambda *a, **k: called.append(1) or {"candidates": [], "removed": [], "kept": {}})
     res = cb.check_dispatch_worktree_circuit_breaker(
         "/r", free_gb_override=100, max_worktrees=150)
     assert res["allowed"] is True
+    assert called == []  # a swallowed AssertionError cannot hide a wrong call
 ```
 
 - [ ] **Step 2: Run to verify failure** — `pytest -q tests/test_circuit_breaker.py` → new tests FAIL (`_flow_mode` missing).
@@ -842,9 +844,9 @@ def test_superseded_uses_sha_truthiness_and_returns_it():
 
 `classify` must test `bool(main_contains_change)`, never identity with `True`; the sweep passes the SHA to `apply(action, pr, landing_sha=...)`.
 
-- [ ] **Step 2: Implement** `classify` with `EXEMPT_LABELS`, `EXEMPT_PATHS` (`.synlynk/policy.json`, `VERSION`, `pyproject.toml`, anything under `.github/`), days and grace from `flow_control.stale.days` (14) and `flow_control.stale.grace_days` (7), `None` for unknown conflict/supersession meaning skip. A PR is stale only when idle beyond the days AND (`conflicts is True` OR `main_contains_change is True`).
+- [ ] **Step 2: Implement** `classify` with `EXEMPT_LABELS`, `EXEMPT_PATHS` (`.synlynk/policy.json`, `VERSION`, `pyproject.toml`, anything under `.github/`), days and grace from `flow_control.stale.days` (14) and `flow_control.stale.grace_days` (7), `None` for unknown conflict/supersession meaning skip. A PR is stale only when idle beyond the days AND (`conflicts is True` OR `bool(main_contains_change)`).
 - [ ] **Step 3: Activity clock.** `last_activity(pr_events, bot_login)` takes the max timestamp of commits, reviews and comments excluding comments by the bot whose body contains the marker `<!-- synlynk:stale-notice -->`. Test that the bot's own notice does not reset the clock and that a human comment does.
-- [ ] **Step 4: Actions.** `apply(action, pr)`: `notice` adds label `stale` and posts the 7-day notice comment (marker included) via `synlynk gh --role pm`; `close` and `close_superseded` close with a comment naming the reason (for superseded, the landing commit) via the `pm` role and keep the branch. Test with a stubbed gh runner: the branch is never deleted, the comment text contains the reason and, for superseded, a commit SHA, and observe mode posts the notice only and never closes.
+- [ ] **Step 4: Actions.** `apply(action, pr, landing_sha=None)`: `notice` adds label `stale` and posts the 7-day notice comment (marker included) via `synlynk gh --role pm`; `close` and `close_superseded` close with a comment naming the reason (for superseded, the landing commit) via the `pm` role and keep the branch. Test with a stubbed gh runner: the branch is never deleted, the comment text contains the reason and, for superseded, a commit SHA, and observe mode posts the notice only and never closes.
 - [ ] **Step 5: Supersession check.** `main_contains_change(pr_files_patch, repo)` returns the landing commit SHA (a string, truthy) only when every changed file's patch already applies as a no-op on `origin/main` (`git apply --check -R` succeeds on the PR diff; find the SHA with `git log -1 --format=%H -S<marker> origin/main -- <file>`), `False` when it does not, and `None` when the diff cannot be fetched. `classify` takes this value as `main_contains_change`, and `apply('close_superseded')` puts the SHA in the closing comment. Test with a temp repo where the same change landed under another commit.
 - [ ] **Step 6: Full suite, commit** (`feat(flow): stale PR classification and closing (gh:#<story>)`).
 
@@ -882,3 +884,18 @@ Added steps (each follows the same red-run, implement, green-run, commit cycle; 
 - **B2b, wiring.** All escalation side effects (the `needs-human-review` label, the comment, the sweep exclusion row, the zero-attempt path) are gated on `enforce`; in observe they only record events. Add a test that observe mode never labels, comments or excludes a PR, and a test where a quota-exhausted harness would otherwise be selected and is skipped without spending the attempt.  Persist attempts in the sweep path (including the zero-attempt solo-harness path that never reaches a terminal-job hook), re-read the PR head and recompute eligibility immediately before each retry and before escalation, and consume the 7-day sweep exclusion. Test each.
 - **C1b, wiring.** Remove soft deferral from dispatch preflight in C1 (preflight only hard-refuses implement work in enforce mode); deferral lives only in sweep and wake.  Soft deferral applies in sweep and wake and gives review/merge work priority; hard refusal applies only to implement preflight. Test the three task-type paths.
 - **D1b, wiring.** Thread roadmap placement into `classify`: unknown placement prevents closing, missing placement flags for review. Define observe mode as posting the notice comment only (no label, no close). Add the concrete sweep integration (`synlynk pr stale --dry-run` plus the sweep call site found by the grep in D1) and test it.
+
+## Review round 3 amendments (Codex review at `48251262`)
+
+Scope: the stray cost-archive files that a prior commit swept in were reverted; the PR diff is the plan file only.
+
+Additional required tests and contracts (each needs a red run before its implementation step):
+
+- **A1:** the main-diff fallback applies only when the job has a recorded base equal to `origin/main`; a main-equivalent worktree with NO recorded base is kept (test it). Its `branch -d` path is unchanged and only reached for main-based jobs.
+- **A2b/A2:** the push-ref rule covers `implement` and `fix` task types only (not `test`); terminal states come from the ledger's full terminal-state set including failed and no-op review outcomes; the loader joins the PR identity needed by A2c.
+- **A3:** every `flow_control.mode/setting` read in the preflight path sits inside the same guard as the prune call, and the structured preflight return (dispatch.py ~L4831) maps to the jobs outcome with the `PREFLIGHT_BLOCKED` sentinel, as the exception path does. Test: with `flow_control` raising, the decision equals the baseline.
+- **B1:** a malformed `next_attempt_started_at` is treated as absent and falls to `now`, never unbounded. Test it. B1 tests pass `now` explicitly.
+- **B2:** quota discovered during dispatch is recorded as `quota` (not counted) and feeds eligibility on the next attempt; `review.exclusion_days` is read through `flow_control.setting`.
+- **C1:** C1 contains no preflight deferral; C1b adds deferral in sweep and wake only. Reconcile any remaining C1 wording to this.
+- **D1:** add `test_renewed_activity_resets_notice`: a PR with a persisted notice whose `last_activity` is newer than the notice is classified from scratch (notice invalidated, label removed, 7-day grace restarts). The enforce sweep entry is `synlynk pr stale` without `--dry-run`; `--dry-run` stays the observe-safe default.
+- **X1/X2:** X1 also shows the spec 3.5 settings alongside measured values; X2 records every promotion edit in the devlog.
