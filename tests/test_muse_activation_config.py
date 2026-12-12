@@ -57,13 +57,16 @@ def test_muse_gh_write_capability_true_but_review_not_binding():
     assert caps[capability_probe.CAP_REVIEW] is False
 
 
-def test_policy_marks_muse_gh_write_eligible_but_uncalibrated():
+def test_policy_records_scoped_muse_calibration_override():
     policy = json.loads((ROOT / ".synlynk" / "policy.json").read_text())
     capability_policy = policy["capability_policy"]
     task_allocation = policy["overrides"]["dev_authority"]["task_allocation"]
 
     assert capability_policy["eligibility"]["muse"]["can_gh_write"] is True
-    assert "muse" in capability_policy["not_yet_calibrated"]
+    assert "muse" not in capability_policy["not_yet_calibrated"]
+    override = capability_policy["calibration_overrides"]["muse"]
+    assert set(override["scope"]) == {"implement", "test", "gh_write"}
+    assert override["review_excluded"] is True
     assert "muse" in task_allocation["gh_write"]["fallback"]
     assert "muse" not in task_allocation["review"].get("fallback", [])
 
