@@ -45,7 +45,7 @@ Ledger figures are API-equivalent estimates. Muse is billed as a flat $8/month s
 ## Findings
 
 1. **Capability.** All four models fixed #5848 correctly. Spark-1.3 gave the cleanest diff. Ember and spark-1.2 both added the same unneeded `db.py` guard, which is a scope-discipline signal worth tracking.
-2. **gh-write works through a role token.** The static `CAP_GH_WRITE: False` did not block a real write. Recommendation, not enacted: flip it once the owner agrees.
+2. **gh-write works through a role token.** The probe wrote a real comment as the dev bot. `CAP_GH_WRITE` for Muse was already `True` on main (`capability_probe.py`, `_constants.py` baseline, `.synlynk/policy.json` eligibility), so no flag change was needed. Muse remains in `not_yet_calibrated` and `shadow_only_harnesses`.
 3. **Cost ledger attribution was wrong.** `cost_entries.model` held the bare family `muse-spark` for every Muse job. Root cause: daemon cost settlement read `daemon_jobs.resolved_model` and dropped it, so model extraction ran without the original arguments and fell back to the profile name. A fix (commit `215e9057`, local branch `dispatch/codex/job-dbe3f5c2`) makes `update_costs` prefer the job's resolved model. It was confirmed live: the spark-1.2 row reads `muse-spark-1.2`. That fix is not yet merged.
 4. **The repair covers only part of the damage.** The commit's repair function relabels rows where the resolved model extends the stored family (spark rows). It does not cover wonder or ember. Those two rows were corrected by hand with a guarded two-row UPDATE on 2026-12-12; the other spark rows were not touched. Follow-up: gh:#5851.
 5. **Model catalog gap.** After `synlynk models discover`, `models list` still shows only the spark ids, although wonder and ember are accepted by `--model`. Not yet ticketed.
@@ -62,7 +62,7 @@ Ledger figures are API-equivalent estimates. Muse is billed as a flat $8/month s
 
 ## Open decisions (owner)
 
-- Whether to flip `CAP_GH_WRITE` for Muse.
+- Whether to promote Muse out of `not_yet_calibrated` for implement/test/gh-write. Policy requires 5 merged jobs per task type, or an explicit reviewed override.
 - Whether the cost-cap breach should count toward the "2 consecutive failures" stop rule. It was left undefined, and the ladder stopped after the spark-1.2 overrun.
 - Ember and Wonder rates, which need a verified source before a `model_rates.json` row is added.
 - Whether to qualify the review role later through the parked shadow-review automation (gh:#5850).
