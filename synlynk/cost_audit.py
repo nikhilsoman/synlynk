@@ -1019,7 +1019,7 @@ def repair_cost_entry_family_models(
     """
     rows = conn.execute(
         """SELECT ce.id, ce.model, dj.resolved_model
-             FROM cost_entries ce
+             FROM cost_entries_effective ce
              JOIN daemon_jobs dj ON dj.job_id=ce.job_id
              JOIN model_families mf ON mf.family_id=ce.model
             WHERE ce.model IS NOT NULL
