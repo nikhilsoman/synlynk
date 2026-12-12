@@ -247,11 +247,22 @@ def check_pr_roadmap_gate(
             except Exception:
                 pass
 
-    if touched_decision_ids:
-        findings = [
-            f for f in findings
-            if f.get("decision_id") in touched_decision_ids
-        ]
+    if not touched_decision_ids:
+        from synlynk.roadmap_drift import resolve_decision_files
+
+        touched_decision_ids, unresolved = resolve_decision_files(conn, repo_root, decision_files)
+        if unresolved:
+            return {
+                "passed": False,
+                "triggered": True,
+                "findings": [],
+                "message": "Could not resolve decision records: " + ", ".join(unresolved),
+            }
+
+    findings = [
+        f for f in findings
+        if f.get("decision_id") in touched_decision_ids
+    ]
 
     status, detail = classify_roadmap_drift(findings)
 
