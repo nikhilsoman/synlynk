@@ -285,3 +285,14 @@ see verification output in the session transcript. [@codex]
   `job-1cf0b5d6` and `job-f7f603af`; both returned useful analysis, although
   Synlynk marked their task receipts absent.
 [@codex]
+
+## 2026-12-12 - Hosted services extraction review
+
+- Traced the December roadmap's hosted inventory and earlier Index and crawler
+  decisions against the model, harness, quota, routing, pack and release code.
+- Drafted the shared hosted producer policy with a Model Catalog pilot,
+  signed GitHub discovery, offline Core consumption and MAP meter contracts.
+  An independent builder check informed publication ordering, pilot
+  compatibility and the remaining offline Deep access decisions.
+- Verified repository links in the design. The design awaits owner approval.
+[@codex]
