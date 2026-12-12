@@ -71,6 +71,7 @@ GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy", "muse")
 HARNESS_CAPABILITY_BASELINES = {
     "claude": {
         "cli": "claude",
+        "instruction_file": "CLAUDE.md",
         "can_gh_write": True,
         "non_interactive_flags": ["--print"],
         "dispatch_flags": {
@@ -111,6 +112,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "codex": {
         "cli": "codex",
+        "instruction_file": "AGENTS.md",
         "can_gh_write": True,
         # 'exec' subcommand + '-' reads prompt from stdin without requiring a TTY.
         # 'codex exec' sets approval:never by default — no bypass flag needed.
@@ -162,6 +164,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "agy": {
         "cli": "agy",
+        "instruction_file": "GEMINI.md",
         "can_gh_write": True,
         "non_interactive_flags": [],
         "prompt_flag": "-p",     # placed last: agy -p "$PROMPT"
@@ -204,6 +207,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "grok": {
         "cli": "grok",
+        "instruction_file": "GROK.md",
         # Live TC-9 retest passed on 2026-10-04 (gh:#2034) after LIVE-13
         # permission-bypass fixes in PRs #1734/#1735.
         "can_gh_write": True,
@@ -251,6 +255,9 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "local": {
         "cli": "aider",
+        # Local/gateway harnesses run against the repo root, where the shared
+        # AGENTS.md is the operative convention file for sharing-drift checks.
+        "instruction_file": "AGENTS.md",
         "can_gh_write": False,
         "non_interactive_flags": [],
         "dispatch_flags": {
@@ -281,6 +288,9 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "openrouter": {
         "cli": "synlynk",
+        # Gateway dispatch operates on the repo; AGENTS.md declared so the
+        # instruction-file sharing check covers it.
+        "instruction_file": "AGENTS.md",
         "can_gh_write": False,
         # "gateway dispatch" is the real subcommand (synlynk/cli.py:598-603).
         # --model is appended generically by dispatch_agent() when a model
@@ -310,6 +320,7 @@ HARNESS_CAPABILITY_BASELINES = {
     },
     "muse": {
         "cli": "muse",
+        "instruction_file": "AGENTS.md",
         "can_gh_write": True,
         "non_interactive_flags": ["exec"],
         "prompt_via_arg": True,

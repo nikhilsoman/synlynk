@@ -659,6 +659,15 @@ COMMAND_TAXONOMY = [
     {"command": "capability regen", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["regenerate capability policy", "regen capability policy from state.db"], "hook_event": None},
+    {"command": "shadow-review run", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["dispatch a muse shadow review", "shadow review a pull request"], "hook_event": None},
+    {"command": "shadow-review resolve", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["resolve a shadow review verdict", "record shadow review agreement"], "hook_event": None},
+    {"command": "shadow-review report", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["show the shadow review upgrade decision", "muse shadow review qualification report"], "hook_event": None},
     {"command": "preflight", "governs_stage": "open", "maturity_tier": 0, "prominence": "primary",
      "orientation_gateway": True, "audience": "human",
      "trigger_phrases": ["run preflight check on prompt", "which model should I use for this task", "preflight prompt routing"], "hook_event": None},
@@ -835,9 +844,15 @@ def entries_for_tier(tier) -> list:
 
 
 def entries_up_to_tier(tier: int) -> list:
+    """Return taxonomy entries visible up to `tier`, always keeping orientation gateways."""
     return [
         entry for entry in COMMAND_TAXONOMY
-        if isinstance(entry["maturity_tier"], int) and entry["maturity_tier"] <= tier
+        if entry.get("orientation_gateway")
+        or (
+            isinstance(entry["maturity_tier"], int)
+            and not isinstance(entry["maturity_tier"], bool)
+            and entry["maturity_tier"] <= tier
+        )
     ]
 
 

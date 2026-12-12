@@ -1590,6 +1590,8 @@ def _repair_sops_only(
         "agy": "GEMINI.md",
         "codex": "AGENTS.md",
         "grok": "GROK.md",
+        # AGENTS.md is shared: targeted muse repairs converge the same fence.
+        "muse": "AGENTS.md",
     }
     cfg_agents = _repair_config_agents(cfg)
     agent_names = [harness_name] if harness_name else cfg_agents

@@ -117,6 +117,15 @@ RELOAD_TIER_BY_FILE = {
     "GROK.md": RELOAD_TIER_PER_TURN,
 }
 
+# Identity rows for harnesses sharing AGENTS.md. Engines/trailers mirror the
+# canonical values in _tool_header and dispatch identity headers. Only
+# harnesses with a commit-trailer/branch-prefix convention appear here;
+# transport harnesses (local/openrouter) take no branches or trailers.
+_SHARED_AGENTS_IDENTITY_ROWS = {
+    "codex": ("Codex (openai-codex)", "Co-Authored-By: Codex <noreply@openai.com>"),
+    "muse": ("Muse (muse-spark)", "Co-Authored-By: Muse Spark <noreply@meta.com>"),
+}
+
 
 def resolve_file_reload_tier(name: str) -> str:
     """Return the reload tier ("session" or "per-turn") for a target file or harness.
@@ -549,11 +558,13 @@ def _extract_gh_ids(content: str) -> dict:
     return result
 
 def _build_templates(org: str = None, repo: str = None, project_id: str = None,
-                     owner: str = None, agent_slots: dict = None) -> dict:
+                     owner: str = None, agent_slots: dict = None,
+                     trigger_tier: Optional[int] = None) -> dict:
     """Returns TEMPLATES dict with parameterized values filled in."""
     _pid = project_id or "TODO: PROJECT_ID"
     _agent_slots = agent_slots or {"claude": "claude", "agy": "agy", "codex": "codex", "grok": "grok"}
-    _trigger_registry_section = render_trigger_phrase_section(_current_trigger_registry_tier())
+    _tier = _current_trigger_registry_tier() if trigger_tier is None else trigger_tier
+    _trigger_registry_section = render_trigger_phrase_section(_tier)
     _lifecycle_checkpoint_section = render_lifecycle_checkpoint_section()
     _session_protocol = """\
 ## Session Start (every session, no exceptions)
@@ -724,12 +735,30 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
         )
     )
 
+    _agents_loaders = sorted(
+        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file") == "AGENTS.md"
+        and name in _SHARED_AGENTS_IDENTITY_ROWS
+    )
+    _agents_rows = "\n".join(
+        f"| {name} | {_SHARED_AGENTS_IDENTITY_ROWS[name][0]} "
+        f"| `{_SHARED_AGENTS_IDENTITY_ROWS[name][1]}` "
+        f"| `feat/{name}/` or `fix/{name}/` |"
+        for name in _agents_loaders
+    )
     _agents_md = (
-        _tool_header(
-            "synlynk Codex Instructions", "openai-codex",
-            "Co-Authored-By: Codex <noreply@openai.com>",
-            "codex",
-        )
+        "# synlynk AGENTS Instructions\n"
+        "\n"
+        "<!-- constitution: law-1 -->\n"
+        "## Harness resolution (read first)\n"
+        "This file is read by more than one harness. Determine your harness from the SYNLYNK_HARNESS_NAME environment variable, or from your own product name if it is unset, then use only that row. Muse: also load MUSE.md.\n"
+        "\n"
+        "| Harness | Identity | Commit trailer | Branch prefix |\n"
+        "|:---|:---|:---|:---|\n"
+        f"{_agents_rows}\n"
+        "\n"
+        + _proposal_approval_continuity
+        + _shared_protocol_pointer
     )
 
     _grok_md = (
@@ -1008,7 +1037,8 @@ def cmd_instructions_register(file_path: Optional[str] = None) -> None:
         for path, reason in skipped:
             print(f"  {path}: {reason}")
 
-_PRE_COMMIT_HOOK_MARKER = "-m synlynk instructions status --pre-commit"
+_PRE_COMMIT_HOOK_MARKER = "-m synlynk instructions ack --pre-commit"
+_LEGACY_PRE_COMMIT_HOOK_MARKER = "-m synlynk instructions status --pre-commit"
 
 def _build_pre_commit_hook_script(repo_root: Path) -> str:
     """Build the pre-commit hook script for a specific repo root."""
@@ -1020,7 +1050,7 @@ def _build_pre_commit_hook_script(repo_root: Path) -> str:
 REPO_ROOT={repo_root_str}
 CODE_ROOT={code_root_str}
 cd "$REPO_ROOT" || exit 1
-PYTHONPATH="$CODE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}" exec {python_exe} -m synlynk instructions status --pre-commit
+PYTHONPATH="$CODE_ROOT${{PYTHONPATH:+:$PYTHONPATH}}" exec {python_exe} -m synlynk instructions ack --pre-commit
 """
 
 def _resolve_git_dir(repo_root: Path) -> Path:
@@ -1053,9 +1083,21 @@ def install_pre_commit_hook(repo_root: Path) -> None:
         )
 
     content = existing
+    migrated = False
+    if _LEGACY_PRE_COMMIT_HOOK_MARKER in content:
+        generated = _build_pre_commit_hook_script(Path(repo_root))
+        generated_line = generated.rstrip("\n").split("\n")[-1]
+        content, replacements = re.subn(
+            r"^[^\n]*" + re.escape(_LEGACY_PRE_COMMIT_HOOK_MARKER) + r"[^\n]*$",
+            lambda _: generated_line,
+            content,
+            flags=re.MULTILINE,
+        )
+        migrated = replacements > 0
     if content and not content.endswith("\n"):
         content += "\n"
-    content += _build_pre_commit_hook_script(Path(repo_root))
+    if not migrated:
+        content += _build_pre_commit_hook_script(Path(repo_root))
 
     hook_path.write_text(content)
     hook_path.chmod(hook_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
@@ -1070,10 +1112,17 @@ def install_pre_commit_hook(repo_root: Path) -> None:
             text=True,
         )
         if configured_hooks_path.returncode == 0 and configured_hooks_path.stdout.strip():
+            current_hooks_path = configured_hooks_path.stdout.strip()
             print(
                 f"  core.hooksPath already set to "
-                f"{configured_hooks_path.stdout.strip()!r}; leaving it unchanged"
+                f"{current_hooks_path!r}; leaving it unchanged"
             )
+            if current_hooks_path.rstrip("/") != "githooks":
+                print(
+                    "  note: githooks/commit-msg (harness trailer and branch-namespace "
+                    "identity gate) only runs from that directory; copy or call it from "
+                    f"{current_hooks_path!r} to enforce it"
+                )
         else:
             if configured_hooks_path.returncode not in (0, 1):
                 configured_hooks_path.check_returncode()
@@ -1131,19 +1180,62 @@ def _check_instruction_drift() -> list:
     _write_instruction_manifest(updated_entries)
     return drifted
 
+_SENTINEL_FILE = ".synlynk/sentinel.md"
+
+
+def _unacknowledged_drift_lines(file_path: Optional[str] = None) -> list[str]:
+    """Return unacknowledged INSTRUCTION_DRIFT lines from sentinel.md."""
+    if not os.path.exists(_SENTINEL_FILE):
+        return []
+    with open(_SENTINEL_FILE) as f:
+        lines = f.readlines()
+    target = os.path.normpath(file_path) if file_path else None
+    return [line for line in lines if "INSTRUCTION_DRIFT" in line and (
+        target is None or _drift_line_file_path(line) == target
+    )]
+
+
+def _drift_line_file_path(line: str) -> Optional[str]:
+    match = re.search(r"INSTRUCTION_DRIFT: (.+?) \(tool:", line)
+    return os.path.normpath(match.group(1)) if match else None
+
+
+def _run_pre_commit_drift_gate(
+    file_path: Optional[str] = None,
+    *,
+    include_unacknowledged: bool = False,
+) -> None:
+    """Exit with code 1 when tracked instruction drift is detected."""
+    drifted = _check_instruction_drift()
+    if file_path is not None:
+        norm_target = os.path.normpath(file_path)
+        drifted = [p for p in drifted if p == file_path or os.path.normpath(p) == norm_target]
+
+    unacked = []
+    if include_unacknowledged:
+        for line in _unacknowledged_drift_lines(file_path):
+            if not any(os.path.normpath(fpath) == _drift_line_file_path(line) for fpath in drifted):
+                unacked.append(line.strip())
+
+    if not drifted and not unacked:
+        return
+
+    print("  Instruction drift detected. Commit blocked.")
+    for fpath in drifted:
+        print(
+            f"  {fpath}: run `synlynk instructions diff {fpath}`, "
+            f"`synlynk instructions update {fpath}`, or "
+            f"`synlynk instructions ack {fpath}`"
+        )
+    for line in unacked:
+        print(f"  {line}")
+    sys.exit(1)
+
+
 def cmd_instructions_status(pre_commit: bool = False) -> None:
     """Print status table for all tracked instruction files."""
     if pre_commit:
-        drifted = _check_instruction_drift()
-        if drifted:
-            print("  Instruction drift detected. Commit blocked.")
-            for fpath in drifted:
-                print(
-                    f"  {fpath}: run `synlynk instructions diff {fpath}`, "
-                    f"`synlynk instructions update {fpath}`, or "
-                    f"`synlynk instructions ack {fpath}`"
-                )
-            sys.exit(1)
+        _run_pre_commit_drift_gate()
         return
 
     manifest_data = _load_instruction_manifest()
@@ -1277,26 +1369,49 @@ def cmd_instructions_update(file_path: Optional[str] = None,
     if updated:
         _write_instruction_manifest(updated)
 
+    if updated and os.path.exists(_SENTINEL_FILE):
+        with open(_SENTINEL_FILE) as f:
+            lines = f.readlines()
+        updated_paths = {os.path.normpath(path) for path in updated}
+        with open(_SENTINEL_FILE, "w") as f:
+            f.writelines(
+                line for line in lines
+                if not (
+                    "INSTRUCTION_DRIFT" in line
+                    and _drift_line_file_path(line) in updated_paths
+                )
+            )
+
     try:
         from scripts.generate_command_docs import main as _sync_command_docs
         _sync_command_docs()
     except Exception:
         pass
 
-def cmd_instructions_ack(file_path: str) -> None:
-    """Acknowledge an INSTRUCTION_DRIFT event for a specific file.
+def cmd_instructions_ack(
+    file_path: Optional[str] = None,
+    pre_commit: bool = False,
+) -> None:
+    """Acknowledge an INSTRUCTION_DRIFT event or gate pre-commit on unacked drift.
 
-    Removes matching INSTRUCTION_DRIFT lines from sentinel.md.
+    With ``pre_commit=True``, exits non-zero when tracked instruction drift or
+    unacknowledged INSTRUCTION_DRIFT alerts exist. Otherwise removes matching
+    INSTRUCTION_DRIFT lines for ``file_path`` from sentinel.md.
     """
-    sentinel_file = ".synlynk/sentinel.md"
-    if not os.path.exists(sentinel_file):
+    if pre_commit:
+        _run_pre_commit_drift_gate(file_path=file_path, include_unacknowledged=True)
         return
-    with open(sentinel_file) as f:
+    if not file_path:
+        raise ValueError("file_path is required unless pre_commit=True")
+    if not os.path.exists(_SENTINEL_FILE):
+        return
+    with open(_SENTINEL_FILE) as f:
         lines = f.readlines()
+    target = os.path.normpath(file_path)
     filtered = [
         l for l in lines
-        if not ("INSTRUCTION_DRIFT" in l and file_path in l)
+        if not ("INSTRUCTION_DRIFT" in l and _drift_line_file_path(l) == target)
     ]
-    with open(sentinel_file, "w") as f:
+    with open(_SENTINEL_FILE, "w") as f:
         f.writelines(filtered)
     print(f"  {_pkg('_GREEN')}✓{_pkg('_RESET')} Acknowledged drift for {file_path}")

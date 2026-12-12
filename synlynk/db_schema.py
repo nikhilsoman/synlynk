@@ -255,7 +255,7 @@ CREATE TABLE IF NOT EXISTS daemon_jobs (
     resolved_model TEXT,
     task_type TEXT,
     task_type_explicit INTEGER,
-    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other')),
+    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other', 'shadow_review')),
     requested_harness TEXT,
     actual_harness TEXT,
     fallback_reason TEXT,
