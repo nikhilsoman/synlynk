@@ -1006,6 +1006,40 @@ def cost_audit_report(conn: sqlite3.Connection) -> dict[str, Any]:
     }
 
 
+def repair_cost_entry_family_models(
+    conn: sqlite3.Connection,
+    *,
+    dry_run: bool = True,
+) -> dict[str, int | bool]:
+    """Replace bare family models with matching daemon-job resolved models.
+
+    Only registered model families qualify, and the resolved model must extend
+    the family with a hyphen-delimited version suffix. The default is a
+    read-only preview; applying the repair is safe to repeat.
+    """
+    rows = conn.execute(
+        """SELECT ce.id, ce.model, dj.resolved_model
+             FROM cost_entries_effective ce
+             JOIN daemon_jobs dj ON dj.job_id=ce.job_id
+             JOIN model_families mf ON mf.family_id=ce.model
+            WHERE ce.model IS NOT NULL
+              AND dj.resolved_model IS NOT NULL
+              AND ce.model<>dj.resolved_model"""
+    ).fetchall()
+    matches = [
+        (row[2], row[0], row[1])
+        for row in rows
+        if str(row[2]).startswith(f"{row[1]}-")
+    ]
+    updated = 0
+    if not dry_run and matches:
+        from synlynk.db import _update_cost_entry_models
+
+        updated = _update_cost_entry_models(conn, matches)
+        conn.commit()
+    return {"matched": len(matches), "updated": updated, "dry_run": dry_run}
+
+
 def cmd_cost_audit_reconcile() -> dict[str, int]:
     from synlynk import _get_db
     from synlynk.job_truth import ensure_terminal_outbox

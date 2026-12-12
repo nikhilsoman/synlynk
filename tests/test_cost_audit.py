@@ -1,6 +1,7 @@
 import json
 import sqlite3
 
+import synlynk.cost_audit as cost_audit_module
 from synlynk.cost_audit import (
     cost_audit_report,
     correct_source_record,
@@ -47,6 +48,47 @@ def completed_job(conn, job_id="job-a"):
          "target_match": True, "actor_match": True, "sha_match": True},
         contract=contract,
     )
+
+
+def test_repair_cost_entry_family_models_is_dry_run_and_idempotent():
+    conn = ledger()
+    conn.execute(
+        "INSERT INTO model_families (family_id, provider) VALUES ('muse-spark', 'meta')"
+    )
+    conn.executemany(
+        "INSERT INTO daemon_jobs (job_id, agent, task, status, enqueued_at, resolved_model) "
+        "VALUES (?, 'muse', 'test', 'done', '2026-12-12T00:00:00', ?)",
+        [
+            ("job-spark", "muse-spark-1.3"),
+            ("job-ember", "muse-ember-1.1"),
+            ("job-exact", "muse-spark"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO cost_entries (id, job_id, model) VALUES (?, ?, ?)",
+        [
+            (1, "job-spark", "muse-spark"),
+            (2, "job-ember", "muse-spark"),
+            (3, "job-exact", "muse-spark"),
+        ],
+    )
+
+    preview = cost_audit_module.repair_cost_entry_family_models(conn)
+    assert preview == {"matched": 1, "updated": 0, "dry_run": True}
+    assert conn.execute(
+        "SELECT model FROM cost_entries WHERE job_id='job-spark'"
+    ).fetchone()[0] == "muse-spark"
+
+    applied = cost_audit_module.repair_cost_entry_family_models(conn, dry_run=False)
+    repeated = cost_audit_module.repair_cost_entry_family_models(conn, dry_run=False)
+
+    assert applied == {"matched": 1, "updated": 1, "dry_run": False}
+    assert repeated == {"matched": 0, "updated": 0, "dry_run": False}
+    assert dict(conn.execute("SELECT job_id, model FROM cost_entries")) == {
+        "job-spark": "muse-spark-1.3",
+        "job-ember": "muse-spark",
+        "job-exact": "muse-spark",
+    }
 
 
 def test_terminal_outbox_reconciles_idempotently_and_missing_cost_does_not_change_status():
