@@ -46,7 +46,7 @@ Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head a
 | Job type | Remove when |
 |---|---|
 | Review | clean and `HEAD` equals base, in every terminal status including failed and no-op |
-| Fix / implement | clean, and either (a) `HEAD` is reachable from the job's own push ref (after a `git fetch`), or (b) its PR is merged (sufficient on its own, since squash merges break ancestry). A closed-but-unmerged PR is not sufficient: it still needs (a), so unpushed local commits are kept for archive review. An unrelated remote ref does not count |
+| Fix / implement | clean, and either (a) `HEAD` is reachable from the job's own push ref (after a `git fetch`), or (b) its PR is merged **and** the exact local `HEAD` is included in the merged PR's source history (the PR's final head SHA is an ancestor-or-equal of `HEAD`'s history, or `HEAD` equals it). A merged flag alone is not enough: commits made after the last pushed head are not covered and keep the worktree. A closed-but-unmerged PR is not sufficient, and neither is a merged PR with local-only follow-up commits: it still needs (a), so unpushed local commits are kept for archive review. An unrelated remote ref does not count |
 | Any | never while the job is running, never if dirty, never a worktree that `_is_protected_entry` in `synlynk/worktree_hygiene.py` protects (protected branch names, the vscode-extension-design path, an active lease) |
 
 Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree. Immediately before removing, the job is re-read as still terminal and the tree re-checked as clean, so a job that restarted or a tree that became dirty is skipped.
@@ -81,7 +81,7 @@ Owned by the MAINTAINER sweep. **Activity clock.** Last human or non-notice even
 
 A PR is **stale** when the clock is 14 days old **and** it conflicts with main or is superseded. A missing roadmap placement flags the PR for review but does not by itself justify closing. If roadmap or conflict state cannot be determined, the PR is not closed.
 
-1. **Supersession check first, on every PR idle 14 days,** including one with a roadmap phase and a clean merge. If the change is already on main under another name, close it as superseded and name the landing commit (the pattern used this week).
+1. **Supersession check first, on every PR idle 14 days,** including one with a roadmap phase and a clean merge. If the change is already on main under another name, it skips the 7-day notice and is closed as superseded, naming the landing commit (the pattern used this week). Supersession bypasses only the grace period. Every other guard still applies before any close: the item's `flow_control` mode (in `observe` it logs and comments only, never closes), the never-auto-closed list below including a current-head approval, and the unknown-state rule (if supersession or roadmap state cannot be determined, do not close).
 2. **First pass:** label `stale` and comment with a 7-day notice stating what would resolve it.
 3. **Second pass**, 7 days later with still no activity: close with a comment naming the reason. The branch is kept.
 
@@ -95,7 +95,7 @@ A PR is **stale** when the clock is 14 days old **and** it conflicts with main o
 
 **Retry on the next eligible harness.** Eligibility is the existing rule: a different harness and model from the PR's author. Also exclude any harness that already failed on this PR head. A harness with a quota-exhausted signal is skipped without using up an attempt.
 
-- At most 3 attempts per PR head, in different harnesses. If the head moves mid-retry the count resets and a review is required at the new head. The head is rechecked before each retry and before escalating.
+- At most 3 attempts per PR head in total, including the initial dispatch (so at most two retries; the panel's "three retries" wording is superseded), in different harnesses. If the head moves mid-retry the count resets and a review is required at the new head. The head is rechecked before each retry and before escalating.
 - Each attempt is recorded in `state.db`: job id, harness, terminal status, reason.
 - Eligibility is recomputed before every attempt, including after quota skips and head moves. If no eligible harness remains at any point (after attempt 0, 1 or 2), escalate immediately instead of waiting for a third attempt.
 - On escalation, whether after 3 attempts or earlier, label `needs-human-review`, comment with the outcomes of the attempts actually made (zero to three) plus the reason no further attempt was possible, and exclude the PR from sweep re-dispatch for 7 days.
@@ -134,10 +134,10 @@ Accountable owner for promotion: the TPM role. Promotion needs the streak eviden
 
 ## 6. Tests
 
-- **3.1:** a review worktree with `HEAD` equal to its base is removed. A dirty one is kept. An unpushed fix worktree is kept, including when its PR is closed unmerged. A merged-PR fix worktree is removed even when its `HEAD` is not an ancestor of main. Removal leaves the branch in place and never reports failure because a branch delete failed. A running job's worktree is kept. The branch survives every removal. Preflight at the limit prunes, recounts, and dispatches. When pruning frees nothing it blocks with `PREFLIGHT_BLOCKED`.
+- **3.1:** a review worktree with `HEAD` equal to its base is removed. A dirty one is kept. An unpushed fix worktree is kept, including when its PR is closed unmerged. A merged-PR fix worktree whose `HEAD` is the PR's final head is removed even though that head is not an ancestor of main (squash merge). A merged-PR fix worktree with a local-only follow-up commit is kept. Removal leaves the branch in place and never reports failure because a branch delete failed. A running job's worktree is kept. The branch survives every removal. Preflight at the limit prunes, recounts, and dispatches. When pruning frees nothing it blocks with `PREFLIGHT_BLOCKED`.
 - **3.2:** below, at and over soft and hard. Review, fix and docs dispatches pass at hard. Override writes the audit event. A gh failure fails open with the warning.
-- **3.3:** stale and non-stale fixtures. Each exemption (release, `parked`, approved head, `policy.json`) is never closed. Superseded detection beats the notice. The grace period is honoured.
-- **3.4:** review job exits 0 with no review gives `review_not_posted`. Retry skips the author's harness and a previously failed one. A quota-exhausted harness uses no attempt. The third failure labels `needs-human-review`. An empty eligible set before the first attempt escalates immediately with zero attempts. No eligible harness after attempt 1, and again after attempt 2, escalates immediately and the comment lists only the attempts that ran.
+- **3.3:** stale and non-stale fixtures. A superseded PR with a current-head approval is not closed. A superseded PR in observe mode is logged and commented on but not closed. A superseded PR with unknown state is not closed. Each exemption (release, `parked`, approved head, `policy.json`) is never closed. Superseded detection beats the notice. The grace period is honoured.
+- **3.4:** review job exits 0 with no review gives `review_not_posted`. An otherwise attributable review at an old `commit.oid` fails verification. A review submitted outside `started_at..completed_at` fails attribution. A gh API error records `review_check_unavailable` and triggers no retry. A head change resets the attempt budget and requires a review at the new head. Retry skips the author's harness and a previously failed one. A quota-exhausted harness uses no attempt. The third failure labels `needs-human-review`. An empty eligible set before the first attempt escalates immediately with zero attempts. No eligible harness after attempt 1, and again after attempt 2, escalates immediately and the comment lists only the attempts that ran.
 
 ## 7. Success measures
 

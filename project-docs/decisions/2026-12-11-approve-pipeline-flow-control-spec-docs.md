@@ -116,5 +116,6 @@ Synthesis of the panel (claude, codex, grok):
 
 ## Addendum
 Addendum (2026-12-12, spec review round 3): the 3.1 amendment above that treats reachability as 'the job's own push ref, or a merged or closed PR' is replaced. In the final spec a worktree is removable when its HEAD is reachable from the job's own push ref, or its PR is merged. A closed-but-unmerged PR is not sufficient on its own, so unpushed local commits are kept for archive review. The panel inputs and synthesis above are left unchanged as the historical record.
+ Further addendum (2026-12-12, spec review round 4): (1) a merged PR is sufficient for worktree removal only when the exact local HEAD is included in the merged PR's source history; local-only follow-up commits keep the worktree. (2) The review retry cap is 3 attempts in total including the initial dispatch, i.e. at most two retries; the synthesis's 'three retries' wording is superseded.
 
 > Signatures: see 2026-12-11-approve-pipeline-flow-control-spec-docs.json
