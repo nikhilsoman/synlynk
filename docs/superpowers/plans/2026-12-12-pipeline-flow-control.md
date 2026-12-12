@@ -1,0 +1,797 @@
+# Pipeline Flow Control Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Keep the dispatch-to-merge pipeline from clogging: prune finished worktrees automatically, cap open dispatch PRs, close stale PRs with a decision, and retry reviews that never posted.
+
+**Architecture:** Four independent PRs (spec section 9), each behind its own `flow_control.<item>.mode` switch (`observe` first, then `enforce`). A small `synlynk/flow_control.py` module reads settings and records observe-mode events. Existing mechanisms (`_cleanup_noop_worktree`, `check_dispatch_worktree_circuit_breaker`, `gh_write_expect=review_posted`) are extended, not replaced.
+
+**Tech Stack:** Python 3 stdlib, SQLite (`state.db`), `git worktree`, `gh` via `synlynk gh --role <role>`, pytest.
+
+**Spec:** `docs/superpowers/specs/2026-12-11-pipeline-flow-control-design.md` (merged `f032df6a`). Decision: `dec-257295f2`. The spec text wins over this plan if they ever disagree.
+
+**Order and branches:** PR-A (3.1) first, PR-B (3.4), PR-C (3.2), PR-D (3.3). Each is one branch off current `origin/main`, one worktree, TDD, cross-harness review. Never `pytest -v` for the full suite (use `-q`). A guard test forbids raw `FROM cost_entries` reads; this plan does not need any.
+
+**Verified facts this plan relies on (checked against main at `f032df6a`):**
+- `synlynk/jobs.py:1116 _cleanup_noop_worktree(job)` compares `HEAD` to `origin/main` with `git diff --quiet`, copies the job log to the central log dir, runs `git worktree remove`, then `git branch -d`. The job dict carries `id`, `worktree_path`, `worktree_branch`, `base_sha`, `log_file`/`log_path`, `task_type`.
+- `synlynk/dispatch_circuit_breaker.py:69 check_dispatch_worktree_circuit_breaker(repo_root, min_free_gb=20.0, max_worktrees=150, free_gb_override=None, worktree_count_override=None)` returns `{allowed, reason, free_gb, worktree_count}`. Callers: `dispatch.py` around 3985 and 4831.
+- `synlynk/worktree_hygiene.py:372 _is_protected_entry(entry)` protects names, the vscode design path and active leases.
+- `synlynk/db.py:263 _review_job_for_pr` reads `daemon_jobs` rows with `purpose='review'`, `gh_write_expect='review_posted'`, `gh_write_target='pr:N'`, columns `gh_write_author`, `started_at`, `completed_at`.
+- `synlynk/gh_verify.py:247 gh_write_verified(...)` already checks `review_posted` effects; `_parse_iso8601` and `_gh_logins_match` are reusable.
+- `synlynk/__init__.py:1575 load_config()` composes settings from `.synlynk/workspace.json`, `billing.json` and policy. The spec says `.synlynk/config.json`; Task A0 settles where `flow_control` actually lives and pins it with a test.
+
+---
+
+# PR-A: 3.1 Worktree lifecycle
+
+### Task A0: flow_control settings helper
+
+**Files:**
+- Create: `synlynk/flow_control.py`
+- Test: `tests/test_flow_control_settings.py`
+
+- [ ] **Step 1: Write the failing test**
+
+```python
+from synlynk import flow_control
+
+
+def test_defaults_when_unset(monkeypatch):
+    monkeypatch.setattr(flow_control, "_load_config", lambda: {})
+    assert flow_control.setting("worktrees.max", 150) == 150
+    assert flow_control.mode("worktrees") == "observe"
+
+
+def test_reads_nested_values_at_use_time(monkeypatch):
+    cfg = {"flow_control": {"worktrees": {"max": 90, "mode": "enforce"}}}
+    monkeypatch.setattr(flow_control, "_load_config", lambda: cfg)
+    assert flow_control.setting("worktrees.max", 150) == 90
+    assert flow_control.mode("worktrees") == "enforce"
+
+
+def test_bad_mode_falls_back_to_observe(monkeypatch):
+    monkeypatch.setattr(
+        flow_control, "_load_config",
+        lambda: {"flow_control": {"worktrees": {"mode": "yolo"}}},
+    )
+    assert flow_control.mode("worktrees") == "observe"
+
+
+def test_record_event_returns_without_raising_when_no_db(monkeypatch):
+    monkeypatch.setattr(flow_control, "_get_db", lambda: None)
+    assert flow_control.record_event("worktrees", "would_prune", {"n": 1}) is False
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `pytest -q tests/test_flow_control_settings.py`
+Expected: FAIL, `ModuleNotFoundError: synlynk.flow_control`.
+
+- [ ] **Step 3: Implement**
+
+```python
+"""Settings and observe-mode event log for pipeline flow control (spec 3.5)."""
+from __future__ import annotations
+
+import json
+from typing import Any
+
+VALID_MODES = ("observe", "enforce")
+
+
+def _load_config() -> dict:
+    from synlynk import load_config
+    return load_config()
+
+
+def _get_db():
+    from synlynk import _get_db
+    return _get_db()
+
+
+def setting(path: str, default: Any) -> Any:
+    """Read ``flow_control.<path>`` at call time; ``path`` is dotted."""
+    node: Any = _load_config().get("flow_control") or {}
+    for part in path.split("."):
+        if not isinstance(node, dict) or part not in node:
+            return default
+        node = node[part]
+    return node
+
+
+def mode(item: str) -> str:
+    value = setting(f"{item}.mode", "observe")
+    return value if value in VALID_MODES else "observe"
+
+
+def record_event(item: str, kind: str, detail: dict) -> bool:
+    """Append one flow-control event to ``state.db``. Never raises."""
+    try:
+        conn = _get_db()
+        if conn is None:
+            return False
+        try:
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS flow_control_events ("
+                "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                "ts TEXT DEFAULT CURRENT_TIMESTAMP, item TEXT, kind TEXT, detail TEXT)"
+            )
+            conn.execute(
+                "INSERT INTO flow_control_events (item, kind, detail) VALUES (?,?,?)",
+                (item, kind, json.dumps(detail, sort_keys=True)),
+            )
+            conn.commit()
+            return True
+        finally:
+            conn.close()
+    except Exception:
+        return False
+```
+
+- [ ] **Step 4: Verify the config location.** Run `python3 -c "from synlynk import load_config; print(load_config().get('flow_control'))"` in a scratch repo after writing `{"flow_control":{"worktrees":{"max":90}}}` to `.synlynk/workspace.json`. If it prints `None`, add `flow_control` to the keys `load_workspace()` passes through (find them with `grep -n "def load_workspace" synlynk/__init__.py`) and add a test `test_flow_control_survives_load_config` that writes the file and asserts `load_config()["flow_control"]["worktrees"]["max"] == 90`. Record in the PR where the settings live.
+
+- [ ] **Step 5: Run tests, commit**
+
+Run: `pytest -q tests/test_flow_control_settings.py` — Expected: PASS.
+```bash
+git add synlynk/flow_control.py tests/test_flow_control_settings.py
+git commit -m "feat(flow): settings helper for flow_control (gh:#<story>)"
+```
+
+### Task A1: base-SHA no-op test
+
+Replaces the `origin/main`-only comparison in `_cleanup_noop_worktree` with: clean tree AND (`HEAD` == job `base_sha` OR no diff vs `origin/main`). A job with neither a recorded base nor a main match keeps its worktree.
+
+**Files:**
+- Modify: `synlynk/jobs.py` (new helper above `_cleanup_noop_worktree`, then use it at the diff check, lines ~1141-1152)
+- Test: `tests/test_noop_worktree_cleanup.py`
+
+- [ ] **Step 1: Write the failing tests** (append; reuse the file's `_git`, `_job_worktree` and the `git_worktree_repo` fixture)
+
+```python
+def test_review_worktree_at_recorded_base_is_removed(git_worktree_repo):
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    # a PR-head commit that differs from main
+    _git(repo, "checkout", "-q", "-b", "pr-head")
+    (repo / "pr.txt").write_text("x")
+    _git(repo, "add", "pr.txt")
+    _git(repo, "commit", "-q", "-m", "pr work")
+    pr_sha = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    _git(repo, "checkout", "-q", "-")
+    path = repo / "worktrees" / "rev1"
+    _git(repo, "worktree", "add", "-b", "dispatch/codex/rev1", str(path), "pr-head")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    job = {"id": "job-rev1", "worktree_path": str(path),
+           "worktree_branch": "dispatch/codex/rev1", "base_sha": pr_sha}
+
+    assert jobs._cleanup_noop_worktree(job) is True
+    assert not path.exists()
+
+
+def test_review_worktree_without_recorded_base_is_kept(git_worktree_repo):
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    _git(repo, "checkout", "-q", "-b", "pr-head2")
+    (repo / "pr2.txt").write_text("x")
+    _git(repo, "add", "pr2.txt")
+    _git(repo, "commit", "-q", "-m", "pr work 2")
+    _git(repo, "checkout", "-q", "-")
+    path = repo / "worktrees" / "rev2"
+    _git(repo, "worktree", "add", "-b", "dispatch/codex/rev2", str(path), "pr-head2")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    job = {"id": "job-rev2", "worktree_path": str(path),
+           "worktree_branch": "dispatch/codex/rev2"}
+
+    assert jobs._cleanup_noop_worktree(job) is False
+    assert path.exists()
+
+
+def test_head_moved_past_base_is_kept(git_worktree_repo):
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    path = _job_worktree(repo, "dispatch/codex/moved")
+    base = _git(path, "rev-parse", "HEAD").stdout.strip()
+    (path / "new.txt").write_text("work")
+    _git(path, "add", "new.txt")
+    _git(path, "commit", "-q", "-m", "work")
+    job = {"id": "job-moved", "worktree_path": str(path),
+           "worktree_branch": "dispatch/codex/moved", "base_sha": base}
+
+    assert jobs._cleanup_noop_worktree(job) is False
+    assert path.exists()
+```
+
+- [ ] **Step 2: Run to verify failure**
+
+Run: `pytest -q tests/test_noop_worktree_cleanup.py`
+Expected: the first test FAILS (worktree kept because it differs from main); the other two already pass, which pins them as regression guards.
+
+- [ ] **Step 3: Implement.** Add above `_cleanup_noop_worktree`:
+
+```python
+def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str]) -> bool:
+    """True when HEAD equals the commit recorded at dispatch (spec 3.1)."""
+    recorded = (base_sha or "").strip()
+    if not recorded:
+        return False
+    try:
+        head = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "HEAD"],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+        base = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "--verify", f"{recorded}^{{commit}}"],
+            capture_output=True, text=True, check=False,
+        ).stdout.strip()
+    except Exception:
+        return False
+    return bool(head) and head == base
+```
+
+Then in `_cleanup_noop_worktree` replace the block that runs `git diff --quiet origin/main HEAD` and returns False on `diff.returncode != 0` with:
+
+```python
+    at_base = _worktree_matches_recorded_base(worktree_path, job.get("base_sha"))
+    if not at_base:
+        try:
+            diff = subprocess.run(
+                ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+        except Exception:
+            return False
+        if diff.returncode != 0:
+            return False
+```
+
+Note: `branch -d` later in the function still refuses an unmerged branch, so a review job's branch is not deleted. That is spec-correct for the existing path ("removal never deletes the branch" is enforced by Task A2's new function, which is the one the prune uses). Do not change the `branch -d` behaviour here.
+
+- [ ] **Step 4: Run tests, commit**
+
+Run: `pytest -q tests/test_noop_worktree_cleanup.py` — Expected: PASS.
+```bash
+git add synlynk/jobs.py tests/test_noop_worktree_cleanup.py
+git commit -m "fix(jobs): treat a worktree at its recorded base as no-op (gh:#<story>)"
+```
+
+### Task A2: branch-preserving removal function
+
+**Files:**
+- Create: `synlynk/worktree_flow_prune.py`
+- Test: `tests/test_worktree_flow_prune.py`
+
+Contract: `prune_safe_worktrees(repo_root, *, apply: bool) -> dict` returns `{"candidates": [...], "removed": [...], "kept": {path: reason}}`. A candidate is a job worktree that is clean, not protected, not running, and either (a) at its recorded base (review jobs) or (b) fix/implement with `HEAD` reachable from its own push ref (`refs/remotes/origin/<branch>`) or `HEAD` an ancestor of the merged PR's final head. It never runs `git branch` or `git push`. It copies the job log and exit receipt out of the worktree first (same method as `_cleanup_noop_worktree`) and keeps the worktree if that copy fails.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+import subprocess
+from synlynk import worktree_flow_prune as wfp
+
+
+def _git(repo, *a):
+    return subprocess.run(["git", "-C", str(repo), *a], capture_output=True, text=True, check=True)
+
+
+def _wt(repo, name, start="HEAD"):
+    path = repo / "worktrees" / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _git(repo, "worktree", "add", "-b", f"dispatch/codex/{name}", str(path), start)
+    return path
+
+
+def test_dry_run_removes_nothing(git_worktree_repo):
+    repo = git_worktree_repo
+    path = _wt(repo, "a")
+    base = _git(path, "rev-parse", "HEAD").stdout.strip()
+    jobs = {str(path): {"id": "job-a", "task_type": "review", "base_sha": base,
+                        "worktree_branch": "dispatch/codex/a", "status": "completed"}}
+    out = wfp.prune_safe_worktrees(str(repo), apply=False, jobs=jobs)
+    assert str(path) in out["candidates"] and out["removed"] == []
+    assert path.exists()
+
+
+def test_apply_removes_worktree_but_keeps_branch(git_worktree_repo):
+    repo = git_worktree_repo
+    path = _wt(repo, "b")
+    base = _git(path, "rev-parse", "HEAD").stdout.strip()
+    jobs = {str(path): {"id": "job-b", "task_type": "review", "base_sha": base,
+                        "worktree_branch": "dispatch/codex/b", "status": "completed"}}
+    out = wfp.prune_safe_worktrees(str(repo), apply=True, jobs=jobs)
+    assert out["removed"] == [str(path)]
+    assert not path.exists()
+    assert _git(repo, "show-ref", "--verify", "refs/heads/dispatch/codex/b").returncode == 0
+
+
+def test_dirty_and_running_and_unpushed_are_kept(git_worktree_repo):
+    repo = git_worktree_repo
+    dirty = _wt(repo, "c")
+    (dirty / "x.txt").write_text("dirty")
+    running = _wt(repo, "d")
+    unpushed = _wt(repo, "e")
+    (unpushed / "u.txt").write_text("u")
+    _git(unpushed, "add", "u.txt")
+    _git(unpushed, "commit", "-q", "-m", "unpushed")
+    base = _git(repo, "rev-parse", "HEAD").stdout.strip()
+    jobs = {
+        str(dirty): {"id": "j-c", "task_type": "review", "base_sha": base, "status": "completed"},
+        str(running): {"id": "j-d", "task_type": "review", "base_sha": base, "status": "running"},
+        str(unpushed): {"id": "j-e", "task_type": "implement", "base_sha": base,
+                        "worktree_branch": "dispatch/codex/e", "status": "completed"},
+    }
+    out = wfp.prune_safe_worktrees(str(repo), apply=True, jobs=jobs)
+    assert out["removed"] == []
+    assert set(out["kept"]) == {str(dirty), str(running), str(unpushed)}
+
+
+def test_log_preservation_failure_keeps_worktree(git_worktree_repo, monkeypatch):
+    repo = git_worktree_repo
+    path = _wt(repo, "f")
+    base = _git(path, "rev-parse", "HEAD").stdout.strip()
+    jobs = {str(path): {"id": "j-f", "task_type": "review", "base_sha": base, "status": "completed"}}
+    monkeypatch.setattr(wfp, "_preserve_job_log", lambda job, path: False)
+    out = wfp.prune_safe_worktrees(str(repo), apply=True, jobs=jobs)
+    assert out["removed"] == [] and path.exists()
+```
+
+- [ ] **Step 2: Run to verify failure** — `pytest -q tests/test_worktree_flow_prune.py` → FAIL, module missing.
+
+- [ ] **Step 3: Implement.** Create `synlynk/worktree_flow_prune.py`:
+
+```python
+"""Branch-preserving worktree pruning for pipeline flow control (spec 3.1).
+
+The only destructive step is ``git worktree remove``. Branches are never
+deleted here; that stays under the Worktree Hygiene Protocol.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+from typing import Optional
+
+TERMINAL = {"completed", "failed", "cancelled", "canceled", "noop", "no-op"}
+
+
+def _git(path: str, *args: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", path, *args], capture_output=True, text=True, check=False)
+
+
+def _clean(path: str) -> bool:
+    res = _git(path, "status", "--short", "--untracked-files=all")
+    return res.returncode == 0 and not res.stdout.strip()
+
+
+def _head(path: str) -> str:
+    return _git(path, "rev-parse", "HEAD").stdout.strip()
+
+
+def _at_base(path: str, base_sha: Optional[str]) -> bool:
+    base = (base_sha or "").strip()
+    if not base:
+        return False
+    resolved = _git(path, "rev-parse", "--verify", f"{base}^{{commit}}").stdout.strip()
+    return bool(resolved) and resolved == _head(path)
+
+
+def _reachable_from_push_ref(path: str, branch: Optional[str]) -> bool:
+    if not branch:
+        return False
+    ref = f"refs/remotes/origin/{branch}"
+    if _git(path, "rev-parse", "--verify", ref).returncode != 0:
+        return False
+    return _git(path, "merge-base", "--is-ancestor", "HEAD", ref).returncode == 0
+
+
+def _preserve_job_log(job: dict, path: str) -> bool:
+    log_path = job.get("log_file") or job.get("log_path")
+    if not log_path or not os.path.isfile(log_path):
+        return True
+    try:
+        from synlynk.daemon import _daemon_state_path
+
+        central = _daemon_state_path("logs", os.path.basename(log_path))
+        os.makedirs(os.path.dirname(central), exist_ok=True)
+        if os.path.abspath(log_path) != os.path.abspath(central):
+            shutil.copy2(log_path, central)
+            if os.path.isfile(log_path + ".exit"):
+                shutil.copy2(log_path + ".exit", central + ".exit")
+        return True
+    except Exception:
+        return False
+
+
+def _protected(path: str, branch: Optional[str]) -> bool:
+    from synlynk.worktree_hygiene import WorktreeEntry, _is_protected_entry
+
+    return _is_protected_entry(WorktreeEntry(path=path, branch=branch or "", head=""))
+
+
+def classify(path: str, job: dict) -> Optional[str]:
+    """Return None when removable, else the reason it is kept."""
+    if (job.get("status") or "").lower() not in TERMINAL:
+        return "job not terminal"
+    if not os.path.isdir(path):
+        return "path missing"
+    if not _clean(path):
+        return "dirty"
+    if _protected(path, job.get("worktree_branch")):
+        return "protected"
+    if (job.get("task_type") or "").lower() == "review":
+        return None if _at_base(path, job.get("base_sha")) else "review not at base"
+    if _reachable_from_push_ref(path, job.get("worktree_branch")):
+        return None
+    return "commits not on a push ref"
+
+
+def prune_safe_worktrees(repo_root: str, *, apply: bool, jobs: dict) -> dict:
+    """``jobs`` maps worktree path -> job dict (id, task_type, status, base_sha, ...)."""
+    out = {"candidates": [], "removed": [], "kept": {}}
+    for path, job in jobs.items():
+        reason = classify(path, job)
+        if reason:
+            out["kept"][path] = reason
+            continue
+        out["candidates"].append(path)
+        if not apply:
+            continue
+        # Re-check immediately before removal (spec 3.1).
+        if classify(path, job):
+            out["kept"][path] = "changed before removal"
+            continue
+        if not _preserve_job_log(job, path):
+            out["kept"][path] = "log not preserved"
+            continue
+        res = subprocess.run(
+            ["git", "-C", repo_root, "worktree", "remove", path],
+            capture_output=True, text=True, check=False,
+        )
+        if res.returncode == 0:
+            out["removed"].append(path)
+        else:
+            out["kept"][path] = f"remove failed: {(res.stderr or '').strip()}"
+    return out
+```
+
+Check `WorktreeEntry`'s real constructor with `grep -n "class WorktreeEntry" -A8 synlynk/worktree_hygiene.py` and adjust the `_protected` call to match its fields; the test `test_dirty_and_running_and_unpushed_are_kept` exercises this path.
+
+Also add `load_jobs_by_worktree(conn)` in the same module: `SELECT job_id, worktree_path, worktree_branch, base_sha, task_type, status, log_path FROM daemon_jobs WHERE worktree_path IS NOT NULL`, returning the dict `prune_safe_worktrees` expects. Confirm the column names with `PRAGMA table_info(daemon_jobs)` first and fix the SELECT to match; add a test that inserts two rows into a temp db and asserts the dict keys.
+
+- [ ] **Step 4: Run tests, commit**
+
+Run: `pytest -q tests/test_worktree_flow_prune.py` — Expected: PASS.
+```bash
+git add synlynk/worktree_flow_prune.py tests/test_worktree_flow_prune.py
+git commit -m "feat(flow): branch-preserving worktree prune (gh:#<story>)"
+```
+
+### Task A3: prune before block, with observe/enforce
+
+**Files:**
+- Modify: `synlynk/dispatch_circuit_breaker.py:69` (add `prune_first` handling), `synlynk/dispatch.py` (both call sites, ~3985 and ~4831)
+- Test: `tests/test_circuit_breaker.py`
+
+Behaviour: when `worktree_count >= max_worktrees` and `flow_control.worktrees.prune_on_preflight` is true, run `prune_safe_worktrees`. In `observe` mode: log `would_prune` with the candidate list and still block on the actual count. In `enforce` mode: prune with `apply=True`, recount, block only if still at or over the limit. `max_worktrees` defaults from `flow_control.worktrees.max` (150). A block is reported with sentinel `PREFLIGHT_BLOCKED`.
+
+- [ ] **Step 1: Write the failing tests**
+
+```python
+from synlynk import dispatch_circuit_breaker as cb
+
+
+def test_observe_mode_still_blocks_and_logs(monkeypatch):
+    events = []
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "observe")
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": ["a", "b"], "removed": []})
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: events.append(kind))
+    res = cb.check_dispatch_worktree_circuit_breaker(
+        "/r", free_gb_override=100, worktree_count_override=150, max_worktrees=150)
+    assert res["allowed"] is False and "would_prune" in events
+
+
+def test_enforce_mode_prunes_recounts_and_allows(monkeypatch):
+    counts = iter([150, 148])
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": ["a", "b"], "removed": ["a", "b"]})
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: next(counts))
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
+    res = cb.check_dispatch_worktree_circuit_breaker(
+        "/r", free_gb_override=100, max_worktrees=150)
+    assert res["allowed"] is True and res["worktree_count"] == 148
+
+
+def test_enforce_still_blocks_when_prune_frees_nothing(monkeypatch):
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": [], "removed": []})
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: None)
+    res = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100, max_worktrees=150)
+    assert res["allowed"] is False and res["sentinel"] == "PREFLIGHT_BLOCKED"
+
+
+def test_below_limit_never_prunes(monkeypatch):
+    monkeypatch.setattr(cb, "_prune", lambda *a, **k: (_ for _ in ()).throw(AssertionError("pruned")))
+    res = cb.check_dispatch_worktree_circuit_breaker(
+        "/r", free_gb_override=100, worktree_count_override=10, max_worktrees=150)
+    assert res["allowed"] is True
+```
+
+- [ ] **Step 2: Run to verify failure** — `pytest -q tests/test_circuit_breaker.py` → new tests FAIL (`_flow_mode` missing).
+
+- [ ] **Step 3: Implement.** In `dispatch_circuit_breaker.py` add module-level seams and wire them:
+
+```python
+def _flow_mode() -> str:
+    from synlynk import flow_control
+    return flow_control.mode("worktrees")
+
+
+def _record(kind: str, detail: dict) -> None:
+    from synlynk import flow_control
+    flow_control.record_event("worktrees", kind, detail)
+
+
+def _prune(repo_root: str, apply: bool) -> dict:
+    from synlynk import worktree_flow_prune as w
+    from synlynk import _get_db
+
+    conn = _get_db()
+    try:
+        jobs = w.load_jobs_by_worktree(conn)
+    finally:
+        conn.close()
+    return w.prune_safe_worktrees(repo_root, apply=apply, jobs=jobs)
+```
+
+In `check_dispatch_worktree_circuit_breaker`, when `worktree_count_override is None` and the count is at or over `max_worktrees` and `setting("worktrees.prune_on_preflight", True)`:
+
+```python
+    if worktree_count >= max_worktrees and worktree_count_override is None:
+        from synlynk import flow_control
+        if flow_control.setting("worktrees.prune_on_preflight", True):
+            apply = _flow_mode() == "enforce"
+            result = _prune(repo_root, apply)
+            if not apply and result["candidates"]:
+                _record("would_prune", {"candidates": result["candidates"], "count": worktree_count})
+            elif apply:
+                _record("pruned", {"removed": result["removed"]})
+                worktree_count = _count_git_worktrees(repo_root)
+```
+
+and add `"sentinel": "PREFLIGHT_BLOCKED" if reasons else None` to the returned dict. Read `max_worktrees` from `flow_control.setting("worktrees.max", 150)` at the two `dispatch.py` call sites by passing it explicitly. Where `dispatch.py` raises `RuntimeError(f"Dispatch circuit breaker tripped: ...")`, prefix the message with `PREFLIGHT_BLOCKED:` so batch callers can recognize it, and make sure `synlynk jobs` shows that string for a job that failed this way (find where the failed job status is rendered with `grep -n "circuit breaker tripped" synlynk/*.py` and add a test asserting the prefix).
+
+- [ ] **Step 4: Run tests, then the wider suite**
+
+Run: `pytest -q tests/test_circuit_breaker.py tests/test_noop_worktree_cleanup.py tests/test_worktree_flow_prune.py tests/test_flow_control_settings.py` — Expected: PASS.
+Run: `pytest -q` — Expected: all pass.
+
+- [ ] **Step 5: Update CLAUDE.md protocol note and commit**
+
+In the Worktree Hygiene Protocol section add one line: "Dispatch preflight now prunes terminal, clean, pushed worktrees automatically (`flow_control.worktrees`); it never deletes branches." Commit and open the PR (blog stub not required; per-PR blog convention is retired).
+```bash
+git add synlynk/dispatch_circuit_breaker.py synlynk/dispatch.py tests/test_circuit_breaker.py CLAUDE.md
+git commit -m "feat(flow): prune safe worktrees before blocking dispatch (gh:#<story>)"
+```
+
+---
+
+# PR-B: 3.4 Review fallback
+
+**Files:** Create `synlynk/review_fallback.py`, `tests/test_review_fallback.py`. Modify the reconcile path that sees a terminal review job (find it with `grep -n "gh_write_expect" synlynk/jobs.py synlynk/dispatch.py`; the hook point is where a terminal job with `gh_write_expect='review_posted'` is verified).
+
+### Task B1: verify the effect
+
+- [ ] **Step 1: Failing tests** for `review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at, completed_at, next_attempt_started_at=None)` which returns one of `"posted"`, `"review_not_posted"`:
+
+```python
+from synlynk import review_fallback as rf
+
+T0, T1 = "2026-12-12T10:00:00Z", "2026-12-12T10:05:00Z"
+REV = {"author": {"login": "synlynk-synlynk-qa"}, "state": "APPROVED",
+       "submittedAt": "2026-12-12T10:03:00Z", "commit": {"oid": "abc"}}
+
+def test_posted_when_head_author_and_window_match():
+    assert rf.review_posted_for_attempt([REV], head_oid="abc", expected_author="synlynk-synlynk-qa",
+                                        started_at=T0, completed_at=T1) == "posted"
+
+def test_old_head_fails():
+    assert rf.review_posted_for_attempt([REV], head_oid="zzz", expected_author="synlynk-synlynk-qa",
+                                        started_at=T0, completed_at=T1) == "review_not_posted"
+
+def test_outside_window_fails():
+    late = dict(REV, submittedAt="2026-12-12T11:00:00Z")
+    assert rf.review_posted_for_attempt([late], head_oid="abc", expected_author="synlynk-synlynk-qa",
+                                        started_at=T0, completed_at=T1) == "review_not_posted"
+
+def test_no_completed_at_uses_next_attempt_bound():
+    assert rf.review_posted_for_attempt([REV], head_oid="abc", expected_author="synlynk-synlynk-qa",
+                                        started_at=T0, completed_at=None,
+                                        next_attempt_started_at=T1) == "posted"
+
+def test_wrong_author_fails():
+    assert rf.review_posted_for_attempt([REV], head_oid="abc", expected_author="someone-else",
+                                        started_at=T0, completed_at=T1) == "review_not_posted"
+```
+
+- [ ] **Step 2: Run** `pytest -q tests/test_review_fallback.py` → FAIL.
+- [ ] **Step 3: Implement** using `synlynk.gh_verify._parse_iso8601` and `_gh_logins_match`:
+
+```python
+from synlynk.gh_verify import _gh_logins_match, _parse_iso8601
+
+
+def review_posted_for_attempt(reviews, *, head_oid, expected_author, started_at,
+                              completed_at, next_attempt_started_at=None):
+    start = _parse_iso8601(started_at)
+    end = _parse_iso8601(completed_at) if completed_at else (
+        _parse_iso8601(next_attempt_started_at) if next_attempt_started_at else None)
+    for rev in reviews or []:
+        if (rev.get("commit") or {}).get("oid") != head_oid:
+            continue
+        if not _gh_logins_match((rev.get("author") or {}).get("login"), expected_author):
+            continue
+        submitted = _parse_iso8601(rev.get("submittedAt"))
+        if not submitted or (start and submitted < start):
+            continue
+        if end and submitted > end:
+            continue
+        return "posted"
+    return "review_not_posted"
+```
+
+- [ ] **Step 4: Run, commit** (`feat(flow): verify a review job's effect (gh:#<story>)`).
+
+### Task B2: retry on the next eligible harness
+
+- [ ] **Step 1: Failing tests** for `next_attempt(state, *, eligible, author_harness, head_oid)` where `state` is `{"head_oid", "attempts": [{"harness","status"}]}` and `eligible` is a list of harness names (already filtered by the existing cross-harness+model rule and quota). Cases: returns the first eligible harness not in `attempts` and not the author; returns `("escalate","no_eligible")` when empty (zero attempts reported when none made); returns `("escalate","attempts_exhausted")` after 3 attempts; a changed `head_oid` resets the budget; a quota-exhausted harness (`status == "quota"`) is skipped without consuming an attempt; a preflight block is not an attempt.
+- [ ] **Step 2: Run** → FAIL.
+- [ ] **Step 3: Implement**:
+
+```python
+MAX_ATTEMPTS = 3
+
+
+def next_attempt(state, *, eligible, author_harness, head_oid):
+    attempts = state.get("attempts", []) if state.get("head_oid") == head_oid else []
+    counted = [a for a in attempts if a["status"] not in ("quota", "preflight_blocked")]
+    if len(counted) >= MAX_ATTEMPTS:
+        return ("escalate", "attempts_exhausted")
+    tried = {a["harness"] for a in attempts if a["status"] != "quota"}
+    for harness in eligible:
+        if harness != author_harness and harness not in tried:
+            return ("dispatch", harness)
+    return ("escalate", "no_eligible")
+```
+
+- [ ] **Step 4: Persist and escalate.** Add `review_attempts(pr_number, head_oid, job_id, harness, status, reason, ts)` to `state.db` through the project's migration mechanism (copy the pattern of the latest file under `synlynk/migrations/`; add the migration plus a schema test), and `escalate(pr_number, outcomes, reason)` which, using `synlynk gh --role pm`, adds label `needs-human-review`, posts a comment listing the attempts actually made (zero to three) and the reason, and records a 7-day sweep-exclusion row. Test with a stubbed gh runner that the comment lists exactly the recorded attempts and that a solo-harness PR (eligible empty before attempt 1) reports zero attempts.
+- [ ] **Step 5: Wire in observe mode.** At the terminal-job hook, call `review_posted_for_attempt`; on `review_not_posted` in `observe` mode record `review_not_posted` and the harness it would try next (via `flow_control.record_event("review", ...)`) and dispatch nothing; in `enforce` mode dispatch the retry with `synlynk dispatch <harness> --role qa --task-type review --force-harness --requires-gh-write` built by the existing dispatch helper. A gh API error records `review_check_unavailable` and triggers no retry (test it).
+- [ ] **Step 6: Full suite, commit.** `pytest -q`; commit `feat(flow): review fallback retry and escalation (gh:#<story>)`.
+
+---
+
+# PR-C: 3.2 WIP limit
+
+**Files:** Create `synlynk/wip_limit.py`, `tests/test_wip_limit.py`; modify the preflight in `dispatch.py` near the circuit-breaker call (~4829) and the CLI dispatch parser to add `--override-wip "<reason>"`.
+
+### Task C1: count and decide
+
+- [ ] **Step 1: Failing tests** for `count_open_dispatch_prs(prs)` (counts non-draft PRs authored by a role App and not labelled `parked`, `held`, `release`, `keep-open`) and `decide(count, task_type, *, soft=15, hard=30)` returning `"allow"`, `"defer"` or `"refuse"`:
+
+```python
+from synlynk import wip_limit as w
+
+def test_counts_only_role_app_non_draft_unlabelled():
+    prs = [
+        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": False, "labels": []},
+        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": True, "labels": []},
+        {"author": {"login": "nikhilsoman"}, "isDraft": False, "labels": []},
+        {"author": {"login": "synlynk-synlynk-dev"}, "isDraft": False, "labels": [{"name": "parked"}]},
+    ]
+    assert w.count_open_dispatch_prs(prs) == 1
+
+def test_thresholds():
+    assert w.decide(14, "implement") == "allow"
+    assert w.decide(15, "implement") == "defer"
+    assert w.decide(30, "implement") == "refuse"
+
+def test_review_fix_docs_always_allowed_at_hard():
+    for t in ("review", "fix", "docs", "merge"):
+        assert w.decide(99, t) == "allow"
+```
+
+- [ ] **Step 2: Implement** both functions (role-App detection: login starts with `synlynk-synlynk-`; confirm against `synlynk gh --role dev -- api user --jq .login` output in a scratch run and note it in the PR).
+- [ ] **Step 3: Count source with cache.** `current_count()` reads open PRs through `synlynk gh --role qa -- pr list --state open --json author,isDraft,labels --limit 200`, caches the count 5 minutes in `state.db` or a small JSON under `.synlynk/`; on gh failure reuse a cache younger than 30 minutes, else return `None` (fail open with a printed warning). Tests: fresh cache avoids a gh call; stale-but-under-30-min used on failure; no cache and failure returns `None`.
+- [ ] **Step 4: Wire preflight.** In observe mode record `would_defer`/`would_refuse`; in enforce mode `defer` leaves the story ready and returns a visible message, `refuse` fails preflight with the count and threshold. `--override-wip "<reason>"` bypasses and writes an audit event through `flow_control.record_event("wip", "override", {"reason": ...})`; refuse an empty reason. Tests for each branch, including that the override writes the event.
+- [ ] **Step 5: Full suite, commit** (`feat(flow): WIP limit on open dispatch PRs (gh:#<story>)`).
+
+---
+
+# PR-D: 3.3 Staleness rule
+
+**Files:** Create `synlynk/pr_staleness.py`, `tests/test_pr_staleness.py`; the sweep entry point is wherever the MAINTAINER sweep runs today (find with `grep -rn "maintainer" synlynk/*.py | grep -i sweep`; if the sweep tooling is outside the repo, the spec filed moving it in as separate work, so ship `pr_staleness.classify` plus a `synlynk pr stale --dry-run` CLI that the sweep calls).
+
+### Task D1: classification
+
+- [ ] **Step 1: Failing tests** for `classify(pr, *, now, main_contains_change, mode)` returning one of `skip`, `notice`, `close`, `close_superseded`, `observe_log`:
+
+```python
+from datetime import datetime, timedelta, timezone
+from synlynk import pr_staleness as ps
+
+NOW = datetime(2026, 12, 12, tzinfo=timezone.utc)
+
+def pr(**kw):
+    base = {"labels": [], "files": ["docs/a.md"], "last_activity": NOW - timedelta(days=20),
+            "conflicts": True, "approved_on_head": False, "stale_notice_at": None}
+    base.update(kw)
+    return base
+
+def test_exempt_labels_never_closed():
+    for lab in ("release", "parked", "held", "keep-open", "security"):
+        assert ps.classify(pr(labels=[lab]), now=NOW, main_contains_change=False, mode="enforce") == "skip"
+
+def test_policy_and_version_files_exempt():
+    for f in (".synlynk/policy.json", "VERSION", ".github/workflows/ci.yml"):
+        assert ps.classify(pr(files=[f]), now=NOW, main_contains_change=False, mode="enforce") == "skip"
+
+def test_approved_head_exempt_even_if_superseded():
+    assert ps.classify(pr(approved_on_head=True), now=NOW, main_contains_change=True, mode="enforce") == "skip"
+
+def test_fresh_pr_skipped():
+    assert ps.classify(pr(last_activity=NOW - timedelta(days=3)), now=NOW,
+                       main_contains_change=False, mode="enforce") == "skip"
+
+def test_first_pass_is_notice():
+    assert ps.classify(pr(), now=NOW, main_contains_change=False, mode="enforce") == "notice"
+
+def test_second_pass_after_grace_closes():
+    p = pr(stale_notice_at=NOW - timedelta(days=8))
+    assert ps.classify(p, now=NOW, main_contains_change=False, mode="enforce") == "close"
+
+def test_activity_after_notice_clears_countdown():
+    p = pr(stale_notice_at=NOW - timedelta(days=8), last_activity=NOW - timedelta(days=1))
+    assert ps.classify(p, now=NOW, main_contains_change=False, mode="enforce") == "skip"
+
+def test_superseded_skips_notice_in_enforce():
+    assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change=True, mode="enforce") == "close_superseded"
+
+def test_observe_mode_never_closes():
+    assert ps.classify(pr(), now=NOW, main_contains_change=True, mode="observe") == "observe_log"
+
+def test_unknown_state_is_not_closed():
+    assert ps.classify(pr(conflicts=None), now=NOW, main_contains_change=None, mode="enforce") == "skip"
+
+def test_no_conflict_not_superseded_is_not_stale():
+    assert ps.classify(pr(conflicts=False), now=NOW, main_contains_change=False, mode="enforce") == "skip"
+```
+
+- [ ] **Step 2: Implement** `classify` with `EXEMPT_LABELS`, `EXEMPT_PATHS` (`.synlynk/policy.json`, `VERSION`, `pyproject.toml`, anything under `.github/`), days and grace from `flow_control.stale.days` (14) and `flow_control.stale.grace_days` (7), `None` for unknown conflict/supersession meaning skip. A PR is stale only when idle beyond the days AND (`conflicts is True` OR `main_contains_change is True`).
+- [ ] **Step 3: Activity clock.** `last_activity(pr_events, bot_login)` takes the max timestamp of commits, reviews and comments excluding comments by the bot whose body contains the marker `<!-- synlynk:stale-notice -->`. Test that the bot's own notice does not reset the clock and that a human comment does.
+- [ ] **Step 4: Actions.** `apply(action, pr)`: `notice` adds label `stale` and posts the 7-day notice comment (marker included) via `synlynk gh --role pm`; `close` and `close_superseded` close with a comment naming the reason (for superseded, the landing commit) via the `pm` role and keep the branch. Test with a stubbed gh runner: the branch is never deleted, the comment text contains the reason and, for superseded, a commit SHA, and observe mode posts the notice only and never closes.
+- [ ] **Step 5: Supersession check.** `main_contains_change(pr_files_patch, repo)` returns True only when every changed file's patch already applies as a no-op on `origin/main` (`git apply --check -R` succeeds on the PR diff) and returns `None` when the diff cannot be fetched. Test with a temp repo where the same change landed under another commit.
+- [ ] **Step 6: Full suite, commit** (`feat(flow): stale PR classification and closing (gh:#<story>)`).
+
+---
+
+# Cross-cutting tasks
+
+### Task X1: Promotion evidence and status display (follow-up, separate PR)
+
+Out of this plan's four PRs per spec section 9: showing throughput, queue age and worktree count in `synlynk status`, and the weekly metrics issue. File them as tickets labelled `tech-debt` when PR-A merges; do not bundle.
+
+### Task X2: Promotion from observe to enforce
+
+Owned by the TPM role. Each item moves to `enforce` only after the streak in spec section 5, with the evidence (queries against `flow_control_events`, `review_attempts` and GitHub) recorded in the promotion PR. No plan task is needed beyond the setting flip.
+
+---
+
+## Self-review
+
+- **Spec coverage:** 3.1 → A0-A3 (base-SHA test, branch-preserving removal, log preservation, prune-before-block, `PREFLIGHT_BLOCKED`, settings). 3.2 → C1 (counted set, thresholds, override audit, cache and fail-open). 3.3 → D1 (activity clock, exemptions, supersession, grace, observe). 3.4 → B1-B2 (effect verification, attempt budget 3, eligibility, escalation, observe). 3.5 → A0. Rollout modes → `flow_control.mode`. Gap noted, not silently dropped: spec 3.1's rule (b), "PR merged and local HEAD is an ancestor of the PR's final head", is not implemented in `classify`; add it in A2 as a follow-on branch using `gh pr view --json mergedAt,headRefOid` with a stubbed gh runner and a test that a local descendant of the PR head is kept. The tests above cover only rule (a).
+- **Placeholders:** `gh:#<story>` in commit subjects is filled from the story ids generated after this plan is committed. Steps that say "find with grep" name the exact command because the symbol locations were not all verified at plan time (migration pattern, sweep entry point, `WorktreeEntry` fields, `daemon_jobs` columns); each has a test that fails if the guess is wrong.
+- **Type consistency:** `prune_safe_worktrees(repo_root, *, apply, jobs)` and `load_jobs_by_worktree(conn)` are used with the same signatures in A2 and A3; `flow_control.mode(item)` and `flow_control.setting(path, default)` are used the same way in every PR; `review_posted_for_attempt` and `next_attempt` keep their keyword names across B1/B2.
