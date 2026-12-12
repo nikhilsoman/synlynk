@@ -54,17 +54,20 @@ def next_attempt(state, *, eligible, author_harness, head_oid):
     return "escalate", "no_eligible"
 
 
+_gh_runner = subprocess.run
+
+
 def _gh(*args):
-    return subprocess.run(
+    return _gh_runner(
         ["synlynk", "gh", "--role", "pm", "--", *args],
         check=True, capture_output=True, text=True, timeout=20,
     ).stdout
 
 
-def _pr(pr_number, *, reviews=True):
+def _pr(pr_number, *, reviews=True, gh_runner=None):
     fields = "headRefOid,state,reviews" if reviews else "headRefOid,state"
     try:
-        result = json.loads(_gh("pr", "view", str(pr_number), "--json", fields))
+        result = json.loads((gh_runner or _gh)("pr", "view", str(pr_number), "--json", fields))
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
     if not isinstance(result, dict) or not result.get("headRefOid"):
@@ -74,8 +77,8 @@ def _pr(pr_number, *, reviews=True):
     return result
 
 
-def dispatch_head(pr_number):
-    pr = _pr(pr_number, reviews=False)
+def dispatch_head(pr_number, *, gh_runner=None):
+    pr = _pr(pr_number, reviews=False, gh_runner=gh_runner) if gh_runner else _pr(pr_number, reviews=False)
     return pr["headRefOid"] if pr and pr.get("state") == "OPEN" else None
 
 
@@ -204,7 +207,7 @@ def enforce_fallback(conn, pr_number):
 
 @contextmanager
 def review_lock(conn, pr_number, operation):
-    db_path = next(row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main")
+    db_path = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), None)
     if not db_path:
         yield True
         return
@@ -312,6 +315,8 @@ def reconcile_attempts(conn):
             (pr_number, start, rowid),
         ).fetchone()
         status = "review_check_unavailable"
+        if pr is not None and not author:
+            status = "author_unrecorded"
         if pr is not None and author:
             status = review_posted_for_attempt(
                 pr["reviews"], head_oid=head, expected_author=author,

@@ -261,3 +261,36 @@ def test_launch_lock_serializes_attempt_admission(ledger):
             assert not duplicate
         with rf.review_lock(ledger, 13, "launch") as other_pr:
             assert other_pr
+
+
+def test_missing_main_database_path_uses_unlocked_path():
+    class Connection:
+        def execute(self, query):
+            return []
+
+    with rf.review_lock(Connection(), 12, "launch") as acquired:
+        assert acquired
+
+
+def test_missing_author_is_distinct_and_allows_another_attempt(ledger, monkeypatch):
+    monkeypatch.setattr("synlynk.flow_control.mode", lambda item: "observe")
+    monkeypatch.setattr(rf, "_pr", lambda number, **kwargs: {
+        "headRefOid": "abc", "state": "OPEN", "reviews": [],
+    })
+    monkeypatch.setattr(rf, "_eligible", lambda *args: {"other": "model"})
+    ledger.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, completed_at TEXT, gh_write_author TEXT)")
+    ledger.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', ?, NULL)", (T1,))
+    rf.record_attempt(ledger, 12, "abc", "job-1", "first", started_at=T0)
+    ledger.commit()
+    rf.reconcile_attempts(ledger)
+    assert ledger.execute("SELECT status FROM review_attempts").fetchone() == ("author_unrecorded",)
+    assert rf._decision(ledger, 12, "abc")[:2] == ("dispatch", "other")
+
+
+def test_dispatch_head_accepts_injected_runner():
+    calls = []
+    def runner(*args):
+        calls.append(args)
+        return '{"headRefOid":"abc","state":"OPEN"}'
+    assert rf.dispatch_head(12, gh_runner=runner) == "abc"
+    assert calls

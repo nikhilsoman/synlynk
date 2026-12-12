@@ -6544,7 +6544,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 cwd=spawn_cwd,
                 env=spawn_env,
             )
-            if review_launch:
+            if review_started_at:
                 with dconn:
                     record_attempt(
                         dconn, review_pr, review_dispatch_head, job_id, agent,
