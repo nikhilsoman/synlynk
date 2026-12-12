@@ -148,6 +148,34 @@ def test_log_and_receipt_are_preserved_and_ledger_updated(git_worktree_repo, led
             assert conn.execute("SELECT log_path FROM daemon_jobs").fetchone() == (str(central),)
 
 
+def test_prune_removes_worktree_when_recorded_log_is_missing(git_worktree_repo, ledger):
+    repo = git_worktree_repo
+    log = str(repo / "worktrees" / "worker" / "missing.log")
+    path, _, _ = add_job(repo, ledger, log_path=log)
+
+    assert prune(repo, ledger, apply=True)["removed"] == [path]
+    with closing(ledger()) as conn:
+        assert conn.execute("SELECT log_path FROM daemon_jobs").fetchone() == (log,)
+
+
+def test_prune_rolls_back_log_path_when_removal_fails(git_worktree_repo, ledger, monkeypatch, tmp_path):
+    repo = git_worktree_repo
+    log = tmp_path / "worker.log"
+    log.write_text("diagnostics")
+    path, _, _ = add_job(repo, ledger, log_path=str(log))
+    central = tmp_path / "central" / log.name
+    monkeypatch.setattr("synlynk.daemon._daemon_state_path", lambda *a, **kw: str(central))
+    git(repo, "worktree", "lock", path)
+
+    out = prune(repo, ledger, apply=True)
+
+    assert out["removed"] == []
+    assert out["kept"][path].startswith("remove failed:")
+    assert Path(path).is_dir()
+    with closing(ledger()) as conn:
+        assert conn.execute("SELECT log_path FROM daemon_jobs").fetchone() == (str(log),)
+
+
 def test_prune_keeps_the_caller_checkout(git_worktree_repo, ledger):
     path, _, _ = add_job(git_worktree_repo, ledger)
     assert prune(path, ledger, apply=True)["removed"] == []

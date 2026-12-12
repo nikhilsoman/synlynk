@@ -1132,7 +1132,7 @@ def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str])
 
 
 def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
-    """Remove a clean dispatch worktree at its recorded base or equivalent to its main base."""
+    """Remove a no-op worktree after checking its branch and base, allowing dirty sweeps."""
     import shutil
 
     from synlynk.worktree import WorktreeEntry
@@ -1153,7 +1153,11 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         )
     except Exception:
         return False
-    if status.returncode != 0 or status.stdout.strip():
+    capability_sweep = (job.get("task_type") or "").strip().lower() in {
+        "calibration",
+        "calibration_verify",
+    }
+    if status.returncode != 0 or (status.stdout.strip() and not capability_sweep):
         return False
 
     try:
@@ -1226,6 +1230,8 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
             return False
 
     remove_command = ["git", "-C", repo_root, "worktree", "remove"]
+    if capability_sweep:
+        remove_command.append("--force")
     remove_command.append(worktree_path)
     removed = subprocess.run(
         remove_command,

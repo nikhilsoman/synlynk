@@ -145,6 +145,7 @@ def check_dispatch_worktree_circuit_breaker(
         except Exception:
             pass
         if mode == "enforce":
+            # Fail closed with PREFLIGHT_BLOCKED rather than raising.
             prune_error = str(exc)
 
     reasons: list[str] = []

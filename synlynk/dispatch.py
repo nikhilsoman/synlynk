@@ -4834,7 +4834,7 @@ def _preflight_dispatch(
     if not breaker["allowed"]:
         return {
             "passed": False,
-            "sentinel": breaker.get("sentinel") or PREFLIGHT_BLOCKED,
+            "sentinel": "PREFLIGHT_BLOCKED",
             "reason": breaker["reason"],
         }
 

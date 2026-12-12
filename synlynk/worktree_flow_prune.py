@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 from contextlib import closing
 
@@ -116,14 +117,18 @@ def _preserve_job_log(conn, job, workspace_root):
     log = job.get("log_path")
     if not log:
         return
+    try:
+        log_mode = os.stat(log).st_mode
+    except FileNotFoundError:
+        return
+    if not stat.S_ISREG(log_mode):
+        raise OSError(f"job log is not a regular file: {log}")
     central = _daemon_state_path("logs", os.path.basename(log), workspace_root=workspace_root)
     if os.path.realpath(log) != os.path.realpath(central):
         os.makedirs(os.path.dirname(central), exist_ok=True)
         shutil.copy2(log, central)
         if os.path.isfile(log + ".exit"):
             shutil.copy2(log + ".exit", central + ".exit")
-    elif not os.path.isfile(log):
-        raise FileNotFoundError(log)
     conn.execute("UPDATE daemon_jobs SET log_path=? WHERE job_id=?", (central, job["id"]))
 
 
@@ -144,6 +149,7 @@ def _remove(repo_root, workspace_root, path, job, branch, head):
             return "log not preserved"
         removed = _git(repo_root, "worktree", "remove", path)
         if removed.returncode:
+            conn.rollback()
             return f"remove failed: {removed.stderr.strip()}"
     return None
 
