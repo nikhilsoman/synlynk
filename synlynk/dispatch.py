@@ -18,6 +18,7 @@ import sys
 import threading
 import tempfile
 import time
+from contextlib import nullcontext
 from typing import List, Optional, Sequence, Tuple
 
 from synlynk._constants import (
@@ -556,6 +557,7 @@ def _resolve_dispatch_agent(
     dispatch_key: Optional[str] = None,
     scope_paths: Optional[list[str]] = None,
     requested_model: Optional[str] = None,
+    review_fallback_enabled: bool = True,
 ) -> str:
     """Resolve ``auto`` to the isolated local pilot only for admitted work."""
     global _pending_local_pilot_receipt
@@ -563,7 +565,8 @@ def _resolve_dispatch_agent(
     if requested_agent is not None and requested_agent != "auto":
         return requested_agent
 
-    eligible = _eligible_harnesses_for_task_type(task_type)
+    configured_harnesses = _eligible_harnesses_for_task_type(task_type)
+    eligible = configured_harnesses
     eligible = _filter_review_collision_harnesses(
         eligible,
         task_type=task_type,
@@ -578,6 +581,18 @@ def _resolve_dispatch_agent(
         task_type=task_type,
         requires_gh_write=requires_gh_write,
     )
+    if task_type == "review" and requires_gh_write and configured_harnesses:
+        targets = _explicit_pr_numbers(task)
+        if len(targets) == 1:
+            from synlynk.review_fallback import _eligible, handle_initial_exhaustion
+
+            if eligible:
+                review_models = _eligible(db, targets[0], task, model_override=requested_model)
+                eligible = [harness for harness in eligible if harness in review_models]
+            if not eligible:
+                if review_fallback_enabled:
+                    handle_initial_exhaustion(db, targets[0])
+                raise RuntimeError(f"No eligible review harness for PR #{targets[0]}")
     if not eligible and policy_eligible:
         from synlynk.capability_probe import NoCapableHarnessError
 
@@ -5144,7 +5159,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
                    full_context: bool = False,
-                   pin_harness: bool = False) -> dict:
+                   pin_harness: bool = False,
+                   review_head: Optional[str] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5568,6 +5584,40 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             return result
 
     capacity_reservation_id = None
+    review_pr = None
+    review_dispatch_head = None
+    review_started_at = None
+    if dconn is not None and requires_gh_write:
+        expectation = gh_write_expect or _gh_write_expectation(task, task_type)
+        if expectation == "review_posted":
+            target, _, _ = _resolve_gh_write_target(
+                task, issue, gh_write_target_kind, True, expect=expectation,
+            )
+            if target and target.startswith("pr:"):
+                from synlynk import flow_control
+                from synlynk.review_fallback import dispatch_allowed, dispatch_head, sweep_excluded
+
+                review_pr = int(target.removeprefix("pr:"))
+                if sweep_excluded(dconn, review_pr):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} is temporarily excluded from review dispatch")
+                review_dispatch_head = dispatch_head(review_pr)
+                if review_dispatch_head is None:
+                    flow_control.record_event("review", "review_check_unavailable", {
+                        "pr_number": review_pr, "job_id": job_id, "stage": "dispatch",
+                    })
+                if review_head and review_dispatch_head != review_head:
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked", "reason": "review_head_changed",
+                        "review_head_changed": review_dispatch_head is not None,
+                    }
+                if review_dispatch_head and not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} already has a review or has used its review attempts")
     if dconn is not None:
         resolve_story_fn = _pkg("resolve_or_create_story_id")
         _est_tokens = None
@@ -5620,6 +5670,24 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 if qstatus.get("reason") == "credit_pool_exhausted"
                 else "quota_exhausted"
             )
+            if review_dispatch_head:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import enforce_fallback, record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=datetime.now(timezone.utc).isoformat(), status="quota",
+                    reason=blocked_reason,
+                )
+                if review_head or flow_control.mode("review") == "enforce":
+                    dconn.commit()
+                    try:
+                        if not review_head:
+                            enforce_fallback(dconn, review_pr)
+                    finally:
+                        if owns_dconn:
+                            dconn.close()
+                    return {"review_quota": True, "status": "blocked", "reason": blocked_reason}
             existing_job = dconn.execute(
                 "SELECT 1 FROM daemon_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
@@ -6433,15 +6501,55 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             raise
         stderr_handle = open(log_file, "a", encoding="utf-8")
         stderr_target = stderr_handle
+    review_launch = review_pr is not None and flow_control.mode("review") == "enforce"
+    launch_lock = nullcontext(True)
+    if review_launch:
+        from synlynk.review_fallback import review_lock
+
+        launch_lock = review_lock(dconn, review_pr, "launch")
     try:
-        proc = subprocess.Popen(
-            spawn_cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_target,
-            start_new_session=True,
-            cwd=spawn_cwd,
-            env=spawn_env,
-        )
+        with launch_lock as acquired:
+            if review_pr is not None:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import record_attempt
+
+                review_dispatch_head = dispatch_head(review_pr)
+                changed = review_head is not None and review_head != review_dispatch_head
+                blocked = review_launch and (
+                    not acquired or not review_dispatch_head
+                    or sweep_excluded(dconn, review_pr)
+                    or not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent)
+                )
+                if changed or blocked:
+                    if capacity_reservation_id is not None:
+                        from synlynk.quota import _release_reservation
+
+                        _release_reservation(dconn, capacity_reservation_id)
+                    if pytest_shim_dir is not None:
+                        pytest_shim_dir.cleanup()
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked",
+                        "reason": "review_head_changed" if changed else "review_dispatch_blocked",
+                        "review_head_changed": changed and bool(review_dispatch_head),
+                    }
+                if review_dispatch_head:
+                    review_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            proc = subprocess.Popen(
+                spawn_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_target,
+                start_new_session=True,
+                cwd=spawn_cwd,
+                env=spawn_env,
+            )
+            if review_started_at:
+                with dconn:
+                    record_attempt(
+                        dconn, review_pr, review_dispatch_head, job_id, agent,
+                        started_at=review_started_at,
+                    )
     except Exception:
         if pytest_shim_dir is not None:
             pytest_shim_dir.cleanup()
@@ -6828,6 +6936,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 dconn.execute(
                     "UPDATE daemon_jobs SET status=?, exit_code=?, completed_at=? WHERE job_id=?",
                     ("failed", startup_exit, job["ended_at"], job_id),
+                )
+            if review_started_at:
+                from synlynk.review_fallback import record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=review_started_at,
                 )
             dconn.commit()
             # PR1: every dispatched daemon job gets an immutable effect
