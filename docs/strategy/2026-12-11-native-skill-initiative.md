@@ -2,7 +2,7 @@
 
 **Status:** Initiative authority, 2026-12-11. This file decides what the initiative is, which goal owns it, and which documents are in force. It does not replace the design spec.
 
-**Goal:** `goal-483f99a3` (GitHub issue #5371). This is the only goal for the initiative. Do not open a second one. The ledger row is `active`, `placement_status=post_launch`, arc `arc-27`. Its outcome and criterion still describe the 2026-11-18 inventory (13 ceremonies, 4 unique skills, 24 plan tasks). That text is stale. Rewrite it to the outcome below before any new story is dispatched. `synlynk goal update` cannot edit outcome text, so the rewrite is a ledger edit of its own, not a side effect of this document.
+**Goal:** `goal-483f99a3` (GitHub issue #5371). This is the only goal for the initiative. Do not open a second one. The ledger row is `active`, `placement_status=post_launch`, arc `arc-27`. On 2026-12-11 the outcome and criterion were rewritten to the outcome below. `synlynk goal update` cannot edit outcome text, so the product ledger was updated directly. Issue #5371 carries the same statement.
 
 ## Outcome
 
@@ -110,6 +110,6 @@ The constitution and IBPD stay sections inside skills, not skills of their own. 
 
 ## Before anyone builds
 
-1. Rewrite the `goal-483f99a3` outcome and criterion to the outcome in this file, and point issue #5371 at this strategy and the surface spec.
-2. Revise `docs/superpowers/plans/2026-11-18-synlynk-native-skill.md` so every task matches the surface inventory and the host-compliance contract. Generate GOVERNS-linked stories on `goal-483f99a3` from that plan. Do not add a second goal.
-3. Dispatch only after that plan is committed. Panel acceptance of the spec is not permission to implement.
+1. Done 2026-12-11: `goal-483f99a3` outcome and criterion match this file, and issue #5371 points here and at the surface spec.
+2. The plan at `docs/superpowers/plans/2026-11-18-synlynk-native-skill.md` is revised in place. Tasks 25–30 have no stories yet. Generate those stories on `goal-483f99a3` after this revision is on main. Do not add a second goal. The 24 ready stories keep their old titles; the revision section overrides them.
+3. Dispatch only after the revised plan is on main and the new stories exist. Panel acceptance of the spec is not permission to implement.
