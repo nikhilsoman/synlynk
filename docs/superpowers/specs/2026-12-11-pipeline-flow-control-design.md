@@ -53,7 +53,7 @@ Removal never deletes the branch. A fix job whose commits are unpushed keeps its
 
 **New branch-preserving removal path.** `worktree_prune.reap_merged_worktree` cannot be reused for this: it runs `git branch -D` and `git push origin --delete` (verified at `synlynk/worktree_prune.py`). 3.1 adds a separate function that only runs `git worktree remove`. The reaper keeps its current behaviour for merged branches.
 
-**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The reuse point is the corrected no-op test and the new branch-preserving removal path above. The block message states how many were pruned and why the rest are retained.
+**Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The prune uses the corrected no-op test and the new branch-preserving removal path above, never `reap_merged_worktree`. The block message states how many were pruned and why the rest are retained.
 
 **Named failure.** A preflight block surfaces as `PREFLIGHT_BLOCKED` with its reason in `synlynk jobs`, so a batch caller cannot mistake it for a completed job. It does not count as an attempt in 3.4.
 
@@ -91,14 +91,15 @@ A PR is **stale** when the clock is 14 days old **and** it conflicts with main o
 
 ### 3.4 Review fallback
 
-**Verify the effect.** After a review job reaches a terminal status, check that a review exists on the PR with `commit.oid` equal to the head at dispatch and that the review is attributable to this attempt (reviewer identity and submission after the job started). `_review_job_for_pr` in `synlynk/db.py` checks author and timing only and does not check `commit.oid`, so 3.4 adds the head check there or beside it. If a review is confirmed missing the job's outcome is `review_not_posted`, whatever its exit code. A gh API error is not a missing review: it is recorded as `review_check_unavailable` and triggers no retry.
+**Verify the effect.** After a review job reaches a terminal status, check that a review exists on the PR with `commit.oid` equal to the head at dispatch and that the review is attributable to this attempt: reviewer identity matches and `started_at <= submittedAt <= completed_at`. If the job has no `completed_at` (for example it was killed), the upper bound is the start of the next attempt on this PR, or now if there is none. This keeps the upper bound `_review_job_for_pr` already applies, so a later review by the same App is not credited to an earlier failed attempt. `_review_job_for_pr` in `synlynk/db.py` checks author and timing only and does not check `commit.oid`, so 3.4 adds the head check there or beside it. If a review is confirmed missing the job's outcome is `review_not_posted`, whatever its exit code. A gh API error is not a missing review: it is recorded as `review_check_unavailable` and triggers no retry.
 
 **Retry on the next eligible harness.** Eligibility is the existing rule: a different harness and model from the PR's author. Also exclude any harness that already failed on this PR head. A harness with a quota-exhausted signal is skipped without using up an attempt.
 
 - At most 3 attempts per PR head, in different harnesses. If the head moves mid-retry the count resets and a review is required at the new head. The head is rechecked before each retry and before escalating.
 - Each attempt is recorded in `state.db`: job id, harness, terminal status, reason.
-- After the last attempt, label `needs-human-review`, comment with the three outcomes, and exclude the PR from sweep re-dispatch for 7 days.
-- If the eligible set is empty at the start (the solo-harness case, gh:#5355) go straight to `needs-human-review`.
+- Eligibility is recomputed before every attempt, including after quota skips and head moves. If no eligible harness remains at any point (after attempt 0, 1 or 2), escalate immediately instead of waiting for a third attempt.
+- On escalation, whether after 3 attempts or earlier, label `needs-human-review`, comment with the outcomes of the attempts actually made (zero to three) plus the reason no further attempt was possible, and exclude the PR from sweep re-dispatch for 7 days.
+- An empty eligible set before the first attempt (the solo-harness case, gh:#5355) goes straight to `needs-human-review` with zero attempts reported.
 
 A preflight block (3.1) is not an attempt.
 
@@ -111,7 +112,8 @@ Every number in this spec is a default, not a constant: WIP soft and hard, stale
 | Existing mechanism | Relationship |
 |---|---|
 | `dispatch_circuit_breaker` | Extended by 3.1 and 3.2. Its disk check is unchanged |
-| `_cleanup_noop_worktree`, `worktree_prune.reap_merged_worktree` | Reused and corrected, not replaced |
+| `_cleanup_noop_worktree` | Reused and corrected (base-SHA comparison), not replaced |
+| `worktree_prune.reap_merged_worktree` | Not used by flow-control cleanup. It deletes branches, so it keeps its current merged-branch behaviour and is left untouched |
 | `gh_write_expect=review_posted` | Becomes the trigger for 3.4 |
 | `synlynk worktree clean --apply` | Remains the manual path |
 | `check-merge`, `pr check`, Roadmap Drift Gate | Untouched |
@@ -119,14 +121,14 @@ Every number in this spec is a default, not a constant: WIP soft and hard, stale
 
 ## 5. Rollout
 
-Each item has a `flow_control.<item>.mode` setting (`observe` or `enforce`), so this table is configuration, not prose. Each item ships in `observe` mode first, matching the enforcement-maturity approach in `2026-10-07-policy-enforcement-maturity-design.md`: it logs what it would have done and does nothing. It moves to `enforce` after a clean-pass streak.
+Each item has a `flow_control.<item>.mode` setting (`observe` or `enforce`), so this table is configuration, not prose. Each item ships in `observe` mode first, matching the enforcement-maturity approach in `2026-10-07-policy-enforcement-maturity-design.md`: it logs what it would have done and does nothing. It moves to `enforce` only when both conditions hold: at least 7 days in observe mode (the floor set in the signed decision record, tunable via `flow_control.<item>.min_observe_days`) and the clean-pass streak in the table below.
 
 | Item | Observe means | Streak before enforce |
 |---|---|---|
-| 3.1 | Log the worktrees it would prune and the recount | 20 dispatches with no worktree that was later found needed |
-| 3.2 | Log when a dispatch would have been deferred or refused | 1 week |
-| 3.3 | Post the notice comment only, no closing | 1 sweep cycle with no false positive |
-| 3.4 | Record `review_not_posted` and the harness it would try next, no automatic dispatch | 10 reviews |
+| 3.1 | Log the worktrees it would prune and the recount | 20 dispatches with no worktree that was later found needed, and 7 days |
+| 3.2 | Log when a dispatch would have been deferred or refused | 7 days |
+| 3.3 | Post the notice comment only, no closing | 1 sweep cycle with no false positive, and 7 days |
+| 3.4 | Record `review_not_posted` and the harness it would try next, no automatic dispatch | 10 reviews, and 7 days |
 
 Accountable owner for promotion: the TPM role. Promotion needs the streak evidence in the table, read from `state.db` and GitHub, recorded in the promotion PR.
 
@@ -145,13 +147,15 @@ Read from `state.db` and GitHub, not estimated:
 - Open dispatch PRs at or under the soft limit, and median PR age at open-to-resolution under 7 days.
 - `review_not_posted` events that end in a posted review on a later attempt.
 
-## 8. Open questions for Nikhil
+## 8. Decisions confirmed by Nikhil (2026-12-11)
 
-1. Are `soft = 15` and `hard = 30` the right starting thresholds?
-2. Is 14 days stale plus 7 days grace right, or should it be shorter?
-3. WIP count on a GitHub outage: reuse a cache under 30 minutes, then fail open with a warning (panel agreed). Confirm?
-4. Staleness is owned by the MAINTAINER sweep (panel agreed) and promotion by TPM. Confirm?
-5. Is `--override-wip` acceptable as an operator escape hatch, with an audit event?
+Nikhil approved the spec as written, with every threshold adjustable. These were the open questions, now settled:
+
+1. Thresholds `soft = 15` and `hard = 30`: confirmed as starting values, tunable under `flow_control.wip.*`.
+2. Staleness of 14 days plus 7 days grace: confirmed as the starting value, tunable under `flow_control.staleness.*`.
+3. WIP count on a GitHub outage: reuse a cache under 30 minutes, then fail open with a warning. Confirmed.
+4. Staleness is owned by the MAINTAINER sweep and promotion by the TPM role. Confirmed.
+5. `--override-wip` as an operator escape hatch with an audit event. Confirmed.
 
 ## 9. Implementation split
 
