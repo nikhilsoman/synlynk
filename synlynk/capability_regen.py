@@ -171,7 +171,12 @@ def regenerate_capability_policy(
 
     capability = _policy_fields(policy)
     capability["calibration_detail"] = detail
-    capability["not_yet_calibrated"] = sorted(h for h, values in detail.items() if not any(values.values()))
+    overrides = capability.get("calibration_overrides", {})
+    capability["not_yet_calibrated"] = sorted(
+        h for h, values in detail.items()
+        if not any(values.values())
+        and not (set(values) & set(overrides.get(h, {}).get("scope", [])))
+    )
     capability["note"] = _note(detail, datetime.now(timezone.utc).isoformat())
     eligibility = capability.setdefault("eligibility", {})
     for harness, state in gh_states.items():
