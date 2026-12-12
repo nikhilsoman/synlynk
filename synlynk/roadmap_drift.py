@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 from typing import Any
@@ -15,6 +16,47 @@ _GOVERNING_GOAL_LINE_RE = re.compile(r"Governing Goals?:", re.IGNORECASE)
 # Header fields are always near the top of a spec/plan; avoid false positives
 # from goal_id tokens appearing deep in prose or examples later in the file.
 _HEADER_SCAN_LINES = 40
+
+
+def resolve_decision_files(conn, repo_root: str, paths: list[str]) -> tuple[set[str], list[str]]:
+    """Resolve ID-free decision files by topic or their generated filename."""
+    rows = conn.execute("SELECT decision_id, topic, date FROM decisions").fetchall()
+    resolved: set[str] = set()
+    unresolved: list[str] = []
+    for path in paths:
+        try:
+            with open(os.path.join(repo_root, path), encoding="utf-8") as stream:
+                content = stream.read()
+        except (OSError, UnicodeError):
+            unresolved.append(path)
+            continue
+        topic = None
+        if path.endswith(".json"):
+            try:
+                data = json.loads(content)
+                topic = data.get("topic") if isinstance(data, dict) else None
+            except ValueError:
+                pass
+        else:
+            match = re.search(r"(?m)^topic:\s*(.+)$", content)
+            if match:
+                topic = match.group(1).strip().strip('"\'')
+            else:
+                match = re.search(r"(?m)^## Topic\s*\n([^\n]+)", content)
+                if match:
+                    topic = match.group(1).strip()
+        matches = {decision_id for decision_id, row_topic, _ in rows if topic and row_topic == topic}
+        if not matches and not topic:
+            basename = os.path.basename(path)
+            for decision_id, row_topic, date in rows:
+                slug = re.sub(r"[^a-zA-Z0-9]+", "-", row_topic.lower())[:40].strip("-")
+                if os.path.splitext(basename)[0] == f"{date}-{slug}":
+                    matches.add(decision_id)
+        if len(matches) == 1:
+            resolved.update(matches)
+        else:
+            unresolved.append(path)
+    return resolved, unresolved
 
 
 def find_spec_goal_drift(
