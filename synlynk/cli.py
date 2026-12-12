@@ -3275,6 +3275,7 @@ def _dispatch_command(argv=None) -> None:
                         ),
                         scope_paths=getattr(args, "scope_paths", []),
                         requested_model=getattr(args, "model", None),
+                        review_fallback_enabled=not getattr(args, "dry_run", False),
                     )
                     local_pilot_receipt = take_local_pilot_receipt()
                 finally:

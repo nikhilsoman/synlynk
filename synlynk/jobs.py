@@ -6318,6 +6318,9 @@ def _reconcile_daemon_jobs() -> None:
                 print(f"  ⚠ exception reconciling job {job_id}: {exc}", file=sys.stderr)
                 continue
         conn.commit()
+        from synlynk.review_fallback import reconcile_attempts
+
+        reconcile_attempts(conn)
     finally:
         conn.close()
 
