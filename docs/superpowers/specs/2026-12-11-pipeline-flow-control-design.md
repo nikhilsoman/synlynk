@@ -46,12 +46,12 @@ Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head a
 | Job type | Remove when |
 |---|---|
 | Review | clean and `HEAD` equals base, in every terminal status including failed and no-op |
-| Fix / implement | clean and `HEAD` is reachable from the job's own push ref (after a `git fetch`), or its PR is merged or closed. An unrelated remote ref does not count |
+| Fix / implement | clean, and either (a) `HEAD` is reachable from the job's own push ref (after a `git fetch`), or (b) its PR is merged (sufficient on its own, since squash merges break ancestry). A closed-but-unmerged PR is not sufficient: it still needs (a), so unpushed local commits are kept for archive review. An unrelated remote ref does not count |
 | Any | never while the job is running, never if dirty, never a worktree marked protected in `synlynk/worktree.py` |
 
 Removal never deletes the branch. A fix job whose commits are unpushed keeps its worktree. Immediately before removing, the job is re-read as still terminal and the tree re-checked as clean, so a job that restarted or a tree that became dirty is skipped.
 
-**New branch-preserving removal path.** `worktree_prune.reap_merged_worktree` cannot be reused for this: it runs `git branch -D` and `git push origin --delete` (verified at `synlynk/worktree_prune.py`). 3.1 adds a separate function that only runs `git worktree remove`. The reaper keeps its current behaviour for merged branches.
+**New branch-preserving removal path.** `worktree_prune.reap_merged_worktree` cannot be reused for this: it runs `git branch -D` and `git push origin --delete` (verified at `synlynk/worktree_prune.py`). 3.1 adds a separate function that only runs `git worktree remove`. The reaper keeps its current behaviour for merged branches. The existing `_cleanup_noop_worktree` is reused only for its corrected comparison: the flow-control path drops its trailing `git branch -d` step, and the result of a branch delete is never the success signal (on an unmerged PR branch `-d` would fail after the worktree is already gone).
 
 **Prune before block.** `dispatch_circuit_breaker` currently returns `allowed: false` once `worktree_count >= max_worktrees`. Change it to run the safe-set prune above first, recount, and block only if the count is still at or over the limit. The prune uses the corrected no-op test and the new branch-preserving removal path above, never `reap_merged_worktree`. The block message states how many were pruned and why the rest are retained.
 
@@ -134,10 +134,10 @@ Accountable owner for promotion: the TPM role. Promotion needs the streak eviden
 
 ## 6. Tests
 
-- **3.1:** a review worktree with `HEAD` equal to its base is removed. A dirty one is kept. An unpushed fix worktree is kept. A running job's worktree is kept. The branch survives every removal. Preflight at the limit prunes, recounts, and dispatches. When pruning frees nothing it blocks with `PREFLIGHT_BLOCKED`.
+- **3.1:** a review worktree with `HEAD` equal to its base is removed. A dirty one is kept. An unpushed fix worktree is kept, including when its PR is closed unmerged. A merged-PR fix worktree is removed even when its `HEAD` is not an ancestor of main. Removal leaves the branch in place and never reports failure because a branch delete failed. A running job's worktree is kept. The branch survives every removal. Preflight at the limit prunes, recounts, and dispatches. When pruning frees nothing it blocks with `PREFLIGHT_BLOCKED`.
 - **3.2:** below, at and over soft and hard. Review, fix and docs dispatches pass at hard. Override writes the audit event. A gh failure fails open with the warning.
 - **3.3:** stale and non-stale fixtures. Each exemption (release, `parked`, approved head, `policy.json`) is never closed. Superseded detection beats the notice. The grace period is honoured.
-- **3.4:** review job exits 0 with no review gives `review_not_posted`. Retry skips the author's harness and a previously failed one. A quota-exhausted harness uses no attempt. The third failure labels `needs-human-review`. An empty eligible set escalates immediately.
+- **3.4:** review job exits 0 with no review gives `review_not_posted`. Retry skips the author's harness and a previously failed one. A quota-exhausted harness uses no attempt. The third failure labels `needs-human-review`. An empty eligible set before the first attempt escalates immediately with zero attempts. No eligible harness after attempt 1, and again after attempt 2, escalates immediately and the comment lists only the attempts that ran.
 
 ## 7. Success measures
 
@@ -152,7 +152,7 @@ Read from `state.db` and GitHub, not estimated:
 Nikhil approved the spec as written, with every threshold adjustable. These were the open questions, now settled:
 
 1. Thresholds `soft = 15` and `hard = 30`: confirmed as starting values, tunable under `flow_control.wip.*`.
-2. Staleness of 14 days plus 7 days grace: confirmed as the starting value, tunable under `flow_control.staleness.*`.
+2. Staleness of 14 days plus 7 days grace: confirmed as the starting value, tunable under `flow_control.stale.*`.
 3. WIP count on a GitHub outage: reuse a cache under 30 minutes, then fail open with a warning. Confirmed.
 4. Staleness is owned by the MAINTAINER sweep and promotion by the TPM role. Confirmed.
 5. `--override-wip` as an operator escape hatch with an audit event. Confirmed.
