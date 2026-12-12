@@ -336,6 +336,54 @@ def test_reconcile_latest_release_fetches_all_pages(monkeypatch):
     assert edits == ["v9.0.0"]
 
 
+def test_reconcile_latest_release_handles_unexpected_response_shape(monkeypatch):
+    import subprocess
+    from synlynk.release_sop import reconcile_latest_release
+
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, stdout='[{"tag_name":"v1.0.0"}]', stderr=""))
+    ok, message = reconcile_latest_release()
+    assert not ok
+    assert message
+
+
+def test_reconcile_latest_release_promotes_when_latest_is_missing(monkeypatch):
+    import subprocess
+    from synlynk.release_sop import reconcile_latest_release
+
+    calls = []
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[-1].endswith('/releases/latest'):
+            return subprocess.CompletedProcess(args, 1, stdout='', stderr='gh: Not Found (HTTP 404)')
+        if args[:3] == ['gh', 'release', 'edit']:
+            return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+        return subprocess.CompletedProcess(args, 0, stdout='[[{"tag_name":"v1.0.0"}]]', stderr='')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    ok, message = reconcile_latest_release()
+    assert ok, message
+    assert calls[-1] == ['gh', 'release', 'edit', 'v1.0.0', '--latest']
+
+
+def test_reconcile_latest_release_does_not_promote_on_other_lookup_errors(monkeypatch):
+    import subprocess
+    from synlynk.release_sop import reconcile_latest_release
+
+    calls = []
+    def fake_run(args, **kwargs):
+        calls.append(args)
+        if args[-1].endswith('/releases/latest'):
+            return subprocess.CompletedProcess(args, 1, stdout='', stderr='gh: Forbidden (HTTP 403)')
+        return subprocess.CompletedProcess(args, 0, stdout='[[{"tag_name":"v1.0.0"}]]', stderr='')
+
+    monkeypatch.setattr(subprocess, 'run', fake_run)
+    ok, message = reconcile_latest_release()
+    assert not ok
+    assert 'HTTP 403' in message
+    assert len(calls) == 2
+
+
 def test_reconcile_latest_release_promotes_max_semver(monkeypatch):
     import subprocess as subprocess_mod
     from synlynk.release_sop import reconcile_latest_release

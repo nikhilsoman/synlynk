@@ -360,6 +360,15 @@ def test_resolve_max_semver_release_tag_returns_none_when_gh_fails(monkeypatch):
     assert resolve_max_semver_release_tag() is None
 
 
+def test_resolve_max_semver_release_tag_handles_unexpected_response_shape(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, stdout='[{"tag_name":"v1.0.0"}]', stderr=""))
+    assert resolve_max_semver_release_tag() is None
+
+
 def test_upgrade_dry_run_skips_daemon_install(monkeypatch):
     import importlib
 

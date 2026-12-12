@@ -79,18 +79,18 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
         )
         if result.returncode != 0:
             return None
-        releases = [release for page in json.loads(result.stdout) for release in page]
+        pages = json.loads(result.stdout)
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            return None
+        releases = [release for page in pages for release in page]
+        eligible = [
+            r.get("tag_name", "").lstrip("v")
+            for r in releases
+            if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")
+        ]
+        return max(eligible, key=_ver_tuple) if eligible else None
     except Exception:
         return None
-
-    eligible = [
-        r.get("tag_name", "").lstrip("v")
-        for r in releases
-        if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")
-    ]
-    if not eligible:
-        return None
-    return max(eligible, key=_ver_tuple)
 
 
 def _run_upgrade(latest: str) -> None:

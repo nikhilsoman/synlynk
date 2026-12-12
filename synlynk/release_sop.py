@@ -228,25 +228,26 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
             timeout=30,
         )
         if res.returncode != 0:
-            return False, f"gh release list failed: {res.stderr.strip()}"
-        releases = [release for page in _json.loads(res.stdout) for release in page]
+            return False, f"gh api release list failed: {res.stderr.strip()}"
+        pages = _json.loads(res.stdout)
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            return False, "unexpected release list response shape"
+        releases = [release for page in pages for release in page]
+        eligible = [r for r in releases if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")]
+        if not eligible:
+            return True, "no eligible releases to reconcile"
+        max_release = max(eligible, key=lambda r: _ver_tuple(r["tag_name"].lstrip("v")))
+        tag = max_release["tag_name"]
     except Exception as exc:
         return False, f"reconcile_latest_release exception: {exc}"
-
-    eligible = [r for r in releases if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")]
-    if not eligible:
-        return True, "no eligible releases to reconcile"
-
-    max_release = max(eligible, key=lambda r: _ver_tuple(r["tag_name"].lstrip("v")))
-    tag = max_release["tag_name"]
     try:
         view_res = subprocess.run(
             ["gh", "api", "repos/{owner}/{repo}/releases/latest"],
             cwd=repo_root, capture_output=True, text=True, timeout=30,
         )
-        if view_res.returncode != 0:
+        if view_res.returncode != 0 and "HTTP 404" not in view_res.stderr:
             return False, f"gh latest release lookup failed: {view_res.stderr.strip()}"
-        if _json.loads(view_res.stdout).get("tag_name") == tag:
+        if view_res.returncode == 0 and _json.loads(view_res.stdout).get("tag_name") == tag:
             return True, f"{tag} is already latest"
     except Exception as exc:
         return False, f"reconcile_latest_release exception: {exc}"
