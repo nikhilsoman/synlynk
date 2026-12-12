@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import random
 import re
@@ -26,6 +27,7 @@ from synlynk._constants import (
     augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -3984,7 +3986,7 @@ def _create_job_worktree(
 
     breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
     if not breaker["allowed"]:
-        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+        raise RuntimeError(f"{PREFLIGHT_BLOCKED}: Dispatch circuit breaker tripped: {breaker['reason']}")
 
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
@@ -4832,7 +4834,7 @@ def _preflight_dispatch(
     if not breaker["allowed"]:
         return {
             "passed": False,
-            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "sentinel": "PREFLIGHT_BLOCKED",
             "reason": breaker["reason"],
         }
 
@@ -5077,6 +5079,31 @@ def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=Non
                 conn.close()
             except Exception:
                 pass
+
+
+def _record_new_preflight_block(conn, job_id, agent, task, story_id, error):
+    """Record direct failures before process launch. The queue owns existing jobs."""
+    from synlynk.jobs import _settle_daemon_job_terminal
+
+    if conn is None:
+        return
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        with conn:
+            _ensure_daemon_job_columns(conn, {"blocked_reason": "TEXT"})
+            inserted = conn.execute(
+                "INSERT INTO daemon_jobs (job_id, agent, task, story_id, enqueued_at, blocked_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO NOTHING",
+                (job_id, agent, task, story_id, now, error),
+            )
+            if inserted.rowcount:
+                _settle_daemon_job_terminal(
+                    conn, job_id, "failed", 1, now, only_running=False,
+                    process_state="stopped_verified", effect_state="not_required",
+                    release_reservation=True,
+                )
+    except sqlite3.Error as exc:
+        logging.getLogger(__name__).warning("Could not record preflight block for %s: %s", job_id, exc)
 
 
 def dispatch_agent(agent: str, task: str, story_id: str = None,
@@ -5830,6 +5857,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 sentinel_path = os.path.join(".synlynk", "sentinel.md")
                 write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
                 write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+                if preflight["sentinel"] == PREFLIGHT_BLOCKED:
+                    error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
+                    _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
+                    raise RuntimeError(error)
                 raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
         elif preflight:
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
@@ -5903,13 +5934,17 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         }
     )
     try:
-        worktree_info = pipeline.prepare_worktree(request)
-    except TypeError as exc:
-        # Keep compatibility with test/integration doubles that implement the
-        # historical three-argument worktree helper.
-        if "scoped_paths" not in str(exc):
-            raise
-        worktree_info = _create_job_worktree(job_id, agent, base=base)
+        try:
+            worktree_info = pipeline.prepare_worktree(request)
+        except TypeError as exc:
+            # Keep compatibility with older three-argument worktree helpers.
+            if "scoped_paths" not in str(exc):
+                raise
+            worktree_info = _create_job_worktree(job_id, agent, base=base)
+    except RuntimeError as exc:
+        if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+            _record_new_preflight_block(dconn, job_id, agent, task, story_id, str(exc))
+        raise
     worktree_path = worktree_info["path"]
     base_branch = worktree_info["base_branch"]
     base_sha = worktree_info["base_sha"]

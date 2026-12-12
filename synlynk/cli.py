@@ -1916,6 +1916,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--reason", required=True)
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
+    cost_audit_repair = cost_audit_sub.add_parser("repair-muse", help="Preview or repair Muse models and estimated costs")
+    cost_audit_repair.add_argument("--apply", action="store_true", help="Apply the repair; omit to preview")
 
     reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
     reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
@@ -3695,7 +3697,7 @@ def _dispatch_command(argv=None) -> None:
         elif args.cost_action == "audit":
             from synlynk.cost_audit import (
                 cmd_cost_audit_correct, cmd_cost_audit_import,
-                cmd_cost_audit_reconcile, cmd_cost_audit_report,
+                cmd_cost_audit_reconcile, cmd_cost_audit_report, cmd_cost_audit_repair_muse,
             )
             if args.cost_audit_action == "reconcile":
                 print(json.dumps(cmd_cost_audit_reconcile(), indent=2, sort_keys=True))
@@ -3704,6 +3706,8 @@ def _dispatch_command(argv=None) -> None:
                 print(json.dumps(result, indent=2, sort_keys=True))
             elif args.cost_audit_action == "report":
                 cmd_cost_audit_report()
+            elif args.cost_audit_action == "repair-muse":
+                print(json.dumps(cmd_cost_audit_repair_muse(apply=args.apply), indent=2, sort_keys=True))
             elif args.cost_audit_action == "correct":
                 result = cmd_cost_audit_correct(
                     args.source_kind, args.account, args.record_id,
