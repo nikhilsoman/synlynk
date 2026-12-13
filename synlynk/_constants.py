@@ -331,6 +331,7 @@ HARNESS_CAPABILITY_BASELINES = {
                 "--model",
                 "--approval-mode",
                 "--workspace",
+                "--trust-workspace",
                 "--yolo",
             ],
             "invalid_flags": ["--dangerously-skip-permissions", "--always-approve"],

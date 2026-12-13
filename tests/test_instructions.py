@@ -756,7 +756,7 @@ def test_agents_md_is_harness_neutral_with_resolution_block(tmp_path, monkeypatc
     tmpl = _build_templates()["AGENTS.md"]
     assert "## Harness resolution (read first)" in tmpl
     assert "SYNLYNK_HARNESS_NAME" in tmpl
-    assert "Muse: also load MUSE.md." in tmpl
+    assert "Muse: also load MUSE.md." not in tmpl
     # No single-harness operational directives.
     assert "synlynk Codex Instructions" not in tmpl
     assert "Co-Authored-By: Codex <noreply@openai.com>" not in tmpl.split("|")[0]

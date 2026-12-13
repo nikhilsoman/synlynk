@@ -751,7 +751,7 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
         "\n"
         "<!-- constitution: law-1 -->\n"
         "## Harness resolution (read first)\n"
-        "This file is read by more than one harness. Determine your harness from the SYNLYNK_HARNESS_NAME environment variable, or from your own product name if it is unset, then use only that row. Muse: also load MUSE.md.\n"
+        "This file is read by more than one harness. Determine your harness from the SYNLYNK_HARNESS_NAME environment variable, or from your own product name if it is unset, then use only that row.\n"
         "\n"
         "| Harness | Identity | Commit trailer | Branch prefix |\n"
         "|:---|:---|:---|:---|\n"
