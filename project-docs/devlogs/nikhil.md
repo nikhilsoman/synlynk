@@ -26,3 +26,13 @@ at the configured hard limit in enforce mode. Operators can bypass the
 limit with an audited `--override-wip` reason. Nikhil confirmed settings
 stay in `.synlynk/workspace.json`, read through `flow_control.setting()`.
 Soft-limit deferral and queue priority are follow-up sweep and wake work.
+
+## 2026-12-13 - Stale PR sweep (PR-D of #5843)
+
+`synlynk pr stale` classifies idle PRs from their commits, reviews, and
+comments. Observe mode records the proposed action and can post a notice.
+`--dry-run` records the same evidence without GitHub writes. Enforcement
+uses the PM App, resets the notice countdown after renewed activity, and
+keeps the branch on close. As Nikhil confirmed, stale settings remain in
+`.synlynk/workspace.json` and are read through `flow_control.setting()`.
+The out-of-repository sweep migration remains follow-up work.
