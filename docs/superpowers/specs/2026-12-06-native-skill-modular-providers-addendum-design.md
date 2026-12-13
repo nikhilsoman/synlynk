@@ -21,6 +21,12 @@ muse, grok and the local stack receive instructions; the task classes that drive
 registry, not a fixed list (6.6). Related: gh:#5751 (task type and `pr_review_cycles` are not recorded),
 gh:#5752 (instruction-surface discovery epic), gh:#5753 (local, gateway and model-server discovery epic).
 
+**Amendment 2, 2026-12-13.** Resolves open item 3 (the shared-`AGENTS.md` collision) for Muse and records the
+Muse capability card from canary tests on Muse Code (see 6.0.1). Decisions: Muse takes the per-harness section
+scheme in the generated `AGENTS.md` and no separate `MUSE.md`; Muse receives skills through the same
+`.claude/skills` and `.agents/skills` copies as the other harnesses; dispatch must pass `--trust-workspace`,
+because an untrusted Muse run ignores project rules and skills.
+
 ## 1. Problem
 
 The base spec replaces per-harness instructions with an on-demand skill tree and generated pointer files. Three
@@ -257,13 +263,39 @@ location, a headless run, and a record of which tokens the model can quote toget
 prints about skipped or ignored files. It extends `capability_probe.py`.
 
 First result (Muse Code 1.4.25, 2026-12-06): Muse loads `AGENTS.md`, falls back to `CLAUDE.md` when no
-`AGENTS.md` exists at that level, ignores `CLAUDE.md` when both exist, loads `.agents/AGENTS.md` and
-`.claude/CLAUDE.md`, skips all project rules in an untrusted workspace until `--trust-workspace`, stacks
-nested files, and does **not** load `MUSE.md` or `GEMINI.md`. The repository's root `AGENTS.md` is the Codex
-block, so Muse likely receives Codex's role, trailer and flags today (to be confirmed in a dispatched job).
-The Muse parity spec's `MUSE.md` target and the delivery assumptions elsewhere in this addendum are therefore
-superseded by the capability cards once they exist. The local, gateway and model-server stacks are studied in
+`AGENTS.md` exists at that level, ignores `CLAUDE.md` when both exist, discovers `.agents/AGENTS.md` and
+`.claude/CLAUDE.md`, skips all project rules in an untrusted workspace until `--trust-workspace`, and does
+**not** load `MUSE.md` or `GEMINI.md`. That run reported nested files as stacking, but that was not proven:
+a 2026-12-13 canary was inconclusive on whether `.agents/AGENTS.md` stacks with the root file, so only
+discovery of the nested file is established (see 6.0.1, which supersedes this paragraph on the Muse
+findings). The risk that Muse receives the Codex block from the root `AGENTS.md` applies to trusted runs
+using the old root layout; an untrusted dispatched run ignores the root file entirely. The Muse parity
+spec's `MUSE.md` target and the delivery assumptions elsewhere in this addendum are superseded by the
+capability cards once they exist. The local, gateway and model-server stacks are studied in
 gh:#5753 and are keyed on (agent loop, gateway, model), not on a model name alone.
+
+### 6.0.1 Muse capability card (2026-12-13)
+
+Canary tests on Muse Code (scratch git repo, `muse skills list` and `muse exec` with a harmless project rule):
+
+| Surface | Result |
+|---|---|
+| Project instructions | `AGENTS.md` loads; `CLAUDE.md` only when no `AGENTS.md` at that level; `MUSE.md`, `GEMINI.md` never |
+| Project skills | `.agents/skills`, `.claude/skills`, `.codex/skills` are scanned; `.muse/skills` is not |
+| User skills | `~/.codex/skills`, `~/.claude/skills`, `~/.agents/skills` (all installed superpowers skills already show `on`) |
+| Trust | Project rules and skills load only in a trusted workspace. Same repo, same prompt: untrusted answered "unknown", `--trust-workspace` answered the rule's value |
+| Harness name | Dispatch sets `SYNLYNK_HARNESS_NAME=<agent>` for every job, so the generated `AGENTS.md` harness table can select Muse's row |
+
+Resolution of the collision: `AGENTS.md` stays one file with a "Harness resolution" table, and Muse is one row
+(it already is, in `_SHARED_AGENTS_IDENTITY_ROWS`). The line "Muse: also load MUSE.md" is removed, `MUSE.md` is
+retired, and any Muse-specific text becomes a labeled section of `AGENTS.md`. A Muse-only `.agents/AGENTS.md`
+is not adopted: whether it stacks with the root file is unconfirmed (a first canary was inconclusive because
+the token format was redacted), and it would add a second writer.
+
+Finding: dispatch passes `--workspace <worktree>` for Muse but not `--trust-workspace`, and `valid_flags` in
+`HARNESS_CAPABILITY_BASELINES["muse"]` omits it. Dispatched Muse jobs therefore ignore the project's `AGENTS.md`
+and skills. The fix is to add `--trust-workspace` to the valid flags and to the dispatch command for Muse, with
+a regression test. It is safe because the workspace is synlynk's own job worktree.
 
 ### 6.1 Mechanisms under test
 
@@ -451,8 +483,8 @@ Still open:
 
 1. The final kernel line list, once Stage B scenarios exist to map each line to.
 2. The pilot-derived non-inferiority margin and the Tier 3 rework-regression threshold.
-3. How Stage A0 resolves the shared-`AGENTS.md` collision (Muse reading Codex's block): a per-harness section
-   scheme, a Muse-specific delivery path, or a generated per-run rules file.
+3. ~~How Stage A0 resolves the shared-`AGENTS.md` collision~~ Resolved by Amendment 2 (2026-12-13): per-harness
+   section scheme (6.0.1).
 4. The class-discovery threshold in 6.6 (provisional 10%).
 
 ## 11. Out of scope
