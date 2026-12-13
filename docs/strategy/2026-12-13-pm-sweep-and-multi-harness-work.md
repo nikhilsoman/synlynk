@@ -2,6 +2,8 @@
 
 December 13, 2026. Strategy for review.
 
+Claude and Muse recommended amending the design before approval. The panel identified gaps in atomic ownership, external write fencing, and authority. [Panel synthesis](2026-12-13-pm-sweep-claude-muse-panel.md)
+
 Synlynk should let an operator think, plan, and initiate work from any interactive harness. A single admission policy per workspace coordinates what can execute. Tracked implementation and review use headless dispatch whether initiated from an interactive session, the PM, TPM or Maintainer sweep, or another authorized agent. Interactive investigation and disposable local experiments remain available.
 
 The PM sweep is custodian of the roadmap and keeps goals, epics, specs and plans linked and current. It reconciles duplicate intake and commissions the Architect when design or technical planning is needed. The Architect develops design, dependencies, evidence and implementation scope. TPM stages approved work and assembles release proposals. Maintainer tends operational health and performs authorized maintenance and release actions. Independent QA and the human release owner retain their existing gates.

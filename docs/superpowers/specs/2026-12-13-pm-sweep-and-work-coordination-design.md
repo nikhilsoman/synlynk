@@ -2,6 +2,8 @@
 
 December 13, 2026. Draft for owner approval.
 
+Claude and Muse recommended amendments before owner sign-off. This draft remains the version they reviewed. [Panel synthesis](../../strategy/2026-12-13-pm-sweep-claude-muse-panel.md)
+
 ## Intent and code baseline
 
 Allow concurrent interactive planning and work initiation with one authority for tracked execution. Extend the current PM and TPM flows through a shared coordinator, preserving release approval boundaries. [Strategy](../../strategy/2026-12-13-pm-sweep-and-multi-harness-work.md)
