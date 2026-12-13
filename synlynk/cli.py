@@ -1507,6 +1507,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Bypass harness preflight checks"
     )
     dispatch_parser.add_argument(
+        "--override-wip", metavar="REASON",
+        help="Bypass the dispatch PR WIP limit and audit the reason",
+    )
+    dispatch_parser.add_argument(
         "--dangerously-skip-permissions", "--insecure-skip-permissions", action="store_true", dest="skip_permissions",
         help="Explicitly bypass harness permission prompts (unsafe; opt-in only)",
     )
@@ -3363,6 +3367,7 @@ def _dispatch_command(argv=None) -> None:
                                  context_mode=getattr(args, "context_mode", "task"),
                                  full_context=getattr(args, "full_context", False),
                                  skip_preflight=getattr(args, "skip_preflight", False),
+                                 override_wip=getattr(args, "override_wip", None),
                                  skip_permissions=getattr(args, "skip_permissions", False),
                                  container_image=getattr(args, "container_image", None),
                                  base=getattr(args, "base", None),

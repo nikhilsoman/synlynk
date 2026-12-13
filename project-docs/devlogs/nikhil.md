@@ -17,3 +17,12 @@ and record a configurable sweep exclusion.
 
 Recorded observe-mode attempts at launch, isolated GitHub reads in tests, and
 handled missing review authors and database paths without suppressing retries.
+
+## 2026-12-13 - Dispatch PR WIP limit (PR-C of #5843)
+
+Added a paginated role App PR count with a shared state.db cache. Dispatch
+preflight records would-refuse events by default and blocks implementation
+at the configured hard limit in enforce mode. Operators can bypass the
+limit with an audited `--override-wip` reason. Nikhil confirmed settings
+stay in `.synlynk/workspace.json`, read through `flow_control.setting()`.
+Soft-limit deferral and queue priority are follow-up sweep and wake work.
