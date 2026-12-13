@@ -36,3 +36,7 @@ uses the PM App, resets the notice countdown after renewed activity, and
 keeps the branch on close. As Nikhil confirmed, stale settings remain in
 `.synlynk/workspace.json` and are read through `flow_control.setting()`.
 The out-of-repository sweep migration remains follow-up work.
+
+## 2026-12-13 — Muse instruction delivery settled (Claude)
+
+Canary tests on Muse Code settled the open item in the native-skill addendum: Muse loads `AGENTS.md`, never `MUSE.md`; scans `.agents/skills`, `.claude/skills` and `.codex/skills`; and loads project rules and skills only in a trusted workspace (verified: untrusted answered "unknown", trusted returned the rule). Dispatch passes `--workspace` but not `--trust-workspace`, so dispatched Muse jobs likely ignore project instructions today. Decision: per-harness section scheme in the generated `AGENTS.md`, retire `MUSE.md`, add the trust flag. Spec amended (addendum Amendment 2, section 6.0.1); the surface design's claim that Muse gets no skill directory is corrected. Code follow-up is a dispatched story. Muse trimmed out of the Herdr PR #5880.
