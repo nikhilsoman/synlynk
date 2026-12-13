@@ -6048,6 +6048,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         flags = flags + ["-C", worktree_path]
     if agent == "muse" and worktree_path and "--workspace" not in flags:
         flags = flags + ["--workspace", worktree_path]
+        if "--trust-workspace" not in flags:
+            flags = flags + ["--trust-workspace"]
     if agent == "claude" and worktree_path:
         try:
             from synlynk.policy import get_role_permission_profile

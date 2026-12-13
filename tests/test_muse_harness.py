@@ -43,6 +43,7 @@ def test_muse_baseline_schema_tc0():
         "--model",
         "--approval-mode",
         "--workspace",
+        "--trust-workspace",
         "--yolo",
     ]
     assert baseline["dispatch_flags"]["required_flags"] == ["--json", "--approval-mode"]
@@ -158,6 +159,77 @@ def test_muse_dispatch_flags_and_command_construction(tmp_path, monkeypatch):
     assert "--output-format" not in shell_cmd
     assert "-C " not in shell_cmd
     assert "--prompt" not in shell_cmd
+
+
+def test_muse_dispatch_flags_include_trust_workspace_once(tmp_path, monkeypatch):
+    """Muse dispatch must trust its own job worktree so AGENTS.md/skills actually load."""
+    import synlynk.dispatch as dispatch_mod
+
+    worktree_dir = str(tmp_path / "mock_worktree_trust")
+    captured_cmds = []
+
+    orig_popen = dispatch_mod.subprocess.Popen
+
+    class FakeProc:
+        pid = 99997
+        returncode = 0
+        def poll(self):
+            return 0
+        def __enter__(self):
+            return self
+        def __exit__(self, *a):
+            pass
+        def communicate(self, *a, **kw):
+            return ("", "")
+
+    def fake_popen(cmd, **kwargs):
+        captured_cmds.append((cmd, kwargs))
+        cmd_str = " ".join(cmd) if isinstance(cmd, (list, tuple)) else str(cmd)
+        if "muse" in cmd_str:
+            return FakeProc()
+        return orig_popen(cmd, **kwargs)
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(dispatch_mod, "_create_job_worktree", lambda *a, **kw: {
+        "path": worktree_dir,
+        "base_branch": "main",
+        "base_sha": "abcdef1",
+    })
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(dispatch_mod, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True})
+
+    res = dispatch_mod.dispatch_agent(
+        agent="muse",
+        task="refactor core parser",
+        force_agent=True,
+        skip_preflight=True,
+        context_mode="none",
+    )
+
+    assert res is not None
+    muse_cmds = [
+        c for c in captured_cmds
+        if isinstance(c[0], (list, tuple)) and c[0] and c[0][0] in ("sh", "bash") and "muse" in str(c[0][-1])
+    ]
+    assert len(muse_cmds) == 1
+    cmd_run, _kwargs = muse_cmds[0]
+    shell_cmd = cmd_run[2] if isinstance(cmd_run, (list, tuple)) and len(cmd_run) > 2 else str(cmd_run)
+
+    assert shell_cmd.count("--trust-workspace") == 1
+    assert "--workspace" in shell_cmd
+    assert worktree_dir in shell_cmd
+    assert "--approval-mode" in shell_cmd
+    assert "never" in shell_cmd
+
+
+def test_trust_workspace_flag_is_muse_only():
+    """--trust-workspace must only be a valid flag for muse, not any other harness."""
+    assert "--trust-workspace" in HARNESS_CAPABILITY_BASELINES["muse"]["dispatch_flags"]["valid_flags"]
+    for agent, baseline in HARNESS_CAPABILITY_BASELINES.items():
+        if agent == "muse":
+            continue
+        valid_flags = baseline.get("dispatch_flags", {}).get("valid_flags", [])
+        assert "--trust-workspace" not in valid_flags, f"{agent} should not have --trust-workspace"
 
 
 def test_muse_dispatch_with_skip_permissions(tmp_path, monkeypatch):
