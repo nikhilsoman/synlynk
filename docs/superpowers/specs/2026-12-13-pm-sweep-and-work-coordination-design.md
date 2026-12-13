@@ -1,6 +1,6 @@
 # PM sweep and shared work coordination
 
-December 13, 2026. Draft for owner approval.
+December 13, 2026. Approved by the owner on December 13, 2026 with the staged pilot scope and parameters in [Owner sign-off](#owner-sign-off).
 
 Amended following the Claude and Muse panel and subsequent operator direction. The panel reviewed the original revision at `d86be84c`. Its single-host recommendation is addressed through one authoritative workspace ledger and coordinator serving multiple hosts. [Panel synthesis](../../strategy/2026-12-13-pm-sweep-claude-muse-panel.md)
 
@@ -65,3 +65,16 @@ An authorized takeover of the same work item inherits its existing scope order a
 4. **Ordering and release.** Observe scope conflicts first. Enforce for the pilot after testing ordinary overlap, late-discovered expansion, explicit yield, and a later worktree updating to the first merge. Reprioritize an unstarted story during an approved release and verify the release revision and candidate approval gates are preserved.
 
 Before enforcement, the pilot owner records the selected epic, heartbeat interval, lease expiry, bounded park and reconciliation deadlines, and alert owner. A parked attempt beyond its deadline is escalated and continues to respect any unresolved reservation. A declared dependency or shared generated artifact can warrant a broader reservation than file matching discovers. The pilot begins in observe mode for overlaps and retains the existing release and policy gates throughout.
+
+## Owner sign-off
+
+Approved by the owner on December 13, 2026, with one change to pilot scope.
+
+- **Staged scope.** The pilot runs single-host first, on the owner's machine, with one ledger and one coordinator. This follows the panel's working resolution. Multi-host operation on the same ledger is the second stage and begins only after the first acceptance run passes. The multi-host design above stays as written and is the target of stage two. Acceptance test 1 (two operators on separate hosts) is a stage two test; in stage one it runs against separate sessions on one host.
+- **Pilot epic.** Epic #5821 (Muse activation).
+- **Heartbeat and lease.** Heartbeat every 60 seconds. Lease expires after 5 minutes without a heartbeat.
+- **Deadlines.** A parked attempt is escalated after 24 hours. Pending effects are reconciled within 4 hours of an authorized takeover.
+- **Alert owner.** The owner.
+- **Mode.** Overlap detection runs in observe mode first, as the acceptance section requires.
+
+Next steps: an implementation plan, then GOVERNS-linked stories for every task. Approval of the plan gates dispatch, not story creation.
