@@ -334,7 +334,7 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 - (Local harness — Ornith+Aider+oMLX — is a future extension, not yet wired up.)
 6. Any new harness interactive session also gets its own new tab within the same workspace.
 7. Begin every Claude session with `/rc`.
-- **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1` before issuing any `herdr` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it.
+- **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1 || test -n "${HC_TERMINAL_SOCKET:-}"` before issuing any `herdr` command (the terminal CLI sets `HERDR_ENV`; the Herdr desktop app sets only `HC_*`). If neither is set, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it. When `HERDR_PANE_ID` is unset, resolve your own pane with `herdr pane current --current` and confirm it is yours before writing.
 - Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
 - Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
 <!-- /synlynk:harness -->
