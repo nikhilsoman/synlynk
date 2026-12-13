@@ -45,6 +45,8 @@ The first scheduled wake should pick up ready work, a later wake should reconcil
 
 ### 4. Start the parallel tracks
 
+Track PM-led planning and multi-harness coordination as a P1 follow-on under arc 24. Use the supervised release wakes and pipeline flow-control work to inform the single-workspace pilot. Keep this work outside the approved Governed Autonomy Proof scope unless its release proposal is amended. The design awaits panel amendments and owner approval. [Strategy and pilot](2026-12-13-pm-sweep-and-multi-harness-work.md)
+
 Reconcile the Native Skill plan under `goal-483f99a3`, select one reference domain pack, and scope the capacity sprint to one harness and two authorized profiles. Track these under separate goals from the proof release. Start independent module operation with a reviewable Model Catalog snapshot. Begin modularization with the lifecycle and delivery evidence contract exercised by the proof.
 
 ## Merged Baseline

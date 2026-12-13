@@ -296,3 +296,12 @@ see verification output in the session transcript. [@codex]
   compatibility and the remaining offline Deep access decisions.
 - Verified repository links in the design. The design awaits owner approval.
 [@codex]
+
+## 2026-12-13 - PM sweep and multi-harness coordination
+
+- Captured PM roadmap custody, Architect planning, TPM release assembly and
+  common headless admission in a strategy note and draft design.
+- Recorded the reproduced story lease race and defined a staged pilot for
+  atomic ownership, ordered writes and preservation of release approvals.
+  The design awaits owner approval.
+[@codex]
