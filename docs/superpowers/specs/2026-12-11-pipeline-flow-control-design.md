@@ -33,7 +33,7 @@ Checked on 2026-12-11 against `worktrees/job-8fdb0829`: `HEAD` and the PR head a
 - No change to `merge_authority`, `check-merge`, `pr check`, or the cross-harness+model rule.
 - No automatic deletion of branches. Branch removal stays under the Worktree Hygiene Protocol.
 - No dollar caps (superseded decision, 2026-12-06). Only the existing per-job circuit breaker applies.
-- No change to `.synlynk/policy.json`. New settings live in `.synlynk/config.json`.
+- No change to `.synlynk/policy.json`. New settings live in `.synlynk/workspace.json` (decided 2026-12-13; see the amendment note at the end of this spec).
 
 ## 3. Design
 
@@ -105,7 +105,7 @@ A preflight block (3.1) is not an attempt.
 
 ### 3.5 Tunability
 
-Every number in this spec is a default, not a constant: WIP soft and hard, stale days and grace days, worktree max, retry attempts, cache ages and each item's `observe` or `enforce` mode. All live under `flow_control.*` in `.synlynk/config.json`, are read at use time (no restart or code change to adjust), and are shown by `synlynk status` next to the measured value they govern (see the weekly metrics issue). A change to a value is a config edit recorded in the devlog, not a spec amendment.
+Every number in this spec is a default, not a constant: WIP soft and hard, stale days and grace days, worktree max, retry attempts, cache ages and each item's `observe` or `enforce` mode. All live under `flow_control.*` in `.synlynk/workspace.json`, are read at use time (no restart or code change to adjust), and are shown by `synlynk status` next to the measured value they govern (see the weekly metrics issue). A change to a value is a config edit recorded in the devlog, not a spec amendment.
 
 ## 4. Interactions
 
@@ -166,3 +166,7 @@ Four independent PRs, each TDD with a cross-harness review. Order: 3.1 first bec
 - Sweep results: devlog entry 2026-12-09 (`project-docs/devlogs/claude.md`), cohort of 86 PRs: 33 merged, 25 closed, 28 open on 2026-12-10.
 - Worktree test on 2026-12-11: 63 clean job worktrees, 0 matching `diff --quiet origin/main HEAD`.
 - Failed review jobs: `job-8fdb0829` and `job-6b8ea366` (`FAILED_NOOP_DENIED`), `job-f0658bbb` and `job-9f8ec939` (`PENDING_VERIFICATION`).
+
+## Amendment 2026-12-13: settings location
+
+This spec originally placed the `flow_control.*` settings in `.synlynk/config.json`. The implementation reads them from `.synlynk/workspace.json` through `flow_control.setting()`, because `load_config()` composes `workspace.json` and treats `config.json` only as a legacy fallback. Nikhil confirmed `workspace.json` on 2026-12-13. PR-A to PR-D (#5866, #5872, #5873, #5874) all follow it.

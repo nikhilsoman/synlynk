@@ -1,8 +1,8 @@
 ## 2026-12-13 - Dispatch flow-control configuration location
 
 The `flow_control` settings currently live in `.synlynk/workspace.json`. The
-spec names `.synlynk/config.json`. The location is **UNRESOLVED** and awaiting
-Nikhil's acknowledgement.
+spec names `.synlynk/config.json`. **RESOLVED 2026-12-13:** Nikhil confirmed
+`.synlynk/workspace.json`; the spec now carries an amendment note.
 
 ## 2026-12-13 - Review fallback (PR-B of #5843)
 
