@@ -180,7 +180,7 @@ Install rules:
 - Each installed `SKILL.md` carries installer provenance in the Agent Skills `metadata` map: `synlynk-installer: synlynk-init` and `synlynk-source-digest` set to the sha256 of the source `SKILL.md`. Both values are strings.
 - If a same-name skill is already installed and that provenance is present, and the digest differs from the current source, `init` refreshes the copy.
 - If a same-name skill is already installed and that provenance is absent, `init` warns and leaves the file untouched. A foreign skill, including an installed Superpowers ceremony of the same name, is not overwritten.
-- Grok, Muse, and local receive no installed skill directory. The fence card plus the CLI is their path.
+- Grok and Muse scan `.claude/skills` and `.agents/skills`, so the same copies reach them with no adapter of their own (Muse verified 2026-12-13, addendum 6.0.1; it also needs `--trust-workspace` on dispatch). Grok still has no Synlynk loader. Local receives no installed skill directory. The fence card plus the CLI is the fallback path.
 
 Every `SKILL.md` must pass `skills-ref validate` before it is installed:
 
