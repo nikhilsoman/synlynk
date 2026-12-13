@@ -5138,6 +5138,23 @@ def _record_new_preflight_block(conn, job_id, agent, task, story_id, error):
         logging.getLogger(__name__).warning("Could not record preflight block for %s: %s", job_id, exc)
 
 
+
+def _muse_workspace_flags(flags: list, worktree_path: str) -> list:
+    """Ensure Muse runs in the job worktree and trusts it exactly once.
+
+    Muse ignores project rules and skills in an untrusted workspace. Trust is
+    granted automatically only when the effective --workspace (added here or
+    supplied by an override) is this job's own worktree.
+    """
+    flags = list(flags)
+    if "--workspace" not in flags and not any(f.startswith("--workspace=") for f in flags):
+        flags += ["--workspace", worktree_path]
+    ws = next((flags[i + 1] for i, f in enumerate(flags[:-1]) if f == "--workspace"), None)
+    ws = ws or next((f.split("=", 1)[1] for f in flags if f.startswith("--workspace=")), None)
+    if ws and os.path.realpath(ws) == os.path.realpath(worktree_path) and "--trust-workspace" not in flags:
+        flags.append("--trust-workspace")
+    return flags
+
 def dispatch_agent(agent: str, task: str, story_id: str = None,
                    agent_id: str = None,
                    force_agent: bool = False,
@@ -6046,10 +6063,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
-    if agent == "muse" and worktree_path and "--workspace" not in flags:
-        flags = flags + ["--workspace", worktree_path]
-        if "--trust-workspace" not in flags:
-            flags = flags + ["--trust-workspace"]
+    if agent == "muse" and worktree_path:
+        flags = _muse_workspace_flags(flags, worktree_path)
     if agent == "claude" and worktree_path:
         try:
             from synlynk.policy import get_role_permission_profile

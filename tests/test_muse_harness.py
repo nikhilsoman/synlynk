@@ -431,3 +431,23 @@ def test_muse_probe_agent(monkeypatch):
     assert row is not None
     assert row[0] == "1.2.0"
     assert row[1] == "ok"
+
+
+def test_muse_workspace_flags_trust_matrix(tmp_path):
+    from synlynk.dispatch import _muse_workspace_flags
+    wt = str(tmp_path / "wt")
+    other = str(tmp_path / "other")
+    # default: adds workspace and trust once
+    f = _muse_workspace_flags(["--json"], wt)
+    assert f.count("--trust-workspace") == 1 and f[f.index("--workspace") + 1] == wt
+    # explicit override pointing at the job worktree still gets trust, once
+    f = _muse_workspace_flags(["--workspace", wt], wt)
+    assert f.count("--trust-workspace") == 1 and f.count("--workspace") == 1
+    f = _muse_workspace_flags([f"--workspace={wt}"], wt)
+    assert f.count("--trust-workspace") == 1 and not any(x == "--workspace" for x in f)
+    # already-present trust flag is not duplicated
+    f = _muse_workspace_flags(["--workspace", wt, "--trust-workspace"], wt)
+    assert f.count("--trust-workspace") == 1
+    # override pointing elsewhere gets no automatic trust
+    f = _muse_workspace_flags(["--workspace", other], wt)
+    assert "--trust-workspace" not in f
