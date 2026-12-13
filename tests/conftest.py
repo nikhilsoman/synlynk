@@ -252,6 +252,17 @@ def isolate_wip_gh_runner(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_stale_pr_gh_runner(monkeypatch):
+    """Keep stale sweeps offline unless a test supplies its own GitHub runner."""
+    from synlynk import pr_staleness
+
+    def unavailable(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(pr_staleness, "_gh_runner", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def stub_webbrowser_open(monkeypatch):
     """Prevent tests from launching browser windows on developer or CI machines.
 

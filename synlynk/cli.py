@@ -2177,6 +2177,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Verify all modified symbols in PR have associated test coverage via knowledge graph",
     )
     pr_sub.add_parser("gate-status", help="qa block-only merge gate (CI matrix + sentinel health)")
+    pr_stale_parser = pr_sub.add_parser("stale", help="Sweep idle pull requests using the workspace stale mode")
+    pr_stale_parser.add_argument("--dry-run", action="store_true", help="Record proposed actions without GitHub writes")
 
     provenance_parser = subparsers.add_parser("provenance", help="Attest legacy job provenance")
     provenance_sub = provenance_parser.add_subparsers(dest="provenance_action")
@@ -4027,6 +4029,9 @@ def _dispatch_command(argv=None) -> None:
         elif args.pr_action == "gate-status":
             from synlynk.qa_gate import cmd_pr_gate_status
             cmd_pr_gate_status()
+        elif args.pr_action == "stale":
+            from synlynk.pr_staleness import cmd_pr_stale
+            return cmd_pr_stale(dry_run=args.dry_run)
     elif args.command == "provenance":
         if getattr(args, "provenance_action", None) == "attest":
             from synlynk.provenance import cmd_provenance_attest
