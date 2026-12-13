@@ -263,12 +263,15 @@ location, a headless run, and a record of which tokens the model can quote toget
 prints about skipped or ignored files. It extends `capability_probe.py`.
 
 First result (Muse Code 1.4.25, 2026-12-06): Muse loads `AGENTS.md`, falls back to `CLAUDE.md` when no
-`AGENTS.md` exists at that level, ignores `CLAUDE.md` when both exist, loads `.agents/AGENTS.md` and
-`.claude/CLAUDE.md`, skips all project rules in an untrusted workspace until `--trust-workspace`, stacks
-nested files, and does **not** load `MUSE.md` or `GEMINI.md`. The repository's root `AGENTS.md` is the Codex
-block, so Muse likely receives Codex's role, trailer and flags today (to be confirmed in a dispatched job).
-The Muse parity spec's `MUSE.md` target and the delivery assumptions elsewhere in this addendum are therefore
-superseded by the capability cards once they exist. The local, gateway and model-server stacks are studied in
+`AGENTS.md` exists at that level, ignores `CLAUDE.md` when both exist, discovers `.agents/AGENTS.md` and
+`.claude/CLAUDE.md`, skips all project rules in an untrusted workspace until `--trust-workspace`, and does
+**not** load `MUSE.md` or `GEMINI.md`. That run reported nested files as stacking, but that was not proven:
+a 2026-12-13 canary was inconclusive on whether `.agents/AGENTS.md` stacks with the root file, so only
+discovery of the nested file is established (see 6.0.1, which supersedes this paragraph on the Muse
+findings). The risk that Muse receives the Codex block from the root `AGENTS.md` applies to trusted runs
+using the old root layout; an untrusted dispatched run ignores the root file entirely. The Muse parity
+spec's `MUSE.md` target and the delivery assumptions elsewhere in this addendum are superseded by the
+capability cards once they exist. The local, gateway and model-server stacks are studied in
 gh:#5753 and are keyed on (agent loop, gateway, model), not on a model name alone.
 
 ### 6.0.1 Muse capability card (2026-12-13)
