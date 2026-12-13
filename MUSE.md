@@ -126,17 +126,4 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 3. Co-Authored-By trailer is required: Muse Spark (`Co-Authored-By: Muse Spark <noreply@meta.com>`), Agy (`Co-Authored-By: Agy (Gemini) <noreply@antigravity.dev>`), Codex (`Co-Authored-By: Codex <noreply@openai.com>`), Grok (`Co-Authored-By: Grok <noreply@x.ai>`).
 4. Use worktree per feature with `git worktree add`.
 5. Run `git branch --show-current` before committing to verify branch.
-## Herdr Workspace Protocol
-1. At a task/session boundary, finish housekeeping (project docs, memory, cost log) before running `/clear`.
-2. File a ticket — with an appropriate label (e.g. `tech-debt` for a gap surfaced mid-task, out of current scope) — for anything left open beyond the current story/goal/session, rather than letting it go untracked.
-3. Launch each new session in a new Herdr tab + new pane, within the same workspace (Herdr workspace = synlynk workspace).
-- Never reuse another session's pane.
-4. Name each pane and tab with the synlynk session_id / job-ID / agent name so panes are identifiable at a glance.
-5. When working in person via Herdr, run interactive-shell sessions for each of the 4 core harnesses (Claude, Codex, Agy, Grok) as needed — synlynk aims to be harness-agnostic, giving each harness equal "home" (interactive) and "away" (headless dispatch) airtime while cycling through implementation work across target workspaces.
-- (Local harness — Ornith+Aider+oMLX — is a future extension, not yet wired up.)
-6. Any new harness interactive session also gets its own new tab within the same workspace.
-7. Begin every Claude session with `/rc`.
-- **Precondition for all Herdr commands:** the Herdr desktop app runs terminals in herdr-core; control them with its CLI `hc`, never the old `herdr` CLI. Check `test -n "${HC_TERMINAL_ID:-}"` (your own terminal address) before issuing any `hc` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it. If `HERDR_ENV=1` is set instead, you are in the legacy terminal CLI and the `herdr` skill applies.
-- Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
-- Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
 <!-- /synlynk:harness -->
