@@ -2171,11 +2171,11 @@ def test_identity_init_command_prints_key_path(project_dir, monkeypatch, capsys)
 
 def test_upgrade_reports_up_to_date(monkeypatch, capsys):
     fake_gh = type('R', (), {
-        'stdout': json.dumps([{
-            "tagName": f"v{synlynk.VERSION}",
-            "isDraft": False,
-            "isPrerelease": False,
-        }]),
+        'stdout': json.dumps([[{
+            "tag_name": f"v{synlynk.VERSION}",
+            "draft": False,
+            "prerelease": False,
+        }]]),
         'returncode': 0,
         'stderr': '',
     })()
@@ -2194,11 +2194,11 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
 
     fake_gh_result = types.SimpleNamespace(
         returncode=0,
-        stdout=json.dumps([{
-            "tagName": "v99.0.0",
-            "isDraft": False,
-            "isPrerelease": False,
-        }]),
+        stdout=json.dumps([[{
+            "tag_name": "v99.0.0",
+            "draft": False,
+            "prerelease": False,
+        }]]),
         stderr="",
     )
 
@@ -2223,8 +2223,8 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     assert "script install is retired" in captured.out
     assert call_log[0][0] == "gh"
     assert call_log == [[
-        "gh", "release", "list", "--limit", "100",
-        "--json", "tagName,isDraft,isPrerelease",
+        "gh", "api", "--paginate", "--slurp",
+        "repos/{owner}/{repo}/releases?per_page=100",
     ]]
 
 def test_upgrade_handles_network_error(monkeypatch, capsys):

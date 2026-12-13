@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from synlynk.sentinel import _write_sentinel_alert
 from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.fleet import terminal_status_for_unknown_exit
 from synlynk.events import emit_event
 from synlynk.gh_verify import (
@@ -1113,9 +1114,29 @@ def _worktree_has_no_diff_against_base_branch(job: dict, worktree_path: str) -> 
     return getattr(diff_result, "returncode", None) == 0
 
 
+def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str]) -> bool:
+    """Check HEAD against the commit recorded at dispatch."""
+    if not base_sha or not base_sha.strip():
+        return False
+    try:
+        head, base = (
+            subprocess.run(
+                ["git", "-C", worktree_path, "rev-parse", "--verify", "--end-of-options", ref],
+                capture_output=True, text=True, check=False,
+            )
+            for ref in ("HEAD", f"{base_sha.strip()}^{{commit}}")
+        )
+    except OSError:
+        return False
+    return head.returncode == base.returncode == 0 and head.stdout == base.stdout
+
+
 def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
-    """Remove a clean dispatch worktree whose branch has no diff from origin/main."""
+    """Remove a no-op worktree after checking its branch and base, allowing dirty sweeps."""
     import shutil
+
+    from synlynk.worktree import WorktreeEntry
+    from synlynk.worktree_hygiene import _is_protected_entry
 
     if not job:
         return False
@@ -1140,22 +1161,10 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         return False
 
     try:
-        diff = subprocess.run(
-            ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except Exception:
-        return False
-    if diff.returncode != 0:
-        return False
-
-    branch = _resolve_finalize_worktree_branch(job, worktree_path)
-    if not branch or (job.get("worktree_branch") and branch != job["worktree_branch"]):
-        return False
-
-    try:
+        branch = subprocess.run(
+            ["git", "-C", worktree_path, "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
         common_dir = subprocess.run(
             ["git", "-C", worktree_path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True,
@@ -1165,6 +1174,30 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         repo_root = os.path.dirname(common_dir)
     except Exception:
         return False
+    if not branch or (job.get("worktree_branch") and branch != job["worktree_branch"]):
+        return False
+    if _is_protected_entry(WorktreeEntry(path=worktree_path, branch=branch)):
+        return False
+
+    base_sha = (job.get("base_sha") or "").strip()
+    if not base_sha:
+        return False
+    if not _worktree_matches_recorded_base(worktree_path, base_sha):
+        try:
+            ancestry = subprocess.run(
+                ["git", "-C", repo_root, "merge-base", "--is-ancestor", base_sha, "origin/main"],
+                capture_output=True, text=True, check=False,
+            )
+            if ancestry.returncode != 0:
+                return False
+            diff = subprocess.run(
+                ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+        except OSError:
+            return False
+        if diff.returncode != 0:
+            return False
 
     # Keep completion diagnostics accessible after deleting their containing worktree.
     log_path = job.get("log_file") or job.get("log_path")
@@ -1210,22 +1243,13 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         print(f"  ⚠ no-op worktree cleanup failed for {worktree_path}: {(removed.stderr or '').strip()}")
         return False
 
-    deleted = subprocess.run(
-        ["git", "-C", repo_root, "branch", "-d", branch],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if deleted.returncode != 0:
-        print(f"  ⚠ no-op branch cleanup failed for {branch}: {(deleted.stderr or '').strip()}")
-        return False
     try:
         from synlynk.worktree_lease import release_worktree_lease
 
         release_worktree_lease(worktree_path)
     except Exception:
         pass
-    print(f"  🧹 removed no-op worktree and branch {branch}")
+    print(f"  🧹 removed no-op worktree; kept branch {branch}")
     return True
 
 
@@ -6294,6 +6318,9 @@ def _reconcile_daemon_jobs() -> None:
                 print(f"  ⚠ exception reconciling job {job_id}: {exc}", file=sys.stderr)
                 continue
         conn.commit()
+        from synlynk.review_fallback import reconcile_attempts
+
+        reconcile_attempts(conn)
     finally:
         conn.close()
 
@@ -6313,6 +6340,7 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     ensure_worktree_columns(conn, {
         "worktree_path": "TEXT",
         "worktree_branch": "TEXT",
+        "blocked_reason": "TEXT",
     })
     try:
         running_count = conn.execute(
@@ -6398,14 +6426,20 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     force_agent=True,
                     job_id=job_id,
                 )
-            except (RuntimeError, ValueError):
+            except (RuntimeError, ValueError) as exc:
                 # Preflight/worktree/unknown-harness failures: fail the queue row so
                 # the daemon does not spin forever on an unlaunchable job.
-                _settle_daemon_job_terminal(
-                    conn, job_id, "failed", 1, now, only_running=False,
-                    process_state=_terminal_process_state(conn, job_id),
-                    effect_state="not_required",
-                )
+                with conn:
+                    if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+                        conn.execute(
+                            "UPDATE daemon_jobs SET blocked_reason=? WHERE job_id=?",
+                            (str(exc), job_id),
+                        )
+                    _settle_daemon_job_terminal(
+                        conn, job_id, "failed", 1, now, only_running=False,
+                        process_state=_terminal_process_state(conn, job_id),
+                        effect_state="not_required",
+                    )
                 continue
 
             if isinstance(job, dict) and job.get("deferred"):
@@ -6566,10 +6600,17 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 conn.close()
             return
         routing_sql = ""
+        blocked_by_job = {}
         try:
             job_cols = {row[1] for row in conn.execute("PRAGMA table_info(daemon_jobs)")}
             if {"requested_harness", "actual_harness"} <= job_cols:
                 routing_sql = ", requested_harness, actual_harness"
+            if "blocked_reason" in job_cols:
+                blocked_by_job = dict(conn.execute(
+                    "SELECT job_id, blocked_reason FROM daemon_jobs "
+                    "WHERE status='failed' AND blocked_reason LIKE ?",
+                    (f"{PREFLIGHT_BLOCKED}:%",),
+                ))
         except Exception:
             routing_sql = ""
         try:
@@ -6684,6 +6725,8 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 f"{color}{status:22}{_RESET}  {ctx:6}  {age:8}  {exit_str:4}  "
                 f"{gh_write_display:^8} {verify_display:7}  {evidence_display}{route}"
             )
+            if job_id in blocked_by_job:
+                print(f"    {blocked_by_job[job_id]}")
 
     if watch:
         try:

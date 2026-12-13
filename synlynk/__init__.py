@@ -3007,17 +3007,60 @@ def checkpoint() -> None:
         print(f"  Archived: {names}")
     print(f"  Budget: ${total_usd:.2f} / ${limit_usd:.2f} ({pct:.0f}%)  ·  {total_requests} requests")
 
-def _mark_roadmap_arc_shipped(version: str) -> None:
-    """Flip a roadmap arc to shipped and sync its Milestone closed."""
+def _mark_roadmap_arc_shipped(release_anchor: str) -> None:
+    """Flip the roadmap arc for a release anchor to shipped."""
     conn = _get_db()
     try:
-        conn.execute(
-            "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (version,)
-        )
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)")}
+        if "release_anchor" in columns:
+            row = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE release_anchor=? LIMIT 1",
+                (release_anchor.lstrip("v"),),
+            ).fetchone()
+            if row is None:
+                row = conn.execute(
+                    "SELECT version FROM roadmap_arcs WHERE release_anchor=? LIMIT 1",
+                    (release_anchor,),
+                ).fetchone()
+            if row is None:
+                return
+            arc_version = row[0]
+            conn.execute("UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (arc_version,))
+        else:
+            arc_version = release_anchor
+            conn.execute("UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (release_anchor,))
         conn.commit()
     finally:
         conn.close()
-    _try_sync_arc_by_version(version)
+    _try_sync_arc_by_version(arc_version)
+
+
+def _commit_release_files(root: str, version: str) -> tuple[bool, str]:
+    """Commit release metadata and generated collateral before tagging."""
+    candidates = ["VERSION", "CHANGELOG.md", "README.md", "docs", "website"]
+    paths = [path for path in candidates if os.path.exists(os.path.join(root, path))]
+    try:
+        add_res = subprocess.run(
+            ["git", "add", "--", *paths], cwd=root, capture_output=True, text=True
+        )
+        if add_res.returncode != 0:
+            return False, f"git add failed: {add_res.stderr.strip()}"
+        staged = subprocess.run(
+            ["git", "diff", "--cached", "--quiet"], cwd=root, capture_output=True, text=True
+        )
+        if staged.returncode == 0:
+            return False, "no release files changed to commit"
+        commit_res = subprocess.run(
+            [
+                "git", "commit", "-m", f"chore(release): prepare v{version.lstrip('v')}",
+            ],
+            cwd=root, capture_output=True, text=True,
+        )
+        if commit_res.returncode != 0:
+            return False, f"git commit failed: {commit_res.stderr.strip()}"
+        return True, commit_res.stdout.strip()
+    except Exception as exc:
+        return False, f"release commit exception: {exc}"
 
 
 def cmd_release(
@@ -3344,18 +3387,30 @@ merged: YYYY-MM-DD (or status: open)
     print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
     if auto_publish and not dry_run:
         from synlynk.release_sop import create_and_push_git_tag, publish_github_release
-        tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
-        print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
-        gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
-        print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
+        commit_ok, commit_msg = _commit_release_files(root, next_version)
+        print(f"[{'x' if commit_ok else ' '}] release commit: {commit_msg}")
+        tag_ok = False
+        gh_ok = False
+        if commit_ok:
+            tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
+            print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
+        else:
+            print(f"[ ] git tag v{next_version} && git push --tags: release commit failed")
+        if tag_ok:
+            gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
+            print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
+        else:
+            print(f"[ ] gh release create v{next_version}: skipped because tag publication failed")
     else:
         print(f"[ ] git tag v{next_version} && git push --tags")
         print(f"[ ] gh release create v{next_version}")
     if dry_run:
         print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
-    else:
+    elif not auto_publish or (tag_ok and gh_ok):
         _mark_roadmap_arc_shipped(next_version)
         print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
+    else:
+        print(f"  [ ] Roadmap row marked shipped and Milestone closed — {next_version} (publication incomplete)")
 
 
 def cmd_marketing_ceremony(

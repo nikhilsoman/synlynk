@@ -1507,6 +1507,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Bypass harness preflight checks"
     )
     dispatch_parser.add_argument(
+        "--override-wip", metavar="REASON",
+        help="Bypass the dispatch PR WIP limit and audit the reason",
+    )
+    dispatch_parser.add_argument(
         "--dangerously-skip-permissions", "--insecure-skip-permissions", action="store_true", dest="skip_permissions",
         help="Explicitly bypass harness permission prompts (unsafe; opt-in only)",
     )
@@ -1916,6 +1920,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--reason", required=True)
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
+    cost_audit_repair = cost_audit_sub.add_parser("repair-muse", help="Preview or repair Muse models and estimated costs")
+    cost_audit_repair.add_argument("--apply", action="store_true", help="Apply the repair; omit to preview")
 
     reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
     reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
@@ -2171,6 +2177,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Verify all modified symbols in PR have associated test coverage via knowledge graph",
     )
     pr_sub.add_parser("gate-status", help="qa block-only merge gate (CI matrix + sentinel health)")
+    pr_stale_parser = pr_sub.add_parser("stale", help="Sweep idle pull requests using the workspace stale mode")
+    pr_stale_parser.add_argument("--dry-run", action="store_true", help="Record proposed actions without GitHub writes")
 
     provenance_parser = subparsers.add_parser("provenance", help="Attest legacy job provenance")
     provenance_sub = provenance_parser.add_subparsers(dest="provenance_action")
@@ -3273,6 +3281,7 @@ def _dispatch_command(argv=None) -> None:
                         ),
                         scope_paths=getattr(args, "scope_paths", []),
                         requested_model=getattr(args, "model", None),
+                        review_fallback_enabled=not getattr(args, "dry_run", False),
                     )
                     local_pilot_receipt = take_local_pilot_receipt()
                 finally:
@@ -3360,6 +3369,7 @@ def _dispatch_command(argv=None) -> None:
                                  context_mode=getattr(args, "context_mode", "task"),
                                  full_context=getattr(args, "full_context", False),
                                  skip_preflight=getattr(args, "skip_preflight", False),
+                                 override_wip=getattr(args, "override_wip", None),
                                  skip_permissions=getattr(args, "skip_permissions", False),
                                  container_image=getattr(args, "container_image", None),
                                  base=getattr(args, "base", None),
@@ -3695,7 +3705,7 @@ def _dispatch_command(argv=None) -> None:
         elif args.cost_action == "audit":
             from synlynk.cost_audit import (
                 cmd_cost_audit_correct, cmd_cost_audit_import,
-                cmd_cost_audit_reconcile, cmd_cost_audit_report,
+                cmd_cost_audit_reconcile, cmd_cost_audit_report, cmd_cost_audit_repair_muse,
             )
             if args.cost_audit_action == "reconcile":
                 print(json.dumps(cmd_cost_audit_reconcile(), indent=2, sort_keys=True))
@@ -3704,6 +3714,8 @@ def _dispatch_command(argv=None) -> None:
                 print(json.dumps(result, indent=2, sort_keys=True))
             elif args.cost_audit_action == "report":
                 cmd_cost_audit_report()
+            elif args.cost_audit_action == "repair-muse":
+                print(json.dumps(cmd_cost_audit_repair_muse(apply=args.apply), indent=2, sort_keys=True))
             elif args.cost_audit_action == "correct":
                 result = cmd_cost_audit_correct(
                     args.source_kind, args.account, args.record_id,
@@ -4017,6 +4029,9 @@ def _dispatch_command(argv=None) -> None:
         elif args.pr_action == "gate-status":
             from synlynk.qa_gate import cmd_pr_gate_status
             cmd_pr_gate_status()
+        elif args.pr_action == "stale":
+            from synlynk.pr_staleness import cmd_pr_stale
+            return cmd_pr_stale(dry_run=args.dry_run)
     elif args.command == "provenance":
         if getattr(args, "provenance_action", None) == "attest":
             from synlynk.provenance import cmd_provenance_attest

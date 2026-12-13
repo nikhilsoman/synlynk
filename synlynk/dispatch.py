@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import logging
 import os
 import random
 import re
@@ -17,6 +18,7 @@ import sys
 import threading
 import tempfile
 import time
+from contextlib import nullcontext
 from typing import List, Optional, Sequence, Tuple
 
 from synlynk._constants import (
@@ -26,6 +28,7 @@ from synlynk._constants import (
     augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -554,6 +557,7 @@ def _resolve_dispatch_agent(
     dispatch_key: Optional[str] = None,
     scope_paths: Optional[list[str]] = None,
     requested_model: Optional[str] = None,
+    review_fallback_enabled: bool = True,
 ) -> str:
     """Resolve ``auto`` to the isolated local pilot only for admitted work."""
     global _pending_local_pilot_receipt
@@ -561,7 +565,8 @@ def _resolve_dispatch_agent(
     if requested_agent is not None and requested_agent != "auto":
         return requested_agent
 
-    eligible = _eligible_harnesses_for_task_type(task_type)
+    configured_harnesses = _eligible_harnesses_for_task_type(task_type)
+    eligible = configured_harnesses
     eligible = _filter_review_collision_harnesses(
         eligible,
         task_type=task_type,
@@ -576,6 +581,18 @@ def _resolve_dispatch_agent(
         task_type=task_type,
         requires_gh_write=requires_gh_write,
     )
+    if task_type == "review" and requires_gh_write and configured_harnesses:
+        targets = _explicit_pr_numbers(task)
+        if len(targets) == 1:
+            from synlynk.review_fallback import _eligible, handle_initial_exhaustion
+
+            if eligible:
+                review_models = _eligible(db, targets[0], task, model_override=requested_model)
+                eligible = [harness for harness in eligible if harness in review_models]
+            if not eligible:
+                if review_fallback_enabled:
+                    handle_initial_exhaustion(db, targets[0])
+                raise RuntimeError(f"No eligible review harness for PR #{targets[0]}")
     if not eligible and policy_eligible:
         from synlynk.capability_probe import NoCapableHarnessError
 
@@ -3984,7 +4001,7 @@ def _create_job_worktree(
 
     breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
     if not breaker["allowed"]:
-        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+        raise RuntimeError(f"{PREFLIGHT_BLOCKED}: Dispatch circuit breaker tripped: {breaker['reason']}")
 
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
@@ -4489,7 +4506,7 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
 
 
 def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
-    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    """Invoke preflight with the keyword arguments its signature accepts."""
     import inspect
 
     try:
@@ -4505,6 +4522,17 @@ def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> 
     return preflight_fn(**accepted)
 
 
+def _dispatch_wip_preflight(task_type, task, override_wip):
+    from synlynk.wip_limit import preflight_block_reason
+
+    if not task_type and task:
+        task_type = _infer_task_type(task) or "implement"
+    reason = preflight_block_reason(task_type, override_wip)
+    if reason:
+        return {"passed": False, "sentinel": PREFLIGHT_BLOCKED, "reason": reason}
+    return None
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4518,6 +4546,8 @@ def _preflight_dispatch(
     issue: Optional[int] = None,
     pr: Optional[int] = None,
     governs_story_id=_UNSUPPLIED,
+    task_type: Optional[str] = None,
+    override_wip: Optional[str] = None,
 ) -> dict:
     import socket as _socket
     from synlynk._constants import CORE_FLEET as _CORE_FLEET, CORE_INSTRUCTION_FILES as _CORE_INSTRUCTION_FILES
@@ -4764,6 +4794,10 @@ def _preflight_dispatch(
     if headless_failure:
         return headless_failure
 
+    wip_block = _dispatch_wip_preflight(task_type, _task_hint, override_wip)
+    if wip_block:
+        return wip_block
+
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
     # continue. #1990's hard-fail is still unbuilt. An explicitly supplied
@@ -4832,7 +4866,7 @@ def _preflight_dispatch(
     if not breaker["allowed"]:
         return {
             "passed": False,
-            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "sentinel": "PREFLIGHT_BLOCKED",
             "reason": breaker["reason"],
         }
 
@@ -5079,6 +5113,31 @@ def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=Non
                 pass
 
 
+def _record_new_preflight_block(conn, job_id, agent, task, story_id, error):
+    """Record direct failures before process launch. The queue owns existing jobs."""
+    from synlynk.jobs import _settle_daemon_job_terminal
+
+    if conn is None:
+        return
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        with conn:
+            _ensure_daemon_job_columns(conn, {"blocked_reason": "TEXT"})
+            inserted = conn.execute(
+                "INSERT INTO daemon_jobs (job_id, agent, task, story_id, enqueued_at, blocked_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO NOTHING",
+                (job_id, agent, task, story_id, now, error),
+            )
+            if inserted.rowcount:
+                _settle_daemon_job_terminal(
+                    conn, job_id, "failed", 1, now, only_running=False,
+                    process_state="stopped_verified", effect_state="not_required",
+                    release_reservation=True,
+                )
+    except sqlite3.Error as exc:
+        logging.getLogger(__name__).warning("Could not record preflight block for %s: %s", job_id, exc)
+
+
 def dispatch_agent(agent: str, task: str, story_id: str = None,
                    agent_id: str = None,
                    force_agent: bool = False,
@@ -5117,11 +5176,16 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
                    full_context: bool = False,
-                   pin_harness: bool = False) -> dict:
+                   pin_harness: bool = False,
+                   review_head: Optional[str] = None,
+                   override_wip: Optional[str] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
         )
+
+    if override_wip is not None and not override_wip.strip():
+        raise ValueError("--override-wip requires a non-empty reason")
 
     def frontier_fallback(reason: str, receipt: Optional[dict] = None) -> dict:
         """Refuse Local and continue only on the frontier selected for this task."""
@@ -5144,7 +5208,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             task_domain=task_domain, criticality=criticality, lambda_=lambda_,
             db_conn=None, _startup_failover=_startup_failover, pr=pr,
             skip_permissions=skip_permissions, container_image=None,
-            local_pilot_requested=False, override=override,
+            local_pilot_requested=False, override=override, override_wip=override_wip,
         )
     if local_pilot_receipt:
         if (
@@ -5541,6 +5605,40 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             return result
 
     capacity_reservation_id = None
+    review_pr = None
+    review_dispatch_head = None
+    review_started_at = None
+    if dconn is not None and requires_gh_write:
+        expectation = gh_write_expect or _gh_write_expectation(task, task_type)
+        if expectation == "review_posted":
+            target, _, _ = _resolve_gh_write_target(
+                task, issue, gh_write_target_kind, True, expect=expectation,
+            )
+            if target and target.startswith("pr:"):
+                from synlynk import flow_control
+                from synlynk.review_fallback import dispatch_allowed, dispatch_head, sweep_excluded
+
+                review_pr = int(target.removeprefix("pr:"))
+                if sweep_excluded(dconn, review_pr):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} is temporarily excluded from review dispatch")
+                review_dispatch_head = dispatch_head(review_pr)
+                if review_dispatch_head is None:
+                    flow_control.record_event("review", "review_check_unavailable", {
+                        "pr_number": review_pr, "job_id": job_id, "stage": "dispatch",
+                    })
+                if review_head and review_dispatch_head != review_head:
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked", "reason": "review_head_changed",
+                        "review_head_changed": review_dispatch_head is not None,
+                    }
+                if review_dispatch_head and not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} already has a review or has used its review attempts")
     if dconn is not None:
         resolve_story_fn = _pkg("resolve_or_create_story_id")
         _est_tokens = None
@@ -5593,6 +5691,24 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 if qstatus.get("reason") == "credit_pool_exhausted"
                 else "quota_exhausted"
             )
+            if review_dispatch_head:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import enforce_fallback, record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=datetime.now(timezone.utc).isoformat(), status="quota",
+                    reason=blocked_reason,
+                )
+                if review_head or flow_control.mode("review") == "enforce":
+                    dconn.commit()
+                    try:
+                        if not review_head:
+                            enforce_fallback(dconn, review_pr)
+                    finally:
+                        if owns_dconn:
+                            dconn.close()
+                    return {"review_quota": True, "status": "blocked", "reason": blocked_reason}
             existing_job = dconn.execute(
                 "SELECT 1 FROM daemon_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
@@ -5820,22 +5936,27 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             "issue": issue,
             "pr": pr,
             "governs_story_id": caller_story_id,
+            "task_type": task_type,
+            "override_wip": override_wip,
         }
-        if preflight_fn is _preflight_dispatch:
-            preflight = preflight_fn(**preflight_kwargs)
-        else:
-            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
-        if isinstance(preflight, dict):
-            if not preflight.get("passed", False):
-                sentinel_path = os.path.join(".synlynk", "sentinel.md")
-                write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-                write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
-                raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
-        elif preflight:
+        preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
+    else:
+        preflight = _dispatch_wip_preflight(task_type, task, override_wip)
+    if isinstance(preflight, dict):
+        if not preflight.get("passed", False):
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-            write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
-            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
+            write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            if preflight["sentinel"] == PREFLIGHT_BLOCKED:
+                error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
+                _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
+                raise RuntimeError(error)
+            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
+    elif preflight:
+        sentinel_path = os.path.join(".synlynk", "sentinel.md")
+        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+        write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
     profile = load_profile(agent) if load_profile else {}
@@ -5903,13 +6024,17 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         }
     )
     try:
-        worktree_info = pipeline.prepare_worktree(request)
-    except TypeError as exc:
-        # Keep compatibility with test/integration doubles that implement the
-        # historical three-argument worktree helper.
-        if "scoped_paths" not in str(exc):
-            raise
-        worktree_info = _create_job_worktree(job_id, agent, base=base)
+        try:
+            worktree_info = pipeline.prepare_worktree(request)
+        except TypeError as exc:
+            # Keep compatibility with older three-argument worktree helpers.
+            if "scoped_paths" not in str(exc):
+                raise
+            worktree_info = _create_job_worktree(job_id, agent, base=base)
+    except RuntimeError as exc:
+        if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+            _record_new_preflight_block(dconn, job_id, agent, task, story_id, str(exc))
+        raise
     worktree_path = worktree_info["path"]
     base_branch = worktree_info["base_branch"]
     base_sha = worktree_info["base_sha"]
@@ -6398,15 +6523,55 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             raise
         stderr_handle = open(log_file, "a", encoding="utf-8")
         stderr_target = stderr_handle
+    review_launch = review_pr is not None and flow_control.mode("review") == "enforce"
+    launch_lock = nullcontext(True)
+    if review_launch:
+        from synlynk.review_fallback import review_lock
+
+        launch_lock = review_lock(dconn, review_pr, "launch")
     try:
-        proc = subprocess.Popen(
-            spawn_cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_target,
-            start_new_session=True,
-            cwd=spawn_cwd,
-            env=spawn_env,
-        )
+        with launch_lock as acquired:
+            if review_pr is not None:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import record_attempt
+
+                review_dispatch_head = dispatch_head(review_pr)
+                changed = review_head is not None and review_head != review_dispatch_head
+                blocked = review_launch and (
+                    not acquired or not review_dispatch_head
+                    or sweep_excluded(dconn, review_pr)
+                    or not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent)
+                )
+                if changed or blocked:
+                    if capacity_reservation_id is not None:
+                        from synlynk.quota import _release_reservation
+
+                        _release_reservation(dconn, capacity_reservation_id)
+                    if pytest_shim_dir is not None:
+                        pytest_shim_dir.cleanup()
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked",
+                        "reason": "review_head_changed" if changed else "review_dispatch_blocked",
+                        "review_head_changed": changed and bool(review_dispatch_head),
+                    }
+                if review_dispatch_head:
+                    review_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            proc = subprocess.Popen(
+                spawn_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_target,
+                start_new_session=True,
+                cwd=spawn_cwd,
+                env=spawn_env,
+            )
+            if review_started_at:
+                with dconn:
+                    record_attempt(
+                        dconn, review_pr, review_dispatch_head, job_id, agent,
+                        started_at=review_started_at,
+                    )
     except Exception:
         if pytest_shim_dir is not None:
             pytest_shim_dir.cleanup()
@@ -6475,6 +6640,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 skip_permissions=skip_permissions,
                 routing_fallback=failover_route,
                 override=override,
+                override_wip=override_wip,
             )
 
     if local_pilot_receipt:
@@ -6793,6 +6959,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 dconn.execute(
                     "UPDATE daemon_jobs SET status=?, exit_code=?, completed_at=? WHERE job_id=?",
                     ("failed", startup_exit, job["ended_at"], job_id),
+                )
+            if review_started_at:
+                from synlynk.review_fallback import record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=review_started_at,
                 )
             dconn.commit()
             # PR1: every dispatched daemon job gets an immutable effect

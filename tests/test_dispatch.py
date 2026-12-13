@@ -4729,3 +4729,38 @@ def test_append_grok_dispatch_rules_does_not_duplicate_custom_rules(tmp_path):
     (tmp_path / "GROK.md").write_text("rules\n")
     flags = ["--rules", "custom-rules.md"]
     assert dispatch._append_grok_dispatch_rules(flags, str(tmp_path)) == flags
+
+
+def test_observe_review_launch_records_running_attempt(project_dir, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+    from synlynk import review_fallback
+
+    class FakeProc:
+        pid = 12345
+
+        def poll(self):
+            if getattr(self, "checked", False):
+                return 0
+            import synlynk
+            with synlynk._get_db() as conn:
+                assert conn.execute(
+                    "SELECT status FROM review_attempts WHERE job_id=?",
+                    ("job-observe-review",),
+                ).fetchone() == ("running",)
+            self.checked = True
+            return None
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", lambda role: "token")
+    monkeypatch.setattr(review_fallback, "dispatch_head", lambda number, **kw: "abc")
+    monkeypatch.setattr("synlynk.flow_control.mode", lambda item: "observe")
+    job = dispatch_mod.dispatch_agent(
+        "codex", "review PR #937 and post findings", task_type="review",
+        requires_gh_write=True, role="qa", story_id="story-937",
+        job_id="job-observe-review", skip_preflight=True,
+    )
+    import synlynk
+    with synlynk._get_db() as conn:
+        assert conn.execute(
+            "SELECT status FROM review_attempts WHERE job_id=?", ("job-observe-review",)
+        ).fetchone() == ("running",)

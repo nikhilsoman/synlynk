@@ -29,6 +29,56 @@ def test_muse_cost_model_uses_model_flag_when_stream_has_no_model():
     ) == "muse-wonder-1.0"
 
 
+def test_muse_dispatch_cost_uses_job_resolved_model(project_dir, monkeypatch):
+    import synlynk as sl
+    from synlynk import jobs
+
+    routing = dispatch.resolve_dispatch_model(
+        "muse",
+        "implement the requested change",
+        model="muse-ember-1.1",
+        repo_root=str(project_dir),
+    )
+    job_id = "job-muse-ember-cost"
+    conn = sl._get_db()
+    conn.execute(
+        "INSERT INTO daemon_jobs "
+        "(job_id, agent, actual_harness, task, status, priority, depends_on, "
+        "enqueued_at, requested_model, resolved_model) "
+        "VALUES (?, 'muse', 'muse', 'implement', 'done', 5, '[]', ?, ?, ?)",
+        (
+            job_id,
+            "2026-12-12T00:00:00",
+            routing["requested_model"],
+            routing["resolved_model"],
+        ),
+    )
+    conn.commit()
+    monkeypatch.setattr(sl, "_load_agent_profile", lambda _agent: {"model": "muse-spark"})
+    monkeypatch.setattr(sl, "_is_migrated", lambda: True)
+    monkeypatch.setattr(sl, "_generate_costs_md", lambda: None)
+    monkeypatch.setattr(sl, "_dr_sync", lambda _name: None)
+
+    written = jobs._ensure_daemon_job_cost_entry(
+        job_id,
+        "muse",
+        None,
+        '{"type":"model.completed","usage":{"input_tokens":1,"output_tokens":1}}',
+        conn=conn,
+    )
+    row = conn.execute(
+        "SELECT model FROM cost_entries WHERE job_id=?", (job_id,)
+    ).fetchone()
+    missing_reason = conn.execute(
+        "SELECT cost_missing_reason FROM daemon_jobs WHERE job_id=?", (job_id,)
+    ).fetchone()[0]
+    conn.close()
+
+    assert written is True, missing_reason
+    stored_model = row[0]
+    assert stored_model == "muse-ember-1.1"
+
+
 def test_muse_permission_profile_denies_merge_and_binding_reviews():
     profile = policy.get_role_permission_profile("muse")
     denied = " ".join(profile.get("prohibited", []))

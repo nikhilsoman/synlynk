@@ -1169,6 +1169,17 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
     the estimated_tshirt chain.
     """
     agent_name = harness or agent or (command.split()[0] if command else "")
+    if job_id:
+        conn = _pkg("_get_db")()
+        try:
+            row = conn.execute(
+                "SELECT resolved_model FROM daemon_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if row and row[0]:
+                model_version = row[0]
+        finally:
+            conn.close()
     if not model_version:
         model_version = extract_model_version("", agent=agent_name) if agent_name else "unknown"
 

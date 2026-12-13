@@ -154,6 +154,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release
+- `pr stale` (secondary) — sustain
 - `policy check-merge` (secondary) — release
 - `policy show` (secondary) — sustain
 - `policy sync-branch-protection` (secondary) — sustain
@@ -182,6 +183,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost audit repair-muse` (secondary) — sustain
 - `cost capture-session` (secondary) — sustain
 - `cost reprice` (secondary) — sustain
 - `cost session` (secondary) — sustain
