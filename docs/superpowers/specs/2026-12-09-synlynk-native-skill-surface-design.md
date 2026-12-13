@@ -171,7 +171,7 @@ The index is `using-synlynk/references/commands.md`, generated from `COMMAND_TAX
 
 | Destination | Who reads it |
 |---|---|
-| `.claude/skills/<skill>/` | Claude Code. Grok and Muse also scan this tree; neither has a Synlynk loader of its own. |
+| `.claude/skills/<skill>/` | Claude Code. Grok also scans this tree, and Muse does in a trusted workspace only; neither has a Synlynk loader of its own. |
 | `.agents/skills/<skill>/` | Codex, Cursor, Antigravity, and Muse (trusted workspace only). |
 
 Install rules:
