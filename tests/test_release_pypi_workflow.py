@@ -108,3 +108,14 @@ def test_release_pypi_workflow_publication_hold_blocks_every_event_and_job():
             assert bypass_fn not in job_if, f"{job_name} must not bypass publication-hold via {bypass_fn}"
 
     assert set(_needs_list(jobs["pypi-publish"])) >= {"publication-hold", "guard"}
+
+
+def test_release_pypi_guard_reports_pass_rejection_and_noop_outcomes():
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+    assert "name: Report guard result (PASS)" in workflow
+    assert "PASS: release guard accepted" in workflow
+    assert "name: Report guard result (REJECTED)" in workflow
+    assert "REJECTED: release guard rejected" in workflow
+    assert "name: Report guard result (NO-OP/SKIPPED)" in workflow
+    assert "::notice::NO-OP/SKIPPED" in workflow
+    assert "NO-OP/SKIPPED: guard only runs for version tags" in workflow
