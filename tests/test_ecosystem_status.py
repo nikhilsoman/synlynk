@@ -208,9 +208,17 @@ def test_format_status_terminal_structure(db):
     assert "SENTINELS" in output
 
 
-def test_format_status_terminal_reports_unknown_muse_capacity():
+def test_format_status_terminal_reports_unknown_capacity_as_unknown(monkeypatch):
+    # Muse now carries a provisional Codex-equivalent row (see
+    # test_muse_has_nonzero_dispatch_capacity); this keeps the original
+    # coverage that an unmeasured (None) capacity renders "unknown", never "0K".
+    from synlynk import status
     from synlynk.status import _format_status_terminal
 
+    monkeypatch.setitem(status.TIER1_CAPACITY, "muse", {
+        "ctx_window_tokens": None, "read_budget_tokens": None,
+        "write_budget_tokens": None, "tool_budget_count": None,
+    })
     rows = [{"harness_name": "muse", "fleet_tier": "experimental", "installed_version": "1.4.12"}]
     output = _format_status_terminal(rows, {}, 1.0, "daily-grind", 0)
 

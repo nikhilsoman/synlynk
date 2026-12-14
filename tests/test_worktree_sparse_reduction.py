@@ -192,11 +192,11 @@ def test_dispatch_preflight_and_worktree_creation_respect_circuit_breaker(tmp_pa
         "unknown", [], db_conn=db, story_id="story-1", root=str(git_worktree_repo)
     )
     assert preflight_res["passed"] is False
-    assert preflight_res["sentinel"] == "DISPATCH_WORKTREE_CIRCUIT_BREAKER"
+    assert preflight_res["sentinel"] == "PREFLIGHT_BLOCKED"
     assert "disk" in preflight_res["reason"].lower()
 
     monkeypatch.chdir(git_worktree_repo)
-    with pytest.raises(RuntimeError, match="disk"):
+    with pytest.raises(RuntimeError, match="PREFLIGHT_BLOCKED: .*disk"):
         _create_job_worktree("job-blocked", "agy", base="HEAD")
 
 
@@ -287,3 +287,28 @@ def test_dispatch_agent_surfaces_internal_preflight_type_error(project_dir, monk
 
     with pytest.raises(TypeError, match="internal preflight type bug"):
         sl.dispatch_agent("codex", "add a unit test", force_agent=True, context_mode="none")
+
+
+@pytest.mark.parametrize("skip_preflight", [False, True])
+def test_direct_worktree_block_is_stored_in_jobs(git_worktree_repo, monkeypatch, skip_preflight):
+    from contextlib import closing
+
+    import synlynk
+    from synlynk import dispatch_circuit_breaker as cb
+
+    monkeypatch.setattr(cb, "_measure_free_gb", lambda root: 5)
+    monkeypatch.setattr(
+        synlynk, "_preflight_dispatch",
+        lambda *a, **kw: {"passed": False, "sentinel": "PREFLIGHT_BLOCKED", "reason": "low disk space"},
+    )
+    with pytest.raises(RuntimeError, match="PREFLIGHT_BLOCKED: .*low disk space"):
+        synlynk.dispatch_agent(
+            "codex", "add a unit test", force_agent=True, context_mode="none",
+            skip_preflight=skip_preflight, job_id="job-direct-block",
+        )
+    with closing(synlynk._get_db()) as conn:
+        row = conn.execute(
+            "SELECT status, exit_code, blocked_reason FROM daemon_jobs WHERE job_id='job-direct-block'"
+        ).fetchone()
+    assert row[:2] == ("failed", 1)
+    assert row[2].startswith("PREFLIGHT_BLOCKED:")

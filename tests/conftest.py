@@ -228,6 +228,41 @@ def daemon_workspace_root(request, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def isolate_review_gh_runner(monkeypatch):
+    """Review preflight must not contact GitHub during unrelated tests."""
+    import subprocess
+    from synlynk import review_fallback
+
+    def unavailable(*args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(review_fallback, "_gh_runner", unavailable)
+
+
+@pytest.fixture(autouse=True)
+def isolate_wip_gh_runner(monkeypatch):
+    """Dispatch WIP checks must not contact GitHub during unrelated tests."""
+    import subprocess
+    from synlynk import wip_limit
+
+    def unavailable(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(wip_limit, "_gh_runner", unavailable)
+
+
+@pytest.fixture(autouse=True)
+def isolate_stale_pr_gh_runner(monkeypatch):
+    """Keep stale sweeps offline unless a test supplies its own GitHub runner."""
+    from synlynk import pr_staleness
+
+    def unavailable(args, **kwargs):
+        raise subprocess.CalledProcessError(1, args)
+
+    monkeypatch.setattr(pr_staleness, "_gh_runner", unavailable)
+
+
+@pytest.fixture(autouse=True)
 def stub_webbrowser_open(monkeypatch):
     """Prevent tests from launching browser windows on developer or CI machines.
 

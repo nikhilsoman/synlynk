@@ -1,9 +1,9 @@
 from synlynk import costs, pricing
 
 
-def test_muse_rate_is_in_tracked_table_and_marked_legacy():
+def test_muse_rate_is_in_tracked_table_with_vendor_source():
     rate = pricing.load_rate_table()["models"]["muse-spark-1.3"]
-    assert "legacy" in rate["source"]
+    assert rate["source"] == "https://dev.meta.ai/docs/pricing-rate-limits"
     assert pricing.price_usd("muse-spark-1.3", 1_000_000, 0, 0, 0) == rate["input"]
 
 

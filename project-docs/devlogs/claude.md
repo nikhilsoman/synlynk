@@ -778,3 +778,10 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - **Open items:** blockers #2607, #5276; supervised sweep/wake dry run; 307 in_progress stories; 102 unmerged no-PR branches; 9 PARK PRs; agy quota.
 - **Cost:** dispatched jobs are auto-captured. Native PM session 9c48d081 captured via `synlynk cost capture-session` + `reprice` at $21.66 API-equivalent (84.5M tokens), mid-session; re-capture with `--final` at session end.
 [@claude]
+
+## 2026-12-13: PM Sweep owner sign-off recorded
+- **Decision (owner):** approved the amended PM Sweep spec with staged scope: single-host pilot first, multi-host (ceeborg, j8fuel) as stage two after the first acceptance run passes. Epic #5821, heartbeat 60s, lease 5 min, park deadline 24h, reconcile deadline 4h, alerts to the owner.
+- **Why staged:** the Claude and Muse panel recommended single-host; the amended spec had gone multi-host on operator direction. The owner chose to prove coordination on one host first.
+- **Next:** implementation plan, then GOVERNS-linked stories.
+- **Context:** ceeborg and j8fuel Herdr hosts are provisioned (gh, Agy, synlynk, dev and pm role keys); `synlynk identity join` is tracked as gh:#5883. Muse trust fix merged as #5882 and verified by dispatched canary job-4796f40c.
+

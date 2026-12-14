@@ -158,6 +158,8 @@ Enforced by discipline (Claude/PM checks it as part of PR housekeeping), not CI 
 
 ## Worktree Hygiene Protocol
 
+At the worktree cap, dispatch preflight reports safe prune candidates in observe mode. In enforce mode, it removes eligible worktrees before rechecking the cap. Both modes preserve branches.
+
 **Clean up a worktree and its branch the moment the PR that owns them lands — same turn as the merge, not deferred.** This includes worktrees nested under a parent worktree (dispatch sub-jobs): when the parent's PR merges, sweep every nested `worktrees/job-*` inside it too, since their work was folded into the parent branch before merge.
 
 1. **On merge (Option 1/finishing-a-development-branch, or a PR merge you perform directly):** remove the worktree (`git worktree remove`, `cd` to main repo root first) and delete the local branch (`git branch -d`). Delete the remote branch too if `git ls-remote --heads origin <branch>` shows it still exists.
@@ -332,7 +334,7 @@ This table is generated from `.synlynk/config.json` so it tracks the repo's own 
 - (Local harness — Ornith+Aider+oMLX — is a future extension, not yet wired up.)
 6. Any new harness interactive session also gets its own new tab within the same workspace.
 7. Begin every Claude session with `/rc`.
-- **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1` before issuing any `herdr` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it.
+- **Precondition for all Herdr commands:** the Herdr desktop app runs terminals in herdr-core; control them with its CLI `hc`, never the old `herdr` CLI. Check `test -n "${HC_TERMINAL_ID:-}"` (your own terminal address) before issuing any `hc` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it. If `HERDR_ENV=1` is set instead, you are in the legacy terminal CLI and the `herdr` skill applies.
 - Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
 - Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
 <!-- /synlynk:harness -->
