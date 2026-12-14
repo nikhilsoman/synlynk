@@ -28,9 +28,9 @@ def test_preview_keeps_explicit_role_harness_when_headroom_prefers_another(
     policy_path.parent.mkdir(parents=True)
     policy_path.write_text(
         '{"schema_version": 1, "repo_id": "test", "capability_policy": {},'
-        ' "overrides": {"agent_roles": {"qa": {"default_harness": "claude"}},'
+        ' "overrides": {"agent_roles": {"pm": {"default_harness": "claude"}},'
         ' "dev_authority": {"task_allocation": '
-        '{"review": {"harness": "claude", "fallback": ["agy"]}}}}}'
+        '{"pm": {"harness": "claude", "fallback": ["agy"]}}}}}'
     )
     monkeypatch.setattr(
         "synlynk.quota_capture.prefer_harness_by_weekly_headroom",
@@ -38,7 +38,7 @@ def test_preview_keeps_explicit_role_harness_when_headroom_prefers_another(
     )
 
     preview = compose_dispatch_preview(
-        "review the pull request", task_type="review", role="qa"
+        "approve the drafted queue", task_type="pm", role="pm"
     )
 
     assert preview["harness"] == "claude"

@@ -161,13 +161,11 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
                 "matched_by": matched_by,
             })
 
-    ast_path = root / ".synlynk" / "graphify-out" / "graph.json"
-    try:
-        ast_graph = json.loads(ast_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        ast_graph = {}
-    for node in ast_graph.get("nodes", []) if isinstance(ast_graph, dict) else []:
-        if not isinstance(node, dict) or not node.get("file"):
+    from synlynk.graph_schema import load_repo_graph
+
+    ast_graph = load_repo_graph(str(root))
+    for node in ast_graph.nodes if ast_graph else []:
+        if not node.get("file"):
             continue
         relative = _normalise(str(node["file"]))
         metadata = result.get(relative)
@@ -184,7 +182,9 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
     mtimes = _input_mtimes(root, pack, active)
     fresh = _load_fresh(output, mtimes)
     if fresh is not None:
-        return fresh
+        from synlynk.graph_generation import graph_provenance
+
+        return dict(fresh, graph=graph_provenance(str(root)))
 
     code_index = _build_code_index(root, pack, active)
     doc_graph = build_docgraph(str(root))
@@ -233,7 +233,9 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
     }
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
-    return graph
+    from synlynk.graph_generation import graph_provenance
+
+    return dict(graph, graph=graph_provenance(str(root)))
 
 
 def query_code_domain(graph: dict, file_path: str) -> Optional[dict]:

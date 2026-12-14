@@ -66,3 +66,30 @@ def test_release_dry_run_does_not_mark_roadmap_arc_shipped(tmp_path, monkeypatch
     assert mark_calls == []
     assert sync_calls == []
     assert "[ ] Roadmap row would be marked shipped and Milestone closed — 1.0.1" in capsys.readouterr().out
+
+
+def test_release_closeout_matches_arc_by_release_anchor(tmp_path, monkeypatch):
+    import sqlite3
+    import synlynk as synlynk_init
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (version TEXT, release_anchor TEXT, status TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO roadmap_arcs VALUES ('arc-7', '1.0.0', 'in_progress')"
+    )
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(synlynk_init, "_get_db", lambda: sqlite3.connect(db_path))
+    monkeypatch.setattr(synlynk_init, "_try_sync_arc_by_version", lambda version: None)
+
+    synlynk_init._mark_roadmap_arc_shipped("1.0.0")
+
+    conn = sqlite3.connect(db_path)
+    status = conn.execute(
+        "SELECT status FROM roadmap_arcs WHERE version='arc-7'"
+    ).fetchone()[0]
+    conn.close()
+    assert status == "shipped"

@@ -164,3 +164,65 @@ def test_build_maintainer_ops_data_shapes_actions_from_registry_and_proposals(tm
     assert action["filter_schema"] == [{"name": "exclude_codes", "type": "list[str]", "default": [], "label": "Exclude alert codes"}]
     assert [p["proposal_id"] for p in action["pending_proposals"]] == ["maintainer-sentinel-abc"]
 
+
+def test_save_action_config_persists_overrides_and_rejects_invalid(tmp_path):
+    import json
+    from synlynk.maintainer_registry import (
+        FieldSpec, register_action, clear_registry, save_action_config, get_action_config,
+    )
+
+    clear_registry()
+    register_action(
+        role_slug="maintainer", name="sentinel_triage",
+        default_config={"mode": "dry_run", "enabled": True, "notify_slack": False},
+        filter_schema=[FieldSpec(name="exclude_codes", type="list[str]", default=[], label="Exclude alert codes")],
+        run_fn=lambda **kwargs: {},
+    )
+
+    updated = save_action_config(
+        "maintainer", "sentinel_triage",
+        {"mode": "promote", "enabled": False, "exclude_codes": ["WARN_TEST"]},
+        repo_root=str(tmp_path),
+    )
+    assert updated["mode"] == "promote"
+    assert updated["enabled"] is False
+    assert updated["exclude_codes"] == ["WARN_TEST"]
+
+    saved_raw = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert saved_raw["maintainer_autonomy"]["sentinel_triage"]["mode"] == "promote"
+    assert get_action_config("maintainer:sentinel_triage", repo_root=str(tmp_path))["mode"] == "promote"
+
+    with pytest.raises(ValueError, match="invalid mode"):
+        save_action_config("maintainer", "sentinel_triage", {"mode": "yolo"}, repo_root=str(tmp_path))
+
+    with pytest.raises(ValueError, match="unknown config key"):
+        save_action_config("maintainer", "sentinel_triage", {"bogus": 1}, repo_root=str(tmp_path))
+
+    with pytest.raises(KeyError):
+        save_action_config("maintainer", "nonexistent", {"mode": "promote"}, repo_root=str(tmp_path))
+
+
+def test_build_maintainer_ops_data_populates_last_run_when_generated_at_nonzero(tmp_path, monkeypatch):
+    import json
+    from synlynk.maintainer_registry import (
+        register_action, clear_registry, build_maintainer_ops_data,
+    )
+
+    monkeypatch.chdir(tmp_path)
+    clear_registry()
+    register_action(
+        role_slug="maintainer", name="sentinel_triage",
+        default_config={"mode": "dry_run", "enabled": True},
+        filter_schema=[],
+        run_fn=lambda **kwargs: {},
+    )
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "maintainer_proposals.json").write_text(json.dumps({
+        "generated_at": 1796145595,
+        "proposals": [],
+    }))
+
+    data = build_maintainer_ops_data("maintainer", repo_root=str(tmp_path))
+    assert data["actions"][0]["last_run"] is not None
+    assert "T" in data["actions"][0]["last_run"]
+

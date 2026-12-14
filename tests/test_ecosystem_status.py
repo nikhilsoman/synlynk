@@ -137,6 +137,16 @@ def test_review_estimate_includes_expected_repository_reads():
     assert two_file["input"] >= two_file["read_allowance"]
 
 
+def test_review_estimate_does_not_count_digit_attached_to_file_text():
+    from synlynk.status import estimate_dispatch_tokens
+
+    attached = estimate_dispatch_tokens("review the 2file marker", "", "codex")
+    separated = estimate_dispatch_tokens("review 2 files", "", "codex")
+
+    assert attached["target_diff_size"] == 1
+    assert separated["target_diff_size"] == 2
+
+
 def test_get_avg_tool_calls_default():
     from synlynk.status import _get_avg_tool_calls
 
@@ -198,9 +208,17 @@ def test_format_status_terminal_structure(db):
     assert "SENTINELS" in output
 
 
-def test_format_status_terminal_reports_unknown_muse_capacity():
+def test_format_status_terminal_reports_unknown_capacity_as_unknown(monkeypatch):
+    # Muse now carries a provisional Codex-equivalent row (see
+    # test_muse_has_nonzero_dispatch_capacity); this keeps the original
+    # coverage that an unmeasured (None) capacity renders "unknown", never "0K".
+    from synlynk import status
     from synlynk.status import _format_status_terminal
 
+    monkeypatch.setitem(status.TIER1_CAPACITY, "muse", {
+        "ctx_window_tokens": None, "read_budget_tokens": None,
+        "write_budget_tokens": None, "tool_budget_count": None,
+    })
     rows = [{"harness_name": "muse", "fleet_tier": "experimental", "installed_version": "1.4.12"}]
     output = _format_status_terminal(rows, {}, 1.0, "daily-grind", 0)
 
