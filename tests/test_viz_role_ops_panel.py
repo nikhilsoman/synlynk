@@ -86,3 +86,54 @@ def test_condensed_widget_renders_badges_and_counts():
     assert "backlog_burndown" in html
     assert "1 pending proposal" in html
     assert "2026-11-24T12:00:00Z" in html
+
+
+def test_panel_renders_interactive_controls_for_mode_and_enabled():
+    data = {
+        "actions": [
+            {"name": "sentinel_triage", "enabled": True, "mode": "promote", "last_run": None,
+             "pending_proposals": [], "filter_schema": [], "config": {}},
+        ],
+        "taxonomy_status": {"schema_valid": True, "validation_error": None},
+    }
+    html = generate_role_ops_panel_html("maintainer", data)
+    assert '<form class="ops-action-form"' in html
+    assert 'name="enabled"' in html
+    assert 'name="mode"' in html
+    assert '<option value="promote" selected>' in html
+    assert '<button type="submit"' in html
+    assert "window.__submitRoleOpsUpdate" in html
+
+
+def test_roles_page_includes_submit_role_ops_update_handler():
+    from synlynk.viz.roles import generate_roles_html
+
+    html = generate_roles_html({"workspace_agents": [], "capability_registry": []}, port=33333)
+    assert "window.__submitRoleOpsUpdate" in html
+    assert "api/roles/ops/update" in html
+    assert "fetch('/api/roles/ops/update'" not in html
+
+
+def test_viz_data_wires_maintainer_ops_and_agent_ops_data(tmp_path, monkeypatch):
+    from synlynk.viz.data import generate_viz_data
+    from synlynk.maintainer_registry import clear_registry, register_action
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    clear_registry()
+    register_action(
+        role_slug="maintainer", name="sentinel_triage",
+        default_config={"mode": "dry_run", "enabled": True},
+        filter_schema=[],
+        run_fn=lambda **kwargs: {},
+    )
+    monkeypatch.setattr(
+        "synlynk.agent_store.list_agents",
+        lambda: [{"agent_id": "ag-maint", "aliases": [{"kind": "role_slug", "value": "maintainer"}]}],
+    )
+    monkeypatch.setattr("synlynk.agent_store.read_charter", lambda aid: ("---\ndurability: durable\n---\nMandate", 1))
+
+    data = generate_viz_data()
+    assert "maintainer_ops" in data
+    assert data["maintainer_ops"]["actions"][0]["name"] == "sentinel_triage"
+    assert data["workspace_agents"][0]["ops_data"]["actions"][0]["name"] == "sentinel_triage"

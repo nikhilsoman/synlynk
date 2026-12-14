@@ -28,19 +28,43 @@
     },
     "blocking_dependency": "Single-workspace routing (this repo's own task_allocation) queries only this workspace's canonical state.db and does not require #1926. Fleet-wide synlynk capability report aggregation (#1993) across workspaces remains blocked on #1926/#1831's shard consolidation.",
     "not_yet_calibrated": [
-      "grok",
+      "grok"
+    ],
+    "calibration_overrides": {
+      "muse": {
+        "date": "2026-12-12",
+        "evidence": "P4 hand-run ladder, gh:#5821, PR #5852; seven jobs below the five merged jobs per task type bar",
+        "scope": ["implement", "test", "gh_write"],
+        "review_excluded": true
+      }
+    },
+    "shadow_only_harnesses": [
       "muse"
     ],
     "generator_status": "manual \u2014 synlynk capability report / policy regen not yet shipped (gh:#1993)",
     "note": "task_allocation below is the current interim default, not an authoritative ranking. Any harness that clears min_sample_size with better metrics on a task_type may be promoted; this requires a reviewed PR updating this file plus docs/harness-capability-baseline.md, not a silent edit. A future suspension must update task_allocation, docs/harness-capability-baseline.md, and README.md:15 together. gh_write fallback order measured 2026-10-14 from this workspace state.db capability_ratings (no task_type column; 14-day AVG(quality), n>=5, query 2026-10-14 06:27:32): codex 9.04 n=410, grok 8.55 n=176, claude 8.19 n=170, agy 7.58 n=89. local n=2 and muse n=1 excluded. grok stays in not_yet_calibrated for task types that still lack their own sample.",
     "eligibility": {
-      "claude": {"can_gh_write": true},
-      "codex": {"can_gh_write": true},
-      "agy": {"can_gh_write": true},
-      "grok": {"can_gh_write": true},
-      "muse": {"can_gh_write": false},
-      "openrouter": {"can_gh_write": false},
-      "local": {"can_gh_write": false}
+      "claude": {
+        "can_gh_write": true
+      },
+      "codex": {
+        "can_gh_write": true
+      },
+      "agy": {
+        "can_gh_write": true
+      },
+      "grok": {
+        "can_gh_write": true
+      },
+      "muse": {
+        "can_gh_write": true
+      },
+      "openrouter": {
+        "can_gh_write": false
+      },
+      "local": {
+        "can_gh_write": false
+      }
     }
   },
   "overrides": {
@@ -56,7 +80,8 @@
         "js",
         "infra",
         "refactor",
-        "cli-plumbing"
+        "cli-plumbing",
+        "calibration"
       ],
       "qa": [
         "review",
@@ -74,6 +99,10 @@
     },
     "dev_authority": {
       "task_allocation": {
+        "calibration": {
+          "harness": "codex",
+          "fallback": ["claude", "grok", "agy", "muse"]
+        },
         "implement": {
           "harness": "codex",
           "fallback": [
@@ -82,7 +111,7 @@
             "agy",
             "muse"
           ],
-          "note": "Muse implement/test fallback enabled by the 2026-10-23 Muse capability-readiness plan (gh:#2554), pending empirical calibration."
+          "note": "Reviewed override 2026-12-12 on P4 ladder evidence (gh:#5821, PR #5852), below the five merged jobs per task type bar; routing unchanged, Muse fallback only and codex primary. Re-measure once five merged jobs exist per task type."
         },
         "test": {
           "harness": "codex",
@@ -91,68 +120,104 @@
             "grok",
             "agy",
             "muse"
-          ]
+          ],
+          "note": "Reviewed override 2026-12-12: P4 ladder (gh:#5821, PR #5852), below five merged jobs per task type; routing unchanged, Muse fallback only, codex primary; re-measure at five merged jobs."
         },
         "css": {
           "harness": "agy",
-          "fallback": ["claude", "codex", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "templates": {
           "harness": "agy",
-          "fallback": ["claude", "codex", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "content": {
           "harness": "agy",
-          "fallback": ["claude", "codex", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "subpages": {
           "harness": "agy",
-          "fallback": ["claude", "codex", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "grok"
+          ]
         },
         "canvas": {
           "harness": "grok",
-          "fallback": ["claude", "codex", "agy", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "js": {
           "harness": "grok",
-          "fallback": ["claude", "codex", "agy", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "infra": {
           "harness": "grok",
-          "fallback": ["claude", "codex", "agy", "muse"]
+          "fallback": [
+            "claude",
+            "codex",
+            "agy"
+          ]
         },
         "refactor": {
           "harness": "codex",
-          "fallback": ["claude", "agy", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "agy",
+            "grok"
+          ]
         },
         "cli-plumbing": {
           "harness": "codex",
-          "fallback": ["claude", "agy", "grok", "muse"]
+          "fallback": [
+            "claude",
+            "agy",
+            "grok"
+          ]
         },
         "review": {
           "harness": "codex",
           "fallback": [
             "claude",
             "agy",
-            "grok",
-            "muse"
+            "grok"
           ]
         },
         "gh_write": {
           "harness": "codex",
           "fallback": [
             "grok",
-            "muse",
             "claude",
-            "agy"
-          ]
+            "agy",
+            "muse"
+          ],
+          "note": "Reviewed override 2026-12-12: P4 ladder (gh:#5821, PR #5852), below five merged jobs per task type; routing unchanged, Muse fallback only, codex primary; re-measure at five merged jobs."
         },
         "pm": {
           "harness": "claude",
           "fallback": [
             "codex",
             "grok",
-            "muse",
             "agy"
           ]
         },
@@ -161,7 +226,6 @@
           "fallback": [
             "codex",
             "grok",
-            "muse",
             "agy"
           ]
         },
@@ -170,7 +234,6 @@
           "fallback": [
             "codex",
             "grok",
-            "muse",
             "agy"
           ]
         },
@@ -179,7 +242,6 @@
           "fallback": [
             "codex",
             "grok",
-            "muse",
             "agy"
           ],
           "calibration_eligible": [
@@ -225,7 +287,8 @@
     "governs_authority": {
       "require_linked_goal": true,
       "require_linked_goal_mode": "enforce",
-      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening \u2014 every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via gh:#1990 and gh:#5119."
+      "require_roadmap_placement_mode": "observe",
+      "note": "100% GOVERNS adherence required per Nikhil's 2026-10-04 hardening — every dispatched job must link a GOVERNS goal/story. Hard-fail enforcement shipped via gh:#1990 and gh:#5119. require_roadmap_placement_mode (gh:#5647/§6) is independent and defaults to observe: a linked goal with no placed roadmap phase is recorded, not blocked, unless explicitly set to enforce."
     },
     "constitution_authority": {
       "require_citation": true,
@@ -358,6 +421,24 @@
         "prohibited": [
           "network",
           "modify_git_config"
+        ]
+      },
+      "muse": {
+        "allowed_tools": [
+          "read_file",
+          "write_file",
+          "replace_file_content",
+          "run_command:pytest",
+          "run_command:python",
+          "run_command:git status",
+          "run_command:git diff",
+          "run_command:git add",
+          "run_command:git commit"
+        ],
+        "prohibited": [
+          "network",
+          "modify_git_config",
+          "host_files"
         ]
       }
     },

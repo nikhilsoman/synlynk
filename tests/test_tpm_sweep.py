@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock, patch
 
+import pytest
 import synlynk
 from synlynk.db import cmd_story_create, cmd_story_ready
 from synlynk.tpm_sweep import _ready_stories
@@ -430,9 +431,118 @@ def test_package_next_release_proposal_derives_version_from_active_arc(tmp_path)
 
         proposal = package_next_release_proposal(conn=conn, repo_root=str(tmp_path))
         assert proposal is not None
+
         # Must resolve to v0.39.2 from the canonical arc/goal, NOT v0.38.4 from VERSION file!
         assert proposal["release_version"] == "v0.39.2"
         assert proposal["target_goal_id"] == "goal-test-regen"
+    finally:
+        conn.close()
+
+
+def test_resolve_packaging_target_sorts_by_release_anchor_not_label(tmp_path):
+    import sqlite3
+
+    from synlynk.tpm_sweep import _resolve_packaging_target
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, "
+        "phase_title TEXT, arc_version TEXT, arc_release_anchor TEXT, status TEXT, "
+        "placement_status TEXT)"
+    )
+    conn.execute(
+        "CREATE VIEW roadmap_arcs AS SELECT arc_version AS version, outcome AS title, "
+        "goal_id, status, arc_release_anchor AS release_anchor FROM goals "
+        "WHERE placement_status='placed' GROUP BY arc_version"
+    )
+    conn.execute(
+        "CREATE TABLE stories (story_id TEXT, goal_id TEXT, status TEXT, rowid_ignore INTEGER)"
+    )
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, arc_release_anchor, status, placement_status) "
+        "VALUES (?, ?, ?, ?, 'active', 'placed')",
+        [
+            ("goal-old", "Old Arc", "arc-1", "0.26.9"),
+            ("goal-new", "New Arc", "arc-2", "0.41.0"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO stories (story_id, goal_id, status) VALUES (?, ?, 'open')",
+        [("story-old", "goal-old"), ("story-new", "goal-new")],
+    )
+    conn.commit()
+
+    (tmp_path / "VERSION").write_text("0.40.0\n")
+
+    target_goal, theme, resolved_anchor = _resolve_packaging_target(
+        None, conn, repo_root=str(tmp_path)
+    )
+
+    assert target_goal == "goal-new"
+    # Must be the semver release anchor, never the arc-N display label: the
+    # caller turns this value straight into the proposal's release_version.
+    assert resolved_anchor == "0.41.0"
+
+
+@pytest.mark.parametrize(
+    ("story_goal", "expected_version"),
+    [("goal-anchored", "0.41.0"), ("goal-legacy", "0.42.0")],
+)
+def test_resolve_packaging_target_uses_matching_arc_version(tmp_path, story_goal, expected_version):
+    import sqlite3
+
+    from synlynk.tpm_sweep import _resolve_packaging_target
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE roadmap_arcs (version TEXT, title TEXT, goal_id TEXT, release_anchor TEXT, status TEXT)")
+    conn.execute("CREATE TABLE goals (id INTEGER PRIMARY KEY, goal_id TEXT, outcome TEXT, phase_title TEXT, arc_version TEXT, status TEXT)")
+    conn.execute("CREATE TABLE stories (goal_id TEXT, status TEXT)")
+    conn.executemany(
+        "INSERT INTO roadmap_arcs VALUES (?, ?, ?, ?, 'active')",
+        [("arc-1", "Anchored", "goal-anchored", "0.41.0"),
+         ("0.42.0", "Legacy", "goal-legacy", None)],
+    )
+    conn.executemany(
+        "INSERT INTO goals (goal_id, outcome, arc_version, status) VALUES (?, ?, ?, 'active')",
+        [("goal-anchored", "Anchored", "arc-1"), ("goal-legacy", "Legacy", "0.42.0")],
+    )
+    # Stage 2 matches stories regardless of goal status; exclude this goal from
+    # the later active-goal fallback so it cannot hide a skipped legacy arc.
+    conn.execute("UPDATE goals SET status='done' WHERE goal_id='goal-legacy'")
+    conn.execute("INSERT INTO stories VALUES (?, 'open')", (story_goal,))
+    (tmp_path / "VERSION").write_text("0.40.0\n", encoding="utf-8")
+
+    assert _resolve_packaging_target(None, conn, repo_root=str(tmp_path)) == (
+        story_goal, "Anchored" if story_goal == "goal-anchored" else "Legacy", expected_version
+    )
+
+
+def test_package_next_release_proposal_uses_release_anchor_after_relabel(tmp_path):
+    from synlynk.db import _get_db
+    from synlynk.tpm_sweep import package_next_release_proposal
+
+    (tmp_path / "VERSION").write_text("0.40.0\n", encoding="utf-8")
+
+    conn = _get_db()
+    try:
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, "
+            "arc_release_anchor, placement_status) "
+            "VALUES ('goal-anchor-relabel', 'Post-relabel arc', 'criterion', 'active', "
+            "'arc-2', '0.41.0', 'placed')"
+        )
+        conn.execute(
+            "INSERT INTO stories (story_id, title, role, goal_id, status, readiness) "
+            "VALUES ('story-anchor-1', 'Anchor story', 'dev', 'goal-anchor-relabel', "
+            "'open', 'ready')"
+        )
+        conn.commit()
+
+        proposal = package_next_release_proposal(conn=conn, repo_root=str(tmp_path))
+        assert proposal is not None
+        assert proposal["target_goal_id"] == "goal-anchor-relabel"
+        # Not "varc-2": the arc-N label must never leak into the release version.
+        assert proposal["release_version"] == "v0.41.0"
     finally:
         conn.close()
 
@@ -864,5 +974,62 @@ def test_live_35_packaging_regression(tmp_path):
             assert f"story-inp-{i:02d}" in body
     finally:
         conn.close()
+
+
+def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
+    isolated_db, project_dir, monkeypatch
+):
+    import json
+    import synlynk.release_sop as release_sop
+
+    story_id = cmd_story_create(title="ready unrelated story", story_id="story-unrelated-1")
+    cmd_story_ready(story_id)
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO stories (story_id, title, role, status, readiness) "
+            "VALUES ('story-rel-1', 'Release constituent', 'dev', 'done', 'ready')"
+        )
+        conn.execute(
+            "INSERT INTO approval_tickets (story_id, action, issue_url, status, constituent_story_ids) "
+            "VALUES ('v0.33.0', 'release_proposal', 'https://github.com/x/y/issues/99', 'approved', ?)",
+            (json.dumps(["story-rel-1"]),),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    pub_calls = []
+    monkeypatch.setattr(
+        release_sop,
+        "execute_post_release_sop",
+        lambda *a, **k: pub_calls.append((a, k)) or {"success": True},
+    )
+
+    with patch("synlynk.tpm_sweep.archive_superseded_stories"), \
+            patch("synlynk.tpm_sweep.ingest_backlog") as mock_ingest, \
+            patch("synlynk.tpm_sweep.triage_backlog") as mock_triage, \
+            patch("synlynk.tpm_sweep.poll_and_process_proposal_comments", return_value=None), \
+            patch("synlynk.tpm_sweep.poll_and_capture_github_intents", return_value={"captured": 0}), \
+            patch("synlynk.maintainer.run_backlog_burndown_sweep", return_value={"status": "staged"}), \
+            patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
+        mock_ingest.return_value = {"ingested": 0, "duplicates": 0}
+        mock_triage.return_value = []
+        mock_auth.return_value = MagicMock(allowed=True, requires_approval=False)
+        mock_dispatch.return_value = {"id": "job-unrelated", "agent": "codex"}
+
+        result = run_tpm_wake_cycle()
+
+    assert pub_calls == []
+    assert result["post_release"] is not None
+    assert result["post_release"]["release_version"] == "v0.33.0"
+    assert result["post_release"]["blocked"] is True
+    assert result["post_release"]["status"] == "blocked"
+    assert "#5706" in result["post_release"]["reason"]
+    assert result["sweep"]["advanced"] == 1
+    mock_dispatch.assert_called_once()
+    assert result["burndown"] == {"status": "staged"}
 
 
