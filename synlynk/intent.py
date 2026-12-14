@@ -75,23 +75,18 @@ def _graph_candidates(root: Path) -> Iterable[dict[str, str]]:
     except (OSError, ValueError, TypeError):
         pass
 
-    paths = (
-        root / ".synlynk" / "graphify-out" / "graph.json",
-        root / ".synlynk" / "graphify-out" / "graphify-out" / "graph.json",
-    )
-    for graph_path in paths:
-        try:
-            nodes = json.loads(graph_path.read_text()).get("nodes", [])
-        except (OSError, ValueError, TypeError):
-            continue
-        for node in nodes:
-            if isinstance(node, dict) and node.get("id"):
-                yield {
-                    "kind": "code",
-                    "id": str(node["id"]),
-                    "text": " ".join(str(node.get(key, "")) for key in ("label", "file", "id")),
-                }
-        break
+    graph_path = root / ".synlynk" / "graphify-out" / "graph.json"
+    try:
+        nodes = json.loads(graph_path.read_text()).get("nodes", [])
+    except (OSError, ValueError, TypeError):
+        nodes = []
+    for node in nodes:
+        if isinstance(node, dict) and node.get("id"):
+            yield {
+                "kind": "code",
+                "id": str(node["id"]),
+                "text": " ".join(str(node.get(key, "")) for key in ("label", "file", "id")),
+            }
 
 
 def _associate(text: str, conn: sqlite3.Connection, root: Path) -> list[dict[str, Any]]:

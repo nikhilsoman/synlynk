@@ -10,8 +10,19 @@ on:
   workflow_dispatch:
 
 jobs:
+  publication-hold:
+    name: Hold release publication (gh:#5706)
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Fail closed while release publication is disabled
+        run: |
+          echo "Release publication disabled pending gh:#5706" >&2
+          exit 1
+
   guard:
     name: Verify release tag provenance and semver
+    needs: publication-hold
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     steps:
@@ -20,10 +31,33 @@ jobs:
           fetch-depth: 0
       - name: Run release guard (gh:#5618)
         run: python3 scripts/release_guard.py "${GITHUB_REF_NAME}"
+      - name: Report guard result (PASS)
+        if: success()
+        run: |
+          echo "## Release guard: PASS" >> "$GITHUB_STEP_SUMMARY"
+          echo "PASS: release guard accepted ${GITHUB_REF_NAME}." >> "$GITHUB_STEP_SUMMARY"
+      - name: Report guard result (REJECTED)
+        if: failure()
+        run: |
+          echo "## Release guard: REJECTED" >> "$GITHUB_STEP_SUMMARY"
+          echo "REJECTED: release guard rejected ${GITHUB_REF_NAME}." >> "$GITHUB_STEP_SUMMARY"
+          echo "::warning::REJECTED: release guard rejected ${GITHUB_REF_NAME}"
+
+  guard-no-op:
+    name: Release guard no-op (non-tag event)
+    needs: publication-hold
+    runs-on: ubuntu-latest
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+    steps:
+      - name: Report guard result (NO-OP/SKIPPED)
+        run: |
+          echo "## Release guard: NO-OP/SKIPPED" >> "$GITHUB_STEP_SUMMARY"
+          echo "NO-OP/SKIPPED: guard only runs for version tags; ref is ${GITHUB_REF}." >> "$GITHUB_STEP_SUMMARY"
+          echo "::notice::NO-OP/SKIPPED: guard only runs for version tags; ref is ${GITHUB_REF}"
 
   pypi-publish:
     name: Build and publish to PyPI
-    needs: guard
+    needs: [publication-hold, guard]
     runs-on: ubuntu-latest
     permissions:
       id-token: write  # Mandatory for Trusted Publishing to PyPI

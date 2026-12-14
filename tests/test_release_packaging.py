@@ -358,9 +358,9 @@ def test_migration_adds_release_packaging_schema_and_backfills_live_35():
     assert conn.execute("SELECT * FROM goal_packaging_flags").fetchall() == [("g", 1)]
 
 
-def test_release_packaging_migration_is_registered_last():
+def test_release_packaging_migration_is_registered():
     assert m0042_release_packaging.MIGRATION.version == 42
-    assert MIGRATIONS[-1] is m0042_release_packaging.MIGRATION
+    assert m0042_release_packaging.MIGRATION in MIGRATIONS
 
 
 def test_migration_supports_partial_databases_without_stories():

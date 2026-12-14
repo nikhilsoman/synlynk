@@ -1,8 +1,6 @@
 import json
 import os
 import subprocess as _subprocess
-import threading
-import time
 
 from synlynk.worktree import (
     WorktreeEntry,
@@ -66,6 +64,53 @@ def test_build_worktree_entries_computes_nesting():
     by_path = {e.path: e for e in entries}
     assert by_path["/repo/.worktrees/parent"].nested_under is None
     assert by_path["/repo/.worktrees/parent/worktrees/job-1"].nested_under == "/repo/.worktrees/parent"
+
+
+def test_build_worktree_entries_resolves_each_path_once(monkeypatch):
+    from synlynk import worktree as worktree_mod
+
+    raw = [
+        {"path": f"/repo/.worktrees/wt-{index}", "branch": f"branch-{index}", "bare": False}
+        for index in range(100)
+    ]
+    resolved = []
+
+    def fake_realpath(path):
+        resolved.append(path)
+        return path
+
+    monkeypatch.setattr(worktree_mod.os.path, "realpath", fake_realpath)
+
+    entries = worktree_mod._build_worktree_entries(raw, "/repo", "/current")
+
+    assert len(entries) == 100
+    assert len(resolved) <= len(raw) + 2
+
+
+def test_build_worktree_entries_preserves_raw_path_parent_selection(monkeypatch):
+    from synlynk import worktree as worktree_mod
+
+    shorter_raw = "/wt/a"
+    longer_raw = "/worktrees/long-parent-name"
+    child = "/worktrees/child"
+    resolved = {
+        "/repo": "/repo",
+        "/current": "/current",
+        shorter_raw: "/resolved/parent/deeper",
+        longer_raw: "/resolved/parent",
+        child: "/resolved/parent/deeper/child",
+    }
+    monkeypatch.setattr(worktree_mod.os.path, "realpath", resolved.__getitem__)
+    raw = [
+        {"path": shorter_raw, "branch": "short", "bare": False},
+        {"path": longer_raw, "branch": "long", "bare": False},
+        {"path": child, "branch": "child", "bare": False},
+    ]
+
+    entries = worktree_mod._build_worktree_entries(raw, "/repo", "/current")
+
+    by_path = {entry.path: entry for entry in entries}
+    assert by_path[child].nested_under == longer_raw
 
 
 def test_nesting_floor_nested_under_safe_parent_stays_safe():
@@ -384,14 +429,14 @@ def test_cli_registers_worktree_audit_and_clean_subcommands():
     assert args2.json_output is False
 
 
-def test_worktree_status_hint_counts_integrated_worktrees(tmp_path, monkeypatch):
+def test_worktree_status_hint_defers_integrated_worktree_classification(tmp_path, monkeypatch):
     from synlynk.worktree import _worktree_status_hint
 
     repo, wt_dir = _init_repo_with_worktree(tmp_path, branch_ahead_of_main=False)
     monkeypatch.chdir(repo)
 
     hint = _worktree_status_hint()
-    assert hint == {"local": 1, "stale_hint": 1}
+    assert hint is None
 
 
 def test_worktree_status_hint_does_not_count_active_worktrees(tmp_path, monkeypatch):
@@ -401,29 +446,17 @@ def test_worktree_status_hint_does_not_count_active_worktrees(tmp_path, monkeypa
     monkeypatch.chdir(repo)
 
     hint = _worktree_status_hint()
-    assert hint == {"local": 1, "stale_hint": 0}
+    assert hint is None
 
 
-def test_worktree_status_hint_checks_entries_in_parallel(monkeypatch, tmp_path):
+def test_worktree_status_hint_defers_all_worktree_inspection(monkeypatch, tmp_path):
     from synlynk import worktree as worktree_mod
 
-    entries = [worktree_mod.WorktreeEntry(str(tmp_path / f"wt-{i}"), f"branch-{i}") for i in range(4)]
-    thread_names = set()
+    def unexpected_inspection(*_args, **_kwargs):
+        raise AssertionError("status must leave worktree inspection to `worktree audit`")
 
-    monkeypatch.setattr(worktree_mod, "_get_repo_root", lambda: str(tmp_path))
-    monkeypatch.setattr(worktree_mod, "_list_worktrees", lambda *_: entries)
-    monkeypatch.setattr(worktree_mod.os.path, "isdir", lambda _: True)
-
-    def fake_status(path):
-        thread_names.add(threading.current_thread().name)
-        time.sleep(0.02)
-        return False, ""
-
-    monkeypatch.setattr(worktree_mod, "_git_status_dirty", fake_status)
-    monkeypatch.setattr(worktree_mod, "_git_is_ancestor", lambda *_: False)
-
-    assert worktree_mod._worktree_status_hint() == {"local": 4, "stale_hint": 0}
-    assert len(thread_names) > 1
+    monkeypatch.setattr(worktree_mod, "_get_repo_root", unexpected_inspection)
+    assert worktree_mod._worktree_status_hint() is None
 
 
 def test_worktree_status_hint_returns_none_when_no_worktrees(tmp_path, monkeypatch):
@@ -456,7 +489,7 @@ def test_worktree_status_hint_never_invokes_gh(tmp_path, monkeypatch):
 
     monkeypatch.setattr(worktree_mod.subprocess, "run", _guarded_run)
     hint = worktree_mod._worktree_status_hint()
-    assert hint == {"local": 1, "stale_hint": 1}
+    assert hint is None
 
 
 def test_status_terminal_includes_worktrees_line_when_stale_present():

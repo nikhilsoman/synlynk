@@ -595,3 +595,140 @@ def test_zero_file_check_still_fires_below_log_size_threshold(tmp_path, monkeypa
     assert res.tripped is True
     assert job["status"] == STATUS_CIRCUIT_BREAKER_TRIPPED
     assert "zero-file" in res.reason.lower()
+
+
+def test_worktree_observe_logs_projection_and_still_blocks(git_worktree_repo, monkeypatch):
+    from synlynk import dispatch_circuit_breaker as cb
+
+    events = []
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "observe")
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    monkeypatch.setattr(cb, "_prune", lambda root, apply: {"candidates": ["a", "b"], "removed": []})
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: events.append((kind, detail)))
+    res = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert res["allowed"] is False
+    assert events == [("would_prune", {"candidates": ["a", "b"], "projected_count": 148, "count": 150})]
+
+
+def test_worktree_config_error_keeps_baseline(git_worktree_repo, monkeypatch):
+    from synlynk import dispatch_circuit_breaker as cb
+
+    def fail():
+        raise RuntimeError("cfg")
+
+    monkeypatch.setattr(cb, "_flow_mode", fail)
+    monkeypatch.setattr(cb, "_record", lambda *args: None)
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    result = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert result["sentinel"] == "PREFLIGHT_BLOCKED"
+    assert result["reason"] == "excessive git worktrees: 150 active (>= 150 limit)"
+
+
+def test_prune_error_uses_mode_read_before_prune(git_worktree_repo, monkeypatch):
+    from synlynk import dispatch_circuit_breaker as cb
+
+    modes = iter(["observe", "enforce"])
+    events = []
+
+    def fail(root, apply):
+        assert apply is False
+        raise RuntimeError("db")
+
+    monkeypatch.setattr(cb, "_flow_mode", lambda: next(modes))
+    monkeypatch.setattr(cb, "_prune", fail)
+    monkeypatch.setattr(cb, "_record", lambda kind, detail: events.append(kind))
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    assert not cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)["allowed"]
+    assert events == ["prune_error"]
+    assert next(modes) == "enforce"
+
+
+def test_enforce_worktree_prune_recounts(git_worktree_repo, monkeypatch):
+    from synlynk import dispatch_circuit_breaker as cb
+
+    counts = iter([150, 149, 150, 150])
+
+    def prune(root, apply):
+        assert apply is True
+        return {"candidates": ["a"], "removed": ["a"], "kept": {"b": "dirty"}}
+
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
+    monkeypatch.setattr(cb, "_prune", prune)
+    monkeypatch.setattr(cb, "_record", lambda *a: None)
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: next(counts))
+    allowed = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert allowed["allowed"] is True
+    assert allowed["worktree_count"] == 149
+    blocked = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert blocked["sentinel"] == "PREFLIGHT_BLOCKED"
+    assert "pruned 1" in blocked["reason"]
+    assert "dirty" in blocked["reason"]
+
+
+def test_lower_worktree_cap_applies_only_in_enforce_even_without_pruning(git_worktree_repo, monkeypatch):
+    from synlynk import dispatch_circuit_breaker as cb
+    from synlynk import flow_control
+
+    modes = iter(["observe", "enforce", "enforce"])
+    config = {"flow_control": {"worktrees": {"max": 90, "prune_on_preflight": False}}}
+    calls = []
+    monkeypatch.setattr(flow_control, "_load_config", lambda: config)
+    monkeypatch.setattr(cb, "_flow_mode", lambda: next(modes))
+    counts = iter([100, 100, 20])
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: next(counts))
+    monkeypatch.setattr(cb, "_prune", lambda *a: calls.append(a))
+    assert cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)["allowed"]
+    result = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert result["sentinel"] == "PREFLIGHT_BLOCKED"
+    assert "90 limit" in result["reason"]
+    config["flow_control"]["worktrees"]["prune_on_preflight"] = True
+    result = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert result["allowed"]
+    assert not calls
+
+
+def test_queued_preflight_failure_is_visible_in_jobs(git_worktree_repo, monkeypatch, capsys):
+    import synlynk
+    from contextlib import closing
+    from synlynk import dispatch_circuit_breaker as cb
+    from synlynk.dispatch import _create_job_worktree
+    from synlynk.jobs import _dispatch_ready_jobs, cmd_jobs
+
+    with closing(synlynk._get_db()) as conn, conn:
+        conn.execute(
+            "INSERT INTO daemon_jobs (job_id, agent, task, enqueued_at) VALUES "
+            "('job-blocked', 'codex', 'test worktree cap', '2026-12-13T00:00:00')"
+        )
+
+    def dispatch(agent, task, *, job_id, **kwargs):
+        return _create_job_worktree(job_id, agent)
+
+    monkeypatch.setattr(synlynk, "dispatch_agent", dispatch)
+    monkeypatch.setattr(synlynk, "_quota_status_for_agent", lambda *a, **kw: {})
+    monkeypatch.setattr(synlynk, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(cb, "_measure_free_gb", lambda root: 5)
+    assert _dispatch_ready_jobs() == 0
+    with closing(synlynk._get_db()) as conn:
+        status, reason = conn.execute(
+            "SELECT status, blocked_reason FROM daemon_jobs WHERE job_id='job-blocked'"
+        ).fetchone()
+    assert status == "failed"
+    assert reason.startswith("PREFLIGHT_BLOCKED:")
+    cmd_jobs(all_jobs=True)
+    assert "PREFLIGHT_BLOCKED: Dispatch circuit breaker tripped: low disk space" in capsys.readouterr().out
+
+
+def test_enforce_prune_ledger_error_returns_named_block(git_worktree_repo, monkeypatch):
+    import sqlite3
+    from synlynk import dispatch_circuit_breaker as cb
+
+    def unavailable(root, apply):
+        raise sqlite3.OperationalError("ledger locked")
+
+    monkeypatch.setattr(cb, "_flow_mode", lambda: "enforce")
+    monkeypatch.setattr(cb, "_prune", unavailable)
+    monkeypatch.setattr(cb, "_record", lambda *a: None)
+    monkeypatch.setattr(cb, "_count_git_worktrees", lambda root: 150)
+    result = cb.check_dispatch_worktree_circuit_breaker("/r", free_gb_override=100)
+    assert result["sentinel"] == "PREFLIGHT_BLOCKED"
+    assert "ledger locked" in result["reason"]
