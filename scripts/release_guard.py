@@ -15,8 +15,7 @@ import sys
 
 
 def _parse_semver(tag: str):
-    clean = tag.lstrip("v")
-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", clean)
+    match = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
     if not match:
         return None
     return tuple(int(part) for part in match.groups())

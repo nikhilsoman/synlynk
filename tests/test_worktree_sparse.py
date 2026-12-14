@@ -73,9 +73,9 @@ def test_create_sparse_cone_worktree_includes_mandatory_dirs(tmp_path):
     assert os.path.isfile(os.path.join(wt_dir, "project-docs", "roadmap.md"))
     assert os.path.isfile(os.path.join(wt_dir, "synlynk", "app.py"))
 
-    # gh:#2320 — review/CI dirs must be checked out in dispatch worktrees
+    # gh:#2320 / #5778 — review/CI dirs must be checked out; docs excluded from default cones
     assert os.path.isfile(os.path.join(wt_dir, "scripts", "generate_command_docs.py"))
-    assert os.path.isfile(os.path.join(wt_dir, "docs", "archive", "old.md"))
+    assert not os.path.exists(os.path.join(wt_dir, "docs", "archive", "old.md"))
     assert os.path.isfile(os.path.join(wt_dir, "bin", "fixture.sh"))
     assert os.path.isfile(os.path.join(wt_dir, ".github", "workflows", "ci.yml"))
     assert os.path.isfile(os.path.join(wt_dir, "githooks", "pre-commit"))
@@ -121,9 +121,9 @@ def test_dispatch_create_job_worktree_honors_sparse_config(tmp_path, monkeypatch
     assert info["path"]
     assert is_sparse_worktree(info["path"]) is True
     assert os.path.isfile(os.path.join(info["path"], ".synlynk", "config.json"))
-    # gh:#2320 — dispatch worktrees must check out review/CI dirs
+    # gh:#2320 / #5778 — review/CI dirs checked out; docs excluded from default cones
     assert os.path.isfile(os.path.join(info["path"], "scripts", "generate_command_docs.py"))
-    assert os.path.isfile(os.path.join(info["path"], "docs", "archive", "old.md"))
+    assert not os.path.exists(os.path.join(info["path"], "docs", "archive", "old.md"))
     assert os.path.isfile(os.path.join(info["path"], "bin", "fixture.sh"))
     assert os.path.isfile(os.path.join(info["path"], ".github", "workflows", "ci.yml"))
     assert os.path.isfile(os.path.join(info["path"], "githooks", "pre-commit"))

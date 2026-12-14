@@ -1,12 +1,14 @@
 # synlynk-Native Skill Implementation Plan
 
+> **Revised 2026-12-11.** This file is the plan for `goal-483f99a3`. Initiative authority is `docs/strategy/2026-12-11-native-skill-initiative.md`. Design authority is `docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md`. Where a task body below conflicts with the revision, the revision wins. The 24 ready stories still use the old task titles. Do not implement from those titles.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build a self-contained `skills/synlynk/` plugin — 13 ceremony skills forked from the installed `superpowers` plugin with synlynk SOPs woven in, 4 new synlynk-unique skills, a `using-synlynk` meta-skill, per-harness manifest adapters, and a `SessionStart` hook — then collapse `CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursorrules`'s duplicated shared-protocol content into thin pointers generated from that tree, closing issue #5367.
+**Goal:** Ship the Stage 0 pack in the surface spec: 13 forked ceremonies, `using-synlynk`, and nine unique skills. `using-vizor` is not a skill. The generated fence stays. `synlynk init` copies the pack into `.claude/skills/` and `.agents/skills/`. Instruction files become the fence card plus one pointer.
 
 **Architecture:** One canonical markdown skill tree at `skills/synlynk/`, mirroring the proven shape of the installed superpowers plugin (`~/.claude/plugins/cache/superpowers-marketplace/superpowers/5.1.0/`) exactly: per-harness manifest files at the repo root pointing into the tree, one `SessionStart` hook forcibly injecting a meta-skill, and all synlynk CLI operations referenced as plain Bash shell-outs (no new runtime infrastructure — this is Stage 0 of `docs/superpowers/specs/2026-11-18-synlynk-native-skill-design.md`).
 
-**Tech Stack:** Markdown (skills), JSON (plugin manifests, hooks), a small Python generator script (collapses duplication into the 4 instruction files), no application code changes.
+**Tech Stack:** Markdown skills, JSON manifests and hooks, `instruction_sync.py`, and the Stage 0 code in Tasks 26–28 (`proposal` wrappers, `synlynk init` copy-install, sparse cone). The fence generator stays.
 
 ---
 
@@ -46,7 +48,87 @@ GEMINI.md                            # modified: same
 .cursorrules                         # created or modified: same (create if absent)
 ```
 
-Each forked ceremony file has one responsibility (one ceremony); the 4 new skills are clustered by recurring task shape, not by subsystem, per the spec. `instruction_sync.py` is a single-purpose generator, kept separate from `db.py`'s existing `init()` file-writing so this plan doesn't touch `synlynk init`'s behavior.
+Each forked ceremony file has one responsibility (one ceremony). The unique skills are clustered by task, per the surface spec. `instruction_sync.py` generates the pointer. It does not delete the `<!-- synlynk:harness -->` card.
+
+## Revision 2026-12-11
+
+The tree already on `main` is the original 18 directories. Tasks 1–18 bring those files up to the host-compliance contract. They do not re-fork a file that already matches the ceremony. Tasks 19–24 change as follows. Tasks 25–30 are new and have no stories yet.
+
+Every `SKILL.md` must pass `skills-ref validate`. `name` equals the directory. `description` is 1–1024 characters and contains `Use when` and `Not for`. A body is at most 500 lines. `using-synlynk/SKILL.md` is at most 80 lines. The pack-wide `name` plus `description` text stays at or under `SKILL_PACK_DESCRIPTION_BUDGET = 6000`.
+
+`synlynk init` is the only installer. It copies each skill into `.claude/skills/<skill>/` and `.agents/skills/<skill>/`. Copies, not symlinks. Provenance is `metadata.synlynk-installer: synlynk-init` and `metadata.synlynk-source-digest` set to the sha256 of the source `SKILL.md`. Init refreshes a copy only when that provenance is present and the digest differs. Otherwise it warns and leaves the file. A foreign skill of the same name, including Superpowers, is not overwritten. Grok, Muse, and local do not get an installed skill directory. Their path is the fence card plus the CLI.
+
+The command index is generated into `using-synlynk/references/commands.md` from `COMMAND_TAXONOMY`. `using-synlynk/SKILL.md` links it in one line. SessionStart injects the pointer, not the index. `skills/` is added to `MANDATORY_SPARSE_CONE_DIRS` with a test. CI fails when any inventory skill is missing, validation fails, the budget or line caps are exceeded, a temp install does not match, a named `synlynk <cmd>` is absent from `COMMAND_TAXONOMY`, or the fence card fails with no loader present.
+
+### Task 19, replaced
+
+Author `using-synlynk/SKILL.md` at or under 80 lines: the lifecycle pointer (ideate, build, operate, sustain), the room map that replaces `using-vizor`, and one link to `references/commands.md`. Do not paste the 108-command index into the body.
+
+### Task 20, replaced
+
+Keep the four manifests. They point at the canonical tree. They are not the installer. The installer is `synlynk init`, specified in Task 27.
+
+### Task 22, replaced
+
+`instruction_sync.py` shrinks each instruction file to the generated fence card plus one pointer at `using-synlynk`. It does not remove `<!-- synlynk:harness -->`. A second pointer marker is not introduced.
+
+### Task 23, replaced
+
+Run that generator against `CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, and `.cursorrules`. The fence card remains. The SOP prose is gone.
+
+### Task 24, replaced
+
+Final verification is the CI list in this revision, plus the proposal-verb refusal tests in Task 26. Task 24's old "18 files and 4 manifests" check is not the bar.
+
+### Task 25: Author the five added skills
+
+**Files:**
+- Create: `skills/synlynk/setting-up-synlynk/SKILL.md`
+- Create: `skills/synlynk/dispatching-work/SKILL.md`
+- Create: `skills/synlynk/using-proposal-studio/SKILL.md`
+- Create: `skills/synlynk/using-capability-and-cost/SKILL.md`
+- Create: `skills/synlynk/using-context/SKILL.md`
+
+Follow the surface spec's section "Skills added because the audit named a missing task". `dispatching-work` is one job. Swarm lease is a section, not a skill. `using-capability-and-cost` names a harness only at n≥5. `using-context` stays separate from setup. No `using-vizor`.
+
+### Task 26: Proposal CLI wrappers
+
+**Files:**
+- Modify: `synlynk/cli.py`
+- Modify: `synlynk/roadmap_studio.py` only if a wrapper cannot call the existing gesture
+- Test: `tests/test_proposal_cli.py`
+
+Add `synlynk proposal list|approve|hold|revise|drop|reorder|pin` as thin wrappers. Mutating verbs use the studio's role and merge-authority gates. Tests refuse a wrong role and refuse a Companion-originated call. Approve is its own reviewable story. Approve is not `synlynk release`.
+
+### Task 27: Copy-install on init
+
+**Files:**
+- Modify: the `synlynk init` path that writes host files
+- Test: install into a temp home, provenance refresh, foreign-skill refusal
+
+Implement the copy rules in this revision. Do not add `synlynk skills install`. Do not install into `.github/skills/`.
+
+### Task 28: Sparse cone and compliance CI
+
+**Files:**
+- Modify: `synlynk/worktree_sparse.py` (`MANDATORY_SPARSE_CONE_DIRS`)
+- Test: a sparse worktree contains `skills/synlynk/`
+- Test: the budget, line caps, `skills-ref validate`, taxonomy names, and the no-loader fence card
+
+An empty validation loop does not pass.
+
+### Task 29: Command index
+
+**Files:**
+- Create: `skills/synlynk/using-synlynk/references/commands.md` (generated)
+- Test: the file matches `COMMAND_TAXONOMY` and every top-level command is either owned by a skill or a `synlynk help <command>` line
+
+### Task 30: Companion hint
+
+**Files:**
+- Modify: the fence render path in `synlynk/fencing.py`
+
+Ship the text-and-deeplink hint: four lines, and a Vizor URL when the moment needs the room. No `using-companion` skill. OpenUI is not in this plan.
 
 ---
 

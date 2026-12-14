@@ -70,8 +70,8 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
     try:
         result = subprocess.run(
             [
-                "gh", "release", "list", "--limit", "100",
-                "--json", "tagName,isDraft,isPrerelease",
+                "gh", "api", "--paginate", "--slurp",
+                "repos/{owner}/{repo}/releases?per_page=100",
             ],
             capture_output=True,
             text=True,
@@ -79,18 +79,18 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
         )
         if result.returncode != 0:
             return None
-        releases = json.loads(result.stdout)
+        pages = json.loads(result.stdout)
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            return None
+        releases = [release for page in pages for release in page]
+        eligible = [
+            r.get("tag_name", "").lstrip("v")
+            for r in releases
+            if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")
+        ]
+        return max(eligible, key=_ver_tuple) if eligible else None
     except Exception:
         return None
-
-    eligible = [
-        r.get("tagName", "").lstrip("v")
-        for r in releases
-        if not r.get("isDraft") and not r.get("isPrerelease") and r.get("tagName")
-    ]
-    if not eligible:
-        return None
-    return max(eligible, key=_ver_tuple)
 
 
 def _run_upgrade(latest: str) -> None:
