@@ -341,6 +341,7 @@ _TOP_LEVEL_COMMANDS = (
     "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
+    "shadow-review",
     "board", "concierge", "addon", "autonomy", "context",
     "gateway", "spec", "onboard",
 )
@@ -1506,6 +1507,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Bypass harness preflight checks"
     )
     dispatch_parser.add_argument(
+        "--override-wip", metavar="REASON",
+        help="Bypass the dispatch PR WIP limit and audit the reason",
+    )
+    dispatch_parser.add_argument(
         "--dangerously-skip-permissions", "--insecure-skip-permissions", action="store_true", dest="skip_permissions",
         help="Explicitly bypass harness permission prompts (unsafe; opt-in only)",
     )
@@ -1685,6 +1690,28 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "backfill-capability-ratings",
         help="Resolve/create story_ids for completed jobs missing one and write their capability ratings",
     )
+
+    shadow_review_parser = subparsers.add_parser(
+        "shadow-review",
+        help="Record and report non-binding shadow reviews (muse)",
+    )
+    shadow_review_sub = shadow_review_parser.add_subparsers(dest="shadow_review_action")
+    shadow_run_parser = shadow_review_sub.add_parser(
+        "run", help="Dispatch a muse shadow-review job for a PR")
+    shadow_run_parser.add_argument("pr", type=int, help="PR number to shadow-review")
+    shadow_run_parser.add_argument("--job-estimate", type=float, default=1.0,
+        help="Estimated job cost in USD (default: 1.0)")
+    shadow_resolve_parser = shadow_review_sub.add_parser(
+        "resolve", help="Fill shadow rows for a PR with the binding verdict")
+    shadow_resolve_parser.add_argument("pr", type=int, help="PR number to resolve")
+    shadow_resolve_parser.add_argument("--verdict", default=None,
+        help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
+    shadow_resolve_parser.add_argument("--reviewer", default=None,
+        help="Binding reviewer harness; required")
+    shadow_resolve_parser.add_argument("--head-sha", default=None,
+        help="Commit the binding verdict reviewed (>=7 chars); required, only matching shadow rows resolve")
+    shadow_review_sub.add_parser(
+        "report", help="Print the shadow-review upgrade decision")
 
     shell_parser = subparsers.add_parser(
         "shell", help="Spawn a subshell with synlynk context injected")
@@ -1893,6 +1920,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     cost_audit_correct_parser.add_argument("--reason", required=True)
     cost_audit_correct_parser.add_argument("--apply", action="store_true", help="Append the correction; omit to preview")
     cost_audit_sub.add_parser("report", help="Print the read-only cost audit report as JSON")
+    cost_audit_repair = cost_audit_sub.add_parser("repair-muse", help="Preview or repair Muse models and estimated costs")
+    cost_audit_repair.add_argument("--apply", action="store_true", help="Apply the repair; omit to preview")
 
     reprice = cost_sub.add_parser("reprice", help="Price unpriced transcript-derived cost entries")
     reprice.add_argument("--dry-run", action="store_true", help="Preview changes without writing")
@@ -2148,6 +2177,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Verify all modified symbols in PR have associated test coverage via knowledge graph",
     )
     pr_sub.add_parser("gate-status", help="qa block-only merge gate (CI matrix + sentinel health)")
+    pr_stale_parser = pr_sub.add_parser("stale", help="Sweep idle pull requests using the workspace stale mode")
+    pr_stale_parser.add_argument("--dry-run", action="store_true", help="Record proposed actions without GitHub writes")
 
     provenance_parser = subparsers.add_parser("provenance", help="Attest legacy job provenance")
     provenance_sub = provenance_parser.add_subparsers(dest="provenance_action")
@@ -2311,7 +2342,15 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     instr_ack_parser = instructions_sub.add_parser(
         "ack", help="Acknowledge an INSTRUCTION_DRIFT sentinel event"
     )
-    instr_ack_parser.add_argument("file", help="File to acknowledge drift for")
+    instr_ack_parser.add_argument(
+        "file", nargs="?", default=None, help="File to acknowledge drift for"
+    )
+    instr_ack_parser.add_argument(
+        "--pre-commit",
+        action="store_true",
+        dest="pre_commit",
+        help="Fail with exit 1 if unacknowledged drift is detected (for git hooks)",
+    )
 
     marketing_parser = subparsers.add_parser("marketing", help="Manage marketing automations and release collateral")
     marketing_sub = marketing_parser.add_subparsers(dest="marketing_action")
@@ -3242,6 +3281,7 @@ def _dispatch_command(argv=None) -> None:
                         ),
                         scope_paths=getattr(args, "scope_paths", []),
                         requested_model=getattr(args, "model", None),
+                        review_fallback_enabled=not getattr(args, "dry_run", False),
                     )
                     local_pilot_receipt = take_local_pilot_receipt()
                 finally:
@@ -3329,6 +3369,7 @@ def _dispatch_command(argv=None) -> None:
                                  context_mode=getattr(args, "context_mode", "task"),
                                  full_context=getattr(args, "full_context", False),
                                  skip_preflight=getattr(args, "skip_preflight", False),
+                                 override_wip=getattr(args, "override_wip", None),
                                  skip_permissions=getattr(args, "skip_permissions", False),
                                  container_image=getattr(args, "container_image", None),
                                  base=getattr(args, "base", None),
@@ -3404,6 +3445,25 @@ def _dispatch_command(argv=None) -> None:
             help_parsers.get("agent", parser).print_help()
     elif args.command == "backfill-capability-ratings":
         cmd_backfill_capability_ratings()
+    elif args.command == "shadow-review":
+        from synlynk.shadow_review import (
+            cmd_shadow_review_report,
+            cmd_shadow_review_resolve,
+            cmd_shadow_review_run,
+        )
+        action = getattr(args, "shadow_review_action", None)
+        if action == "run":
+            raise SystemExit(cmd_shadow_review_run(
+                args.pr, job_estimate=getattr(args, "job_estimate", 1.0)))
+        elif action == "resolve":
+            raise SystemExit(cmd_shadow_review_resolve(
+                args.pr, verdict=getattr(args, "verdict", None),
+                reviewer=getattr(args, "reviewer", None),
+                head_sha=getattr(args, "head_sha", None)))
+        elif action == "report":
+            raise SystemExit(cmd_shadow_review_report())
+        else:
+            parser.parse_args(["shadow-review", "--help"])
     elif args.command == "charters":
         if getattr(args, "charters_action", None) == "adapt":
             cmd_charters_adapt(threshold=args.threshold, dry_run=not args.write_proposals)
@@ -3645,7 +3705,7 @@ def _dispatch_command(argv=None) -> None:
         elif args.cost_action == "audit":
             from synlynk.cost_audit import (
                 cmd_cost_audit_correct, cmd_cost_audit_import,
-                cmd_cost_audit_reconcile, cmd_cost_audit_report,
+                cmd_cost_audit_reconcile, cmd_cost_audit_report, cmd_cost_audit_repair_muse,
             )
             if args.cost_audit_action == "reconcile":
                 print(json.dumps(cmd_cost_audit_reconcile(), indent=2, sort_keys=True))
@@ -3654,6 +3714,8 @@ def _dispatch_command(argv=None) -> None:
                 print(json.dumps(result, indent=2, sort_keys=True))
             elif args.cost_audit_action == "report":
                 cmd_cost_audit_report()
+            elif args.cost_audit_action == "repair-muse":
+                print(json.dumps(cmd_cost_audit_repair_muse(apply=args.apply), indent=2, sort_keys=True))
             elif args.cost_audit_action == "correct":
                 result = cmd_cost_audit_correct(
                     args.source_kind, args.account, args.record_id,
@@ -3967,6 +4029,9 @@ def _dispatch_command(argv=None) -> None:
         elif args.pr_action == "gate-status":
             from synlynk.qa_gate import cmd_pr_gate_status
             cmd_pr_gate_status()
+        elif args.pr_action == "stale":
+            from synlynk.pr_staleness import cmd_pr_stale
+            return cmd_pr_stale(dry_run=args.dry_run)
     elif args.command == "provenance":
         if getattr(args, "provenance_action", None) == "attest":
             from synlynk.provenance import cmd_provenance_attest
@@ -4026,7 +4091,11 @@ def _dispatch_command(argv=None) -> None:
         elif action == "register":
             cmd_instructions_register(getattr(args, "file", None))
         elif action == "ack":
-            cmd_instructions_ack(args.file)
+            pre_commit = getattr(args, "pre_commit", False)
+            file_arg = getattr(args, "file", None)
+            if not pre_commit and not file_arg:
+                parser.error("the following arguments are required: file (unless --pre-commit is set)")
+            cmd_instructions_ack(file_arg, pre_commit=pre_commit)
         else:
             help_parsers.get("instructions", parser).print_help()
     elif args.command == "harness":

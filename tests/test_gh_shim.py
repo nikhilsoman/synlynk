@@ -418,3 +418,156 @@ def test_gh_shim_engages_under_login_shell(tmp_path):
     assert res.stdout == "gh-ran:my-login-token"
 
 
+@pytest.mark.parametrize("args", [
+    ["pr", "merge", "12"],
+    ["pr", "merge", "12", "--squash"],
+    ["pr", "review", "12", "--approve"],
+    ["pr", "review", "12", "-a"],
+    ["pr", "review", "12", "--request-changes", "--body", "x"],
+    ["pr", "review", "12", "-r", "--body", "x"],
+    ["api", "-X", "POST", "repos/o/r/pulls/12/reviews", "-f", "event=APPROVE"],
+    ["api", "repos/o/r/pulls/12/merge", "-X", "PUT"],
+])
+def test_muse_cannot_approve_request_changes_or_merge(args):
+    from synlynk import gh_shim
+
+    refusal = gh_shim.shadow_harness_refusal(args, env={"SYNLYNK_HARNESS_NAME": "muse"})
+    assert refusal and "shadow" in refusal.lower()
+
+
+def test_muse_may_post_comment_reviews():
+    from synlynk import gh_shim
+
+    assert gh_shim.shadow_harness_refusal(
+        ["pr", "review", "12", "--comment", "--body", "SHADOW (muse): ..."],
+        env={"SYNLYNK_HARNESS_NAME": "muse"}) is None
+
+
+def test_other_harnesses_unaffected():
+    from synlynk import gh_shim
+
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={"SYNLYNK_HARNESS_NAME": "codex"}) is None
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
+
+
+def _publish_policy_to_origin_main(directory):
+    """Commit the directory's policy.json and point refs/remotes/origin/main at it.
+
+    The shadow-review upgrade is only honoured when it is on the trusted ref, so
+    tests that expect an upgrade must put the policy there, not just on disk.
+    """
+    import subprocess
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(directory), "-c", "user.name=t", "-c", "user.email=t@t", *args],
+                       check=True, capture_output=True)
+
+    git("init", "-q")
+    git("add", "-f", ".synlynk/policy.json")
+    git("commit", "-q", "-m", "policy")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")
+
+
+def _write_shadow_policy_file(tmp_path, upgraded):
+    import json
+
+    (tmp_path / ".synlynk" / "policy.json").write_text(json.dumps(
+        {"overrides": {"merge_authority": {"shadow_review": {"upgraded": upgraded}}}}))
+
+
+def _write_shadow_policy(tmp_path, upgraded):
+    (tmp_path / ".synlynk").mkdir(exist_ok=True)
+    _write_shadow_policy_file(tmp_path, upgraded)
+
+
+def test_policy_upgrade_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    _write_shadow_policy(tmp_path, True)
+    _publish_policy_to_origin_main(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    env = {"SYNLYNK_HARNESS_NAME": "muse"}
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env) is None
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env=env)
+
+
+def test_worktree_policy_edit_cannot_lift_the_shim_refusal(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    _write_shadow_policy(tmp_path, False)
+    _publish_policy_to_origin_main(tmp_path)
+    _write_shadow_policy_file(tmp_path, True)  # the harness edits its own checkout
+    monkeypatch.chdir(tmp_path)
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"],
+                                          env={"SYNLYNK_HARNESS_NAME": "muse"})
+
+
+def test_env_var_cannot_self_upgrade_a_shadow_harness(tmp_path, monkeypatch):
+    from synlynk import gh_shim
+
+    _write_shadow_policy(tmp_path, False)
+    monkeypatch.chdir(tmp_path)
+    env = {"SYNLYNK_HARNESS_NAME": "muse", "SYNLYNK_SHADOW_REVIEW_UPGRADED": "1"}
+    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env)
+
+
+_MUSE = {"SYNLYNK_HARNESS_NAME": "muse"}
+
+
+@pytest.mark.parametrize("args", [
+    ["api", "graphql", "-f", "query=mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: APPROVE}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: REQUEST_CHANGES}) { clientMutationId } }"],
+    ["api", "graphql", "-f", "query=mutation { submitPullRequestReview(input:{event: APPROVE}) { clientMutationId } }"],
+    ["api", "graphql", "-F", "query=@mutation.graphql"],
+    ["api", "graphql", "--input", "-"],
+    ["api", "repos/o/r/pulls/12/reviews", "--input", "review.json"],
+    ["api", "graphql", "--input=-"],
+    ["api", "repos/o/r/pulls/12/reviews", "--input=review.json"],
+    ["api", "repos/o/r/pulls/12/reviews", "-F", "event=@payload"],
+    ["api", "repos/o/r/pulls/12/reviews", "--field", "event=@-"],
+    ["api", "repos/o/r/pulls/12/reviews", "--field=event=@payload"],
+])
+def test_muse_cannot_use_graphql_or_input_files_for_binding_actions(args):
+    from synlynk import gh_shim
+
+    assert gh_shim.shadow_harness_refusal(args, env=_MUSE)
+
+
+def test_muse_graphql_reads_and_comment_reviews_are_allowed():
+    from synlynk import gh_shim
+
+    read = ["api", "graphql", "-f", "query=query { viewer { login } }"]
+    comment = ["api", "graphql", "-f",
+               "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: COMMENT}) { clientMutationId } }"]
+    assert gh_shim.shadow_harness_refusal(read, env=_MUSE) is None
+    assert gh_shim.shadow_harness_refusal(comment, env=_MUSE) is None
+
+
+def test_shim_limits_are_documented_and_hold(tmp_path, monkeypatch):
+    """The shim is a convention check: unset identity is allowed, and the docstring says so."""
+    from synlynk import gh_shim
+
+    monkeypatch.chdir(tmp_path)
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
+    assert gh_shim.shadow_harness_refusal(
+        ["pr", "merge", "12"], env={"SYNLYNK_HARNESS_NAME": "something-else"}) is None
+    doc = gh_shim.shadow_harness_refusal.__doc__
+    assert "absolute path" in doc and "unsets" in doc
+
+
+def test_shadow_set_follows_policy_key(tmp_path, monkeypatch):
+    import json
+
+    from synlynk import gh_shim
+
+    (tmp_path / ".synlynk").mkdir()
+    policy = tmp_path / ".synlynk" / "policy.json"
+    monkeypatch.chdir(tmp_path)
+    policy.write_text(json.dumps({"capability_policy": {"shadow_only_harnesses": ["muse", "newcomer"]}}))
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env={"SYNLYNK_HARNESS_NAME": "newcomer"})
+    policy.write_text(json.dumps({"capability_policy": {"shadow_only_harnesses": []}}))
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE) is None
+    policy.write_text("not json")
+    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE)   # malformed policy fails closed

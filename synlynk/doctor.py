@@ -891,7 +891,7 @@ def _hc_agent_profiles() -> HealthCheck:
 
 def _hc_instruction_files() -> HealthCheck:
     """Checks that per-agent instruction files exist at the repo root."""
-    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md"}
+    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md", "muse": "AGENTS.md"}
     missing = [fname for fname in expected.values() if not os.path.exists(fname)]
     if not missing:
         return HealthCheck("instruction_files", "ok", "Agent instruction files present")
@@ -900,6 +900,93 @@ def _hc_instruction_files() -> HealthCheck:
         "warn",
         f"Missing instruction files: {', '.join(missing)}",
         fix="Run: synlynk init",
+    )
+
+
+# Marker opening the harness-resolution block in a shared instruction file
+# (e.g. AGENTS.md). When present, every harness loading the file resolves its
+# own identity row instead of inheriting another harness's directives.
+_HARNESS_RESOLUTION_BLOCK_MARKER = "## Harness resolution (read first)"
+
+
+def _check_instruction_file_sharing(loaded_files, identities=None, contents=None):
+    """Pure check: warn when a harness loads a file carrying another identity.
+
+    loaded_files maps harness name -> instruction file it loads.
+    identities maps file -> set of harnesses whose identity the generated file
+    carries. contents optionally maps file -> current text; a file containing
+    the harness-resolution block is treated as resolved for all its loaders.
+    """
+    identities = identities or {}
+    contents = contents or {}
+    problems = []
+    for harness in sorted(loaded_files):
+        fname = loaded_files[harness]
+        owners = set(identities.get(fname) or set())
+        if harness in owners or not owners:
+            continue
+        if _HARNESS_RESOLUTION_BLOCK_MARKER in contents.get(fname, ""):
+            continue
+        problems.append(
+            f"{harness} loads {fname} but it carries "
+            f"{', '.join(sorted(owners))} identity"
+        )
+    if problems:
+        return {"status": "warn", "detail": "; ".join(problems)}
+    return {"status": "ok", "detail": "instruction files are harness-attributed"}
+
+
+def _generated_instruction_file_identities(files):
+    """Read generated identity markers from repo-root instruction files.
+
+    Returns {file: {harness}} from each file's synlynk:start tool marker. A
+    file carrying the harness-resolution block resolves to the full set of
+    harnesses that load it instead.
+    """
+    identities = {}
+    for fname in sorted(set(files)):
+        try:
+            with open(fname, encoding="utf-8") as f:
+                content = f.read()
+        except OSError:
+            continue
+        if _HARNESS_RESOLUTION_BLOCK_MARKER in content:
+            identities[fname] = {
+                name
+                for name, base in HARNESS_CAPABILITY_BASELINES.items()
+                if base.get("instruction_file") == fname
+            }
+            continue
+        marker = "<!-- synlynk:start"
+        idx = content.find(marker)
+        if idx == -1:
+            continue
+        head = content[idx:idx + 200]
+        tool_idx = head.find('tool="')
+        if tool_idx == -1:
+            continue
+        tool = head[tool_idx + len('tool="'):].split('"', 1)[0]
+        if tool:
+            identities[fname] = {tool}
+    return identities
+
+
+def _hc_instruction_file_sharing() -> HealthCheck:
+    """Warn when a harness loads an instruction file carrying another identity."""
+    loaded = {
+        name: base["instruction_file"]
+        for name, base in HARNESS_CAPABILITY_BASELINES.items()
+        if base.get("instruction_file")
+    }
+    identities = _generated_instruction_file_identities(list(loaded.values()))
+    result = _check_instruction_file_sharing(loaded, identities=identities)
+    if result["status"] == "ok":
+        return HealthCheck("instruction_file_sharing", "ok", result["detail"])
+    return HealthCheck(
+        "instruction_file_sharing",
+        "warn",
+        result["detail"],
+        fix="Regenerate shared instruction files so each loader resolves its own identity block",
     )
 
 
@@ -1911,6 +1998,70 @@ def _hc_pytest_retention() -> HealthCheck:
     )
 
 
+def _check_model_catalog_consistency(
+    configured: dict[str, str | None],
+    catalog_ids: dict[str, set[str]],
+    rate_ids: set[str],
+    discovery_paths: dict[str, str | None],
+) -> dict:
+    """Describe model catalogue gaps without making doctor fail."""
+    findings = []
+    for harness in sorted(set(configured) | set(catalog_ids)):
+        configured_model = configured.get(harness)
+        known = catalog_ids.get(harness, set())
+        if configured_model and configured_model not in known:
+            findings.append(f"{harness}: configured model {configured_model} missing from catalog")
+        unpriced = sorted(known - rate_ids)
+        if unpriced:
+            findings.append(f"{harness}: unpriced models: {', '.join(unpriced)}")
+        if not discovery_paths.get(harness):
+            findings.append(f"{harness}: curated only (no discovery path)")
+    return {
+        "status": "warn" if findings else "ok",
+        "detail": "; ".join(findings) if findings else "model catalogs are consistent",
+    }
+
+
+def _check_model_catalogs() -> HealthCheck:
+    """Gather configured, discovered, and priced model ids for doctor."""
+    from synlynk import models
+
+    catalog_ids: dict[str, set[str]] = {}
+    for spec in models.BUILTIN_MODEL_CATALOG:
+        catalog_ids.setdefault(spec.harness_binding, set()).add(spec.model_id)
+
+    configured = {}
+    readers = getattr(models, "_CONFIG_MODEL_READERS", {})
+    for harness, reader in readers.items():
+        try:
+            configured[harness] = reader()
+        except Exception:
+            configured[harness] = None
+    tiers = models.load_model_catalog().get("tiers", {})
+    for harness, model_id in tiers.get("pro", {}).items():
+        configured.setdefault(harness, model_id)
+
+    rates_path = Path(__file__).with_name("model_rates.json")
+    try:
+        rate_ids = set(json.loads(rates_path.read_text(encoding="utf-8")).get("models", {}))
+    except (OSError, TypeError, ValueError):
+        rate_ids = set()
+
+    discovery_paths = {
+        harness: (
+            "cli" if harness in models.CLI_MODEL_LIST_COMMANDS
+            else "config" if harness in readers
+            else "provider_catalog" if harness == "muse"
+            else None
+        )
+        for harness in catalog_ids
+    }
+    result = _check_model_catalog_consistency(
+        configured, catalog_ids, rate_ids, discovery_paths
+    )
+    return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -1919,6 +2070,7 @@ HEALTH_CHECKS = [
     _hc_config_schema,
     _hc_policy_schema,
     _hc_model_registry,
+    _check_model_catalogs,
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_todo_drift,
@@ -1934,6 +2086,7 @@ HEALTH_CHECKS = [
     _hc_identity_file_perms,
     _hc_agent_profiles,
     _hc_instruction_files,
+    _hc_instruction_file_sharing,
     _hc_model_rates,
     _hc_pr_review_cycles,
     _hc_version_current,
@@ -2257,6 +2410,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
             "agy": "GEMINI.md",
             "grok": "GROK.md",
             "codex": "AGENTS.md",
+            "muse": "AGENTS.md",
         }
         cfg_roles = _pkg("load_config")().get("roles", {})
         roles_issues = []

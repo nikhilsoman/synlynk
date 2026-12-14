@@ -2,6 +2,8 @@
 
 ## Status
 
+Initiative authority is `docs/strategy/2026-12-11-native-skill-initiative.md`. This file is the design. The goal is `goal-483f99a3`. Do not open another goal for this work.
+
 Accepted with cuts, 2026-12-09, by decide panel `dec-977d461f` (claude, codex, grok). Agy was probed with `agy -p` immediately before the sitting and returned `RESOURCE_EXHAUSTED` (HTTP 429). No Agy vote is counted. The record is `project-docs/decisions/2026-12-09-assess-the-revised-consolidated-synlynk.md`. This accepts the revision of the inventory in `dec-c2381de2`. It is not implementation approval.
 
 The panel's conditions, now part of this spec: `skills/` in the sparse cone has a test that asserts it; the fence card names which skill to load for ideate, build, operate, and sustain; proposal verbs are thin wrappers that use the same role and merge-authority gates as the studio, with refusal tests for a wrong role and for a Companion-originated call. The autonomy ladder stays out of Stage 0. Claude asked for that cut. Codex and grok did not argue it. The recorded decision still lists it as a cut, and this spec follows that record.
@@ -100,7 +102,7 @@ The fence, written by `synlynk/parity.py` and `synlynk/probe.py`, carries genera
 
 Stage 0 shrinks each instruction file to that contract card plus one pointer at `using-synlynk`. The card names the skill for each lifecycle phase: ideate, build, operate, sustain. Always-on rules stay CLI gates. "Do not commit to main" may be restated on the card. It is enforced by the hook.
 
-`skills/` is added to `MANDATORY_SPARSE_CONE_DIRS`, with a test that a sparse worktree contains `skills/synlynk/`. A dispatched worktree that cannot see the pack does not have this design. `synlynk init` is the only installer. It copies each skill directory into `.claude/skills/` and `.agents/skills/`. Copies, not symlinks. The installed copies are generated and are never hand-edited. Shell-outs prefer `synlynk … --json` where the command supports it. Grok, Muse, and local have no native skill loader, so their path is the CLI plus the fence card until a loader exists. They do not get a skill directory.
+`skills/` is added to `MANDATORY_SPARSE_CONE_DIRS`, with a test that a sparse worktree contains `skills/synlynk/`. A dispatched worktree that cannot see the pack does not have this design. `synlynk init` is the only installer. It copies each skill directory into `.claude/skills/` and `.agents/skills/`. Copies, not symlinks. The installed copies are generated and are never hand-edited. Shell-outs prefer `synlynk … --json` where the command supports it. Muse scans `.claude/skills` and `.agents/skills` in a trusted workspace (verified 2026-12-13, addendum 6.0.1), so the same copies reach it, and dispatch must pass `--trust-workspace`. Grok scans `.claude/skills`. Neither has a Synlynk loader of its own. Local has no skill loader, so its path is the CLI plus the fence card, and it gets no skill directory.
 
 ## Lifecycle split
 
@@ -169,8 +171,8 @@ The index is `using-synlynk/references/commands.md`, generated from `COMMAND_TAX
 
 | Destination | Who reads it |
 |---|---|
-| `.claude/skills/<skill>/` | Claude Code. Grok also scans this tree, and still has no Synlynk loader of its own. |
-| `.agents/skills/<skill>/` | Codex, Cursor, and Antigravity. |
+| `.claude/skills/<skill>/` | Claude Code. Grok also scans this tree, and Muse does in a trusted workspace only; neither has a Synlynk loader of its own. |
+| `.agents/skills/<skill>/` | Codex, Cursor, Antigravity, and Muse (trusted workspace only). |
 
 Install rules:
 
@@ -178,7 +180,7 @@ Install rules:
 - Each installed `SKILL.md` carries installer provenance in the Agent Skills `metadata` map: `synlynk-installer: synlynk-init` and `synlynk-source-digest` set to the sha256 of the source `SKILL.md`. Both values are strings.
 - If a same-name skill is already installed and that provenance is present, and the digest differs from the current source, `init` refreshes the copy.
 - If a same-name skill is already installed and that provenance is absent, `init` warns and leaves the file untouched. A foreign skill, including an installed Superpowers ceremony of the same name, is not overwritten.
-- Grok, Muse, and local receive no installed skill directory. The fence card plus the CLI is their path.
+- Grok and Muse need no adapter of their own: Muse scans both trees (verified 2026-12-13, addendum 6.0.1) but only in a trusted workspace, so dispatch must pass `--trust-workspace`; Grok scans `.claude/skills`. Neither has a Synlynk loader. Local receives no installed skill directory. The fence card plus the CLI is the fallback path.
 
 Every `SKILL.md` must pass `skills-ref validate` before it is installed:
 
