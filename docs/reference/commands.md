@@ -154,6 +154,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release
+- `pr stale` (secondary) — sustain
 - `policy check-merge` (secondary) — release
 - `policy show` (secondary) — sustain
 - `policy sync-branch-protection` (secondary) — sustain
@@ -182,7 +183,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost audit repair-muse` (secondary) — sustain
 - `cost capture-session` (secondary) — sustain
+- `cost reprice` (secondary) — sustain
+- `cost session` (secondary) — sustain
 - `cost link-session` (secondary) — sustain
 - `cost backfill-native` (secondary) — sustain
 - `hook` (secondary) — sustain
@@ -199,6 +203,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
 - `capability regen` (secondary) — sustain
+- `shadow-review run` (secondary) — sustain
+- `shadow-review resolve` (secondary) — sustain
+- `shadow-review report` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain

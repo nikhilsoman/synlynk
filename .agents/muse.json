@@ -1,12 +1,12 @@
 {
   "agent": "muse",
   "harness": "muse",
-  "model": "muse-spark",
+  "model": "muse-spark-1.3",
   "dispatch_flags": [
     "--json",
     "--approval-mode",
     "never",
     "--model",
-    "muse-spark"
+    "muse-spark-1.3"
   ]
 }

@@ -29,7 +29,7 @@ def assert_release_publication_enabled() -> None:
     )
 
 
-def get_current_repo_version(repo_root: str = ".") -> str:
+def get_current_repo_version(repo_root: str = ".") -> Optional[str]:
     """Read the version string from the VERSION file in the repo root."""
     vfile = os.path.join(repo_root, "VERSION")
     if os.path.isfile(vfile):
@@ -38,7 +38,7 @@ def get_current_repo_version(repo_root: str = ".") -> str:
                 return f.read().strip()
         except Exception as exc:
             logger.warning("Failed to read VERSION file: %s", exc)
-    return "0.32.5"
+    return None
 
 
 def extract_release_notes(version: str, repo_root: str = ".") -> str:
@@ -219,8 +219,8 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
     try:
         res = subprocess.run(
             [
-                "gh", "release", "list", "--limit", "100",
-                "--json", "tagName,isLatest,isDraft,isPrerelease",
+                "gh", "api", "--paginate", "--slurp",
+                "repos/{owner}/{repo}/releases?per_page=100",
             ],
             cwd=repo_root,
             capture_output=True,
@@ -228,21 +228,32 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
             timeout=30,
         )
         if res.returncode != 0:
-            return False, f"gh release list failed: {res.stderr.strip()}"
-        releases = _json.loads(res.stdout)
+            return False, f"gh api release list failed: {res.stderr.strip()}"
+        pages = _json.loads(res.stdout)
+        if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
+            return False, "unexpected release list response shape"
+        releases = [release for page in pages for release in page]
+        eligible = [r for r in releases if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")]
+        if not eligible:
+            return True, "no eligible releases to reconcile"
+        max_release = max(eligible, key=lambda r: _ver_tuple(r["tag_name"].lstrip("v")))
+        tag = max_release["tag_name"]
+    except Exception as exc:
+        return False, f"reconcile_latest_release exception: {exc}"
+    try:
+        view_res = subprocess.run(
+            ["gh", "api", "repos/{owner}/{repo}/releases/latest"],
+            cwd=repo_root, capture_output=True, text=True, timeout=30,
+        )
+        if view_res.returncode != 0 and "HTTP 404" not in view_res.stderr:
+            return False, f"gh latest release lookup failed: {view_res.stderr.strip()}"
+        if view_res.returncode == 0 and _json.loads(view_res.stdout).get("tag_name") == tag:
+            return True, f"{tag} is already latest"
     except Exception as exc:
         return False, f"reconcile_latest_release exception: {exc}"
 
-    eligible = [r for r in releases if not r.get("isDraft") and not r.get("isPrerelease")]
-    if not eligible:
-        return True, "no eligible releases to reconcile"
-
-    max_release = max(eligible, key=lambda r: _ver_tuple(r["tagName"].lstrip("v")))
-    if max_release.get("isLatest"):
-        return True, f"{max_release['tagName']} is already latest"
-
     edit_res = subprocess.run(
-        ["gh", "release", "edit", max_release["tagName"], "--latest"],
+        ["gh", "release", "edit", tag, "--latest"],
         cwd=repo_root,
         capture_output=True,
         text=True,
@@ -250,7 +261,7 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
     )
     if edit_res.returncode != 0:
         return False, f"gh release edit --latest failed: {edit_res.stderr.strip()}"
-    return True, f"promoted {max_release['tagName']} to latest"
+    return True, f"promoted {tag} to latest"
 
 
 def mark_milestone_shipped_in_db(
@@ -318,6 +329,9 @@ def execute_post_release_sop(
 
     if not version:
         version = get_current_repo_version(repo_root)
+
+    if not version or not version.strip():
+        raise ValueError("release version is required")
 
     clean_ver = version.lstrip("v")
     results: Dict[str, Any] = {

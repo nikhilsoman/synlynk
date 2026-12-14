@@ -200,6 +200,12 @@ def publish_generation(repo_root: str, staging: Path, gen_id: str) -> Path:
     generations_dir.mkdir(parents=True, exist_ok=True)
     final = generations_dir / gen_id
     if final.exists():
+        for name, expected in artifacts.items():
+            if not (final / name).is_file() or _sha256(final / name) != expected:
+                shutil.rmtree(staging, ignore_errors=True)
+                raise ValueError(
+                    f"generation {gen_id} failed validation: published {name} does not match its manifest hash"
+                )
         shutil.rmtree(staging, ignore_errors=True)
     else:
         os.replace(staging, final)
@@ -233,6 +239,12 @@ def _mirror_legacy(repo_root: str, generation_dir: Path, gen_id: str) -> bool:
             mdoc["built_at_commit"] = commit
             atomic_write_text(manifest_target, json.dumps(mdoc))
         atomic_write_text(legacy / "GENERATION", gen_id + "\n")
+        docgraph = generation_dir / "docgraph.json"
+        if docgraph.is_file():
+            atomic_write_text(
+                Path(repo_root) / ".synlynk" / "docgraph.json",
+                docgraph.read_text(encoding="utf-8"),
+            )
         return True
     except (OSError, ValueError) as exc:
         print(

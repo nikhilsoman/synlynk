@@ -246,6 +246,110 @@ def test_inject_renders_content_pack_as_markdown():
     assert "implement widget" in rendered
 
 
+def test_measure_context_window_growth_bounds_and_preempts_before_limit():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth(
+        [100, 200, 300, 400],
+        window_tokens=500,
+        warning_ratio=0.75,
+        preempt_ratio=0.8,
+    )
+
+    assert assessment == {
+        "current_tokens": 400,
+        "peak_tokens": 400,
+        "growth_tokens": 300,
+        "window_tokens": 500,
+        "usage_ratio": 0.8,
+        "status": "preempt",
+        "remaining_tokens": 100,
+        "recommended_budget": 0,
+    }
+
+
+def test_measure_context_window_growth_handles_empty_samples():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth([], window_tokens=1000)
+
+    assert assessment["status"] == "unknown"
+    assert assessment["current_tokens"] == 0
+    assert assessment["recommended_budget"] == 850
+
+
+def test_measure_context_window_growth_uses_current_after_compaction():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth([400, 900, 200], window_tokens=1000)
+
+    assert assessment["peak_tokens"] == 900
+    assert assessment["current_tokens"] == 200
+    assert assessment["usage_ratio"] == 0.2
+    assert assessment["status"] == "ok"
+    assert assessment["remaining_tokens"] == 800
+    assert assessment["recommended_budget"] == 650
+
+
+def test_measure_context_window_growth_reports_ok_and_warn_budgets_within_remaining():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    ok = measure_context_window_growth([500], window_tokens=1000)
+    warn = measure_context_window_growth([800], window_tokens=1000)
+
+    assert ok["status"] == "ok"
+    assert ok["recommended_budget"] == 350
+    assert warn["status"] == "warn"
+    assert warn["recommended_budget"] == 50
+    assert warn["recommended_budget"] <= warn["remaining_tokens"]
+
+
+def test_measure_context_window_growth_validates_window_and_ratios():
+    import pytest
+    from synlynk.context_compaction import measure_context_window_growth
+
+    invalid_calls = [
+        ({"window_tokens": 0},),
+        ({"window_tokens": 100, "warning_ratio": 0},),
+        ({"window_tokens": 100, "warning_ratio": 0.9, "preempt_ratio": 0.8},),
+        ({"window_tokens": 100, "preempt_ratio": 1.1},),
+    ]
+    for (kwargs,) in invalid_calls:
+        with pytest.raises(ValueError):
+            measure_context_window_growth([], **kwargs)
+
+
+def test_measure_context_window_growth_rejects_non_numeric_samples():
+    import pytest
+    from synlynk.context_compaction import measure_context_window_growth
+
+    for samples in ([None], ["100"], [True]):
+        with pytest.raises(ValueError):
+            measure_context_window_growth(samples, window_tokens=1000)
+
+
+def test_measure_context_window_growth_clamps_negative_and_over_limit_samples():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth([-10, 1200], window_tokens=1000)
+
+    assert assessment["current_tokens"] == 1200
+    assert assessment["peak_tokens"] == 1200
+    assert assessment["usage_ratio"] == 1.0
+    assert assessment["status"] == "preempt"
+    assert assessment["remaining_tokens"] == 0
+    assert assessment["recommended_budget"] == 0
+
+
+def test_measure_context_window_growth_status_matches_rounded_ratio():
+    from synlynk.context_compaction import measure_context_window_growth
+
+    assessment = measure_context_window_growth([849999], window_tokens=1_000_000)
+
+    assert assessment["usage_ratio"] == 0.85
+    assert assessment["status"] == "preempt"
+
+
 
 
 
