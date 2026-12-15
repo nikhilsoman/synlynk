@@ -3676,6 +3676,8 @@ def _dispatch_command(argv=None) -> None:
             f"sweep pass: {summary['advanced']} advanced, "
             f"{summary['parked']} parked, {summary['failed']} failed"
         )
+        for failure in summary.get("failure_reasons", []):
+            print(f"  failed {failure['story_id']}: {failure['reason']}")
     elif args.command == "tpm" and args.tpm_command == "wake":
         from synlynk.tpm_sweep import run_tpm_wake_cycle
 
