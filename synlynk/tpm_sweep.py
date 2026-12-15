@@ -382,8 +382,8 @@ def run_tpm_wake_cycle() -> dict:
     conn = _get_db()
     try:
         archive_superseded_stories(conn=conn)
-        ingest_backlog(db_conn=conn, mine_specs=True)
-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
+        ingest_backlog(db_conn=conn)
+        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
 
         decide_resolved = 0
         for item in triaged_items:
