@@ -384,6 +384,56 @@ def test_reconcile_latest_release_does_not_promote_on_other_lookup_errors(monkey
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("object_type,peeled,message", [
+    ("tag", "stale", "synlynk-release: stale"),
+    ("commit", "head", "synlynk-release: head"),
+    ("tag", "head", "missing provenance"),
+])
+def test_existing_release_tag_must_have_valid_provenance(monkeypatch, object_type, peeled, message):
+    import subprocess
+    import synlynk.release_sop as sop
+
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda: None, raising=False)
+
+    def run(args, **kwargs):
+        if args[:3] == ["git", "tag", "--points-at"]:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if args[:3] == ["git", "rev-parse", "-q"]:
+            return subprocess.CompletedProcess(args, 0, stdout="tag-object\n", stderr="")
+        if args == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(args, 0, stdout="head\n", stderr="")
+        if args[:2] == ["git", "for-each-ref"]:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{object_type}\n{peeled}\n{message}\n", stderr="")
+        raise AssertionError(f"unexpected Git mutation: {args}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    ok, message = create_and_push_git_tag("1.3.0")
+    assert not ok
+    assert "provenance" in message
+
+
+def test_publish_recognizes_release_created_before_response_was_lost(monkeypatch):
+    import subprocess
+    import synlynk.gh_role as gh_role
+    import synlynk.release_sop as sop
+
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda: None)
+
+    def run(args, **kwargs):
+        if args[:3] == ["gh", "release", "create"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="already exists")
+        if args[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout='{"tagName":"v1.3.0","url":"https://example.test/release","isDraft":false}', stderr="",
+            )
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gh_role, "run_gh_as_role", lambda role, args, **kw: run(["gh", *args], **kw))
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sop, "reconcile_latest_release", lambda **kw: (True, "ok"))
+    assert sop.publish_github_release("1.3.0", "notes") == (True, "https://example.test/release")
+
+
 def test_reconcile_latest_release_promotes_max_semver(monkeypatch):
     import subprocess as subprocess_mod
     from synlynk.release_sop import reconcile_latest_release

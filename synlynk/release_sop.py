@@ -10,6 +10,7 @@ Executes closed-loop post-release operations upon milestone completion:
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import subprocess
@@ -72,6 +73,34 @@ def extract_release_notes(version: str, repo_root: str = ".") -> str:
         return f"## [v{clean_ver}]\n\nAutonomous release v{clean_ver}."
 
 
+def validate_local_release_tag(version: str, repo_root: str = ".") -> bool:
+    """Return whether a matching tag exists, refusing unsafe local tags."""
+    tag_ref = f"refs/tags/v{version.lstrip('v')}"
+    exists = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", tag_ref],
+        cwd=repo_root, capture_output=True, text=True,
+    )
+    if exists.returncode == 1:
+        return False
+    if exists.returncode:
+        raise RuntimeError(f"Cannot inspect {tag_ref}: {exists.stderr.strip()}")
+
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo_root, capture_output=True, text=True,
+    )
+    tag = subprocess.run(
+        ["git", "for-each-ref", "--format=%(objecttype)%0a%(*objectname)%0a%(contents)", tag_ref],
+        cwd=repo_root, capture_output=True, text=True,
+    )
+    sha = head.stdout.strip()
+    fields = tag.stdout.splitlines()
+    markers = [line for line in fields[2:] if line.startswith("synlynk-release:")]
+    if (head.returncode or tag.returncode or not sha or fields[:2] != ["tag", sha]
+            or markers != [f"synlynk-release: {sha}"]):
+        raise RuntimeError(f"Refusing {tag_ref}: expected an annotated tag at HEAD with matching release provenance")
+    return True
+
+
 def create_and_push_git_tag(
     version: str,
     repo_root: str = ".",
@@ -97,6 +126,8 @@ def create_and_push_git_tag(
             capture_output=True,
             text=True,
         )
+        if points_at_head.returncode:
+            return False, f"Cannot inspect tags at HEAD: {points_at_head.stderr.strip()}"
         existing_tags_at_head = [
             t for t in points_at_head.stdout.split() if t.startswith("v") and t != tag_name
         ]
@@ -106,14 +137,7 @@ def create_and_push_git_tag(
                 f"{existing_tags_at_head} (gh:#5618 — one release per commit)"
             )
 
-        # Check if tag exists locally
-        res = subprocess.run(
-            ["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag_name}"],
-            cwd=repo_root,
-            capture_output=True,
-            text=True,
-        )
-        if res.returncode != 0:
+        if not validate_local_release_tag(version, repo_root):
             head_sha_res = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
                 cwd=repo_root,
@@ -121,11 +145,14 @@ def create_and_push_git_tag(
                 text=True,
             )
             head_sha = head_sha_res.stdout.strip()
+            if head_sha_res.returncode or not head_sha:
+                return False, f"Cannot resolve HEAD: {head_sha_res.stderr.strip()}"
             # Tag does not exist; create it
             create_res = subprocess.run(
                 [
                     "git", "tag", "-a", tag_name, "-m",
                     f"Release {tag_name}\n\nsynlynk-release: {head_sha}",
+                    head_sha,
                 ],
                 cwd=repo_root,
                 capture_output=True,
@@ -137,7 +164,7 @@ def create_and_push_git_tag(
 
         if push:
             push_res = subprocess.run(
-                ["git", "push", "origin", tag_name],
+                ["git", "push", "--no-follow-tags", "origin", f"refs/tags/{tag_name}:refs/tags/{tag_name}"],
                 cwd=repo_root,
                 capture_output=True,
                 text=True,
@@ -163,6 +190,7 @@ def publish_github_release(
     if dry_run:
         return True, f"[DRY-RUN] Would publish GitHub release {tag_name}"
     assert_release_publication_enabled()
+    create_args = ["release", "create", tag_name, "--verify-tag", "--title", tag_name, "--notes", notes]
 
     # Try publishing via synlynk gh_role
     try:
@@ -170,11 +198,7 @@ def publish_github_release(
 
         res = run_gh_as_role(
             "qa",
-            [
-                "release", "create", tag_name,
-                "--title", tag_name,
-                "--notes", notes,
-            ],
+            create_args,
             cwd=repo_root,
             timeout=30,
         )
@@ -191,7 +215,7 @@ def publish_github_release(
     # Fallback to direct gh CLI
     try:
         res = subprocess.run(
-            ["gh", "release", "create", tag_name, "--title", tag_name, "--notes", notes],
+            ["gh", *create_args],
             cwd=repo_root,
             capture_output=True,
             text=True,
@@ -200,9 +224,25 @@ def publish_github_release(
         if res.returncode == 0:
             reconcile_latest_release(repo_root=repo_root)
             return True, res.stdout.strip() or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
-        return False, f"gh release create failed: {res.stderr.strip()}"
+        error = f"gh release create failed: {res.stderr.strip()}"
     except Exception as exc:
-        return False, f"GitHub release creation exception: {exc}"
+        error = f"GitHub release creation exception: {exc}"
+
+    # A timed-out request may have created the release. Accept a published
+    # release for the verified tag so a retry can finish roadmap closeout.
+    try:
+        existing = subprocess.run(
+            ["gh", "release", "view", tag_name, "--json", "tagName,isDraft,url"],
+            cwd=repo_root, capture_output=True, text=True, timeout=30,
+        )
+        if existing.returncode == 0:
+            release = json.loads(existing.stdout)
+            if release["tagName"] == tag_name and release["isDraft"] is False and release["url"]:
+                reconcile_latest_release(repo_root=repo_root)
+                return True, release["url"]
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        logger.warning("Could not verify existing GitHub release %s", tag_name)
+    return False, error
 
 
 def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
