@@ -70,3 +70,8 @@ def test_policy_defaults_produce_closed_gate_config(tmp_path, monkeypatch):
     policy = load_policy(repo_path=str(repo), workspace_name="default")
     cfg = load_gate_config(policy)
     assert cfg == GateConfig(mode="off", approvers=[], ttl_hours=72)
+
+
+def test_dry_run_is_a_valid_mode():
+    cfg = load_gate_config({"release_authority": {"approval_gate_mode": "dry_run"}})
+    assert cfg.mode == "dry_run"
