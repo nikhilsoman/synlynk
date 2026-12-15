@@ -13,11 +13,13 @@ def release_repo(tmp_path, monkeypatch):
     remote = tmp_path / "remote.git"
     subprocess.run(["git", "init", "-qb", "main", str(root)], check=True)
     subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
     (root / "VERSION").write_text("1.2.3\n")
     (root / "CHANGELOG.md").write_text("## [v1.2.3]\n\n- Release notes\n")
     subprocess.run(["git", "add", "."], cwd=root, check=True)
     subprocess.run(
-        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "Release"],
+        ["git", "commit", "-qm", "Release"],
         cwd=root, check=True,
     )
     subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=root, check=True)
