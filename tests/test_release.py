@@ -32,7 +32,7 @@ def _stub_release_dependencies(monkeypatch, events, *, validate_closeout=False):
     import synlynk.release_sop as release_sop
 
     monkeypatch.setattr(policy, "check_authority", lambda *args, **kwargs: policy.AuthorityResult(allowed=True))
-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
     if not validate_closeout:
         monkeypatch.setattr(synlynk_init, "_validate_release_closeout", lambda version: None)
     real_run = subprocess.run
