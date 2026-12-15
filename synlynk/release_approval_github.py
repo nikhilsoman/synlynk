@@ -1,4 +1,4 @@
-"""Read GitHub approval evidence for the release gate."""
+"""Read GitHub approval evidence and create durable release refs."""
 
 from __future__ import annotations
 
@@ -19,6 +19,10 @@ Runner = Callable[[list[str]], CompletedProcess[str]]
 
 class AmbiguousApproval(ValueError):
     """More than one ticket could supply approval."""
+
+
+class ClaimExists:
+    """Sentinel returned when GitHub reports that a claim already exists."""
 
 
 def _run_api(args: list[str]) -> CompletedProcess[str]:
@@ -87,14 +91,61 @@ def _read_ref(runner: Runner, endpoint: str) -> str | None:
     return sha
 
 
-def read_claim(runner: Runner, repo: str, version: str, digest: str) -> tuple[dict | None, bool]:
+def _claim_ref(version: str, digest: str) -> str:
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or not re.fullmatch(r"[0-9a-f]{12}", digest):
         raise ValueError("invalid release ref name")
-    endpoint = f"repos/{repo}/git/ref/release-claims/v{version}-{digest}"
+    return f"release-claims/v{version}-{digest}"
+
+
+def read_claim(runner: Runner, repo: str, version: str, digest: str) -> tuple[dict | None, bool]:
+    endpoint = f"repos/{repo}/git/ref/{_claim_ref(version, digest)}"
     sha = _read_ref(runner, endpoint)
     done = _read_ref(runner, f"{endpoint}-done") is not None
     claim = {"sha": sha, "digest": digest} if sha is not None else None
     return claim, done
+
+
+def _create_ref(runner: Runner, repo: str, ref: str, sha: str) -> bool:
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
+        raise ValueError("invalid GitHub repository")
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("invalid release ref SHA")
+    result = runner([
+        "api", "--method", "POST", f"repos/{repo}/git/refs",
+        "-f", f"ref=refs/{ref}", "-f", f"sha={sha}",
+    ])
+    if result.returncode:
+        if result.stderr.strip() == "gh: Reference already exists (HTTP 422)":
+            return False
+        raise RuntimeError("GitHub release ref creation failed")
+    payload = json.loads(result.stdout)
+    if payload["ref"] != f"refs/{ref}" or payload["object"]["sha"] != sha:
+        raise ValueError("GitHub returned an unexpected release ref")
+    return True
+
+
+def create_claim(
+    runner: Runner, repo: str, candidate: Candidate, approval_comment_id: int, attempt_id: str,
+) -> type[ClaimExists] | None:
+    """Create the claim once. On collision, the caller must verify a resume."""
+    if type(approval_comment_id) is not int or approval_comment_id <= 0:
+        raise ValueError("invalid approval comment ID")
+    if not isinstance(attempt_id, str) or not attempt_id.strip():
+        raise ValueError("invalid release attempt ID")
+    # Direct commit refs have no annotation fields for the approval or attempt IDs.
+    ref = _claim_ref(candidate.version, short_digest(candidate))
+    if not _create_ref(runner, repo, ref, candidate.commit_sha):
+        return ClaimExists
+    return None
+
+
+def create_done(runner: Runner, repo: str, candidate: Candidate) -> None:
+    """Create the completion ref, accepting a retry only at the same SHA."""
+    ref = f"{_claim_ref(candidate.version, short_digest(candidate))}-done"
+    if _create_ref(runner, repo, ref, candidate.commit_sha):
+        return
+    if _read_ref(runner, f"repos/{repo}/git/ref/{ref}") != candidate.commit_sha:
+        raise RuntimeError("GitHub release completion ref does not match the candidate")
 
 
 def _evaluate_from_github(
