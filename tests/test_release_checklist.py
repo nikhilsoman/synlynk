@@ -1,5 +1,5 @@
 def test_release_checklist_marks_roadmap_arc_shipped(tmp_path, monkeypatch):
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
 
     sync_calls = []
     monkeypatch.setattr(
@@ -36,7 +36,7 @@ def test_release_checklist_marks_roadmap_arc_shipped(tmp_path, monkeypatch):
 
 def test_release_checklist_resolves_relabelled_arc_by_release_anchor(tmp_path, monkeypatch):
     import sqlite3
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
 
     sync_calls = []
     monkeypatch.setattr(
@@ -68,7 +68,7 @@ def test_release_checklist_resolves_relabelled_arc_by_release_anchor(tmp_path, m
 
 def test_closeout_does_not_mark_incomplete_goals_shipped(project_dir, monkeypatch):
     import pytest
-    import synlynk
+    import synlynk.release_publish as synlynk
     monkeypatch.setattr(synlynk, "_try_sync_arc_by_version", lambda *args: None)
     conn = synlynk._get_db()
     conn.executemany(
@@ -89,7 +89,7 @@ def test_closeout_does_not_mark_incomplete_goals_shipped(project_dir, monkeypatc
 def test_closeout_syncs_eligible_view_arc_after_closing_database(project_dir, monkeypatch):
     import sqlite3
     import pytest
-    import synlynk
+    import synlynk.release_publish as synlynk
 
     conn = synlynk._get_db()
     conn.execute(
@@ -115,7 +115,7 @@ def test_closeout_syncs_eligible_view_arc_after_closing_database(project_dir, mo
 def test_release_dry_run_does_not_mark_roadmap_arc_shipped(tmp_path, monkeypatch, capsys):
     from types import SimpleNamespace
 
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
     import synlynk.release_marketing as release_marketing
     import synlynk.release_readme as release_readme
 
@@ -148,7 +148,7 @@ def test_release_dry_run_does_not_mark_roadmap_arc_shipped(tmp_path, monkeypatch
 
 def test_release_closeout_matches_arc_by_release_anchor(tmp_path, monkeypatch):
     import sqlite3
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
 
     db_path = tmp_path / "state.db"
     conn = sqlite3.connect(db_path)

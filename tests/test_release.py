@@ -25,7 +25,7 @@ def _init_release_repo(tmp_path):
 
 
 def _stub_release_dependencies(monkeypatch, events, *, validate_closeout=False):
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
     import synlynk.policy as policy
     import synlynk.release_marketing as release_marketing
     import synlynk.release_readme as release_readme
@@ -416,7 +416,7 @@ def test_auto_publish_retry_reuses_release_commit(tmp_path, monkeypatch):
 
 def test_auto_publish_checks_roadmap_before_push(tmp_path, monkeypatch):
     import sqlite3
-    import synlynk
+    import synlynk.release_publish as synlynk
 
     repo = _init_release_repo(tmp_path)
     monkeypatch.chdir(repo)
@@ -576,7 +576,7 @@ def test_release_json_check_is_waivable():
 
 
 def test_cmd_release_auto_publish_blocked_before_file_or_external_side_effects(tmp_path, monkeypatch):
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
     import synlynk.release_marketing as release_marketing
     import synlynk.release_readme as release_readme
     import synlynk.release_sop as release_sop
@@ -674,7 +674,7 @@ def test_cmd_release_auto_publish_dry_run_still_allowed(tmp_path, monkeypatch):
 
 
 def test_commit_release_files_does_not_add_hard_coded_codex_trailer(tmp_path):
-    import synlynk as synlynk_init
+    import synlynk.release_publish as synlynk_init
 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
@@ -695,7 +695,7 @@ def test_commit_release_files_does_not_add_hard_coded_codex_trailer(tmp_path):
 
 
 def test_auto_publish_rolls_back_staged_release_when_commit_fails(tmp_path, monkeypatch):
-    import synlynk
+    import synlynk.release_publish as synlynk
 
     repo = _init_release_repo(tmp_path)
     monkeypatch.chdir(repo)
