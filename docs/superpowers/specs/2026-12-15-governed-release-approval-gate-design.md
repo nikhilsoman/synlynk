@@ -36,7 +36,7 @@ A release candidate is `(version, commit_sha, changelog_digest)`:
 
 ### 2. Requesting approval
 
-`synlynk release request-approval --version X.Y.Z` (role `pm` or `tpm`, a role App identity, never the personal token) opens a ticket titled `[RELEASE-APPROVAL] vX.Y.Z`. The body contains the manifest, the short digest, the README docs-check result, CI status of `commit_sha`, constituent PR count and the exact approve and revoke phrases. The command is idempotent: if an open ticket for the same digest exists it returns that ticket.
+`synlynk release request-approval --version X.Y.Z` (role `pm` or `tpm`, via a role App identity, never the personal token; requesting confers no approval authority, and release-cut authority stays with `pm`) opens a ticket titled `[RELEASE-APPROVAL] vX.Y.Z`. The body contains the manifest, the short digest, the README docs-check result, CI status of `commit_sha`, constituent PR count and the exact approve and revoke phrases. The command is idempotent: if an open ticket for the same digest exists it returns that ticket.
 
 ### 3. Approving
 
@@ -54,25 +54,39 @@ New module `synlynk/release_approval.py` exposes `verify_release_approval(versio
 
 1. Gate mode is `enforce` (see 6); in `dry_run` it computes and reports the result but the caller still blocks.
 2. A comment on the matching open or closed approval ticket matches `approve vX.Y.Z <short-digest>` and its short digest equals the digest recomputed from the local candidate.
-3. The comment author's `type` is `User` (not `Bot`/App) and their login is in `release_authority.approvers`.
-4. The approval is not expired (`release_authority.approval_ttl_hours`, default 72) and not revoked by a later `revoke` from an approver.
+3. The comment author's `type` is `User` (not `Bot`/App), their login is in `release_authority.approvers`, and they are not the requester.
+4. The approval is not expired (`release_authority.approval_ttl_hours`, default 72, hard cap 168; the clock starts at the approval comment's `created_at`; an edited comment, i.e. `updated_at` differs from `created_at`, is refused and edits never renew an approval) and not revoked by a later `revoke` from an approver.
 5. The approval is not already consumed by a different publication (see 5).
 6. The candidate `commit_sha` is reachable from `origin/main` and the working tree matches it.
 
 Any exception, network failure, missing ticket, ambiguity or malformed data returns not-approved. There is no code path that approves on error.
 
-### 5. Single use and resume
+### 5. Single use, claim and resume (amended after DECIDE panel)
 
-State lives in `state.db` table `release_approvals` (`approval_comment_id` UNIQUE, `version`, `commit_sha`, `manifest_digest`, `claimed_at`, `completed_at`). The publisher claims the approval before pushing the tag. A claim for the same `(version, commit_sha)` may resume after a partial failure, which composes with the pending-marker rollback and resume from #5701. A claim for a different candidate is refused. After success `completed_at` is set; the approval cannot publish again.
+`state.db` is local and invisible to CI, so it cannot be the authority. The durable claim lives in the remote repository as two refs, created with a non-force push (ref creation is atomic; a second creator fails):
+
+- **Claim ref** `refs/release-claims/vX.Y.Z-<short-digest>`: created by the publisher (role App) immediately before the tag is pushed. It points at the candidate `commit_sha` and its annotation records the approval comment ID and an attempt ID.
+- **Done ref** `refs/release-claims/vX.Y.Z-<short-digest>-done`: created only after the GitHub Release exists and PyPI publication has succeeded (by the final CI job for CI-published artifacts, or by the publisher after `gh release create`).
+
+States and transitions:
+
+| Claim ref | Done ref | Meaning | Verifier result |
+|---|---|---|---|
+| absent | absent | approved, unclaimed | approved; publisher must create the claim first |
+| present, same candidate | absent | in progress or interrupted | approved to **resume** (composes with #5701 pending-marker resume) |
+| present | present | completed | refused (replay) |
+| present, different SHA or digest | any | conflicting candidate | refused |
+
+The CI `approval-check` reads both refs and the approval comment through the API. A CI rerun after completion is therefore refused, and a rerun after an interruption is allowed. `state.db.release_approvals` remains only as a local cache and audit mirror. Tests cover concurrent claim attempts (exactly one wins), CI rerun after completion, resume after interruption, and revocation posted between tag push and publication (CI reads live, so it is refused).
 
 ### 6. Modes and the human-only switch
 
-`release_authority.approval_gate_mode` takes `off`, `dry_run` or `enforce`; default `off`, which preserves today's behavior (publication blocked). There is no mode that allows publication without approval. Changing the mode is a policy edit authored and merged by the owner; agents must not flip it, and a test pins that `enforce` requires a non-empty `approvers` list. The setting is expressed as a task-type entry compatible with the task ownership registry foundation (per-task-type mode and `owner_role`) so it can be reassigned later without code changes.
+`release_authority.approval_gate_mode` takes `off`, `dry_run` or `enforce`; default `off`, which preserves today's behavior (publication blocked). There is no mode that allows publication without approval. Changing the mode is a policy edit authored and merged by the owner; agents must not flip it, and a test pins that `enforce` requires a non-empty `approvers` list and a clean `dry_run` rehearsal; every approval, claim and completion emits an audit event. The setting is expressed as a task-type entry compatible with the task ownership registry foundation (per-task-type mode and `owner_role`) so it can be reassigned later without code changes.
 
 ### 7. Wiring
 
 - Replace the body of `assert_release_publication_enabled()` with a call to the verifier when invoked with a candidate; keep the exception type so existing callers and `tpm_sweep`'s handler still work. Callers pass the candidate.
-- CI: replace the `publication-hold` job with an `approval-check` job that runs `scripts/release_guard.py --require-approval ${GITHUB_REF_NAME}` using the read-only `GITHUB_TOKEN`. The guard additionally requires the tag to be annotated with the `synlynk-release:` marker (from #5701) and the tag commit to equal the approved `commit_sha`. Mode `off` or `dry_run` makes this job fail, so CI stays closed until enforce.
+- CI: replace the `publication-hold` job with an `approval-check` job that runs `scripts/release_guard.py --require-approval ${GITHUB_REF_NAME}` using the read-only `GITHUB_TOKEN`. The guard additionally requires the tag to be annotated with the `synlynk-release:` marker (from #5701) and the tag commit to equal the approved `commit_sha`. Mode `off` or `dry_run` makes this job fail, so CI stays closed until enforce. CI reads the approval live from the API in v1 (pinned to the comment's immutable ID) and fails closed on API errors or ambiguity; a pre-uploaded attestation is a follow-up.
 - Update `tests/test_release_pypi_workflow.py` to assert the new contract: every publishing job still `needs` the check, and the check fails closed without a valid approval.
 
 ### 8. Identity and security properties
@@ -101,8 +115,6 @@ State lives in `state.db` table `release_approvals` (`approval_comment_id` UNIQU
 
 Signed approvals, GitHub Environment reviewers, PyPI trusted-publisher configuration, changing who may approve beyond the `approvers` list, and rewriting the existing `[APPROVAL]` story-dispatch tickets.
 
-## Open items for the DECIDE panel
+## DECIDE panel outcome (2026-12-15)
 
-- Default approval TTL (72 h proposed).
-- Whether `request-approval` may be run by `tpm` as well as `pm`.
-- Whether the CI check should fetch the approval via the API or consume a pre-uploaded attestation from the publishing machine.
+Panel claude, agy, codex approved (grok unavailable: billing exhausted, 402; panel run with an explicit three-member `--panel`). Record: `project-docs/decisions/2026-12-15-approve-design-docs-superpowers-specs-20.md`. Resolved: TTL 72h default with a 168h cap; `tpm` may request approval; CI fetches live from the API, attestation deferred. Condition satisfied by section 5 above (shared durable claim and resume semantics).
