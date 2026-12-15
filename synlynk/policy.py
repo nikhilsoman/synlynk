@@ -64,7 +64,13 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
         },
         "sub_floor_exploration_mode": "observe",
         "conductor_authority": ["claude", "agy", "codex", "grok"],
-        "release_authority": {"can_cut_release": ["pm"], "requires_human_approval": True},
+        "release_authority": {
+            "can_cut_release": ["pm"],
+            "requires_human_approval": True,
+            "approval_gate_mode": "off",
+            "approvers": [],
+            "approval_ttl_hours": 72,
+        },
         "release_packaging": {
             "goal_story_ceiling": 30,
             "goal_token_ceiling": 1_500_000,
