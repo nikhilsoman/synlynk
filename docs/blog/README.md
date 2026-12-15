@@ -334,7 +334,7 @@ A post-mortem / build diary documenting the design choices, strategic pivots, an
 | [285](./285-v0.31.0-milestone-retrospective.md) | v0.31.0 Milestone Retrospective: Autonomous Fleet Governance & Universal Archetypes | [#5195](https://github.com/nikhilsoman/synlynk/pull/5195) | 2026-11-10 |
 | [286](./286-prTBD-v0.38.2.md) | Milestone v0.38.2: Intent Capture Primitive & Remote DR Operations | [#5382](https://github.com/nikhilsoman/synlynk/pull/5382) | 2026-11-19 |
 | [287](./287-prTBD-v0.38.3.md) | Milestone v0.38.3: Harness Parity Phase 3: Live Routing & Manifest Mechanics | [#5395](https://github.com/nikhilsoman/synlynk/pull/5395) | 2026-11-20 |
-| [288](./288-v0.41.0-milestone-retrospective.md) | v0.41.0 Milestone Retrospective: Pipeline Flow Control, Node Health & Muse Calibration | TBD | 2026-12-15 |
+| [288](./288-v0.41.0-milestone-retrospective.md) | v0.41.0 Milestone Retrospective: Pipeline Flow Control, Node Health & Muse Calibration | [#5894](https://github.com/nikhilsoman/synlynk/pull/5894) | 2026-12-15 |
 
 ## Per-PR Post Template
 

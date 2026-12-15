@@ -22,7 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Defer `synlynk status` worktree inspection to `synlynk worktree audit` (`#5772`).
 
 ### Fixed
-- Release-pipeline hardening: commit release metadata before tagging and fail closed (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit release-pypi no-op guard (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
+- **Release-pipeline hardening (in progress — publication held closed by design):** Automated release publication remains held closed by design (`assert_release_publication_enabled()` in `synlynk/release_sop.py` and CI `publication-hold` guards, `#5713`, `#5714`), with PR `#5701` and `gh:#5706` coordinator controls still pending. Merged on `origin/main`: commit release metadata before tagging and gate publication on the release commit (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit `release-pypi` `guard-no-op` outcome (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
 - Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
 - Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
 
