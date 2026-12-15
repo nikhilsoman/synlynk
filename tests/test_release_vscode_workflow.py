@@ -1,10 +1,10 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
 
 WORKFLOW = Path(".github/workflows/release-vscode.yml")
-HOLD_MESSAGE = "Release publication disabled pending gh:#5706"
 
 
 def _load_workflow():
@@ -61,41 +61,33 @@ def test_release_vscode_workflow_covers_all_configured_release_events():
     assert "v*" in trigger["push"]["tags"]
 
 
-def test_release_vscode_workflow_publication_hold_blocks_every_event_and_job():
+def test_release_vscode_workflow_requires_approval_and_marks_completion():
     doc, _trigger = _load_workflow()
     jobs = doc["jobs"]
 
-    assert "publication-hold" in jobs
-    hold = jobs["publication-hold"]
-    assert "if" not in hold
-    assert not hold.get("continue-on-error")
+    assert "publication-hold" not in jobs
+    approval = jobs["approval-check"]
+    assert "if" not in approval
+    assert approval["permissions"] == {"contents": "read", "issues": "read"}
 
-    steps = hold.get("steps") or []
-    assert steps, "publication-hold must define at least one failing step"
-    for step in steps:
-        assert "if" not in step
-        assert not step.get("continue-on-error")
+    completion = jobs["mark-complete"]
+    assert completion["permissions"] == {"contents": "write"}
+    assert set(_needs_list(completion)) >= {"approval-check", "publish"}
 
-    hold_scripts = [step["run"] for step in steps if isinstance(step, dict) and "run" in step]
-    assert any(HOLD_MESSAGE in script for script in hold_scripts)
-    combined_script = "\n".join(hold_scripts)
-    proc = subprocess.run(
-        ["bash", "-c", combined_script],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode != 0
-    assert HOLD_MESSAGE in (proc.stdout + proc.stderr)
+    for job, flag in ((approval, "--require-approval"), (completion, "--mark-complete")):
+        steps = job["steps"]
+        for step in steps:
+            assert "if" not in step
+            assert not step.get("continue-on-error")
+        command = next(step for step in steps if "run" in step)
+        assert command["run"] == f'python3 scripts/release_guard.py {flag} "${{GITHUB_REF_NAME}}"'
+        assert command["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
 
     for job_name, job in jobs.items():
-        if job_name == "publication-hold":
-            continue
-        assert "publication-hold" in _needs_list(job), f"{job_name} must depend on publication-hold"
-        assert not job.get("continue-on-error"), f"{job_name} must not set continue-on-error"
-        job_if = str(job.get("if") or "")
-        for bypass_fn in ("always(", "failure(", "cancelled("):
-            assert bypass_fn not in job_if, f"{job_name} must not bypass publication-hold via {bypass_fn}"
+        if job_name != "approval-check":
+            assert "approval-check" in _needs_list(job)
+        assert not job.get("continue-on-error")
+        assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(job.get("if") or ""))
 
     publish_steps = "\n".join(
         str(step.get("run") or step.get("uses") or "")
