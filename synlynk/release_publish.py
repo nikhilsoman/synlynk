@@ -7,6 +7,7 @@ import sys
 from typing import Optional
 
 from synlynk.db import _get_db, _try_sync_arc_by_version
+from synlynk.release_approval import Candidate
 
 
 def _validate_release_closeout(version: str) -> None:
@@ -115,7 +116,10 @@ def _restore_release_files(root: str) -> None:
     _release_git(root, "clean", "-fd", "--", *_RELEASE_PATHS)
 
 
-def _run_auto_publish(root: str, requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool) -> None:
+def _run_auto_publish(
+    root: str, requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool,
+    candidate: Optional[Candidate] = None,
+) -> None:
     import fcntl
     from pathlib import Path
 
@@ -126,11 +130,12 @@ def _run_auto_publish(root: str, requested_version: Optional[str], minor: bool, 
         except BlockingIOError as exc:
             raise RuntimeError("Auto-publish is already running in this worktree") from exc
         _publish_release_from_worktree(root, git_dir / "synlynk-release-pending", requested_version, minor,
-                                       waivers, pr_mode)
+                                       waivers, pr_mode, candidate)
 
 
 def _publish_release_from_worktree(
     root: str, pending: "Path", requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool,
+    candidate: Optional[Candidate] = None,
 ) -> None:
     from synlynk.release_sop import (
         create_and_push_git_tag,
@@ -145,6 +150,8 @@ def _publish_release_from_worktree(
         raise RuntimeError("Auto-publish requires a clean Git worktree before release generation")
 
     head = _release_git(root, "rev-parse", "HEAD").strip()
+    if candidate and head != candidate.commit_sha:
+        raise RuntimeError("HEAD changed after release approval verification")
     base = head
     if pending.exists():
         base, version = pending.read_text(encoding="utf-8").split()
@@ -156,6 +163,8 @@ def _publish_release_from_worktree(
                 raise RuntimeError(f"HEAD changed while release v{version} was pending")
             if _release_git(root, "show", "HEAD:VERSION").strip() != version:
                 raise RuntimeError(f"HEAD VERSION does not match pending release v{version}")
+    elif candidate:
+        version = candidate.version
     else:
         _, version = _resolve_release_version(root, requested_version, minor)
 
@@ -163,7 +172,12 @@ def _publish_release_from_worktree(
         raise RuntimeError(f"Invalid auto-publish version: {version!r}")
     _release_git(root, "check-ref-format", f"refs/tags/v{version}")
     _validate_release_closeout(version)
-    if head == base:
+    if candidate:
+        if version != candidate.version:
+            raise RuntimeError(f"Pending release v{version} does not match the approved candidate")
+        if not pending.exists():
+            pending.write_text(f"{head}\n{version}\n", encoding="utf-8")
+    elif head == base:
         # Record the intended version before generation so a committed cut can
         # be resumed even if the process exits immediately after git commit.
         pending.write_text(f"{base}\n{version}\n", encoding="utf-8")
@@ -181,16 +195,17 @@ def _publish_release_from_worktree(
 
     validate_local_release_tag(version, repo_root=root)
     try:
-        _release_git(root, "push", "--no-follow-tags", "origin", "HEAD:refs/heads/main")
+        _release_git(root, "push", "--no-follow-tags", "origin",
+                     f"{candidate.commit_sha if candidate else 'HEAD'}:refs/heads/main")
     except RuntimeError as exc:
         raise RuntimeError(f"release branch push failed: {exc}") from exc
 
-    tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True)
+    tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True, candidate=candidate)
     if not tag_ok:
         raise RuntimeError(tag_msg)
     print(f"[x] release tag v{version}: {tag_msg}")
     gh_ok, gh_msg = publish_github_release(
-        version, notes=extract_release_notes(version, repo_root=root), repo_root=root,
+        version, notes=extract_release_notes(version, repo_root=root), repo_root=root, candidate=candidate,
     )
     if not gh_ok:
         raise RuntimeError(gh_msg)
@@ -256,14 +271,21 @@ def cmd_release(
         if not authority.allowed:
             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
         if publishing:
-            from synlynk.release_sop import assert_release_publication_enabled
+            from synlynk.release_sop import (
+                ReleasePublicationBlocked,
+                _publication_candidate,
+                assert_release_publication_enabled,
+            )
 
-            assert_release_publication_enabled()
-            if authority.requires_approval:
+            candidate = _publication_candidate(root, version)
+            assert_release_publication_enabled(candidate, repo_root=root)
+            if candidate and minor:
+                raise ReleasePublicationBlocked("Prepare and approve the minor release before publishing")
+            if authority.requires_approval and (candidate is None or authority.reason != "named_release"):
                 raise RuntimeError(f"Auto-publish requires human approval per policy.json: {authority.reason}")
 
     if publishing:
-        _run_auto_publish(root, version, minor, waivers, pr_mode)
+        _run_auto_publish(root, version, minor, waivers, pr_mode, candidate)
         return
 
     current_version, next_version = _resolve_release_version(root, version, minor)

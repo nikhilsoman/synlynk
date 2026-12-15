@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
@@ -18,6 +19,16 @@ class Candidate:
     version: str
     commit_sha: str
     changelog_digest: str
+
+
+def build_candidate(root: str) -> Candidate:
+    """Read the release manifest from one immutable commit."""
+    def git(*args: str) -> str:
+        return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=15)
+
+    sha = git("rev-parse", "--verify", "HEAD").strip()
+    version = git("show", f"{sha}:VERSION").strip()
+    return Candidate(version, sha, changelog_digest(git("show", f"{sha}:CHANGELOG.md"), version))
 
 
 @dataclass(frozen=True)

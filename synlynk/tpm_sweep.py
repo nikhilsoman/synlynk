@@ -598,13 +598,15 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
         if pending == 0:
             from synlynk.release_sop import (
                 ReleasePublicationBlocked,
+                _publication_candidate,
                 assert_release_publication_enabled,
                 execute_post_release_sop,
             )
 
             try:
-                assert_release_publication_enabled()
-                if _release_commit_exists(release_ver, repo_root):
+                candidate = _publication_candidate(repo_root, release_ver)
+                assert_release_publication_enabled(candidate, repo_root=repo_root)
+                if candidate is None and _release_commit_exists(release_ver, repo_root):
                     logger.info(
                         "Release commit already exists for %s; skipping post-release SOP",
                         release_ver,
@@ -616,7 +618,9 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
                     conn.commit()
                     return None
                 logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
-                res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
+                res = execute_post_release_sop(
+                    version=release_ver, repo_root=repo_root, dry_run=False, candidate=candidate,
+                )
                 return {"release_version": release_ver, "sop_result": res}
             except ReleasePublicationBlocked as exc:
                 logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)
