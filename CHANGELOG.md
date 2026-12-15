@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-## [v0.40.1] - 2026-12-15
+## [v0.41.0] - 2026-12-15
 
 ### Added
 - **Pipeline Flow Control & `MAINTAINER` Node Health:** `L1/L2/L3` tiered worktree hygiene with zero-loss quarantine bundles (`synlynk/worktree_hygiene.py`), per-stage cycle SLA tracking with quota-exhaustion pause (`synlynk/cycle_sla.py`), disk/log/pytest-tmp node health (`synlynk/node_health.py`), and observe-first worktree prune, review fallback, WIP limit, and stale PR sweep (`#5786`–`#5789`, `#5791`, `#5843`, `#5866`, `#5872`–`#5874`).

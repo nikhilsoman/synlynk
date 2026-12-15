@@ -6,14 +6,14 @@
 
 <p align="center">
   <a href="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml"><img src="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml/badge.svg" alt="Tests passing"></a>
-  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.40.1-blue" alt="Version"></a>
+  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.41.0-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
 </p>
 
 Synlynk is a neutral control plane for multi-agent development. It keeps project context, dispatches scoped work to Claude, Codex, Agy, Grok, or local models, tracks cost and lifecycle state, and verifies what actually changed.
 
-**v0.40.1:** Catch-up release spanning pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
+**v0.41.0:** Autonomous-pipeline release: pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
 
 7245 tests collected.
 
