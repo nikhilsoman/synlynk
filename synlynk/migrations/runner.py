@@ -37,6 +37,7 @@ from synlynk.migrations.m0042_release_packaging import MIGRATION as M0042
 from synlynk.migrations.m0043_roadmap_arc_relabel import MIGRATION as M0043
 from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M0044
 from synlynk.migrations.m0045_review_attempts import MIGRATION as M0045
+from synlynk.migrations.m0046_release_approvals import MIGRATION as M0046
 from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
@@ -45,7 +46,7 @@ MIGRATIONS: list[Migration] = [
     M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023,
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
-    M0042, M0043, M0044, M0045,
+    M0042, M0043, M0044, M0045, M0046,
 ]
 
 
