@@ -147,6 +147,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `governs sweep` (primary) — sustain
 - `spec lint` (primary) — goal
 - `release` (primary) — release
+- `release request-approval` (secondary) — release
 - `release-split approve` (secondary) — release
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
