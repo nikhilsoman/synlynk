@@ -389,8 +389,92 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str | 
     return (rows[0][0], rows[0][1]) if len(rows) == 1 else (None, None)
 
 
+def _shadow_harnesses() -> frozenset:
+    """Shadow-only harnesses from capability_policy.shadow_only_harnesses (default muse)."""
+    try:
+        from synlynk.capability_probe import _shadow_only_harnesses
+
+        return frozenset(_shadow_only_harnesses())
+    except Exception:
+        return frozenset({"muse"})
+
+
+_TRUSTED_POLICY_REF = "origin/main"
+
+
+def _trusted_policy() -> dict:
+    """Policy as committed on ``origin/main``; ``{}`` (fail closed) on any error.
+
+    The shadow-review upgrade is a promotion decision, so it must not be
+    readable from the caller's own worktree: a shadow harness can edit
+    ``.synlynk/policy.json`` in its checkout, and that edit must never lift the
+    gate. Only a change that has been reviewed and merged into the trusted ref
+    counts. A missing ref, missing file, git failure or malformed JSON all read
+    as "not upgraded".
+    """
+    try:
+        raw = subprocess.check_output(
+            ["git", "-C", os.getcwd(), "show", f"{_TRUSTED_POLICY_REF}:.synlynk/policy.json"],
+            stderr=subprocess.DEVNULL, timeout=10, text=True,
+        )
+        policy = json.loads(raw)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return {}
+    return policy if isinstance(policy, dict) else {}
+
+
+def _shadow_review_upgraded(harness: str | None = None) -> bool:
+    """Return whether a shadow harness review now counts as binding (P5.4).
+
+    Reads ``overrides.merge_authority.shadow_review.upgraded`` from the policy
+    committed on ``origin/main`` (see ``_trusted_policy``), never from the
+    working tree; default ``False``. Shadow jobs are dispatched with
+    ``purpose='shadow_review'``, so they never match ``_review_job_for_pr``
+    (``purpose='review'`` only) regardless of this flag.
+    """
+    try:
+        node = (
+            _trusted_policy()
+            .get("overrides", {})
+            .get("merge_authority", {})
+            .get("shadow_review", {})
+            .get("upgraded", False)
+        )
+    except (TypeError, AttributeError):
+        return False
+    if isinstance(node, dict):
+        key = (harness or "").lower()
+        return node.get(key, node.get("muse", False)) is True
+    return node is True
+
+
+def _shadow_only_review_block(conn, pr_number: int) -> str | None:
+    """Return a block message when the PR's review was authored by a shadow-only harness.
+
+    Independent of ``cross_harness_review_required`` and of its observe/enforce
+    mode: a shadow harness's review (not upgraded by policy) never satisfies the
+    non-authoring review gate, so callers treat a non-None result as a hard block.
+    """
+    review = _review_job_for_pr(conn, pr_number)
+    reviewing_identity = (
+        _job_execution_identity(conn, review[0])
+        if review
+        else _review_identity_from_native_cost_entry(conn, pr_number)
+    )
+    harness = (reviewing_identity[0] or "").lower()
+    if harness in _shadow_harnesses() and not _shadow_review_upgraded(reviewing_identity[0]):
+        return (
+            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
+            "the non-authoring review gate"
+        )
+    return None
+
+
 def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
     """Verify that the implementation and review jobs use different harness+models."""
+    shadow_block = _shadow_only_review_block(conn, pr_number)
+    if shadow_block:
+        return False, shadow_block
     if not _cross_harness_review_required():
         return True, "cross-harness review policy disabled"
 
@@ -1739,8 +1823,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE capability_calibration_results ADD COLUMN quality_verified INTEGER")
             except sqlite3.OperationalError:
                 pass
-        from synlynk.capability_sweep import _seed_calibration_tasks
-        _seed_calibration_tasks(conn)
+        from synlynk.capability_tasks import seed_calibration_tasks
+        seed_calibration_tasks(conn)
         conn.executescript("""
             CREATE TABLE IF NOT EXISTS capability_ledger (
                 model_id TEXT NOT NULL,
@@ -3032,6 +3116,27 @@ def _insert_cost_row(
         conn.close()
 
 
+def _update_cost_entry_models(conn, replacements) -> int:
+    """Apply guarded model corrections through the cost ledger chokepoint."""
+    before = conn.total_changes
+    conn.executemany(
+        "UPDATE cost_entries SET model=? WHERE id=? AND model=?",
+        replacements,
+    )
+    return conn.total_changes - before
+
+
+def _update_cost_entry_estimates(conn, replacements) -> int:
+    """Apply guarded estimated-cost corrections through the ledger chokepoint."""
+    before = conn.total_changes
+    conn.executemany(
+        "UPDATE cost_entries SET total_cost_usd=? WHERE id=? AND model=? "
+        "AND total_cost_usd IS ? AND cost_source='estimated_token_rate'",
+        replacements,
+    )
+    return conn.total_changes - before
+
+
 def repoint_cost_entries_phase_id(conn: sqlite3.Connection, old_phase_id: int, new_goal_id: int) -> int:
     """Repoint cost_entries.phase_id from a legacy phase id to a goal id."""
     res = conn.execute("UPDATE cost_entries SET phase_id = ? WHERE phase_id = ?", (new_goal_id, old_phase_id))
@@ -4064,7 +4169,8 @@ def _generate_roadmap_md() -> None:
 
     conn = _get_db()
     arcs = conn.execute(
-        "SELECT version, title, status, target_date, notes FROM roadmap_arcs ORDER BY id ASC"
+        "SELECT version, title, status, target_date, release_anchor, arc_uid, notes "
+        "FROM roadmap_arcs ORDER BY id ASC"
     ).fetchall()
     phases_by_arc = {}
     for arc_version, phase_title, status, priority, story_id, notes in conn.execute(
@@ -4079,9 +4185,17 @@ def _generate_roadmap_md() -> None:
         "# Roadmap (generated - source of truth is state.db)\n",
         "# Edit via: synlynk roadmap add | Do NOT hand-edit this file\n\n",
     ]
-    for version, title, status, target_date, notes in arcs:
+    for version, title, status, target_date, release_anchor, arc_uid, notes in arcs:
         date_str = f" (target: {target_date})" if target_date else ""
-        lines.append(f"## {version} — {title or version} [{status}]{date_str}\n\n")
+        identity = []
+        if release_anchor:
+            identity.append(f"release: {release_anchor}")
+        if arc_uid:
+            identity.append(f"uid: {arc_uid}")
+        identity_str = f" ({'; '.join(identity)})" if identity else ""
+        lines.append(
+            f"## {version} — {title or version} [{status}]{date_str}{identity_str}\n\n"
+        )
         if notes:
             lines.append(f"{notes}\n\n")
         for phase_title, p_status, priority, story_id, p_notes in phases_by_arc.get(version, []):
@@ -4564,8 +4678,20 @@ def _import_todo_to_stories(docs_dir: str = None, conn=None) -> int:
             status = checkbox_status.get(mark)
             if status is None:
                 continue
+            body_text = checkbox_match.group("body")
+            tag_values = []
+            for tag_match in re.findall(r"\[([^\]]+)\]", body_text):
+                tag_values.extend(
+                    tag.strip() for tag in tag_match.split(",") if tag.strip()
+                )
+            tag_values = _normalize_stack_tags(tag_values)
             id_match = re.search(r'<!--\s*id:\s*([^>\s]+)\s*-->', line)
             if id_match and id_match.group(1) in existing_ids:
+                if tag_values:
+                    conn.execute(
+                        "UPDATE stories SET org_domain_tags=? WHERE story_id=?",
+                        (json.dumps(tag_values), id_match.group(1)),
+                    )
                 continue
 
             title_match = re.match(
@@ -4586,8 +4712,9 @@ def _import_todo_to_stories(docs_dir: str = None, conn=None) -> int:
                 if _fetchone(conn.execute("SELECT 1 FROM stories WHERE title=?", (title,))):
                     continue
                 conn.execute(
-                    "INSERT INTO stories (story_id, title, status) VALUES (?, ?, ?)",
-                    (story_id, title, status),
+                    "INSERT INTO stories (story_id, title, status, org_domain_tags) "
+                    "VALUES (?, ?, ?, ?)",
+                    (story_id, title, status, json.dumps(tag_values)),
                 )
                 try:
                     from synlynk.governs_engine import associate_story
@@ -4656,16 +4783,24 @@ def cmd_story_create(title: str, engg_domain: str = None,
     )
     return story_id
 
+def _validate_release_anchor(anchor):
+    if anchor is not None:
+        import re
+        if not re.fullmatch(r"v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", anchor):
+            raise ValueError("release anchor must be a stable semantic version such as v1.2.3")
+
+
 def cmd_roadmap_add(
     version: str,
     title: str = None,
-    status: str = "planned",
+    status: str = None,
     target_date: str = None,
     notes: str = None,
     phase_title: str = None,
     priority: str = None,
     story_id: str = None,
     goal_id: str = None,
+    release_anchor: str = None,
     role: str = "pm",
 ) -> None:
     """Add or update a roadmap arc, or a phase within an existing arc.
@@ -4685,6 +4820,10 @@ def cmd_roadmap_add(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and phase_title is not None:
+        raise ValueError("release anchor applies to an arc, not a phase")
+
     conn = _get_db()
     try:
         arc_row = conn.execute(
@@ -4693,10 +4832,8 @@ def cmd_roadmap_add(
 
         if phase_title is None:
             if arc_row:
-                conn.execute(
-                    "UPDATE roadmap_arcs SET title=?, status=?, target_date=?, notes=? WHERE version=?",
-                    (title, status, target_date, notes, version),
-                )
+                if status is not None:
+                    conn.execute("UPDATE roadmap_arcs SET status=? WHERE version=?", (status, version))
                 if goal_id:
                     current_goal = conn.execute(
                         "SELECT goal_id FROM roadmap_arcs WHERE version=?", (version,)
@@ -4715,11 +4852,14 @@ def cmd_roadmap_add(
                             "UPDATE goals SET arc_version=?, placement_status='placed' WHERE goal_id=?",
                             (version, goal_id),
                         )
+                if release_anchor is not None:
+                    conn.execute("UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'", (release_anchor, version))
             else:
                 conn.execute(
-                    "INSERT INTO roadmap_arcs (version, title, status, target_date, notes, goal_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?)",
-                    (version, title, status, target_date, notes, goal_id),
+                    "INSERT INTO roadmap_arcs "
+                    "(version, title, status, target_date, release_anchor, notes, goal_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (version, title, status or "planned", target_date, release_anchor, notes, goal_id),
                 )
         else:
             if not arc_row:
@@ -4727,7 +4867,7 @@ def cmd_roadmap_add(
             conn.execute(
                 "INSERT INTO roadmap_phases (arc_version, phase_title, status, priority, story_id, notes) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (version, phase_title, status, priority, story_id, notes),
+                (version, phase_title, status or "planned", priority, story_id, notes),
             )
         conn.commit()
     finally:
@@ -4751,6 +4891,7 @@ def cmd_roadmap_update(
     priority: str | None = None,
     story_id: str | None = None,
     notes: str | None = None,
+    release_anchor: str | None = None,
     role: str = "pm",
 ) -> None:
     """Update or reassign an existing roadmap phase.
@@ -4767,7 +4908,17 @@ def cmd_roadmap_update(
     if not authority.allowed:
         raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
 
-    if phase_id is None and (not arc or not phase_title):
+    _validate_release_anchor(release_anchor)
+    if release_anchor is not None and (phase_id is not None or phase_title is not None or any(value is not None for value in (target_arc, title, status, priority, story_id, notes))):
+        raise ValueError("release anchor update cannot be combined with phase or other updates")
+
+    updating_arc_anchor = (
+        phase_id is None
+        and bool(arc)
+        and phase_title is None
+        and release_anchor is not None
+    )
+    if not updating_arc_anchor and phase_id is None and (not arc or not phase_title):
         raise ValueError("Must specify either --phase-id or both --arc and --phase-title")
 
     allowed_statuses = {"planned", "in_progress", "done", "deferred", "superseded"}
@@ -4775,6 +4926,32 @@ def cmd_roadmap_update(
         raise ValueError(f"Invalid phase status: {status!r}. Allowed: {sorted(allowed_statuses)}")
 
     conn = _get_db()
+    if updating_arc_anchor:
+        try:
+            arc_row = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE version=?", (arc,)
+            ).fetchone()
+            if not arc_row:
+                raise ValueError(f"No roadmap arc found matching arc={arc!r}")
+            conn.execute(
+                "UPDATE goals SET arc_release_anchor=? WHERE arc_version=? AND placement_status='placed'",
+                (release_anchor, arc),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        _generate_roadmap_md()
+        try:
+            _try_sync_arc_by_version(arc)
+        except Exception:
+            pass
+        print(
+            f"  {_GREEN}✓{_RESET} Roadmap arc updated — {arc}: "
+            f"release anchor {release_anchor}"
+        )
+        return
+
     try:
         if phase_id is not None:
             row = conn.execute(
@@ -6210,6 +6387,16 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             f"  {_GREEN}✓{_RESET} Roadmap drift check skipped — "
             f"{roadmap_gate_res.get('message')}"
         )
+
+    if pr_number is not None:
+        shadow_block = _shadow_only_review_block(conn, pr_number)
+        if shadow_block:
+            # Not mode-governed, and checked before any merge action below: a shadow
+            # harness review never counts, even when the cross-harness gate is
+            # disabled or in observe mode.
+            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
+            conn.close()
+            raise SystemExit(1)
 
     if _is_github_remote():
         owner, repo = detect_remote_owner_repo()

@@ -371,6 +371,48 @@ def test_rollback_checkpoint_retries_stash_after_path_disappears(tmp_path, monke
     assert tracked.read_text() == "uncommitted local edit\n"
 
 
+def test_stash_waits_for_workspace_sentinel_writer(tmp_path, monkeypatch):
+    import threading
+    from synlynk.sentinel import _sentinel_file_lock
+
+    monkeypatch.chdir(tmp_path)
+    _init_git_repo(tmp_path)
+    (tmp_path / "tracked.txt").write_text("baseline\n")
+    subprocess.run(["git", "add", "tracked.txt"], check=True)
+    subprocess.run(["git", "commit", "-m", "initial", "-q"], check=True)
+    sentinel = tmp_path / ".synlynk" / "workspaces" / "sentinel.md"
+    sentinel.parent.mkdir(parents=True)
+    sentinel.write_text("original alert\n")
+    started = threading.Event()
+    done = threading.Event()
+    errors = []
+
+    def stash():
+        started.set()
+        try:
+            rollback._stash_dirty_paths("test-sentinel-lock", [])
+        except Exception as exc:
+            errors.append(exc)
+        finally:
+            done.set()
+
+    with _sentinel_file_lock(str(sentinel)):
+        worker = threading.Thread(target=stash)
+        worker.start()
+        assert started.wait(5)
+        assert not done.wait(0.5), "stash ran while the sentinel writer held its lock"
+        sentinel.write_text("updated alert\n")
+    worker.join(timeout=10)
+    assert done.is_set()
+    assert not errors
+    assert sentinel.with_name("sentinel.md.lock").exists(), "stash removed the active lock file"
+    stash = subprocess.run(["git", "stash", "show", "--include-untracked", "--name-only"],
+                           text=True, capture_output=True, check=True)
+    assert ".synlynk/workspaces/sentinel.md" in stash.stdout
+    rollback._pop_stash("test-sentinel-lock")
+    assert sentinel.read_text() == "updated alert\n"
+
+
 def test_rollback_checkpoint_leaves_manifest_on_success(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _init_git_repo(tmp_path)

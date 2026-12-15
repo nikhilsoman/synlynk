@@ -12,30 +12,45 @@ from synlynk.release_readme import validate_readme_for_release
 
 def _init_release_repo(tmp_path):
     repo = tmp_path / "repo"
-    remote = tmp_path / "remote.git"
     repo.mkdir()
-    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
     subprocess.run(["git", "init", "-b", "main", str(repo)], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.name", "Release Test"], check=True)
     subprocess.run(["git", "-C", str(repo), "config", "user.email", "release@example.test"], check=True)
-    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(remote)], check=True)
     (repo / "VERSION").write_text("1.2.3\n")
     (repo / "CHANGELOG.md").write_text("# Changelog\n\n## [v1.2.3] - 2026-12-01\n\n- Previous\n")
     _write_synced_readme(repo, "1.2.4")
     subprocess.run(["git", "-C", str(repo), "add", "."], check=True)
     subprocess.run(["git", "-C", str(repo), "commit", "-m", "initial"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(repo), "push", "-u", "origin", "main"], check=True, capture_output=True)
-    return repo, remote
+    return repo
 
 
-def _stub_release_dependencies(monkeypatch, events):
+def _stub_release_dependencies(monkeypatch, events, *, validate_closeout=False):
     import synlynk as synlynk_init
     import synlynk.policy as policy
     import synlynk.release_marketing as release_marketing
     import synlynk.release_readme as release_readme
     import synlynk.release_sop as release_sop
 
-    monkeypatch.setattr(policy, "check_authority", lambda *args, **kwargs: SimpleNamespace(allowed=True))
+    monkeypatch.setattr(policy, "check_authority", lambda *args, **kwargs: policy.AuthorityResult(allowed=True))
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    if not validate_closeout:
+        monkeypatch.setattr(synlynk_init, "_validate_release_closeout", lambda version: None)
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        if args[:2] == ["git", "push"]:
+            events.append(("push", args[2:]))
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+
+    def tag(*args, **kwargs):
+        head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=kwargs["repo_root"], text=True).strip()
+        events.append(("tag", head))
+        return True, "stubbed"
+
+    monkeypatch.setattr(release_sop, "create_and_push_git_tag", tag)
     monkeypatch.setattr(release_readme, "validate_readme_for_release", lambda *args, **kwargs: [])
     monkeypatch.setattr(
         release_marketing,
@@ -290,30 +305,26 @@ def test_cmd_release_minor_flag(tmp_path, monkeypatch):
 def test_cmd_release_auto_publish_commits_release_before_tagging_in_isolated_repo(
     tmp_path, monkeypatch
 ):
-    repo, remote = _init_release_repo(tmp_path)
+    repo = _init_release_repo(tmp_path)
     events = []
     _stub_release_dependencies(monkeypatch, events)
     monkeypatch.chdir(repo)
 
     cmd_release(version="1.2.4", role="pm", auto_publish=True)
 
-    tag_commit = subprocess.check_output(
-        ["git", "-C", str(repo), "rev-list", "-n", "1", "v1.2.4"], text=True
-    ).strip()
-    assert subprocess.check_output(
-        ["git", "-C", str(repo), "show", f"{tag_commit}:VERSION"], text=True
-    ) == "1.2.4\n"
-    assert subprocess.check_output(
-        ["git", "--git-dir", str(remote), "rev-list", "-n", "1", "v1.2.4"], text=True
-    ).strip() == tag_commit
-    assert subprocess.check_output(
-        ["git", "-C", str(repo), "show", f"{tag_commit}^:VERSION"], text=True
-    ) == "1.2.3\n"
-    assert events == ["publish", ("closeout", "1.2.4")]
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    assert subprocess.check_output(["git", "show", f"{head}:VERSION"], text=True) == "1.2.4\n"
+    assert subprocess.check_output(["git", "show", f"{head}^:VERSION"], text=True) == "1.2.3\n"
+    assert events == [
+        ("push", ["--no-follow-tags", "origin", "HEAD:refs/heads/main"]),
+        ("tag", head),
+        "publish",
+        ("closeout", "1.2.4"),
+    ]
 
 
 def test_auto_publish_refuses_dirty_worktree_before_modifying_release_files(tmp_path, monkeypatch):
-    repo, _ = _init_release_repo(tmp_path)
+    repo = _init_release_repo(tmp_path)
     (repo / "unrelated.txt").write_text("user work")
     _stub_release_dependencies(monkeypatch, [])
     monkeypatch.chdir(repo)
@@ -323,30 +334,144 @@ def test_auto_publish_refuses_dirty_worktree_before_modifying_release_files(tmp_
     assert (repo / "unrelated.txt").read_text() == "user work"
 
 
-def test_auto_publish_pushes_release_commit_to_remote_branch(tmp_path, monkeypatch):
-    repo, remote = _init_release_repo(tmp_path)
-    _stub_release_dependencies(monkeypatch, [])
+def test_auto_publish_refuses_feature_branch(tmp_path, monkeypatch):
+    repo = _init_release_repo(tmp_path)
     monkeypatch.chdir(repo)
-    cmd_release(version="1.2.4", role="pm", auto_publish=True)
-    branch_head = subprocess.check_output(
-        ["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"], text=True
-    ).strip()
-    tag_head = subprocess.check_output(
-        ["git", "--git-dir", str(remote), "rev-list", "-n", "1", "v1.2.4"], text=True
-    ).strip()
-    assert branch_head == tag_head
-
-
-def test_auto_publish_stops_when_release_branch_push_fails(tmp_path, monkeypatch):
-    repo, remote = _init_release_repo(tmp_path)
+    subprocess.run(["git", "switch", "-c", "feature"], check=True, capture_output=True)
     events = []
     _stub_release_dependencies(monkeypatch, events)
-    subprocess.run(["git", "-C", str(repo), "remote", "remove", "origin"], check=True)
-    monkeypatch.chdir(repo)
-    with pytest.raises(RuntimeError, match="branch push failed"):
-        cmd_release(version="1.2.4", role="pm", auto_publish=True)
+    with pytest.raises(RuntimeError, match="release branch"):
+        cmd_release(role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.3\n"
     assert events == []
-    assert subprocess.run(["git", "--git-dir", str(remote), "rev-parse", "--verify", "refs/tags/v1.2.4"], capture_output=True).returncode != 0
+
+
+def test_auto_publish_rolls_back_failed_ceremony(tmp_path, monkeypatch):
+    import synlynk.release_marketing as marketing
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    events = []
+    _stub_release_dependencies(monkeypatch, events)
+    original_readme = (repo / "README.md").read_text()
+
+    def fail_ceremony(**kwargs):
+        (repo / "README.md").write_text("partially synchronized")
+        return SimpleNamespace(ok=False, errors=["build failed"], website_updated=False, docs_updated=[])
+
+    monkeypatch.setattr(marketing, "execute_release_ceremony", fail_ceremony)
+    with pytest.raises(RuntimeError, match="build failed"):
+        cmd_release(role="pm", auto_publish=True)
+    assert (repo / "README.md").read_text() == original_readme
+    assert subprocess.check_output(["git", "status", "--porcelain"]) == b""
+    assert events == []
+
+
+def test_auto_publish_restores_readme_when_sync_does_not_fix_validation(tmp_path, monkeypatch):
+    import synlynk.release_readme as readme
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    events = []
+    _stub_release_dependencies(monkeypatch, events)
+    original_readme = (repo / "README.md").read_text()
+    monkeypatch.setattr(readme, "validate_readme_for_release", lambda *a, **kw: [readme.ReadmeFinding("hero", "missing")])
+    monkeypatch.setattr(readme, "collect_pytest_test_count", lambda root: 0)
+    monkeypatch.setattr(readme, "sync_readme_for_release", lambda *a, **kw: (repo / "README.md").write_text("partial sync"))
+
+    with pytest.raises(RuntimeError, match="README is not synchronized"):
+        cmd_release(role="pm", auto_publish=True)
+
+    assert (repo / "README.md").read_text() == original_readme
+    assert subprocess.check_output(["git", "status", "--porcelain"]) == b""
+    assert events == []
+
+
+def test_auto_publish_retry_reuses_release_commit(tmp_path, monkeypatch):
+    import synlynk.release_sop as sop
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    events = []
+    _stub_release_dependencies(monkeypatch, events)
+    real_run = subprocess.run
+    pushes = []
+
+    def run(args, **kwargs):
+        if args[:2] == ["git", "push"]:
+            pushes.append(args)
+            return subprocess.CompletedProcess(args, len(pushes) == 1, stdout="", stderr="network")
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sop, "create_and_push_git_tag", lambda *a, **kw: (True, "stubbed"))
+    with pytest.raises(RuntimeError, match="branch push failed"):
+        cmd_release(role="pm", auto_publish=True)
+    cmd_release(role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.4\n"
+    assert (repo / "CHANGELOG.md").read_text().count("## [v1.2.4]") == 1
+    assert len(list((repo / "docs/blog").glob("*-prTBD-*.md"))) == 1
+    assert pushes == [["git", "push", "--no-follow-tags", "origin", "HEAD:refs/heads/main"]] * 2
+
+
+def test_auto_publish_checks_roadmap_before_push(tmp_path, monkeypatch):
+    import sqlite3
+    import synlynk
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    _stub_release_dependencies(monkeypatch, [], validate_closeout=True)
+    db_path = tmp_path / "state.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE roadmap_arcs (version TEXT, release_anchor TEXT)")
+        conn.execute("INSERT INTO roadmap_arcs VALUES ('arc-1', '1.2.4'), ('arc-2', 'v1.2.4')")
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(db_path))
+    real_run = subprocess.run
+
+    def run(args, **kwargs):
+        assert args[:2] != ["git", "push"], "push before closeout validation"
+        return real_run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    with pytest.raises(RuntimeError, match="multiple roadmap arcs"):
+        cmd_release(role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.3\n"
+
+
+def test_release_uses_resolved_root_for_policy_and_history(tmp_path, monkeypatch):
+    import synlynk
+    import synlynk.policy as policy
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(synlynk, "_get_project_root", lambda: str(repo))
+    _stub_release_dependencies(monkeypatch, [])
+    roots = []
+    monkeypatch.setattr(policy, "check_authority", lambda *a, **kw:
+                        roots.append(kw["repo_path"]) or SimpleNamespace(allowed=True))
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **kw: roots.append(kw.get("cwd")) or b"")
+    cmd_release(role="pm", dry_run=True)
+    assert roots == [str(repo)] * 3
+
+
+def test_auto_publish_requires_human_approval(tmp_path, monkeypatch):
+    import synlynk.policy as policy
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    _stub_release_dependencies(monkeypatch, [])
+    monkeypatch.setattr(policy, "check_authority", lambda *a, **kw:
+                        policy.AuthorityResult(allowed=True, requires_approval=True, reason="named_release"))
+    with pytest.raises(RuntimeError, match="human approval.*named_release"):
+        cmd_release(role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.3\n"
+
+
+def test_auto_publish_refuses_unauthorized_role(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "VERSION").write_text("1.2.3\n")
+    with pytest.raises(RuntimeError, match="role 'dev' is not authorized"):
+        cmd_release(role="dev", auto_publish=True)
 
 
 def test_cmd_release_auto_publish_stops_before_publication_and_closeout_when_tag_fails(
@@ -354,7 +479,7 @@ def test_cmd_release_auto_publish_stops_before_publication_and_closeout_when_tag
 ):
     import synlynk.release_sop as release_sop
 
-    repo, _ = _init_release_repo(tmp_path)
+    repo = _init_release_repo(tmp_path)
     events = []
     _stub_release_dependencies(monkeypatch, events)
     monkeypatch.setattr(
@@ -367,7 +492,7 @@ def test_cmd_release_auto_publish_stops_before_publication_and_closeout_when_tag
     with pytest.raises(RuntimeError, match="tag push failed"):
         cmd_release(version="1.2.4", role="pm", auto_publish=True)
 
-    assert events == []
+    assert events == [("push", ["--no-follow-tags", "origin", "HEAD:refs/heads/main"])]
 
 
 def test_cmd_release_auto_publish_stops_before_closeout_when_github_release_fails(
@@ -375,7 +500,7 @@ def test_cmd_release_auto_publish_stops_before_closeout_when_github_release_fail
 ):
     import synlynk.release_sop as release_sop
 
-    repo, _ = _init_release_repo(tmp_path)
+    repo = _init_release_repo(tmp_path)
     events = []
     _stub_release_dependencies(monkeypatch, events)
     monkeypatch.setattr(
@@ -388,7 +513,9 @@ def test_cmd_release_auto_publish_stops_before_closeout_when_github_release_fail
     with pytest.raises(RuntimeError, match="publication failed"):
         cmd_release(version="1.2.4", role="pm", auto_publish=True)
 
-    assert events == ["publish"]
+    assert [event if isinstance(event, str) else event[0] for event in events] == [
+        "push", "tag", "publish",
+    ]
 
 
 def test_validate_readme_for_release_flags_missing_release_json_in_docs_check(tmp_path):
@@ -446,3 +573,148 @@ def test_validate_readme_for_release_passes_release_json_when_version_matches(tm
 def test_release_json_check_is_waivable():
     from synlynk.release_readme import WAIVABLE_CHECKS
     assert "release_json" in WAIVABLE_CHECKS
+
+
+def test_cmd_release_auto_publish_blocked_before_file_or_external_side_effects(tmp_path, monkeypatch):
+    import synlynk as synlynk_init
+    import synlynk.release_marketing as release_marketing
+    import synlynk.release_readme as release_readme
+    import synlynk.release_sop as release_sop
+
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("0.10.0\n", encoding="utf-8")
+    changelog_file = tmp_path / "CHANGELOG.md"
+    original_changelog = "# Changelog\n\n## [0.9.0] - 2026-06-01\n"
+    changelog_file.write_text(original_changelog, encoding="utf-8")
+    blog_dir = tmp_path / "docs" / "blog"
+    blog_dir.mkdir(parents=True)
+
+    monkeypatch.chdir(tmp_path)
+    _write_synced_readme(tmp_path, "0.10.1")
+
+    side_effects = []
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **k: side_effects.append(("subprocess.run", a)),
+    )
+    monkeypatch.setattr(
+        subprocess,
+        "check_output",
+        lambda *a, **k: side_effects.append(("subprocess.check_output", a)) or b"",
+    )
+    monkeypatch.setattr(
+        release_readme,
+        "sync_readme_for_release",
+        lambda *a, **k: side_effects.append(("sync_readme", a)),
+    )
+    monkeypatch.setattr(
+        release_marketing,
+        "execute_release_ceremony",
+        lambda *a, **k: side_effects.append(("ceremony", a)),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: side_effects.append(("git_tag", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: side_effects.append(("gh_release", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        synlynk_init,
+        "_mark_roadmap_arc_shipped",
+        lambda *a, **k: side_effects.append(("mark_shipped", a)),
+    )
+
+    with pytest.raises(release_sop.ReleasePublicationBlocked, match="#5706"):
+        cmd_release(auto_publish=True, dry_run=False, role="pm")
+
+    assert side_effects == []
+    assert version_file.read_text(encoding="utf-8").strip() == "0.10.0"
+    assert changelog_file.read_text(encoding="utf-8") == original_changelog
+    assert list(blog_dir.glob("*.md")) == []
+
+
+def test_cmd_release_auto_publish_dry_run_still_allowed(tmp_path, monkeypatch):
+    import synlynk.release_sop as release_sop
+
+    version_file = tmp_path / "VERSION"
+    version_file.write_text("0.10.0\n", encoding="utf-8")
+    changelog_file = tmp_path / "CHANGELOG.md"
+    original_changelog = "# Changelog\n\n## [0.9.0] - 2026-06-01\n"
+    changelog_file.write_text(original_changelog, encoding="utf-8")
+    blog_dir = tmp_path / "docs" / "blog"
+    blog_dir.mkdir(parents=True)
+
+    monkeypatch.chdir(tmp_path)
+    _write_synced_readme(tmp_path, "0.10.1")
+    monkeypatch.setattr(subprocess, "check_output", lambda *a, **k: b"")
+
+    pub_calls = []
+    monkeypatch.setattr(
+        release_sop,
+        "create_and_push_git_tag",
+        lambda *a, **k: pub_calls.append(("git_tag", a)) or (True, "ok"),
+    )
+    monkeypatch.setattr(
+        release_sop,
+        "publish_github_release",
+        lambda *a, **k: pub_calls.append(("gh_release", a)) or (True, "ok"),
+    )
+
+    cmd_release(auto_publish=True, dry_run=True, role="pm")
+
+    assert pub_calls == []
+    assert version_file.read_text(encoding="utf-8").strip() == "0.10.0"
+    assert changelog_file.read_text(encoding="utf-8") == original_changelog
+    assert list(blog_dir.glob("*.md")) == []
+
+
+def test_commit_release_files_does_not_add_hard_coded_codex_trailer(tmp_path):
+    import synlynk as synlynk_init
+
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
+    (tmp_path / "VERSION").write_text("0.10.1\n")
+
+    ok, _ = synlynk_init._commit_release_files(str(tmp_path), "0.10.1")
+
+    assert ok is True
+    message = subprocess.run(
+        ["git", "log", "-1", "--format=%B"],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert "Co-Authored-By: Codex <noreply@openai.com>" not in message
+
+
+def test_auto_publish_rolls_back_staged_release_when_commit_fails(tmp_path, monkeypatch):
+    import synlynk
+
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    events = []
+    _stub_release_dependencies(monkeypatch, events)
+    real_commit = synlynk._commit_release_files
+
+    def reject_commit(root, version):
+        subprocess.run(["git", "add", "."], cwd=root, check=True)
+        return False, "commit rejected"
+
+    monkeypatch.setattr(synlynk, "_commit_release_files", reject_commit)
+    with pytest.raises(RuntimeError, match="commit rejected"):
+        cmd_release(role="pm", auto_publish=True)
+    assert events == []
+    assert subprocess.check_output(["git", "status", "--porcelain"]) == b""
+    assert not list((repo / "docs/blog").glob("*.md"))
+    assert (repo / "VERSION").read_text() == "1.2.3\n"
+
+    monkeypatch.setattr(synlynk, "_commit_release_files", real_commit)
+    cmd_release(role="pm", auto_publish=True)
+    assert (repo / "VERSION").read_text() == "1.2.4\n"

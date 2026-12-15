@@ -9,6 +9,7 @@ class DispatchRequest:
     story_id: Optional[str] = None
     agent_id: Optional[str] = None
     force_agent: bool = False
+    pin_harness: bool = False
     context_mode: Optional[str] = None
     cycle: str = "work"
     skip_preflight: bool = False

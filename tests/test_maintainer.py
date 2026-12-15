@@ -596,6 +596,25 @@ def test_sentinel_triage_action_notifies_slack_for_critical_regardless_of_mode(m
     assert len(notified) == 1
 
 
+def test_sentinel_triage_action_reads_alerts_from_repo_root(tmp_path, monkeypatch):
+    from synlynk.maintainer import _run_sentinel_triage_action
+
+    sentinel_dir = tmp_path / ".synlynk"
+    sentinel_dir.mkdir()
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+    (sentinel_dir / "sentinel.md").write_text(
+        f"- [CRITICAL] [{now}] STALL_NO_OUTPUT: Job stalled "
+        f"[occurrences: 2; first seen: {now}; last seen: {now}]\n"
+    )
+
+    monkeypatch.chdir(tmp_path.parent)
+    result = _run_sentinel_triage_action(mode="dry_run", repo_root=str(tmp_path))
+
+    assert result["groups"] == 1
+    assert result["proposals"][0]["stories"][0]["title"]
+    assert "STALL_NO_OUTPUT" in result["proposals"][0]["stories"][0]["title"]
+
+
 def test_qa_role_token_available_flat_file_layout(tmp_path):
     """Regression for 5619: flat files qa.json/qa.pem must be detected, not just qa/ directory."""
     import json

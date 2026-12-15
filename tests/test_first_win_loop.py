@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import subprocess
+from unittest.mock import patch
 
 from synlynk.db import _migrate_onboarding_sessions
 from synlynk.first_win_loop import execute_first_win_cycle, verify_first_win_effect
@@ -70,3 +71,29 @@ def test_execute_first_win_cycle(tmp_path):
     conn.close()
     assert row["current_stage"] == STAGE_S10_BUILD_EXPERIENCE
     assert json.loads(row["first_win_meta"])["status"] == "completed"
+
+
+def test_execute_first_win_cycle_rolls_back_metadata_when_transition_fails(tmp_path):
+    db_file = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_file))
+    _migrate_onboarding_sessions(conn)
+    conn.close()
+
+    with patch(
+        "synlynk.onboarding_state.advance_stage",
+        side_effect=RuntimeError("stage transition failed"),
+    ):
+        try:
+            execute_first_win_cycle(str(db_file), "prod_123", "add guide")
+        except RuntimeError:
+            pass
+        else:
+            raise AssertionError("expected the failed transition to propagate")
+
+    conn = sqlite3.connect(str(db_file))
+    row = conn.execute(
+        "SELECT first_win_meta FROM onboarding_sessions WHERE product_id = ?",
+        ("prod_123",),
+    ).fetchone()
+    conn.close()
+    assert row[0] is None

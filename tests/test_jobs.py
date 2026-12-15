@@ -1776,6 +1776,31 @@ def test_maybe_open_worktree_pr_injects_role_app_token(tmp_path, monkeypatch):
         assert env.get("GH_CONFIG_DIR") == "/tmp/synlynk-gh-config-test"
 
 
+def test_push_worktree_branch_uses_role_app_environment(tmp_path, monkeypatch):
+    """Automatic finalization must not push with the host GitHub identity."""
+    import subprocess
+    import synlynk.jobs as jobs_mod
+
+    seen = {}
+
+    def fake_run(cmd, **kwargs):
+        seen["cmd"] = cmd
+        seen["env"] = kwargs.get("env")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(jobs_mod, "_git_rev_list_count", lambda *args: 1)
+    monkeypatch.setattr(jobs_mod.subprocess, "run", fake_run)
+
+    assert jobs_mod._push_worktree_branch_if_needed(
+        str(tmp_path), "feat/example", {}, env={
+            "GH_TOKEN": "role-token",
+            "GITHUB_TOKEN": "role-token",
+        },
+    ) is True
+    assert seen["cmd"] == ["git", "-C", str(tmp_path), "push", "origin", "feat/example"]
+    assert seen["env"]["GH_TOKEN"] == "role-token"
+
+
 def test_maybe_open_worktree_pr_skips_without_role_token(tmp_path, monkeypatch, capsys):
     """#1436: no App token and no host-auth opt-in → do not use nikhilsoman gh."""
     import subprocess
