@@ -55,6 +55,13 @@ def github(monkeypatch):
         elif command[:2] == ["issue", "comment"]:
             comments.setdefault(command[2], []).append({"body": command[-1]})
             output = "comment posted"
+        elif any("/labels/release-approval" in part for part in command):
+            output = json.dumps({"name": "release-approval", "color": "0E8A16"})
+            return subprocess.CompletedProcess(args, 0, output, "")
+        elif "--method" in command and any(
+                part.endswith("/labels") for part in command):
+            return subprocess.CompletedProcess(
+                args, 1, "", "gh: Validation Failed: name already exists (HTTP 422)")
         elif "/comments?" in command[-1]:
             number = command[-1].split("/")[-2]
             output = json.dumps([comments.get(number, [])])
@@ -81,6 +88,8 @@ def test_request_creates_manifest_and_reuses_same_digest(candidate_repo, github)
     calls, issues = github
     assert request(root) == request(root) == "https://github.com/example/synlynk/issues/1"
     assert sum(call[:2] == ["issue", "create"] for call in calls) == 1
+    create = next(call for call in calls if call[:2] == ["issue", "create"])
+    assert create[create.index("--label") + 1] == "release-approval"
     assert issues[0]["title"] == "[RELEASE-APPROVAL] v1.2.3"
     body = issues[0]["body"]
     assert f"approve v1.2.3 {digest}" in body.splitlines()
@@ -161,3 +170,63 @@ def test_retry_repairs_failed_supersession_comment(candidate_repo, github, monke
     assert request(root) == request(root) == "https://github.com/example/synlynk/issues/2"
     assert sum(call[:2] == ["issue", "comment"] for call in github[0]) == 1
     assert len(github[1]) == 2
+
+
+def test_ensure_label_created_when_missing(candidate_repo, github, monkeypatch):
+    root, _, _ = candidate_repo
+    calls, _ = github
+    run = subprocess.run
+    created = []
+
+    def missing_label(args, **kwargs):
+        command = args[5:]
+        if any("/labels/release-approval" in part for part in command):
+            calls.append(command)
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+        if "--method" in command and any(part.endswith("/labels") for part in command):
+            calls.append(command)
+            created.append(command)
+            return subprocess.CompletedProcess(
+                args, 0, json.dumps({"name": "release-approval"}), "")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", missing_label)
+    assert request(root) == "https://github.com/example/synlynk/issues/1"
+    assert len(created) == 1
+    get_index = next(
+        i for i, call in enumerate(calls)
+        if any("/labels/release-approval" in part for part in call))
+    post_index = next(
+        i for i, call in enumerate(calls)
+        if "--method" in call and any(part.endswith("/labels") for part in call))
+    create_index = next(i for i, call in enumerate(calls) if call[:2] == ["issue", "create"])
+    assert get_index < post_index < create_index
+
+
+def test_ensure_label_present_skips_create(candidate_repo, github):
+    root, _, _ = candidate_repo
+    calls, _ = github
+    assert request(root) == "https://github.com/example/synlynk/issues/1"
+    assert any(
+        any("/labels/release-approval" in part for part in call) for call in calls)
+    assert not any(
+        "--method" in call and any(part.endswith("/labels") for part in call)
+        for call in calls)
+
+
+def test_ensure_label_create_conflict_still_creates_ticket(candidate_repo, github, monkeypatch):
+    root, _, _ = candidate_repo
+    calls, _ = github
+    run = subprocess.run
+
+    def conflict_label(args, **kwargs):
+        command = args[5:]
+        if any("/labels/release-approval" in part for part in command):
+            return subprocess.CompletedProcess(args, 1, "", "gh: Not Found (HTTP 404)")
+        if "--method" in command and any(part.endswith("/labels") for part in command):
+            return subprocess.CompletedProcess(
+                args, 1, "", "gh: Validation Failed: name already exists (HTTP 422)")
+        return run(args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", conflict_label)
+    assert request(root) == "https://github.com/example/synlynk/issues/1"

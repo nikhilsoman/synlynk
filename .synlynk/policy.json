@@ -277,7 +277,11 @@
       "can_split_releases": [
         "pm"
       ],
-      "requires_human_approval": true
+      "requires_human_approval": true,
+      "approval_gate_mode": "enforce",
+      "approvers": [
+        "nikhilsoman"
+      ]
     },
     "release_packaging": {
       "goal_story_ceiling": 30,

@@ -1,10 +1,12 @@
 import sqlite3
 import subprocess
+import json
+from datetime import datetime, timezone
 
 import pytest
 
 from synlynk import policy, release_approval_github, release_publish, release_sop, tpm_sweep
-from synlynk.release_approval import ApprovalResult
+from synlynk.release_approval import ApprovalResult, build_candidate, short_digest
 
 
 @pytest.fixture
@@ -31,6 +33,49 @@ def release_repo(tmp_path, monkeypatch):
     monkeypatch.setattr(release_publish, "_mark_roadmap_arc_shipped", lambda version: False)
     monkeypatch.setattr(release_sop, "_approval_repo", lambda root: "example/project")
     return root, remote
+
+
+@pytest.mark.parametrize("approved", [True, False])
+@pytest.mark.parametrize("entry", ["sop", "cli"])
+def test_rehearsal_verifies_approval_without_writing_refs(release_repo, monkeypatch, capsys, approved, entry):
+    root, remote = release_repo
+    monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": {
+        "approval_gate_mode": "dry_run", "approvers": ["owner"],
+    }})
+    candidate = build_candidate(str(root))
+    stamp = datetime.now(timezone.utc).isoformat()
+    calls = []
+
+    def api(args):
+        calls.append(args)
+        assert args[0] == "api" and all(flag not in args for flag in ("-X", "--method", "-f", "-F"))
+        endpoint = args[-1]
+        if "issues?" in endpoint:
+            data = [[{"title": "[RELEASE-APPROVAL] v1.2.3", "number": 10,
+                      "state": "open", "user": {"login": "requester"}}]]
+        elif "comments?" in endpoint:
+            data = [[{"id": 42, "body": f"approve v1.2.3 {short_digest(candidate)}",
+                      "user": {"login": "owner", "type": "User"},
+                      "created_at": stamp, "updated_at": stamp}]] if approved else [[]]
+        else:
+            return subprocess.CompletedProcess(args, 1, "", "gh: missing (HTTP 404)\n")
+        return subprocess.CompletedProcess(args, 0, json.dumps(data), "")
+
+    monkeypatch.setattr(release_approval_github, "_run_api", api)
+    before = subprocess.check_output(["git", "show-ref"], cwd=root, text=True)
+    if entry == "sop":
+        result = release_sop.execute_post_release_sop(repo_root=str(root), dry_run=True, skip_marketing=True)
+        output = str(result)
+    else:
+        monkeypatch.setattr(release_publish, "_prepare_release", lambda *a, **k: None)
+        release_publish.cmd_release(auto_publish=True, dry_run=True)
+        output = capsys.readouterr().out
+    assert ("approved-but-blocked" if approved else "not approved") in output
+    if not approved:
+        assert "no valid approval" in output
+    assert calls
+    assert subprocess.check_output(["git", "show-ref"], cwd=root, text=True) == before
+    assert subprocess.run(["git", "show-ref"], cwd=remote, capture_output=True).stdout == b""
 
 
 @pytest.mark.parametrize("mode", [None, "dry_run"])
