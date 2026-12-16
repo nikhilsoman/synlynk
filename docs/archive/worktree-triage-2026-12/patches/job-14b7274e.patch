@@ -1,0 +1,488 @@
+diff --git a/synlynk/backlog.py b/synlynk/backlog.py
+index f9c3f98a..37542807 100644
+--- a/synlynk/backlog.py
++++ b/synlynk/backlog.py
+@@ -461,8 +461,6 @@ def ingest_backlog(
+     sync_github: bool = False,
+     limit: int = 100,
+     db_conn=None,
+-    mine_specs: bool = False,
+-    repo_root: str = ".",
+ ) -> dict:
+     """Ingest open GitHub issues into state.db backlog_items with deduplication."""
+     issues = fetch_open_github_issues(limit=limit)
+@@ -486,17 +484,18 @@ def ingest_backlog(
+ 
+         if conn is not None:
+             try:
+-                conn.execute(
++                cursor = conn.execute(
+                     """INSERT INTO backlog_items (
+                         item_id, title, body, issue_number, gh_issue,
+                         author, labels, fingerprint, role, stage,
+                         governs_stage, complexity_tier, goal_id,
+                         acceptance_criteria, status
+-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged')
+-                    ON CONFLICT(item_id) DO UPDATE SET
+-                        title=excluded.title,
+-                        body=excluded.body,
+-                        updated_at=CURRENT_TIMESTAMP""",
++                    ) SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged'
++                    WHERE NOT EXISTS (
++                        SELECT 1 FROM backlog_items
++                        WHERE issue_number = ? OR gh_issue IN (?, ?)
++                    )
++                    ON CONFLICT DO NOTHING""",
+                     (
+                         item_id,
+                         story_meta["title"],
+@@ -512,9 +511,15 @@ def ingest_backlog(
+                         story_meta["complexity_tier"],
+                         story_meta["goal_id"],
+                         json.dumps(story_meta["acceptance_criteria"]),
++                        num,
++                        str(num) if num else None,
++                        f"#{num}" if num else None,
+                     ),
+                 )
+                 conn.commit()
++                if cursor.rowcount == 0:
++                    duplicates += 1
++                    continue
+                 link_result = link_backlog_item_to_goal(
+                     item_id,
+                     goal_id=story_meta.get("goal_id"),
+@@ -544,197 +549,20 @@ def ingest_backlog(
+                 "fingerprint": story_meta["fingerprint"],
+             })
+ 
+-    mined_items = []
+-    if mine_specs:
+-        mined_items = mine_specs_and_decisions(repo_root=repo_root, db_conn=conn, limit=limit)
+-
+     return {
+         "fetched": len(issues),
+         "ingested": len(ingested),
+-        "mined": len(mined_items),
++        "mined": 0,
+         "duplicates": duplicates,
+-        "items": ingested + mined_items,
++        "items": ingested,
+     }
+ 
+ 
+-def mine_specs_and_decisions(
+-    repo_root: str = ".",
+-    db_conn=None,
+-    limit: int = 100,
+-) -> list[dict]:
+-    """Mine committed specs, plans, and decisions for ungrounded tasks and stage into backlog_items."""
+-    import os
+-    conn = _get_connection(db_conn)
+-    mined = []
+-
+-    # 1. Mine specs and plans from docs/superpowers/specs and docs/superpowers/plans
+-    search_dirs = [
+-        os.path.join(repo_root, "docs", "superpowers", "specs"),
+-        os.path.join(repo_root, "docs", "superpowers", "plans"),
+-    ]
+-    for sdir in search_dirs:
+-        if not os.path.isdir(sdir):
+-            continue
+-        for fname in sorted(os.listdir(sdir)):
+-            if not fname.endswith(".md"):
+-                continue
+-            fpath = os.path.join(sdir, fname)
+-            rel_path = os.path.relpath(fpath, repo_root)
+-            try:
+-                with open(fpath, "r", encoding="utf-8") as f:
+-                    content = f.read()
+-            except Exception:
+-                continue
+-
+-            task_lines = re.findall(r"^-\s*\[\s*\]\s+(.+)$", content, re.MULTILINE)
+-            header_tasks = re.findall(r"^###\s+Task\s+\d+:\s*(.+)$", content, re.MULTILINE)
+-            if header_tasks:
+-                candidates = list(header_tasks)
+-                for tl in task_lines:
+-                    tl_clean = tl.strip()
+-                    if not re.match(r"^(\*\*)?Step\s+\d+", tl_clean, re.IGNORECASE) and not any(tl_clean in ht for ht in header_tasks):
+-                        candidates.append(tl_clean)
+-            else:
+-                candidates = list(task_lines)
+-
+-            stem = os.path.splitext(fname)[0]
+-            clean_stem = re.sub(r"^\d{4}-\d{2}-\d{2}-", "", stem)
+-
+-            for cand in candidates:
+-                cand_clean = cand.strip()
+-                if len(cand_clean) < 10 or cand_clean.lower().startswith("reproduction test committed"):
+-                    continue
+-
+-                title = f"[Spec: {clean_stem}] {cand_clean[:120]}"
+-                fp = compute_fingerprint(title, rel_path)
+-                item_id = f"backlog-spec-{fp}"
+-
+-                if conn is not None:
+-                    exists_backlog = conn.execute(
+-                        "SELECT 1 FROM backlog_items WHERE item_id = ? OR fingerprint = ?",
+-                        (item_id, fp),
+-                    ).fetchone()
+-                    if exists_backlog:
+-                        continue
+-                    exists_story = conn.execute(
+-                        "SELECT 1 FROM stories WHERE fingerprint = ? OR title = ?",
+-                        (fp, title),
+-                    ).fetchone()
+-                    if exists_story:
+-                        continue
+-
+-                    role, stage, tier = _classify_role_and_stage(title, cand_clean, ["spec-mined"])
+-                    try:
+-                        conn.execute(
+-                            """INSERT INTO backlog_items (
+-                                item_id, title, body, fingerprint, role, stage,
+-                                governs_stage, complexity_tier, goal_id,
+-                                acceptance_criteria, status
+-                            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'staged')
+-                            ON CONFLICT(item_id) DO NOTHING""",
+-                            (
+-                                item_id,
+-                                title,
+-                                f"Mined from {rel_path}:\n\n{cand_clean}",
+-                                fp,
+-                                role,
+-                                stage,
+-                                stage,
+-                                tier,
+-                                DEFAULT_BACKLOG_GOAL_ID,
+-                                json.dumps([f"Implement spec task: {cand_clean}"]),
+-                            ),
+-                        )
+-                        conn.commit()
+-                        mined.append({
+-                            "item_id": item_id,
+-                            "title": title,
+-                            "source_ref": rel_path,
+-                            "source_type": "spec",
+-                        })
+-                    except Exception:
+-                        pass
+-                else:
+-                    mined.append({
+-                        "item_id": item_id,
+-                        "title": title,
+-                        "source_ref": rel_path,
+-                        "source_type": "spec",
+-                    })
+-
+-                if len(mined) >= limit:
+-                    break
+-            if len(mined) >= limit:
+-                break
+-
+-    # 2. Mine approved decisions from decisions table
+-    if conn is not None and len(mined) < limit:
+-        try:
+-            has_decisions = conn.execute(
+-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='decisions'"
+-            ).fetchone()
+-            if has_decisions:
+-                rows = conn.execute(
+-                    "SELECT decision_id, decision_text, rationale, goal_id FROM decisions "
+-                    "WHERE status IN ('approved', 'ratified') ORDER BY rowid DESC LIMIT 50"
+-                ).fetchall()
+-                for dec_id, dec_text, rationale, dec_goal in rows:
+-                    if not dec_text:
+-                        continue
+-                    title = f"[Decision: {dec_id}] {dec_text.strip()[:120]}"
+-                    fp = compute_fingerprint(title, f"decision:{dec_id}")
+-                    item_id = f"backlog-dec-{dec_id}"
+-
+-                    exists = conn.execute(
+-                        "SELECT 1 FROM backlog_items WHERE item_id = ? OR fingerprint = ?",
+-                        (item_id, fp),
+-                    ).fetchone()
+-                    if exists:
+-                        continue
+-                    exists_story = conn.execute(
+-                        "SELECT 1 FROM stories WHERE fingerprint = ? OR title = ?",
+-                        (fp, title),
+-                    ).fetchone()
+-                    if exists_story:
+-                        continue
+-
+-                    try:
+-                        conn.execute(
+-                            """INSERT INTO backlog_items (
+-                                item_id, title, body, fingerprint, role, stage,
+-                                governs_stage, complexity_tier, goal_id,
+-                                acceptance_criteria, status
+-                            ) VALUES (?, ?, ?, ?, 'architect', 'design', 'design', 2, ?, ?, 'staged')
+-                            ON CONFLICT(item_id) DO NOTHING""",
+-                            (
+-                                item_id,
+-                                title,
+-                                f"Actionable decision {dec_id}:\n{dec_text}\n\nRationale:\n{rationale or ''}",
+-                                fp,
+-                                dec_goal or DEFAULT_BACKLOG_GOAL_ID,
+-                                json.dumps([f"Execute ratified decision {dec_id}"]),
+-                            ),
+-                        )
+-                        conn.commit()
+-                        mined.append({
+-                            "item_id": item_id,
+-                            "title": title,
+-                            "source_ref": f"decision:{dec_id}",
+-                            "source_type": "decision",
+-                        })
+-                    except Exception:
+-                        pass
+-                    if len(mined) >= limit:
+-                        break
+-        except Exception:
+-            pass
+-
+-    return mined
+-
+-
+ def triage_backlog(
+     auto_promote: bool = False,
+     db_conn=None,
++    *,
++    intake_only: bool = False,
+ ) -> list[dict]:
+     """Triage staged backlog items into structured, classified stories."""
+     conn = _get_connection(db_conn)
+@@ -748,7 +576,11 @@ def triage_backlog(
+                       governs_stage, complexity_tier, goal_id, acceptance_criteria, status
+                FROM backlog_items
+                WHERE status IN ('staged', 'discovered')
+-               ORDER BY id ASC"""
++                 AND (NOT ? OR issue_number > 0
++                            OR TRIM(COALESCE(gh_issue, '')) <> ''
++                            OR TRIM(COALESCE(author, '')) <> '')
++               ORDER BY id ASC""",
++            (intake_only,),
+         ).fetchall()
+     except Exception:
+         return []
+diff --git a/synlynk/tpm_sweep.py b/synlynk/tpm_sweep.py
+index 6b46ba8f..d07fe0b9 100644
+--- a/synlynk/tpm_sweep.py
++++ b/synlynk/tpm_sweep.py
+@@ -382,8 +382,8 @@ def run_tpm_wake_cycle() -> dict:
+     conn = _get_db()
+     try:
+         archive_superseded_stories(conn=conn)
+-        ingest_backlog(db_conn=conn, mine_specs=True)
+-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
++        ingest_backlog(db_conn=conn)
++        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
+ 
+         decide_resolved = 0
+         for item in triaged_items:
+diff --git a/tests/test_backlog.py b/tests/test_backlog.py
+index fb87e313..b92a7bdc 100644
+--- a/tests/test_backlog.py
++++ b/tests/test_backlog.py
+@@ -301,6 +301,29 @@ def test_ingest_backlog_pipeline(test_db):
+             }
+ 
+ 
++def test_ingest_skips_existing_issue_at_insert(test_db, monkeypatch):
++    test_db.executemany(
++        "INSERT INTO backlog_items (item_id, title, gh_issue) VALUES (?, ?, ?)",
++        [("legacy-issue", "Previous import", "#4001"),
++         ("backlog-issue-4002", "First writer", "4002")],
++    )
++    test_db.commit()
++    monkeypatch.setattr("synlynk.backlog.fetch_open_github_issues", lambda **_: [
++        {"number": 4001, "title": "Renamed legacy issue"},
++        {"number": 4002, "title": "Concurrent writer"},
++    ])
++    # Model both inserts reaching the write after a stale duplicate precheck.
++    monkeypatch.setattr("synlynk.backlog.is_duplicate_issue", lambda *_, **__: (False, ""))
++
++    result = ingest_backlog(db_conn=test_db)
++
++    assert result["duplicates"] == 2
++    assert result["items"] == []
++    assert test_db.execute(
++        "SELECT title FROM backlog_items ORDER BY id"
++    ).fetchall() == [("Previous import",), ("First writer",)]
++
++
+ def test_triage_and_auto_promote_backlog(test_db):
+     # Ingest mock item
+     mock_issues = [
+diff --git a/tests/test_phase6_backlog_burndown.py b/tests/test_phase6_backlog_burndown.py
+index c776b66b..0d9193fe 100644
+--- a/tests/test_phase6_backlog_burndown.py
++++ b/tests/test_phase6_backlog_burndown.py
+@@ -1,11 +1,9 @@
+ """Verification tests for Phase 6 of #5272: Backlog Burndown Arc, Spec/Decision Mining, and Decide Panels."""
+ 
+ import sqlite3
+-import json
+ from unittest.mock import patch
+-import pytest
+ 
+-from synlynk.backlog import mine_specs_and_decisions, ingest_backlog
++from synlynk import _get_db
+ from synlynk.maintainer import (
+     is_issue_remediated,
+     cluster_open_issues,
+@@ -14,79 +12,54 @@ from synlynk.maintainer import (
+ from synlynk.tpm_sweep import resolve_ambiguity_via_decide, run_tpm_wake_cycle
+ 
+ 
+-def test_mine_specs_and_decisions(tmp_path):
+-    """Verify committed specs, plans, and decisions are accurately mined into backlog_items."""
+-    specs_dir = tmp_path / "docs" / "superpowers" / "specs"
+-    specs_dir.mkdir(parents=True)
+-    spec_file = specs_dir / "2026-11-15-example-feature-design.md"
+-    spec_file.write_text(
+-        "# Example Feature Design\n\n"
+-        "## Tasks\n"
+-        "- [ ] Build the autonomous caching layer for telemetry\n"
+-        "- [ ] Implement cross-node synchronization protocol\n"
+-        "- [x] Completed task that should not be mined\n"
+-    )
+-
+-    db_path = tmp_path / "state.db"
+-    conn = sqlite3.connect(db_path)
+-    conn.execute(
+-        """CREATE TABLE backlog_items (
+-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+-            item_id TEXT UNIQUE,
+-            title TEXT,
+-            body TEXT,
+-            fingerprint TEXT,
+-            role TEXT,
+-            stage TEXT,
+-            governs_stage TEXT,
+-            complexity_tier INTEGER,
+-            goal_id TEXT,
+-            acceptance_criteria TEXT,
+-            status TEXT
+-        )"""
+-    )
+-    conn.execute(
+-        """CREATE TABLE stories (
+-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+-            story_id TEXT UNIQUE,
+-            title TEXT,
+-            fingerprint TEXT
+-        )"""
+-    )
+-    conn.execute(
+-        """CREATE TABLE decisions (
+-            id INTEGER PRIMARY KEY AUTOINCREMENT,
+-            decision_id TEXT UNIQUE,
+-            decision_text TEXT,
+-            rationale TEXT,
+-            status TEXT,
+-            goal_id TEXT,
+-            recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
+-        )"""
+-    )
+-    conn.execute(
+-        "INSERT INTO decisions (decision_id, decision_text, rationale, status, goal_id) "
+-        "VALUES ('dec-test01', 'Adopt decentralized consensus for worker agents', 'Lower latency', 'approved', 'goal-005ea87d')"
+-    )
+-    conn.commit()
+-
+-    mined = mine_specs_and_decisions(repo_root=str(tmp_path), db_conn=conn)
+-    assert len(mined) >= 3
+-
+-    spec_items = [m for m in mined if m["source_type"] == "spec"]
+-    assert len(spec_items) == 2
+-    assert any("autonomous caching layer" in m["title"] for m in spec_items)
+-
+-    dec_items = [m for m in mined if m["source_type"] == "decision"]
+-    assert len(dec_items) == 1
+-    assert "Adopt decentralized consensus" in dec_items[0]["title"]
+-
+-    # Verify rows in backlog_items table
+-    rows = conn.execute("SELECT item_id, title, status FROM backlog_items").fetchall()
+-    assert len(rows) >= 3
+-    assert all(r[2] == "staged" for r in rows)
+-
+-    conn.close()
++def test_tpm_wake_drafts_only_issue_backed_or_authored_intake(tmp_path, monkeypatch):
++    monkeypatch.chdir(tmp_path)
++    for directory in ("specs", "plans"):
++        docs = tmp_path / "docs" / "superpowers" / directory
++        docs.mkdir(parents=True)
++        (docs / "example.md").write_text(
++            "## Checklist\n- [ ] Step 1: Add a failing test\n"
++            "### Task 2: Build the pipeline\n- [ ] Update fixture data\n"
++        )
++
++    db_path = str(tmp_path / "state.db")
++    with _get_db(db_path=db_path) as conn:
++        conn.executemany(
++            "INSERT INTO backlog_items (item_id, title, body, author, gh_issue, status) "
++            "VALUES (?, ?, ?, ?, ?, ?)",
++            [
++                ("old-staged", "Old plan step", "Mined from docs/superpowers/plans/old.md:\n\nStep 1", None, None, "staged"),
++                ("old-draft", "Old draft", "Mined from docs/superpowers/specs/old.md:\n\nStep 2", None, None, "tpm_drafted"),
++                ("blank-author", "Anonymous intake", "", "   ", None, "staged"),
++                ("authored", "Explicit operator request", "", "operator", None, "staged"),
++                ("legacy-issue", "Imported GitHub ticket", "", None, "#777", "staged"),
++            ],
++        )
++
++    monkeypatch.setattr("synlynk.db._get_db", lambda: _get_db(db_path=db_path))
++    monkeypatch.setattr("synlynk.backlog.fetch_open_github_issues", lambda **_: [
++        {"number": 778, "title": "New GitHub ticket"},
++    ])
++    monkeypatch.setattr("synlynk.backlog.is_duplicate_issue", lambda *_, **__: (False, ""))
++    for name in (
++        "archive_superseded_stories", "poll_and_process_proposal_comments",
++        "poll_and_capture_github_intents", "check_and_trigger_post_release",
++        "run_sweep_pass",
++    ):
++        monkeypatch.setattr(f"synlynk.tpm_sweep.{name}", lambda **_: None)
++    monkeypatch.setattr("synlynk.maintainer.run_backlog_burndown_sweep", lambda **_: None)
++
++    result = run_tpm_wake_cycle()
++    assert result["routed"]["tpm_drafted"] == 3
++    with sqlite3.connect(db_path) as conn:
++        assert dict(conn.execute("SELECT item_id, status FROM backlog_items")) == {
++            "old-staged": "staged",
++            "old-draft": "tpm_drafted",
++            "blank-author": "staged",
++            "authored": "tpm_drafted",
++            "legacy-issue": "tpm_drafted",
++            "backlog-issue-778": "tpm_drafted",
++        }
+ 
+ 
+ def test_resolve_ambiguity_via_decide(tmp_path):
+@@ -207,24 +180,3 @@ def test_run_backlog_burndown_sweep(tmp_path):
+             assert res["sprint_staged"] is not None
+             assert res["sprint_staged"]["domain"] == "backend"
+             assert res["sprint_staged"]["count"] == 3
+-
+-
+-def test_mine_specs_and_decisions_does_not_truncate_at_ten(tmp_path):
+-    """Verify plans with >10 tasks (e.g. 24 tasks) are not truncated at 10 (dec-fcec4295)."""
+-    plans_dir = tmp_path / "docs" / "superpowers" / "plans"
+-    plans_dir.mkdir(parents=True)
+-    plan_file = plans_dir / "2026-11-18-large-24-task-plan.md"
+-
+-    tasks_content = ["# Large Plan with 24 Tasks\n\n"]
+-    for i in range(1, 25):
+-        tasks_content.append(f"### Task {i}: Implement feature component {i}\n\n- [ ] **Step 1: Write test**\n- [ ] **Step 2: Implement**\n\n")
+-    plan_file.write_text("".join(tasks_content))
+-
+-    mined = mine_specs_and_decisions(repo_root=str(tmp_path), db_conn=None, limit=100)
+-    spec_items = [m for m in mined if m["source_type"] == "spec"]
+-
+-    # Must mine all 24 tasks without 10-item truncation
+-    assert len(spec_items) == 24
+-    for i in range(1, 25):
+-        assert any(f"Implement feature component {i}" in m["title"] for m in spec_items)
+-

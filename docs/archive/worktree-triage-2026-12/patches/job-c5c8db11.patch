@@ -1,0 +1,55 @@
+diff --git a/synlynk/maintainer.py b/synlynk/maintainer.py
+index 776b3f6c..5c35d471 100644
+--- a/synlynk/maintainer.py
++++ b/synlynk/maintainer.py
+@@ -815,8 +815,14 @@ def _ensure_github_issue_for_story(story: dict, repo_root: str = ".", cycle_id:
+     issue_number = int(match.group(1)) if match else None
+ 
+     _append_promotion_audit_log(repo_root, {
+-        "cycle_id": cycle_id, "signature": signature, "status": "completed",
+-        "ts": time.time(), "issue_number": issue_number,
++        "cycle_id": cycle_id,
++        "signature": signature,
++        # A zero exit code confirms the create call completed. The audit entry
++        # must remain completed even when the CLI output omits an issue number,
++        # so the retry lock cannot file a duplicate issue.
++        "status": "completed",
++        "ts": time.time(),
++        "issue_number": issue_number,
+     })
+     return issue_number
+ 
+diff --git a/tests/test_maintainer.py b/tests/test_maintainer.py
+index be23bb39..c8aa34e8 100644
+--- a/tests/test_maintainer.py
++++ b/tests/test_maintainer.py
+@@ -509,21 +509,27 @@ def test_ensure_github_issue_for_story_parses_issue_number_from_url_stdout(tmp_p
+     assert result == 123
+ 
+ 
+-def test_ensure_github_issue_for_story_writes_completed_entry_even_if_number_parse_fails(tmp_path, monkeypatch):
++def test_ensure_github_issue_for_story_records_success_and_blocks_duplicate_retry_if_number_parse_fails(tmp_path, monkeypatch):
+     import subprocess
+     from synlynk.maintainer import _ensure_github_issue_for_story, _read_promotion_audit_log
+ 
+     _fake_qa_token(tmp_path)
++    calls = []
+ 
+     def _fake_run(cmd, **kwargs):
+         if "list" in cmd:
+             return subprocess.CompletedProcess(cmd, 0, stdout="[]", stderr="")
++        calls.append(cmd)
+         return subprocess.CompletedProcess(cmd, 0, stdout="no issue number here", stderr="")
+ 
+     monkeypatch.setattr("subprocess.run", _fake_run)
+ 
+-    result = _ensure_github_issue_for_story({"story_id": "s1", "title": "t"}, repo_root=str(tmp_path), cycle_id="cycle-1")
++    story = {"story_id": "s1", "title": "t"}
++    result = _ensure_github_issue_for_story(story, repo_root=str(tmp_path), cycle_id="cycle-1")
++    retry = _ensure_github_issue_for_story(story, repo_root=str(tmp_path), cycle_id="cycle-2")
+     assert result is None  # number unknown, but the write still succeeded
++    assert retry is None
++    assert len(calls) == 1
+     entries = _read_promotion_audit_log(str(tmp_path))
+     assert any(e["status"] == "completed" and e["signature"] == "s1" for e in entries)
+ 

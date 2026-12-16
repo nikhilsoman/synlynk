@@ -1,0 +1,267 @@
+diff --git a/scripts/release_guard.py b/scripts/release_guard.py
+index e79136b5..b5097e54 100755
+--- a/scripts/release_guard.py
++++ b/scripts/release_guard.py
+@@ -15,8 +15,7 @@ import sys
+ 
+ 
+ def _parse_semver(tag: str):
+-    clean = tag.lstrip("v")
+-    match = re.match(r"^(\d+)\.(\d+)\.(\d+)", clean)
++    match = re.fullmatch(r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", tag)
+     if not match:
+         return None
+     return tuple(int(part) for part in match.groups())
+diff --git a/synlynk/release_sop.py b/synlynk/release_sop.py
+index 5755b571..19a3803d 100644
+--- a/synlynk/release_sop.py
++++ b/synlynk/release_sop.py
+@@ -219,8 +219,8 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
+     try:
+         res = subprocess.run(
+             [
+-                "gh", "release", "list", "--limit", "100",
+-                "--json", "tagName,isLatest,isDraft,isPrerelease",
++                "gh", "api", "--paginate", "--slurp",
++                "repos/{owner}/{repo}/releases?per_page=100",
+             ],
+             cwd=repo_root,
+             capture_output=True,
+@@ -229,20 +229,30 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
+         )
+         if res.returncode != 0:
+             return False, f"gh release list failed: {res.stderr.strip()}"
+-        releases = _json.loads(res.stdout)
++        releases = [release for page in _json.loads(res.stdout) for release in page]
+     except Exception as exc:
+         return False, f"reconcile_latest_release exception: {exc}"
+ 
+-    eligible = [r for r in releases if not r.get("isDraft") and not r.get("isPrerelease")]
++    eligible = [r for r in releases if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")]
+     if not eligible:
+         return True, "no eligible releases to reconcile"
+ 
+-    max_release = max(eligible, key=lambda r: _ver_tuple(r["tagName"].lstrip("v")))
+-    if max_release.get("isLatest"):
+-        return True, f"{max_release['tagName']} is already latest"
++    max_release = max(eligible, key=lambda r: _ver_tuple(r["tag_name"].lstrip("v")))
++    tag = max_release["tag_name"]
++    try:
++        view_res = subprocess.run(
++            ["gh", "api", "repos/{owner}/{repo}/releases/latest"],
++            cwd=repo_root, capture_output=True, text=True, timeout=30,
++        )
++        if view_res.returncode != 0:
++            return False, f"gh latest release lookup failed: {view_res.stderr.strip()}"
++        if _json.loads(view_res.stdout).get("tag_name") == tag:
++            return True, f"{tag} is already latest"
++    except Exception as exc:
++        return False, f"reconcile_latest_release exception: {exc}"
+ 
+     edit_res = subprocess.run(
+-        ["gh", "release", "edit", max_release["tagName"], "--latest"],
++        ["gh", "release", "edit", tag, "--latest"],
+         cwd=repo_root,
+         capture_output=True,
+         text=True,
+@@ -250,7 +260,7 @@ def reconcile_latest_release(repo_root: str = ".") -> tuple[bool, str]:
+     )
+     if edit_res.returncode != 0:
+         return False, f"gh release edit --latest failed: {edit_res.stderr.strip()}"
+-    return True, f"promoted {max_release['tagName']} to latest"
++    return True, f"promoted {tag} to latest"
+ 
+ 
+ def mark_milestone_shipped_in_db(
+diff --git a/synlynk/upgrade.py b/synlynk/upgrade.py
+index 626b94d6..4ec25c0d 100644
+--- a/synlynk/upgrade.py
++++ b/synlynk/upgrade.py
+@@ -70,8 +70,8 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
+     try:
+         result = subprocess.run(
+             [
+-                "gh", "release", "list", "--limit", "100",
+-                "--json", "tagName,isDraft,isPrerelease",
++                "gh", "api", "--paginate", "--slurp",
++                "repos/{owner}/{repo}/releases?per_page=100",
+             ],
+             capture_output=True,
+             text=True,
+@@ -79,14 +79,14 @@ def resolve_max_semver_release_tag(timeout: int = 5) -> Optional[str]:
+         )
+         if result.returncode != 0:
+             return None
+-        releases = json.loads(result.stdout)
++        releases = [release for page in json.loads(result.stdout) for release in page]
+     except Exception:
+         return None
+ 
+     eligible = [
+-        r.get("tagName", "").lstrip("v")
++        r.get("tag_name", "").lstrip("v")
+         for r in releases
+-        if not r.get("isDraft") and not r.get("isPrerelease") and r.get("tagName")
++        if not r.get("draft") and not r.get("prerelease") and r.get("tag_name")
+     ]
+     if not eligible:
+         return None
+diff --git a/tests/test_release_guard.py b/tests/test_release_guard.py
+index bbac3063..05d7cdd5 100644
+--- a/tests/test_release_guard.py
++++ b/tests/test_release_guard.py
+@@ -2,9 +2,28 @@ import subprocess
+ import sys
+ from pathlib import Path
+ 
++import pytest
++
+ SCRIPT = Path(__file__).resolve().parent.parent / "scripts" / "release_guard.py"
+ 
+ 
++@pytest.mark.parametrize("tag", ["v1.2.3-rc.1", "v1.2.3junk", "vv1.2.3", "v01.2.3"])
++def test_release_guard_rejects_nonstable_tags(tmp_path, tag):
++    result = subprocess.run([sys.executable, str(SCRIPT), tag], cwd=tmp_path, capture_output=True, text=True)
++    assert result.returncode == 1
++    assert "semver tag" in result.stdout
++
++
++def test_release_guard_ignores_prerelease_for_monotonicity(tmp_path):
++    _init_repo(tmp_path)
++    _commit_version_file(tmp_path, "1.2.3-rc.1")
++    subprocess.run(["git", "tag", "v1.2.3-rc.1"], cwd=tmp_path, check=True)
++    sha = _commit_version_file(tmp_path, "1.2.3")
++    subprocess.run(["git", "tag", "-a", "v1.2.3", "-m", f"synlynk-release: {sha}"], cwd=tmp_path, check=True)
++    result = subprocess.run([sys.executable, str(SCRIPT), "v1.2.3"], cwd=tmp_path, capture_output=True, text=True)
++    assert result.returncode == 0, result.stdout + result.stderr
++
++
+ def _init_repo(tmp_path):
+     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+     subprocess.run(["git", "config", "user.email", "t@example.com"], cwd=tmp_path, check=True)
+diff --git a/tests/test_release_sop.py b/tests/test_release_sop.py
+index be3cbac2..1167c017 100644
+--- a/tests/test_release_sop.py
++++ b/tests/test_release_sop.py
+@@ -312,18 +312,44 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
+     assert "synlynk-release: abc1234" in tag_create_calls[0][tag_msg_index]
+ 
+ 
++def test_reconcile_latest_release_fetches_all_pages(monkeypatch):
++    import json
++    import subprocess
++    from synlynk.release_sop import reconcile_latest_release
++
++    pages = [[{"tag_name": f"v1.0.{i}", "draft": False, "prerelease": False} for i in range(100)],
++             [{"tag_name": "v9.0.0", "draft": False, "prerelease": False}]]
++    edits = []
++
++    def fake_run(args, **kwargs):
++        if args[:3] == ["gh", "release", "edit"]:
++            edits.append(args[3])
++            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
++        if args[-1].endswith("/releases/latest"):
++            return subprocess.CompletedProcess(args, 0, stdout='{"tag_name": "v1.0.99"}', stderr="")
++        data = pages if "--paginate" in args and "--slurp" in args else pages[:1]
++        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data), stderr="")
++
++    monkeypatch.setattr(subprocess, "run", fake_run)
++    ok, msg = reconcile_latest_release()
++    assert ok, msg
++    assert edits == ["v9.0.0"]
++
++
+ def test_reconcile_latest_release_promotes_max_semver(monkeypatch):
+     import subprocess as subprocess_mod
+     from synlynk.release_sop import reconcile_latest_release
+ 
+     list_output = (
+-        '[{"tagName":"v0.40.0","isLatest":false,"isDraft":false,"isPrerelease":false},'
+-        '{"tagName":"v0.39.7","isLatest":true,"isDraft":false,"isPrerelease":false}]'
++        '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false},'
++        '{"tag_name":"v0.39.7","draft":false,"prerelease":false}]]'
+     )
+     edit_calls = []
+ 
+     def fake_run(args, **kwargs):
+-        if args[:3] == ["gh", "release", "list"]:
++        if args[-1].endswith("/releases/latest"):
++            return subprocess_mod.CompletedProcess(args, 0, stdout='{"tag_name":"v0.39.7"}', stderr="")
++        if args[:2] == ["gh", "api"]:
+             return subprocess_mod.CompletedProcess(args, 0, stdout=list_output, stderr="")
+         if args[:3] == ["gh", "release", "edit"]:
+             edit_calls.append(args)
+@@ -341,10 +367,12 @@ def test_reconcile_latest_release_noop_when_already_correct(monkeypatch):
+     import subprocess as subprocess_mod
+     from synlynk.release_sop import reconcile_latest_release
+ 
+-    list_output = '[{"tagName":"v0.40.0","isLatest":true,"isDraft":false,"isPrerelease":false}]'
++    list_output = '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false}]]'
+ 
+     def fake_run(args, **kwargs):
+-        if args[:3] == ["gh", "release", "list"]:
++        if args[-1].endswith("/releases/latest"):
++            return subprocess_mod.CompletedProcess(args, 0, stdout='{"tag_name":"v0.40.0"}', stderr="")
++        if args[:2] == ["gh", "api"]:
+             return subprocess_mod.CompletedProcess(args, 0, stdout=list_output, stderr="")
+         raise AssertionError(f"unexpected subprocess call: {args}")
+ 
+diff --git a/tests/test_upgrade.py b/tests/test_upgrade.py
+index 23cd506b..60f3be48 100644
+--- a/tests/test_upgrade.py
++++ b/tests/test_upgrade.py
+@@ -284,17 +284,33 @@ def test_upgrade_installs_vizor_daemon_on_success(monkeypatch, capsys):
+     assert calls == [1]
+ 
+ 
++def test_resolve_max_semver_release_tag_fetches_all_pages(monkeypatch):
++    import json
++    import subprocess
++    from synlynk.upgrade import resolve_max_semver_release_tag
++
++    pages = [[{"tag_name": f"v1.0.{i}", "draft": False, "prerelease": False} for i in range(100)],
++             [{"tag_name": "v9.0.0", "draft": False, "prerelease": False}]]
++
++    def fake_run(args, **kwargs):
++        data = pages if "--paginate" in args and "--slurp" in args else pages[:1]
++        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data), stderr="")
++
++    monkeypatch.setattr(subprocess, "run", fake_run)
++    assert resolve_max_semver_release_tag() == "9.0.0"
++
++
+ def test_resolve_max_semver_release_tag_picks_highest_not_most_recent(monkeypatch):
+     import subprocess
+     from synlynk.upgrade import resolve_max_semver_release_tag
+ 
+     list_output = (
+-        '[{"tagName":"v0.40.0","isDraft":false,"isPrerelease":false},'
+-        '{"tagName":"v0.39.7","isDraft":false,"isPrerelease":false}]'
++        '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false},'
++        '{"tag_name":"v0.39.7","draft":false,"prerelease":false}]]'
+     )
+ 
+     def fake_run(args, **kwargs):
+-        if args[:3] == ["gh", "release", "list"]:
++        if args[:2] == ["gh", "api"]:
+             return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+         raise AssertionError(f"unexpected subprocess call: {args}")
+ 
+@@ -307,13 +323,13 @@ def test_resolve_max_semver_release_tag_excludes_prereleases_and_drafts(monkeypa
+     from synlynk.upgrade import resolve_max_semver_release_tag
+ 
+     list_output = (
+-        '[{"tagName":"v0.41.0-rc1","isDraft":false,"isPrerelease":true},'
+-        '{"tagName":"v0.41.0","isDraft":true,"isPrerelease":false},'
+-        '{"tagName":"v0.40.0","isDraft":false,"isPrerelease":false}]'
++        '[[{"tag_name":"v0.41.0-rc1","draft":false,"prerelease":true},'
++        '{"tag_name":"v0.41.0","draft":true,"prerelease":false},'
++        '{"tag_name":"v0.40.0","draft":false,"prerelease":false}]]'
+     )
+ 
+     def fake_run(args, **kwargs):
+-        if args[:3] == ["gh", "release", "list"]:
++        if args[:2] == ["gh", "api"]:
+             return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+         raise AssertionError(f"unexpected subprocess call: {args}")
+ 
