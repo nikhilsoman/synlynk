@@ -4492,6 +4492,8 @@ def _dispatch_command(argv=None) -> None:
                 dry_run=getattr(args, "dry_run", False),
             )
             print(f"Autonomous Post-Release SOP result: ok={res.get('success')}")
+            if args.dry_run:
+                print(f"Release approval rehearsal: {res['steps']['approval']['message']}")
         else:
             rel_kwargs = {
                 "dry_run": getattr(args, "dry_run", False),
