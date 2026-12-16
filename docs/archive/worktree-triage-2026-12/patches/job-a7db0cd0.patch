@@ -1,0 +1,142 @@
+diff --git a/scripts/cleanup_legacy_project_shards.py b/scripts/cleanup_legacy_project_shards.py
+index 7d5f041b..eb82ee1c 100644
+--- a/scripts/cleanup_legacy_project_shards.py
++++ b/scripts/cleanup_legacy_project_shards.py
+@@ -16,7 +16,6 @@ from datetime import date, datetime
+ from pathlib import Path
+ 
+ DEFAULT_CUTOFF_DATE = date(2026, 9, 16)
+-DEFAULT_PROJECTS_ROOT = Path.home() / ".synlynk" / "projects"
+ 
+ 
+ @dataclass
+@@ -115,7 +114,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
+     parser.add_argument(
+         "--projects-root",
+         type=Path,
+-        default=DEFAULT_PROJECTS_ROOT,
++        default=None,
+         help="Root directory to scan for */state.db shards.",
+     )
+     parser.add_argument(
+@@ -125,6 +124,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
+         help="Where to write the summary report.",
+     )
+     args = parser.parse_args(argv)
++    if args.projects_root is None:
++        args.projects_root = Path.home() / ".synlynk" / "projects"
+     args.projects_root = args.projects_root.expanduser()
+     return args
+ 
+diff --git a/synlynk/__init__.py b/synlynk/__init__.py
+index 2dfedb58..464094dc 100644
+--- a/synlynk/__init__.py
++++ b/synlynk/__init__.py
+@@ -1002,12 +1002,23 @@ def _build_relay_event(event_type: str, payload: dict) -> dict:
+ 
+ # Default paths scanned for agent CLI config directories.
+ # Overridable in .synlynk/config.json under "agent_discovery_paths".
+-AGENT_DISCOVERY_DEFAULTS = {
+-    "claude": os.path.expanduser("~/.claude"),
+-    "codex": os.path.expanduser("~/.codex"),
+-    "agy": os.path.expanduser("~/.agy"),
+-    "grok": os.path.expanduser("~/.grok"),
+-}
++class _LazyAgentDiscoveryDefaults(dict):
++    """Resolve home-relative defaults when accessed, not at import time."""
++    _names = ("claude", "codex", "agy", "grok")
++
++    def __init__(self):
++        super().__init__((name, None) for name in self._names)
++
++    def __getitem__(self, key):
++        if key in self._names:
++            return os.path.expanduser(f"~/.{key}")
++        raise KeyError(key)
++
++    def copy(self):
++        return {name: self[name] for name in self._names}
++
++
++AGENT_DISCOVERY_DEFAULTS = _LazyAgentDiscoveryDefaults()
+ 
+ _AGENT_DIRECTIVE_FILES = {
+     "claude": "CLAUDE.md",
+@@ -1761,7 +1772,7 @@ def discover_agents(config: dict = None) -> list:
+         config = load_config()
+ 
+     # Allow per-project overrides of discovery paths.
+-    discovery_paths = {**AGENT_DISCOVERY_DEFAULTS}
++    discovery_paths = AGENT_DISCOVERY_DEFAULTS.copy()
+     discovery_paths.update(config.get("agent_discovery_paths", {}))
+ 
+     found = []
+diff --git a/tests/conftest.py b/tests/conftest.py
+index f66ce366..80ef8832 100644
+--- a/tests/conftest.py
++++ b/tests/conftest.py
+@@ -3,10 +3,24 @@ import json
+ import sys
+ import subprocess
+ import shutil
++import tempfile
+ import pytest
+ 
+ sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
+ 
++_collection_home = tempfile.mkdtemp(prefix="synlynk-test-home-")
++os.environ["HOME"] = _collection_home
++os.environ["USERPROFILE"] = _collection_home
++
++@pytest.fixture(autouse=True)
++def isolate_user_home(tmp_path, monkeypatch):
++    """Give every test a fresh home before other autouse fixtures run."""
++    home = tmp_path / "isolated-home"
++    home.mkdir()
++    monkeypatch.setenv("HOME", str(home))
++    monkeypatch.setenv("USERPROFILE", str(home))
++    yield
++
+ @pytest.fixture(autouse=True)
+ def _reset_routing_fallback():
+     """Drop a routing decision left behind by an earlier test."""
+diff --git a/tests/test_agy_dispatch_fix.py b/tests/test_agy_dispatch_fix.py
+index e2ad2659..bac08744 100644
+--- a/tests/test_agy_dispatch_fix.py
++++ b/tests/test_agy_dispatch_fix.py
+@@ -5,6 +5,11 @@ import tempfile
+ 
+ import pytest
+ 
++@pytest.fixture(autouse=True)
++def stub_identity_key_generation(monkeypatch, tmp_path):
++    import synlynk.team as team_mod
++    monkeypatch.setattr(team_mod, "_ensure_identity_key", lambda: str(tmp_path / "missing.key"))
++
+ 
+ def _job_id(agent: str, task: str, timestamp: float) -> str:
+     return "job-" + hashlib.md5(f"{agent}{task}{timestamp}".encode()).hexdigest()[:8]
+diff --git a/tests/test_synlynk.py b/tests/test_synlynk.py
+index 1993280a..814255c3 100644
+--- a/tests/test_synlynk.py
++++ b/tests/test_synlynk.py
+@@ -2153,6 +2153,7 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
+ 
+     monkeypatch.chdir(tmp_path)
+     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
++    monkeypatch.setattr(synlynk, "_ensure_vizor_daemon_installed", lambda: None)
+ 
+     fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
+ 
+@@ -8100,6 +8101,11 @@ def test_agent_discovery_defaults_includes_grok():
+     assert synlynk.AGENT_DISCOVERY_DEFAULTS["grok"] == os.path.expanduser("~/.grok")
+ 
+ 
++def test_isolate_user_home_fixture_sets_both_home_variables():
++    assert os.environ["HOME"].endswith("isolated-home")
++    assert os.environ["USERPROFILE"] == os.environ["HOME"]
++
++
+ def test_probe_grok_version(tmp_path, monkeypatch):
+     """#287: grok model from ~/.grok/config.toml [models] default, not CLI -v text."""
+     import os

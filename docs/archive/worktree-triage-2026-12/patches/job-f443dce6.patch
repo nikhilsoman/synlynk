@@ -1,0 +1,46 @@
+diff --git a/GEMINI.md b/GEMINI.md
+index 2510d6a6..bc5db785 100644
+--- a/GEMINI.md
++++ b/GEMINI.md
+@@ -38,7 +38,7 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ 
+ <!-- synlynk:end -->
+ 
+-<!-- synlynk:harness v2.0.0 verified:2026-10-02T10:15:16Z -->
++<!-- synlynk:harness v2.0.0 verified:2026-12-07T04:06:31Z -->
+ # Harness Instructions (synlynk-managed — do not edit)
+ 
+ ## Headless Execution Contract
+@@ -49,7 +49,6 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ - Valid: --print --model --add-dir --sandbox --dangerously-skip-permissions --print-timeout --mode
+ - Invalid (do not use): --always-approve --non-interactive
+ ## Network Dependencies
+-<!-- constitution: law-0 -->
+ - Required: generativelanguage.googleapis.com:443
+ - Required: oauth2.googleapis.com:443
+ ## PR Review Discipline
+diff --git a/synlynk/_constants.py b/synlynk/_constants.py
+index 98197b1b..684dd496 100644
+--- a/synlynk/_constants.py
++++ b/synlynk/_constants.py
+@@ -332,7 +332,7 @@ HARNESS_CAPABILITY_BASELINES = {
+             "non_interactive_flag": "exec",
+         },
+         "network_deps": {
+-            "required_endpoints": [],
++            "required_endpoints": ["api.muse.meta.com:443"],
+             "optional_endpoints": [],
+         },
+         "auth_check": {
+diff --git a/tests/test_muse_harness.py b/tests/test_muse_harness.py
+index eeca8dc4..4fdfc7b3 100644
+--- a/tests/test_muse_harness.py
++++ b/tests/test_muse_harness.py
+@@ -47,6 +47,7 @@ def test_muse_baseline_schema_tc0():
+     ]
+     assert baseline["dispatch_flags"]["required_flags"] == ["--json", "--approval-mode"]
+     assert baseline["headless_contract"]["non_interactive_flag"] == "exec"
++    assert baseline["network_deps"]["required_endpoints"] == ["api.muse.meta.com:443"]
+ 
+     # TC-0 schema check
+     res = _run_tc0("muse", baseline)

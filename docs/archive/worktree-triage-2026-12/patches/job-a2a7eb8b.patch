@@ -1,0 +1,169 @@
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index c31ad417..154d8045 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -5287,7 +5287,20 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
+             "isolated-runner receipt. Retry through auto-routing after checking pilot eligibility."
+         )
+     if agent != initial_agent and not force_agent:
+-        print(_capability_reroute_message(initial_agent, agent, probed_agent))
++        reroute_message = _capability_reroute_message(initial_agent, agent, probed_agent)
++        print(reroute_message)
++        if probed_agent is not None and probed_agent != agent and routing_fallback is None:
++            # The capability-probed gate rejected the harness it checked
++            # (job-b46fa9d8: grok->codex reroutes with no job-row
++            # attribution). Record requested/actual/reason on the job row
++            # like every other routing fallback. Story-router substitutions
++            # resolve before the gate (probed == resolved) and are not probe
++            # rejections, so they stay unattributed here.
++            routing_fallback = {
++                "requested_harness": probed_agent,
++                "actual_harness": agent,
++                "fallback_reason": reroute_message,
++            }
+     # Reject unsupported harnesses before model resolution opens state.db.
+     try:
+         get_adapter(agent)
+diff --git a/tests/test_dispatch_capability_routing.py b/tests/test_dispatch_capability_routing.py
+index d0df0036..8a957264 100644
+--- a/tests/test_dispatch_capability_routing.py
++++ b/tests/test_dispatch_capability_routing.py
+@@ -3,6 +3,41 @@ from synlynk.capability_probe import IncompatibleHarnessCapabilityError, NoCapab
+ from synlynk.dispatch import resolve_dispatch_harness, dispatch_agent
+ 
+ 
++def _prod_like_gate(monkeypatch, present_binaries):
++    """Scrub pytest ambient state so the runtime probe behaves like production.
++
++    Under pytest, PYTEST_CURRENT_TEST short-circuits the probe to True for
++    every harness, which masks production reroutes (job-b46fa9d8). Removing
++    it and controlling binary visibility exercises the real gate logic.
++    """
++    from synlynk import capability_probe
++
++    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
++    monkeypatch.delenv("SYNLYNK_GROK_SHELL_DISABLED", raising=False)
++    monkeypatch.setattr(
++        capability_probe.shutil,
++        "which",
++        lambda name: f"/usr/bin/{name}" if name in present_binaries else None,
++    )
++    monkeypatch.setattr(capability_probe, "_PROBE_CACHE", {})
++
++
++def test_dev_implement_keeps_grok_when_runtime_probe_passes(monkeypatch):
++    """Grok must survive the gate for dev/implement when it is genuinely capable."""
++    from synlynk.capability_probe import resolve_capable_dispatch_harness
++
++    _prod_like_gate(monkeypatch, {"grok", "codex"})
++
++    resolved = resolve_capable_dispatch_harness(
++        "grok",
++        "fix: implement retry logic in dispatch worker and run pytest",
++        task_type="implement",
++        fallback_chain=["grok", "codex"],
++    )
++
++    assert resolved == "grok"
++
++
+ def test_dev_implement_reroutes_grok_when_runtime_probe_fails(monkeypatch):
+     from synlynk.capability_probe import resolve_capable_dispatch_harness
+ 
+@@ -116,6 +151,96 @@ def test_forced_harness_ignores_story_auto_routing(monkeypatch):
+     assert resolved == "codex"
+ 
+ 
++def _dispatch_dev_implement(monkeypatch, agent):
++    from synlynk import dispatch
++    from synlynk import models as models_mod
++
++    monkeypatch.setattr(
++        dispatch,
++        "_preflight_dispatch",
++        lambda *a, **k: {"passed": True, "sentinel": None, "reason": None},
++    )
++    # Live model discovery shells out to harness CLIs; it is orthogonal to
++    # gate routing and would otherwise execute (patched) subprocesses here.
++    monkeypatch.setattr(models_mod, "discovered_model_ids", lambda *a, **k: [])
++
++    class FakeProc:
++        pid = 4242
++        returncode = 0
++
++        def __init__(self, *a, **k):
++            self.args = a[0] if a else None
++
++        def poll(self):
++            return 0
++
++        def wait(self, timeout=None):
++            return 0
++
++        def communicate(self, *a, **k):
++            return (b"", b"")
++
++        def __enter__(self):
++            return self
++
++        def __exit__(self, *exc):
++            return False
++
++    monkeypatch.setattr(dispatch.subprocess, "Popen", lambda *a, **kw: FakeProc(*a, **kw))
++    return dispatch.dispatch_agent(
++        agent,
++        "fix: implement retry logic in dispatch worker and run pytest",
++        task_type="implement",
++        skip_preflight=True,
++        context_mode="none",
++        force_agent=False,
++        # Grok headless dispatch requires the bypass opt-in (LIVE-13);
++        # orthogonal to gate routing under test.
++        skip_permissions=True,
++    )
++
++
++def test_capability_gate_reroute_records_requested_actual_reason(tmp_path, monkeypatch):
++    """A gate reroute must be attributable on the job row (job-b46fa9d8 hole).
++
++    Grok fails the runtime probe (binary absent, no pytest ambient pass) so
++    the gate picks codex. The job row must record requested/actual/reason;
++    previously the gate printed a line but left those columns NULL.
++    """
++    import synlynk as sl
++
++    _prod_like_gate(monkeypatch, {"codex"})
++
++    job = _dispatch_dev_implement(monkeypatch, "grok")
++
++    assert job["actual_harness"] == "codex"
++    assert job["requested_harness"] == "grok"
++    assert "capability-probed" in (job["fallback_reason"] or "")
++
++    conn = sl._get_db()
++    try:
++        row = conn.execute(
++            "SELECT requested_harness, actual_harness, fallback_reason "
++            "FROM daemon_jobs WHERE job_id=?",
++            (job["id"],),
++        ).fetchone()
++    finally:
++        conn.close()
++    assert row[0] == "grok"
++    assert row[1] == "codex"
++    assert "capability-probed" in (row[2] or "")
++
++
++def test_capability_gate_keep_records_no_fallback(tmp_path, monkeypatch):
++    """A dispatch the gate keeps must not carry fallback attribution."""
++    _prod_like_gate(monkeypatch, {"grok", "codex"})
++
++    job = _dispatch_dev_implement(monkeypatch, "grok")
++
++    assert job.get("requested_harness") is None
++    assert job.get("fallback_reason") is None
++
++
+ def test_forced_harness_ignores_role_auto_routing(tmp_path, monkeypatch):
+     monkeypatch.chdir(tmp_path)
+     from synlynk import agent_store

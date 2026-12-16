@@ -207,10 +207,15 @@ def _resolve_harness(role: str, repo_path: str) -> str:
     return _FALLBACK_HARNESS
 
 
-def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
+def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
-    summary = {"advanced": 0, "parked": 0, "failed": 0}
+    summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
     repo_path = os.getcwd()
+
+    def record_failure(story_id: str, reason: str) -> None:
+        reason = reason[:500]
+        summary["failure_reasons"].append({"story_id": story_id, "reason": reason})
+        logger.warning("TPM sweep failed story %s: %s", story_id, reason)
 
     try:
         from synlynk.backlog import auto_promote_backlog
@@ -228,17 +233,20 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 role=story_role,
                 repo_path=repo_path,
             )
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
             continue
         if not authority.allowed:
             summary["failed"] += 1
+            record_failure(story["story_id"], authority.reason or "authority denied")
             continue
 
         # Evaluate Asimov's Laws & Synlynk Invariants before dispatch
         asimov_ok, asimov_reason = evaluate_asimov_invariants(story, repo_path=repo_path)
         if not asimov_ok:
             summary["failed"] += 1
+            record_failure(story["story_id"], asimov_reason or "Asimov invariant denied")
             continue
 
         if authority.requires_approval:
@@ -280,8 +288,9 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 role=story_role,
             )
             summary["advanced"] += 1
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
 
     return summary
 
@@ -382,8 +391,8 @@ def run_tpm_wake_cycle() -> dict:
     conn = _get_db()
     try:
         archive_superseded_stories(conn=conn)
-        ingest_backlog(db_conn=conn, mine_specs=True)
-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
+        ingest_backlog(db_conn=conn)
+        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
 
         decide_resolved = 0
         for item in triaged_items:

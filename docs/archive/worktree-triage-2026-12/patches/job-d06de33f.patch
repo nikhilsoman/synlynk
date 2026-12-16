@@ -1,0 +1,177 @@
+diff --git a/synlynk/__init__.py b/synlynk/__init__.py
+index e418fbdb..178e7a9b 100644
+--- a/synlynk/__init__.py
++++ b/synlynk/__init__.py
+@@ -292,6 +292,10 @@ def _project_root() -> str:
+     """
+     import subprocess
+ 
++    configured_root = (os.environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT") or "").strip()
++    if configured_root and os.path.isdir(configured_root):
++        return os.path.abspath(configured_root)
++
+     try:
+         common = subprocess.check_output(
+             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"],
+diff --git a/synlynk/daemon.py b/synlynk/daemon.py
+index 4b060602..4f3a9a39 100644
+--- a/synlynk/daemon.py
++++ b/synlynk/daemon.py
+@@ -1422,12 +1422,16 @@ class SynlynkDaemon(WatchDaemon):
+             conn = _pkg("_get_db")()
+             maybe_trigger_staleness_checks(conn, config)
+         except Exception as exc:
+-            _write_sentinel_alert(
+-                "ERROR",
+-                "CAPABILITY_WATCH_FAILED",
+-                f"Daemon capability watch tick failed: {exc}. Check daemon.log and state.db.",
+-                self.sentinel_path,
+-            )
++            _traceback.print_exc()
++            try:
++                _write_sentinel_alert(
++                    "ERROR",
++                    "CAPABILITY_WATCH_FAILED",
++                    f"Daemon capability watch tick failed: {exc}. Check daemon.log and state.db.",
++                    self.sentinel_path,
++                )
++            except Exception:
++                _traceback.print_exc()
+         finally:
+             if conn is not None:
+                 conn.close()
+@@ -1867,7 +1871,9 @@ Daemon = SynlynkDaemon
+ 
+ 
+ def _synlynk_daemon_child_main(*, blocking_lock: bool = True) -> None:
+-    os.chdir(_repo_common_dir(strict=True))
++    workspace_root = _repo_common_dir(strict=True)
++    os.environ.setdefault("SYNLYNK_DAEMON_WORKSPACE_ROOT", workspace_root)
++    os.chdir(workspace_root)
+     d = SynlynkDaemon(autonomous=os.environ.get("SYNLYNK_AUTONOMOUS") == "1")
+     # Acquire the lifetime lock before publishing the pidfile so a foreground
+     # service cannot overwrite the identity of an already-running daemon.
+diff --git a/tests/test_capability_watch.py b/tests/test_capability_watch.py
+index 9631d9c8..d18a8eb9 100644
+--- a/tests/test_capability_watch.py
++++ b/tests/test_capability_watch.py
+@@ -244,6 +244,75 @@ def test_daemon_capability_watch_tick_runs_due_checks(tmp_path):
+     conn.close()
+ 
+ 
++def test_daemon_capability_watch_tick_logs_watch_and_sentinel_failures(tmp_path, capsys):
++    import synlynk.daemon as daemon_mod
++    from synlynk.daemon import SynlynkDaemon
++
++    db_path = tmp_path / "state.db"
++    conn = sqlite3.connect(str(db_path))
++    _migrate_db(conn)
++    daemon = SynlynkDaemon.__new__(SynlynkDaemon)
++    daemon.sentinel_path = str(tmp_path / "sentinel.md")
++    with patch.object(daemon_mod, "_pkg", side_effect=lambda name, default=None: {
++        "_get_db": lambda: conn,
++    }.get(name, default)), patch(
++        "synlynk.capability_watch.maybe_trigger_staleness_checks",
++        side_effect=RuntimeError("boom"),
++    ), patch.object(daemon_mod, "_write_sentinel_alert", side_effect=OSError("sentinel unavailable")):
++        daemon._run_capability_watch_tick({"auto_smoke_test": False})
++
++    captured = capsys.readouterr().err
++    assert "boom" in captured
++    assert "sentinel unavailable" in captured
++    conn.close()
++
++
++def test_daemon_capability_watch_tick_resolves_db_from_workspace_root(monkeypatch, tmp_path):
++    import synlynk.daemon as daemon_mod
++    from synlynk.daemon import SynlynkDaemon
++
++    db_path = tmp_path / "state.db"
++    conn = sqlite3.connect(str(db_path))
++    _migrate_db(conn)
++    conn.close()
++    monkeypatch.setenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", str(tmp_path))
++    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
++    monkeypatch.setattr("synlynk.capability_watch.maybe_trigger_staleness_checks", lambda conn, config: conn.execute("SELECT 1"))
++    daemon = SynlynkDaemon.__new__(SynlynkDaemon)
++    daemon.sentinel_path = str(tmp_path / "sentinel.md")
++
++    daemon._run_capability_watch_tick({"auto_smoke_test": False})
++
++
++def test_foreground_daemon_propagates_workspace_root(monkeypatch, tmp_path):
++    import synlynk.daemon as daemon_mod
++
++    (tmp_path / ".synlynk").mkdir()
++    monkeypatch.chdir(tmp_path.parent)
++    monkeypatch.delenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", raising=False)
++    captured = {}
++
++    class _FakeDaemon:
++        def __init__(self, autonomous=False):
++            captured["root"] = __import__("os").environ.get("SYNLYNK_DAEMON_WORKSPACE_ROOT")
++            self.pidfile = str(tmp_path / ".synlynk" / "daemon.pid")
++
++        def _reconcile_orphans_on_startup(self):
++            pass
++
++        def _run_loop(self):
++            pass
++
++    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=False: str(tmp_path))
++    monkeypatch.setattr(daemon_mod, "SynlynkDaemon", _FakeDaemon)
++    monkeypatch.setattr(daemon_mod, "_try_acquire_daemon_lock", lambda *args, **kwargs: object())
++    monkeypatch.setattr(daemon_mod, "_release_daemon_lock", lambda handle: None)
++
++    daemon_mod._synlynk_daemon_child_main()
++
++    assert captured["root"] == str(tmp_path)
++
++
+ def test_cli_main_does_not_crash_when_staleness_check_raises(tmp_path, monkeypatch):
+     monkeypatch.chdir(tmp_path)
+     with patch(
+diff --git a/tests/test_project_root_hardening.py b/tests/test_project_root_hardening.py
+index a87616d7..c23a1c0a 100644
+--- a/tests/test_project_root_hardening.py
++++ b/tests/test_project_root_hardening.py
+@@ -9,6 +9,7 @@ def test_project_root_raises_when_git_resolution_fails(monkeypatch):
+         raise subprocess.CalledProcessError(1, args[0] if args else ["git"])
+ 
+     monkeypatch.setattr(subprocess, "check_output", _raise)
++    monkeypatch.delenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", raising=False)
+     monkeypatch.delenv("SYNLYNK_ALLOW_CWD_FALLBACK", raising=False)
+ 
+     with pytest.raises(RuntimeError, match="git-common-dir"):
+@@ -20,7 +21,31 @@ def test_project_root_falls_back_to_cwd_with_explicit_override(monkeypatch, tmp_
+         raise subprocess.CalledProcessError(1, args[0] if args else ["git"])
+ 
+     monkeypatch.setattr(subprocess, "check_output", _raise)
++    monkeypatch.delenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", raising=False)
+     monkeypatch.setenv("SYNLYNK_ALLOW_CWD_FALLBACK", "1")
+     monkeypatch.chdir(tmp_path)
+ 
+     assert synlynk._project_root() == str(tmp_path)
++
++
++def test_project_root_uses_daemon_workspace_root_when_git_resolution_fails(monkeypatch, tmp_path):
++    def _raise(*args, **kwargs):
++        raise subprocess.CalledProcessError(1, args[0] if args else ["git"])
++
++    monkeypatch.setattr(subprocess, "check_output", _raise)
++    monkeypatch.delenv("SYNLYNK_ALLOW_CWD_FALLBACK", raising=False)
++    monkeypatch.setenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", str(tmp_path))
++
++    assert synlynk._project_root() == str(tmp_path)
++
++
++def test_project_root_ignores_nonexistent_daemon_workspace_root(monkeypatch):
++    def _raise(*args, **kwargs):
++        raise subprocess.CalledProcessError(1, args[0] if args else ["git"])
++
++    monkeypatch.setattr(subprocess, "check_output", _raise)
++    monkeypatch.delenv("SYNLYNK_ALLOW_CWD_FALLBACK", raising=False)
++    monkeypatch.setenv("SYNLYNK_DAEMON_WORKSPACE_ROOT", "/nonexistent/synlynk-test")
++
++    with pytest.raises(RuntimeError, match="git-common-dir"):
++        synlynk._project_root()
