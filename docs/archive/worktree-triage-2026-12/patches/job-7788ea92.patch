@@ -1,0 +1,77 @@
+diff --git a/synlynk/sentinel.py b/synlynk/sentinel.py
+index cb8c3208..73f79b34 100644
+--- a/synlynk/sentinel.py
++++ b/synlynk/sentinel.py
+@@ -282,6 +282,7 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
+     candidate = {"severity": severity, "code": code, "message": message}
+     identity = _alert_identity(candidate)
+     now = datetime.now(timezone.utc)
++    policy = _sentinel_policy()
+     with _sentinel_file_lock(sentinel_file):
+         existing = ""
+         if os.path.exists(sentinel_file):
+@@ -291,11 +292,25 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
+         alerts = _iter_sentinel_alerts(sentinel_file, active_only=False)
+         matching = [alert for alert in alerts if _alert_identity(alert) == identity]
+         if matching:
+-            first = min(
+-                (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
+-                default=now,
++            latest = max(
++                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
++                default=None,
+             )
+-            occurrences = sum(int(a.get("occurrences", 1)) for a in matching) + 1
++            within_window = (
++                latest is not None
++                and (now - latest).total_seconds() <= policy["dedup_window_seconds"]
++            )
++            if within_window:
++                first = min(
++                    (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
++                    default=now,
++                )
++                occurrences = sum(int(a.get("occurrences", 1)) for a in matching) + 1
++            else:
++                # Keep one compact row per subject, but begin a fresh incident
++                # window after a sufficiently long quiet period.
++                first = now
++                occurrences = 1
+             replacement = _format_sentinel_alert(
+                 severity, code, message, occurrences, first, now,
+             )
+diff --git a/tests/test_sentinel.py b/tests/test_sentinel.py
+index 060571c6..f5a4c4e7 100644
+--- a/tests/test_sentinel.py
++++ b/tests/test_sentinel.py
+@@ -457,6 +457,30 @@ def test_sentinel_write_deduplicates_within_window_but_keeps_distinct_jobs(tmp_p
+     assert len(_read_sentinel_alerts(sentinel_path=str(path))) == 2
+ 
+ 
++def test_sentinel_write_starts_new_occurrence_after_dedup_window(tmp_path, monkeypatch):
++    from synlynk.sentinel import _iter_sentinel_alerts, _write_sentinel_alert
++
++    path = tmp_path / "sentinel.md"
++    path.write_text(
++        "# Sentinel Alerts\n"
++        "- [WARN] [2020-01-01 00:00:00 UTC] RECURRING: same finding "
++        "[occurrences: 7; first seen: 2019-12-31 00:00:00 UTC; "
++        "last seen: 2020-01-01 00:00:00 UTC]\n"
++    )
++    monkeypatch.setattr(
++        "synlynk.sentinel._sentinel_policy",
++        lambda: {"dedup_window_seconds": 60, "active_ttl_seconds": {"WARN": 30}},
++    )
++
++    result = _write_sentinel_alert("WARN", "RECURRING", "same finding", str(path))
++    alert = _iter_sentinel_alerts(str(path), active_only=False)[0]
++
++    assert result["status"] == "deduplicated"
++    assert result["occurrences"] == 1
++    assert alert["occurrences"] == 1
++    assert alert["first_seen_dt"] == alert["last_seen_dt"]
++
++
+ def test_sentinel_expiry_boundary_and_legacy_are_fail_safe(tmp_path):
+     from datetime import datetime, timezone
+     from synlynk.sentinel import _alert_is_active, _iter_sentinel_alerts
