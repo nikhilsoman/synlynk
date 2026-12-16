@@ -9,11 +9,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.0] - 2026-12-15
+
+### Added
+- **Pipeline Flow Control & `MAINTAINER` Node Health:** `L1/L2/L3` tiered worktree hygiene with zero-loss quarantine bundles (`synlynk/worktree_hygiene.py`), per-stage cycle SLA tracking with quota-exhaustion pause (`synlynk/cycle_sla.py`), disk/log/pytest-tmp node health (`synlynk/node_health.py`), and observe-first worktree prune, review fallback, WIP limit, and stale PR sweep (`#5786`–`#5789`, `#5791`, `#5843`, `#5866`, `#5872`–`#5874`).
+- **10× Sparse-Worktree Optimization & Circuit Breaker:** Shared `.synlynk/` graph cache symlinks, targeted `--no-cone` scoping, and pre-dispatch disk/worktree circuit breaker (`synlynk/dispatch_circuit_breaker.py`, `synlynk/worktree_sparse.py`, `#5778` / `#5790`).
+- **Muse Par/Shadow Calibration:** Shadow-review schema and command, structural block on shadow approve/merge, dispatch permission profiles, model rates, and `--trust-workspace` dispatch (`#5828`, `#5830`–`#5832`, `#5849`, `#5857`–`#5858`, `#5865`, `#5882`).
+- **Skills Tree & Trigger Registry:** Salvaged 18-skill `skills/synlynk/` tree (`#5766`), trigger-registry pre-commit hook and tier-scoped phrases (`#5769`, `#5770`), and revised Native Skill Surface design (`#5841`).
+
 ### Changed
 - Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
+- Defer `synlynk status` worktree inspection to `synlynk worktree audit` (`#5772`).
 
 ### Fixed
+- **Release-pipeline hardening (in progress — publication held closed by design):** Automated release publication remains held closed by design (`assert_release_publication_enabled()` in `synlynk/release_sop.py` and CI `publication-hold` guards, `#5713`, `#5714`), with PR `#5701` and `gh:#5706` coordinator controls still pending. Merged on `origin/main`: commit release metadata before tagging and gate publication on the release commit (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit `release-pypi` `guard-no-op` outcome (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
 - Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+- Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
 
 ## [v0.40.0] - 2026-11-30
 ### Added

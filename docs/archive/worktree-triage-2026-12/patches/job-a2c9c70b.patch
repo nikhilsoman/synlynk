@@ -1,0 +1,94 @@
+diff --git a/synlynk/pr_check.py b/synlynk/pr_check.py
+index 2fa914db..a6a764b5 100644
+--- a/synlynk/pr_check.py
++++ b/synlynk/pr_check.py
+@@ -227,30 +227,38 @@ def check_pr_roadmap_gate(
+             "message": "No decision records modified in this PR.",
+         }
+ 
+-    from synlynk.roadmap_drift import classify_roadmap_drift, find_roadmap_drift
++    from synlynk.roadmap_drift import (
++        classify_roadmap_drift,
++        find_roadmap_drift,
++        resolve_decision_files,
++    )
+ 
+     findings = find_roadmap_drift(conn)
+ 
+     # Scope findings to decision records modified in this PR
+     touched_decision_ids = set()
++    unattributed_files: List[str] = []
+     for f in decision_files:
+-        base = os.path.basename(f)
+-        for m in re.findall(r"dec-[a-zA-Z0-9_-]+", base):
+-            touched_decision_ids.add(m)
++        file_ids = set(re.findall(r"dec-[a-zA-Z0-9_-]+", os.path.basename(f)))
+         full_p = os.path.join(repo_root, f)
+         if os.path.isfile(full_p):
+             try:
+                 with open(full_p, "r", encoding="utf-8") as fp:
+                     content = fp.read(4096)
+-                for m in re.findall(r"dec-[a-zA-Z0-9_-]+", content):
+-                    touched_decision_ids.add(m)
++                file_ids.update(re.findall(r"dec-[a-zA-Z0-9_-]+", content))
+             except Exception:
+                 pass
+-
+-    if not touched_decision_ids:
+-        from synlynk.roadmap_drift import resolve_decision_files
+-
+-        touched_decision_ids, unresolved = resolve_decision_files(conn, repo_root, decision_files)
++        if file_ids:
++            touched_decision_ids.update(file_ids)
++        else:
++            unattributed_files.append(f)
++
++    # Fail closed on any touched decision file that cannot be attributed,
++    # even when sibling files already yielded ids — otherwise an
++    # unresolvable record silently escapes the gate whenever it shares
++    # the PR with a cited file.
++    if unattributed_files:
++        resolved, unresolved = resolve_decision_files(conn, repo_root, unattributed_files)
+         if unresolved:
+             return {
+                 "passed": False,
+@@ -258,6 +266,7 @@ def check_pr_roadmap_gate(
+                 "findings": [],
+                 "message": "Could not resolve decision records: " + ", ".join(unresolved),
+             }
++        touched_decision_ids.update(resolved)
+ 
+     findings = [
+         f for f in findings
+diff --git a/tests/test_pr_check_roadmap_gate.py b/tests/test_pr_check_roadmap_gate.py
+index 714b4d17..03fea19d 100644
+--- a/tests/test_pr_check_roadmap_gate.py
++++ b/tests/test_pr_check_roadmap_gate.py
+@@ -71,6 +71,27 @@ def test_no_id_filename_resolves_and_another_unresolved_file_blocks(tmp_path, mo
+     assert "unknown.md" in result["message"]
+ 
+ 
++def test_mixed_cited_and_unresolved_file_fails_closed(tmp_path, monkeypatch):
++    import synlynk
++    from synlynk.pr_check import check_pr_roadmap_gate
++
++    db_path = tmp_path / "state.db"
++    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
++    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
++    directory = tmp_path / "project-docs/decisions"
++    directory.mkdir(parents=True)
++    (directory / "unknown.md").write_text("# Unknown decision\n")
++    conn = synlynk._get_db()
++    try:
++        conn.execute("INSERT INTO goals (goal_id, outcome, criterion, placement_status) VALUES ('goal-ok-1', 'outcome', 'criterion', 'placed')")
++        conn.execute("INSERT INTO decisions (decision_id, topic, date, panel, status, inputs, synthesis, decision_text, goal_id) VALUES ('dec-cited-1', 'Cited', '2026-12-12', 'pm', 'approved', '', '', '', 'goal-ok-1')")
++        result = check_pr_roadmap_gate(conn, str(tmp_path), changed_files=["project-docs/decisions/dec-cited-1.md", "project-docs/decisions/unknown.md"])
++    finally:
++        conn.close()
++    assert result["passed"] is False
++    assert "unknown.md" in result["message"]
++
++
+ def test_cited_id_scopes_out_unrelated_drift(tmp_path, monkeypatch):
+     import synlynk
+     from synlynk.pr_check import check_pr_roadmap_gate

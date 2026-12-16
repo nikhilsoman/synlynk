@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import subprocess
+from pathlib import Path
 
 import pytest
 import synlynk as sl
@@ -1392,9 +1393,12 @@ def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, 
 
     monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
     monkeypatch.setattr(sl, "_preflight_dispatch", lambda harness_name, dispatch_flags, db_conn=None, _task_hint="": {"passed": True, "sentinel": None, "reason": None})
+    verification = "## How to Verify\npytest tests/test_example.py"
+    monkeypatch.setattr(sl, "_verify_contract_for_story", lambda *a, **kw: "\n\n" + verification)
     job = sl.dispatch_agent("claude", "task text with #999", story_id="story-manual-1", context_mode="none")
 
     assert job["story_id"] == "story-manual-1"
+    assert verification in Path(job["prompt_file"]).read_text()
     conn = sl._get_db()
     try:
         assert conn.execute(
@@ -3379,6 +3383,9 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
         })
 
     monkeypatch.setattr("synlynk.local_pilot.build_isolated_compose_shell", fake_build)
+    monkeypatch.setattr(
+        sl, "_verify_contract_for_story", lambda *a, **kw: "\n\n## How to Verify\npytest"
+    )
     spawned = []
     original_popen = dispatch_mod.subprocess.Popen
 
@@ -3409,6 +3416,7 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
     )
 
     assert len(runner_calls) == 1
+    assert "## How to Verify" not in Path(runner_calls[0]["prompt_file"]).read_text()
     assert runner_calls[0]["aider_args"]
     assert spawned[0][0] == ["python", "-m", "synlynk.local_pilot_runner"]
     assert spawned[0][1]["env"]["OPENAI_API_KEY"] == "local-pilot-test-key"
@@ -3691,11 +3699,16 @@ def test_local_pilot_rejects_forged_and_cross_story_replayed_receipts(project_di
     import synlynk.dispatch as dispatch_mod
 
     forged = {"route_local": True, "pilot_class": "test_summary"}
-    with pytest.raises(RuntimeError, match="invalid Local Pilot routing receipt"):
-        dispatch_mod.dispatch_agent(
-            agent="local", task="summarize something", role="dev",
-            local_pilot_receipt=forged,
-        )
+    with monkeypatch.context() as forged_dispatch:
+        def unexpected_prompt(*args, **kwargs):
+            pytest.fail("A forged Local Pilot receipt reached prompt assembly")
+
+        forged_dispatch.setattr(sl, "_format_prompt_for_agent", unexpected_prompt)
+        with pytest.raises(RuntimeError, match="invalid Local Pilot routing receipt"):
+            dispatch_mod.dispatch_agent(
+                agent="local", story_id="story-8", task="summarize something", role="dev",
+                local_pilot_receipt=forged,
+            )
 
     monkeypatch.setattr("synlynk.local_pilot.load_pilot_runtime", lambda root: {
         "enabled": True, "qualified": True, "isolated": True,

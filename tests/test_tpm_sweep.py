@@ -26,6 +26,26 @@ def test_run_sweep_pass_advances_authorized_story(isolated_db, project_dir):
     assert summary["parked"] == 0
 
 
+def test_run_sweep_pass_records_failure_reason_and_continues(isolated_db, project_dir):
+    failed_id = cmd_story_create(title="failing story", story_id="story-failing")
+    next_id = cmd_story_create(title="next story", story_id="story-next")
+    cmd_story_ready(failed_id)
+    cmd_story_ready(next_id)
+
+    with patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
+        mock_auth.return_value = MagicMock(allowed=True, requires_approval=False)
+        mock_dispatch.side_effect = [RuntimeError("dispatch exploded"), {"id": "job-2"}]
+
+        summary = run_sweep_pass()
+
+    assert summary["failed"] == 1
+    assert summary["advanced"] == 1
+    assert summary["failure_reasons"] == [
+        {"story_id": "story-failing", "reason": "RuntimeError: dispatch exploded"}
+    ]
+
+
 def test_run_sweep_pass_selects_ready_story_and_dispatches_it(isolated_db, project_dir):
     cmd_story_create(title="not ready", story_id="story-draft")
     ready_story_id = cmd_story_create(title="ready story", story_id="story-ready")
@@ -38,7 +58,12 @@ def test_run_sweep_pass_selects_ready_story_and_dispatches_it(isolated_db, proje
 
         summary = run_sweep_pass()
 
-    assert summary == {"advanced": 1, "parked": 0, "failed": 0}
+    assert summary == {
+        "advanced": 1,
+        "parked": 0,
+        "failed": 0,
+        "failure_reasons": [],
+    }
     mock_dispatch.assert_called_once_with(
         "codex",
         "ready story",
@@ -307,7 +332,12 @@ def test_story_done_clears_readiness_and_sweep_does_not_resweep(isolated_db, pro
         mock_dispatch.return_value = {"id": "job-done-2", "agent": "codex"}
         summary = run_sweep_pass()
 
-    assert summary == {"advanced": 0, "parked": 0, "failed": 0}
+    assert summary == {
+        "advanced": 0,
+        "parked": 0,
+        "failed": 0,
+        "failure_reasons": [],
+    }
     mock_dispatch.assert_not_called()
 
 

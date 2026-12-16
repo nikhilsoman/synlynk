@@ -1,0 +1,2835 @@
+diff --git a/docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md b/docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md
+new file mode 100644
+index 00000000..e6c1608d
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md
+@@ -0,0 +1,67 @@
++# Structured Receipt Evidence Implementation Plan
++
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
++
++**Goal:** Record truthful, bounded observations of receipt markers in Claude terminal results without changing job trust or release authority.
++
++**Architecture:** A Claude adapter delegates to a bounded structured-result parser; an observe-only reconciler stores separate, immutable observations in the canonical job evidence ledger and exposes them in projections. Existing task and instruction receipt gates remain authoritative and unchanged. Historic reconciliation requires independently verified provenance.
++
++**Tech Stack:** Python, SQLite `job_evidence`, pytest, Synlynk harness adapters and GitHub review API.
++
++**Spec:** `docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md` (Nikhil approved 2026-12-04).
++
++## Global Constraints
++
++- Observe-only, disabled by default; no changes to existing trust decisions, terminal status, merge authority or release holds.
++- Never equate `final_only` with first output, `ok`, authentication, or proof of comprehension. Captured logs and prompts are writable and forgeable.
++- Keep original logs untouched. Do not place log contents in errors, summaries or the ledger.
++- Implement Claude parsing behind its adapter seam, not as a harness-specific branch in `jobs.py`; preserve local Aider and other adapters.
++- Keep the existing first-output instruction deliberately, even though terminal-only Claude capture cannot verify it; additionally request the markers in final output.
++- Do not ship new enforcement, migrate legacy consumers, or alter #5236 in this work.
++
++## Review Focus
++
++- Mixed stderr noise and forged or multiple result-shaped objects must never establish trusted origin or first output (Task 1).
++- Truncated, multiline, oversized, erroneous or ambiguous artifacts must be `unverifiable`, not `absent` (Task 1).
++- Quoted, fenced, metadata and partial markers must not become receipts; conflicting correct and incorrect digests remain restrictive (Task 1).
++- Repeated and concurrent reconciliation cannot duplicate evidence or change existing job decisions (Task 2).
++- Head changes, revoked or multiple reviews, and missing evidence must not produce misleading GitHub corroboration (Task 3).
++
++### Task 1: Bounded Claude observations
++
++**Files:** Create `synlynk/receipt_evidence.py` and `tests/test_receipt_evidence.py`; modify `synlynk/harness_adapters/claude.py`, `synlynk/dispatch.py`; test `tests/test_claude_adapter.py`, `tests/test_adapter_conformance.py`, `tests/test_jobs.py`.
++
++**Interfaces:** `classify_claude_receipts(raw: bytes, expected_task: str, expected_instruction: str | None) -> dict` returns task classification, reason, source shape, instruction observation and parser version. The Claude adapter exposes this as a separate observation; its existing `parse_output` compatibility contract remains unchanged.
++
++- [ ] Write parameterized tests for exact, bold, repeated, missing, wrong and conflicting 64-hex markers; expect respectively `final_only`, `final_only`, `final_only`, `absent`, `mismatch`, and `unverifiable/conflicting_markers`. Verify fences, quotations, partial hashes, prose, metadata and tool output cannot match.
++- [ ] Add tests for mixed noise, forged result-shaped lines, multiple candidate objects, truncated/multiline JSON, bad schema, error terminal, invalid UTF-8, and exceeding limits. Valid one-line success envelopes only may yield `final_only`; ambiguity and unsupported input yield `unverifiable`.
++- [ ] Bound total input to 8 MiB, each physical line to 8 MiB, and decoded result text to 4 MiB; inspect at most these bounds without dumping content. Streamed capture is future work: reject over-limit input rather than truncate and claim an outcome.
++- [ ] Run `pytest tests/test_receipt_evidence.py -q`; confirm new cases fail, then implement the parser and Claude adapter seam with version `claude-terminal-v1`. Scan complete physical JSON lines, reject malformed candidates or interleaving, and distinguish instruction `none`, mismatch, missing and matching self-report without changing legacy status.
++- [ ] Add prompt tests requiring complete task and instruction markers in Claude final result while preserving the original first-output instruction. Assert no Claude final result produces `first_observed`, including when its first line is a marker.
++- [ ] Run `pytest tests/test_receipt_evidence.py tests/test_claude_adapter.py tests/test_adapter_conformance.py -q`; confirm passing. Run relevant prompt and receipt tests in `tests/test_jobs.py`.
++- [ ] Commit the implementation on its task-scoped branch with the required attribution trailer.
++
++### Task 2: Observe-only canonical evidence
++
++**Files:** Modify `synlynk/jobs.py`, `synlynk/job_status_projection.py`, configuration at the existing capability mechanism; test `tests/test_jobs.py`, `tests/test_job_status_projection.py` and `tests/test_job_truth.py`.
++
++**Interfaces:** `record_receipt_observation(conn, job_id: str, observation: dict, provenance: dict) -> bool` appends to `job_evidence` and returns whether inserted. Use source `receipt-observation`, attempt from the canonical job, and an event ID derived from parser version, job ID, artifact SHA-256, expected digest and canonical observation payload. Payload records those values, source shape, classification, reason and timestamp; never raw text.
++
++- [ ] Add failing tests for disabled-by-default behavior, enabled observation, parser/storage failure, repeated and concurrent replay, unknown classifications, and projection visibility. Verify one ledger event per identical observation and no changes to legacy job state, warnings, instruction receipt, fleet matrix, adapter compatibility evidence, release holds or merge decisions.
++- [ ] Implement the adapter-driven observation only when the explicit observe-only capability is enabled; use the ledger uniqueness constraint and transaction semantics. If the ledger cannot provide durable idempotence, stop for a schema proposal rather than adding another store.
++- [ ] Inventory all readers of `compatibility_evidence` and test that its string `"true"` remains presence-only and cannot override observations; Claude currently does not persist a local `adapter_receipt`. Preserve legacy `ok`/`late`/`mismatch`/`absent` inputs, and never pass the new enum to `_classify_task_delivery`, whose unknown default currently passes.
++- [ ] Test every new classification and an unknown value at this boundary, including `unverifiable` and conflicting markers: no value changes a gate. Future consumers must enumerate all values and fail closed, with `unverifiable` at least as restrictive as `absent` and conflicts at least as restrictive as `mismatch`.
++- [ ] Run `pytest tests/test_jobs.py tests/test_job_status_projection.py tests/test_job_truth.py tests/test_adapter_conformance.py -q`; confirm passing, then commit.
++- [ ] Document rollout: enable observe-only per workspace, compare old and new observations without changing decisions, disable the capability to stop new writes, and preserve already appended evidence on rollback.
++
++### Task 3: Historical reconciliation and independent verification
++
++**Files:** Add a read-only preview and explicit reconciliation entry point using existing Synlynk CLI patterns; extend `tests/test_receipt_evidence.py` and relevant CLI tests. Keep GitHub corroboration as separate evidence, not a task receipt.
++
++**Interfaces:** Preview reports canonical job ID, artifact digest, expected digest, expected instruction version, classification and reason. Explicit persist rechecks all inputs and records a provenance event; a GitHub corroboration event contains repository, PR, exact head OID, review ID, actor, review state and verification time.
++
++- [ ] Add tests with a redacted real-shape `job-fc38d6de` fixture for `final_only`, unknown first-output timing, legacy instruction `ok`, separately observed instruction self-report, and unchanged merge authority. Missing or contradictory canonical inputs prevent persistence.
++- [ ] Verify GitHub approval against the exact PR head and reviewer role. Record all qualifying same-head approvals in deterministic review-ID order; record earlier-head reviews as historical regardless of state, and identify superseded changes-requested reviews. Idempotence must not depend on GitHub response order. Missing, revoked, contradictory or unverified evidence reports unknown and cannot create approval.
++- [ ] Add tests for head changes between preview and persist, missing artifact or expected version, storage failure, repeated replay and concurrent persistence. Never alter the historical log or fabricate instruction evidence.
++- [ ] Run focused tests plus release integration checks: `pytest tests/test_receipt_evidence.py tests/test_release.py tests/test_release_candidate.py tests/test_release_sop.py tests/test_rollback.py tests/test_tpm_sweep.py -q`. Confirm no release is created and holds remain in force; commit.
++- [ ] After independent review and deployment of the observe-only capability, preview `job-fc38d6de`; verify job, log digest, task digest, instruction version, QA review and exact #5723 head before any explicit reconciliation. Report results to QA; only the authorized reviewer may evaluate current policy and merge. Stop on contradictory evidence.
+diff --git a/docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md b/docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md
+new file mode 100644
+index 00000000..bd768ead
+--- /dev/null
++++ b/docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md
+@@ -0,0 +1,71 @@
++# Structured task receipt evidence — design amendment
++
++**Date:** 2026-12-04
++
++**Status:** Draft for review and Nikhil's signoff; no implementation or merge authorization is implied.
++
++**Tracking:** #4327 (instruction/receipt closed loop); related #720, #5236 and #5723. This is a bounded amendment to the earlier receipt protocol: it replaces that draft's exclusion of structured output, without changing the requirement that evidence of a final response is not evidence of first-output timing.
++
++## Intent
++
++Make Synlynk's provenance truthful when a harness emits a structured final response. Users should be able to distinguish a verified first-output receipt, a digest self-reported in a final response, and no usable evidence, while the workspace retains separate evidence for instructions, GitHub review, job completion, and merge authority. This supports Synlynk's positioning around accountable workspace roles, harness independence and verifiable provenance; no harness, model or exit code alone establishes that an agent followed instructions or performed correct work.
++
++## Evidence and scope
++
++- QA job `job-fc38d6de` reviewed PR #5723. Its captured Claude JSON result contains the exact task digest and `SYNLYNK_INSTRUCTION_VERSION: 0.23.0-dev` in its final `result` text. The task digest appears in Markdown at the end, after substantive review text.
++- Current `_check_instruction_receipt` finds the expected instruction marker within raw JSON. Current `_check_task_receipt` uses physical `splitlines()` and finds no standalone line in the JSON-encoded result, returning `absent`. Independent GitHub evidence shows a QA approval on the reviewed head. These observations do not prove whether a first-output receipt was emitted but not captured.
++- The earlier `2026-08-07-receipt-protocol-design.md` says a literal first output can be classified `ok`, treats later text differently, and excludes structured JSON. Its file is labelled Draft; deployed behavior must be inspected directly. This amendment does not retroactively assert signoff on that historical file.
++- #5236 records that a warning about an untrusted instruction receipt did not prevent a direct `gh pr merge`. This amendment does not claim to repair or enforce that merge path; the separate enforcement work must be designed and verified independently.
++
++## Evidence contract
++
++Treat captured artifacts as untrusted data and keep their original bytes available for audit. The classification is about an observed marker, not agent comprehension, first-action order, identity, or correctness.
++
++**Adversarial limit:** Current dispatch can place the prompt and captured log inside the job's own writable worktree, while a shell-enabled job can read the expected digest and potentially alter that log. Even `first_observed` is non-adversarial diagnostic evidence, not tamper-resistant proof; a digest taken from this artifact at reconciliation attests only to the bytes observed then. Trusted capture, process separation and enforcement are follow-on work under #5236.
++
++| Evidence | Classification | What it establishes |
++| --- | --- | --- |
++| An exact task marker is the first nonempty line in a captured, ordered plain-text output stream whose capture covers the start of the job | `first_observed` | The first captured output line matched the expected digest; it does not prove model understanding or precede unseen side effects. |
++| An exact task marker appears later in a captured, ordered output stream that covers the start | `late_observed` | The marker was observed after other captured output; it is not a first-output receipt. |
++| An exact task digest appears in the authenticated-by-harness *shape* of a terminal JSON result's designated assistant-result text, where earlier output is unavailable | `final_only` | The final captured result self-reported that digest. First-output timing is unknown. JSON shape is not cryptographic authentication or independent proof of receipt. |
++| No usable matching marker in a complete, successfully parsed supported artifact | `absent` | The captured supported artifact contains no usable matching marker; earlier uncaptured output remains unknown. |
++| A complete receipt-marker line in the designated result or receipt position carries a different 64-hex digest, with no conflicting matching marker | `mismatch` | The observed marker does not match this task; never treat it as a match. |
++| Malformed, truncated, oversized, unsupported, conflicting or incomplete evidence; unknown capture semantics | `unverifiable` | Evidence cannot establish an outcome. Preserve the raw artifact and reason; do not infer `absent` or `first_observed`. |
++
++An explicit `none` instruction receipt and a wrong instruction version remain distinct from a missing marker. Instruction receipts are a separate dimension: an expected-version marker in the final result is a harness self-report, not independent proof that the file was read. The current raw-log regex `ok` is a legacy status: separately report whether the marker is corroborated in the designated assistant-result field, since the raw regex can also match metadata or echoed content. Do not silently replace that status or treat corroboration as stronger trust. Do not let task evidence confer instruction trust, or vice versa. Preserve existing stricter instruction-receipt gates and explicit-waiver semantics until independently redesigned.
++
++### Structured output parsing
++
++Initially support the observed Claude terminal JSON envelope only, with a documented, versioned adapter and bounded input. The current dispatch redirects stdout and stderr into one log, so noise can appear before or after the terminal object. Scan bounded physical lines for complete single-line JSON objects, using a JSON decoder rather than regex to identify candidate envelopes. Exactly one unambiguous terminal object must have `type: result`, successful terminal shape (`subtype: success`, `is_error: false`) and string `result` field; use only that field as assistant final-result text. Ordinary non-JSON noise outside the object may be ignored. Multiple terminal candidates, a malformed or truncated candidate, unsupported multi-line JSON, ambiguous interleaving, limits exceeded, and an error terminal result are `unverifiable`. Noise can itself forge a JSON-shaped line: mixed-stream shape is not authenticated and never establishes trusted origin. Ignore metadata, tool inputs/outputs, prompt echoes, error objects and arbitrary nested fields as receipt sources. Unknown formats or schema changes are `unverifiable`, not matches. Do not interpret a final result's first line as the job's first output; it is still `final_only`.
++
++Within the designated result text, match only a complete line consisting of the marker and a 64-hex task digest, with optional surrounding whitespace or a single matched pair of Markdown bold delimiters. An incorrect digest alone is `mismatch`; a mixture of matching and incorrect digests is `unverifiable` with reason `conflicting_markers`, and must be at least as restrictive as `mismatch` for any gate. Do not accept substrings, partial hashes, code blocks, quoted examples, links or arbitrary fields. Bound the total log and field sizes; a limit violation is `unverifiable` and must not expose log contents in summaries. Specify exact limits and future streaming handling in the implementation plan. Repeated identical values may be reported as duplicates but must not upgrade timing confidence.
++
++For ordered text or stream events, classify first/late only when an adapter has independently documented and tested that it captures ordered output from process start and identifies actual assistant output rather than prompts, tool data or echoed user input. A final-only or unproven stream must never yield `first_observed`. Preserve the existing local Aider adapter behavior unless separately proven equivalent; do not apply Claude parsing to other harnesses by guessing their formats.
++
++Current Claude `--output-format json` capture is terminal-only, so `first_observed` is not available from that configuration. Keep current capture mode in this phase; for this harness the prompt must request that the markers also appear as complete lines in the final result, clearly labelled final-only evidence. Do not claim that this changes or proves when the agent first emitted them. A move to ordered `stream-json` requires its own documented capture/ordering and compatibility tests before any first-output claim.
++
++## Compatibility and reconciliation
++
++- Keep the existing job status and receipt trust behavior unchanged in the first implementation. Publish the new classification as a separate observation, not as an unrecognized value passed to `_classify_task_delivery`: its current default treats unrecognized values as a pass. Any future gate adopting the new enum must explicitly enumerate every state, fail closed for unknown values, and treat `unverifiable` at least as restrictively as `absent` and conflicting markers at least as restrictively as `mismatch`. Carry `final_only` explicitly into the future #5236 enforcement design; never silently treat it as `ok`.
++- Existing `fleet.py` live-receipt matrix requires the legacy exact value `ok`; preserve that contract until a separately reviewed migration defines the effect of the new evidence. `ClaudeAdapter.parse_output` and `lifecycle.compatibility_evidence()` are existing adapter seams; their current `result: true` can mean only that a marker was present, not that it matched an expected digest. Do not let that legacy flag contradict or override the new classification; inventory and test every reader, and retain its legacy meaning as explicitly unverified compatibility evidence until deliberately migrated.
++- Current job records do not durably store a task-receipt classification. Write the new observation into the existing canonical `job_evidence` ledger with an idempotent event identity and explicit payload/source; expose it in the job projection without introducing a new terminal decision writer. If the existing ledger cannot preserve these semantics, stop and propose a schema amendment rather than silently using a competing store. Existing consumers must continue to distinguish `late`, `mismatch` and `absent` until intentionally migrated. Do not silently clear a warning, auto-finalize a job, or authorize a merge.
++- A read-only preview may parse a historical artifact, but a persisted reconciliation must be idempotent and append a new provenance record with parser version, job ID, original artifact digest, expected task digest, source shape, classification, timestamp and reason. If GitHub corroboration is recorded, include the repository, PR number, exact reviewed head OID, review ID, actor and verification time; preserve and identify earlier changes-requested reviews as superseded rather than discarding them. Never alter the raw log or fabricate an instruction receipt. Integrate through the canonical job evidence path; avoid adding a competing terminal writer.
++- Before reconciling `job-fc38d6de`, verify the exact job ID, original log digest, task digest and expected instruction version against its canonical record. The expected observation is `final_only` task evidence and an `ok` instruction marker under the current parser; first-output timing stays unknown. Independently verify the QA approval and exact PR head through GitHub. If any evidence is missing or contradictory, report unknown and stop.
++- The existing GitHub review, green CI, and an `ok` instruction marker are separate facts; none makes `final_only` first-output evidence. The authorized QA reviewer must evaluate current merge policy and the user's agreed evidence condition after reconciliation. This amendment grants no waiver and no direct merge permission.
++- Roll out behind an explicit observe-only capability; compare old and new classifications without mutating trust decisions. Define safe migration and rollback in the plan; unexpected observations remain visible and fail closed where existing policy requires.
++
++## Tests and acceptance
++
++1. Golden real-shape fixtures for a Claude success result with exact final marker, Markdown bold marker, missing marker, wrong digest and multi-line result; classify matching final evidence as `final_only`, never `first_observed`.
++2. Malformed, truncated, oversized, error and unsupported envelopes; conflicting markers; duplicate matches; prompt/tool/metadata echoes; marker embedded in prose, quotation, code fences or arbitrary fields; parser must not upgrade trust or crash.
++3. Ordered text first/late tests, including actual capture-start provenance; unknown or final-only order cannot become first. Existing Aider and non-Claude adapter fixtures remain unchanged.
++4. Verify instruction receipt parsing, expected-version mismatch and `none` remain separate, and cannot be upgraded by a task marker or GitHub approval.
++5. Replay `job-fc38d6de` through a redacted fixture and verify the exact `final_only` result with unknown first-output timing, independently verified PR association, idempotent append-only reconciliation and unchanged merge authority.
++6. Exercise the normal task/dispatch reconciliation, summaries and existing release holds; failures in parsing, storage or GitHub verification must not create a successful outcome or cause a release. Test against bounded input, concurrency and repeated replay.
++7. Verify every evidence enum and unknown value against the legacy classification boundary, fleet matrix and adapter compatibility path; none may silently become `ok` or eliminate a warning. Assert mixed stdout/stderr noise, a forged result-shaped line and multiple terminal candidates cannot become trusted-first evidence.
++
++## Decisions and boundaries
++
++The user selected a fresh QA review plus a receipt-capture fix, and asked to keep enforcement as a separate workstream. This document proposes the precise evidence contract and implementation boundary for signoff; it does not authorize publishing a release, directly modifying historic job logs, weakening any gate, or silently merging #5723.
++
++**Direction for #5723:** On 2026-12-04, Nikhil said "go ahead" to considering the matching `final_only` task self-report for this PR alongside the independently verified QA review, matching instruction self-report, current policy and green CI. First-output timing remains unknown: it cannot be reconstructed from the terminal-only log. This is not a waiver of current policy or an instruction to skip reconciliation or checks. How `final_only` participates in future unattended merge policy remains a separate #5236 design decision; any applicable waiver must be explicit and reviewable.
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index c15470a3..c442c366 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -2856,35 +2856,72 @@ def _write_job_summary(job_id: str, agent: str, story_id: Optional[str],
+     return summary
+ 
+ 
+-def _render_task_receipt_instruction(task_sha256: Optional[str]) -> str:
++#: Harnesses whose structured capture is terminal-only, so a marker printed as
++#: the first output line is not recoverable from the captured artifact and the
++#: final response is additionally asked for.  Every other harness keeps the
++#: legacy prompt verbatim (gh:#4327, spec 2026-12-04).
++_FINAL_RESULT_RECEIPT_HARNESSES = frozenset({"claude"})
++
++
++def _render_task_receipt_instruction(
++    task_sha256: Optional[str], harness: Optional[str] = None
++) -> str:
+     """Returns a prompt-prepend block instructing the agent to echo the
+-    task digest as its literal first output line (see #720 receipt protocol)."""
++    task digest as its literal first output line (see #720 receipt protocol).
++
++    For a harness in :data:`_FINAL_RESULT_RECEIPT_HARNESSES` the block also
++    asks for the same line in the final response, as supplementary final-only
++    evidence.  ``harness=None`` keeps the legacy text, so a caller that does
++    not know the harness never opts a harness in by accident.
++    """
+     if not task_sha256:
+         return ""
+-    return (
++    block = (
+         "## Task Receipt (required)\n"
+         "Before doing anything else, print this exact line as your very "
+         "first output:\n"
+         f"SYNLYNK_TASK_RECEIVED: {task_sha256}\n"
+-        "Then proceed with the task below.\n\n"
++        "Then proceed with the task below.\n"
+     )
++    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
++        block += (
++            "Also repeat that exact line as a complete line in your final "
++            "response, so it survives terminal-only structured capture. The "
++            "final-result copy is recorded as final-only evidence and does not "
++            "replace the first-output line above.\n"
++        )
++    return block + "\n"
+ 
+ 
+-def _render_instruction_receipt_instruction(instruction_file: Optional[str]) -> str:
++def _render_instruction_receipt_instruction(
++    instruction_file: Optional[str], harness: Optional[str] = None
++) -> str:
+     """Returns a prompt-prepend block instructing the agent to confirm that
+     its project instruction file was loaded by echoing its version tag
+-    (see #347 instruction-receipt protocol)."""
++    (see #347 instruction-receipt protocol).
++
++    As with :func:`_render_task_receipt_instruction`, the final-response ask is
++    scoped to terminal-only-capture harnesses; all others keep the legacy text.
++    """
+     if not instruction_file:
+         return ""
+-    return (
++    block = (
+         "## Instruction Receipt (required)\n"
+         f"Confirm that your project instruction file ({instruction_file}) is loaded.\n"
+         "Print this exact line as your second output line (immediately after SYNLYNK_TASK_RECEIVED if present):\n"
+         "SYNLYNK_INSTRUCTION_VERSION: <version>\n"
+         "where <version> is the version string from your instruction file (e.g. from `synlynk:start version=\"...\"` or `synlynk:harness ...`).\n"
+         "If no instruction file is loaded, print:\n"
+-        "SYNLYNK_INSTRUCTION_VERSION: none\n\n"
++        "SYNLYNK_INSTRUCTION_VERSION: none\n"
+     )
++    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
++        block += (
++            "Repeat that same line as a complete line in your final response "
++            "as well, so it survives terminal-only structured capture. A "
++            "final-result copy is a self-report, not proof that the file was "
++            "read.\n"
++        )
++    return block + "\n"
+ 
+ 
+ _PR_REVIEW_RETRY_GUARD = (
+@@ -3160,8 +3197,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
+     requires_gh_write = bool(
+         requires_gh_write or _task_requires_gh_write(task)
+     )
+-    receipt_instruction = _render_task_receipt_instruction(task_sha256)
+-    instruction_receipt = _render_instruction_receipt_instruction(instruction_file)
++    receipt_instruction = _render_task_receipt_instruction(task_sha256, harness=agent)
++    instruction_receipt = _render_instruction_receipt_instruction(
++        instruction_file, harness=agent
++    )
+     headers = f"{receipt_instruction}{instruction_receipt}"
+ 
+     repo_root = cwd_hint or os.getcwd()
+diff --git a/synlynk/harness_adapters/claude.py b/synlynk/harness_adapters/claude.py
+index dbc9ebde..3dafc82e 100644
+--- a/synlynk/harness_adapters/claude.py
++++ b/synlynk/harness_adapters/claude.py
+@@ -33,6 +33,24 @@ class ClaudeAdapter:
+                              lifecycle_events=parse_output(raw_text),
+                              compatibility_evidence=compatibility_evidence(raw_text))
+ 
++    def observe_receipts(
++        self,
++        raw,
++        expected_task: Optional[str],
++        expected_instruction: Optional[str] = None,
++    ) -> dict:
++        """Observe-only receipt evidence from Claude's terminal JSON capture.
++
++        This is a separate observation from :meth:`parse_output`, whose
++        presence-only compatibility evidence keeps its legacy meaning
++        unchanged (gh:#4327, spec 2026-12-04).  The observation never claims
++        first-output timing: the current ``--output-format json`` capture is
++        terminal-only.
++        """
++        from synlynk.receipt_evidence import classify_claude_receipts
++
++        return classify_claude_receipts(raw, expected_task, expected_instruction)
++
+     def classify_failure(self, exit_code: int, stderr: str, raw_text: str) -> Optional[FailureKind]:
+         return None
+ 
+diff --git a/synlynk/receipt_evidence.py b/synlynk/receipt_evidence.py
+new file mode 100644
+index 00000000..1f7aed59
+--- /dev/null
++++ b/synlynk/receipt_evidence.py
+@@ -0,0 +1,536 @@
++"""Bounded, observe-only receipt observations for structured harness output.
++
++Spec: ``docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md``
++Plan: ``docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md`` (Task 1)
++
++This module records *truthful observations* of receipt markers in a captured
++harness artifact.  It is deliberately not a trust decision:
++
++* It never returns ``first_observed`` or ``late_observed``.  Claude's current
++  ``--output-format json`` capture is terminal-only, so first-output timing
++  cannot be reconstructed from it at all.
++* Captured logs and prompts live in the job's own writable worktree, so even a
++  matching marker is non-adversarial diagnostic evidence, never proof.
++* Ambiguous, malformed, oversized or unsupported artifacts are
++  ``unverifiable`` — never ``absent`` and never a match.  That includes a
++  terminal object that repeats a key (two ``result`` fields, say): the decoder
++  refuses it rather than silently taking the last duplicate.
++* Nothing from the artifact's text is placed in the returned reason or payload.
++
++Markers inside code fences, indented code blocks and list/blockquote framing
++are *excluded from evidence entirely* by spec — they are quotations of a
++receipt, not a receipt.  Excluded is not the same as conflicting: a fenced
++wrong digest must not downgrade a genuine marker observed outside the fence to
++``unverifiable`` (reviewer finding A, QA job-e1abdf9c, dispositioned as
++no-change).  Admitting excluded content as a conflict signal would let any
++artifact that merely quotes a digest — a pasted transcript, a docs excerpt —
++destroy real evidence.  Conflict detection therefore applies only to complete
++marker lines that are themselves observable.  Ambiguous container/fence
++boundaries stay hidden, which can yield ``absent`` but never a match.
++
++The legacy ``_check_task_receipt`` / ``_check_instruction_receipt`` statuses in
++``synlynk.jobs`` remain authoritative for existing gates and are untouched by
++this module.
++"""
++
++import json
++import re
++from typing import Optional
++
++PARSER_VERSION = "claude-terminal-v1"
++
++#: Classifications this parser can emit.  A terminal-only capture cannot
++#: establish ordering, so ``first_observed``/``late_observed`` are absent by
++#: construction.  Any future gate consuming these must enumerate every value
++#: and fail closed, treating ``unverifiable`` at least as restrictively as
++#: ``absent`` and conflicting markers at least as restrictively as
++#: ``mismatch``.
++TASK_CLASSIFICATIONS = frozenset({"final_only", "absent", "mismatch", "unverifiable"})
++
++#: Instruction observations are a separate dimension from task evidence and
++#: never upgrade (or are upgraded by) it.
++INSTRUCTION_OBSERVATIONS = frozenset(
++    {"matching", "mismatch", "none", "absent", "unverifiable", "not_applicable"}
++)
++
++# Bounds.  Streamed capture is future work: over-limit input is rejected rather
++# than truncated, because a truncated artifact cannot support any outcome.
++#
++# ``MAX_LINE_BYTES`` deliberately equals ``MAX_TOTAL_BYTES``: Claude's terminal
++# JSON envelope is a single physical line, so the entire accepted artifact can
++# legitimately *be* one line.  Any tighter per-line bound would reject valid
++# captures.  The per-line check is therefore belt-and-braces only — it bounds
++# JSON-decoding work on a pathological line if the two limits ever diverge, and
++# is unreachable while they are equal.  Lower it only together with a streamed
++# (chunked) reader that does not need the whole line in memory.
++MAX_TOTAL_BYTES = 8 * 1024 * 1024
++MAX_LINE_BYTES = 8 * 1024 * 1024
++MAX_RESULT_TEXT_BYTES = 4 * 1024 * 1024
++
++#: Capture types this parser accepts.  Anything else is ``unverifiable`` with
++#: an ``unsupported_input_type`` reason rather than a raised exception, so a
++#: caller mis-wiring the seam cannot crash a job or leak the object's content.
++_SUPPORTED_RAW_TYPES = (str, bytes, bytearray, memoryview)
++
++_TASK_MARKER = "SYNLYNK_TASK_RECEIVED:"
++_INSTRUCTION_MARKER = "SYNLYNK_INSTRUCTION_VERSION:"
++
++#: The expected digest is always produced lowercase by synlynk itself.
++_DIGEST_RE = re.compile(r"\A[0-9a-f]{64}\Z")
++#: Digest *shape* in any hex case.  A complete marker line carrying a 64-hex
++#: token that is not the expected digest is a wrong digest (``mismatch``), not
++#: "no marker at all" — case must not downgrade that to ``absent``.
++_HEX64_SHAPE_RE = re.compile(r"\A[0-9a-fA-F]{64}\Z")
++_TASK_LINE_RE = re.compile(r"\A" + _TASK_MARKER + r"[ \t]+([0-9A-Za-z]+)\Z")
++_INSTRUCTION_LINE_RE = re.compile(
++    r"\A" + _INSTRUCTION_MARKER + r"[ \t]+([0-9A-Za-z<][0-9A-Za-z._+\-<>]*)\Z"
++)
++#: Container markers: list items (-, *, +, ordered) and blockquotes (>).
++#: Must have 0-3 leading spaces. Blockquotes can be nested (> >, > > >, etc).
++#: Ordered-list markers accept both CommonMark delimiters, ``N.`` and ``N)``:
++#: treating only ``N.`` as a container let a fence opened on a ``1) ``` `` line
++#: fail to open at all, exposing the marker quoted inside it as evidence.
++#: If a fence delimiter appears on a line after stripping but the original line
++#: has a container marker, the fence is inside the container and should be treated
++#: as content, not a top-level fence.
++_CONTAINER_MARKER_RE = re.compile(
++    r"\A(?: {0,3}(?:[-*+]|(?:>[ \t]*)+|(?:\d+[.)])))(?:[ \t]|$)"
++)
++#: One container prefix, stripped repeatedly so mixed/nested framing such as
++#: ``> - ``` `` or ``> > ``` `` reduces to its content.  Blockquote markers need
++#: no following space; list markers do (so a thematic break like ``---`` is
++#: never mistaken for list framing).
++#:
++#: Exactly *one* container level per match, so repeated stripping also counts
++#: nesting depth: ``> > ``` `` is depth 2, not depth 1.  Collapsing nesting to a
++#: boolean let a delimiter in a deeper blockquote close an outer fence (QA
++#: finding 1, PR #5750), which made the real closer open a fresh fence and
++#: swallow a genuine marker printed outside every container.
++_CONTAINER_PREFIX_RE = re.compile(
++    r"\A {0,3}(?:>[ \t]*|(?:[-*+]|\d+[.)])(?:[ \t]+|\Z))"
++)
++#: Fenced code block delimiter: matches a line starting with 3+ identical backticks or tildes,
++#: optionally followed by info string or trailing whitespace only.
++#: Captures the delimiter type (char), count, and any trailing content.
++_FENCE_DELIM_RE = re.compile(r"\A(`{3,}|~{3,})(?:[ \t]*(?P<info>\S.*))?[ \t]*\Z")
++#: A Markdown indented code block (tab, or four or more spaces).  Its content
++#: is a quotation of a line, not the line itself.
++_INDENTED_CODE_RE = re.compile(r"\A(?: {0,3}\t| {4,})")
++#: Characters ``str.splitlines()`` treats as line breaks but JSON, and this
++#: parser's "complete physical line" notion, do not.
++_NON_NEWLINE_BREAKS_RE = re.compile("[\v\f\x1c\x1d\x1e\x85  ]")
++
++_MISSING = object()
++
++
++class _DuplicateJSONKey(ValueError):
++    """Raised when a decoded JSON object repeats a key.
++
++    Carries no key name or value: nothing from the artifact may reach a
++    reason string or payload.
++    """
++
++
++def _reject_duplicate_keys(pairs):
++    """``object_pairs_hook`` that refuses any object with a repeated key.
++
++    ``json.loads`` otherwise keeps the *last* duplicate silently, so an
++    envelope with two ``result`` keys resolves to whichever the producer wrote
++    last and reversing their order flips the observation (QA finding 2, PR
++    #5750).  Such an artifact is ambiguous, and ambiguous evidence must be
++    ``unverifiable`` — never a match and never ``absent``.  The hook runs for
++    every object, so nested objects are covered too.  It is bounded by the
++    decoder itself: each object's pairs are inspected once, with a ``set`` of
++    its own keys, and the first duplicate aborts the decode.
++    """
++    seen = set()
++    for key, _value in pairs:
++        if key in seen:
++            raise _DuplicateJSONKey("duplicate key in JSON object")
++        seen.add(key)
++    return dict(pairs)
++
++
++def _observation(
++    task_classification: str,
++    reason: str,
++    *,
++    source_shape: str = "unknown",
++    instruction_observation: str = "unverifiable",
++    task_marker_count: int = 0,
++    duplicate_task_markers: bool = False,
++) -> dict:
++    return {
++        "parser_version": PARSER_VERSION,
++        "task_classification": task_classification,
++        "reason": reason,
++        "source_shape": source_shape,
++        "instruction_observation": instruction_observation,
++        "task_marker_count": task_marker_count,
++        "duplicate_task_markers": duplicate_task_markers,
++        # Terminal-only capture does not cover process start, so no first/late
++        # claim is ever available from this parser.
++        "capture_covers_start": False,
++    }
++
++
++def _strip_single_bold_pair(line: str) -> str:
++    """Removes at most one matched pair of Markdown bold delimiters."""
++    for delim in ("**", "__"):
++        if (
++            len(line) > 2 * len(delim)
++            and line.startswith(delim)
++            and line.endswith(delim)
++            and delim not in line[len(delim) : -len(delim)]
++        ):
++            return line[len(delim) : -len(delim)].strip()
++    return line
++
++
++def _physical_lines(text: str):
++    """Splits *text* on newline only.
++
++    ``str.splitlines()`` also breaks on U+2028, U+2029, U+0085 and the
++    vertical-tab/form-feed/information-separator range.  JSON does not: those
++    characters are ordinary content inside a JSON string, and Node's
++    ``JSON.stringify`` (which produces Claude's capture) emits U+2028/U+2029
++    raw.  Splitting on them would cut a single valid envelope line in half —
++    reported as ``malformed_json_candidate`` — and would also let a marker
++    that is not on its own newline-delimited line read as a complete line.
++    """
++    for line in text.split("\n"):
++        yield line[:-1] if line.endswith("\r") else line
++
++
++def _split_container_prefixes(raw_line: str) -> tuple:
++    """Returns ``(content, depth, path)`` for *raw_line*.
++
++    *content* is *raw_line* with every leading list-item/blockquote prefix
++    removed; *depth* is how many such prefixes were removed, i.e. the line's
++    container nesting level (``> > x`` is depth 2).  *path* is the sequence of
++    removed prefixes concatenated, which must match exactly for a fence to close
++    (``> -`` is different from ``- >`` even though both are depth 2).
++    """
++    line = raw_line
++    depth = 0
++    path = ""
++    while True:
++        match = _CONTAINER_PREFIX_RE.search(line)
++        if not match:
++            return line, depth, path
++        prefix = match.group(0)
++        path += prefix
++        line = _CONTAINER_PREFIX_RE.sub("", line, count=1)
++        depth += 1
++
++
++
++def _receipt_lines(text: str):
++    """Yields candidate receipt lines from result text, outside code fences.
++
++    Fenced blocks, indented code blocks, quotations, list framing, prose and
++    links are excluded by requiring a complete newline-delimited line that is
++    nothing but the marker (optionally wrapped in a single matched pair of bold
++    delimiters).
++
++    Fenced code blocks must have matching delimiters: ``` cannot be closed by ~~~,
++    and backtick or tilde fences cannot be closed by mismatched counts.
++
++    Fence openers must have 0-3 leading spaces. 4+ spaces or a tab makes the line
++    an indented code block, not a fence. Fence closers must not have info strings
++    (only trailing whitespace is allowed after the closing delimiter).
++
++    Inside a fence, only a valid matching closer closes it. Other delimiter lines
++    are treated as literal content and never open nested fences.
++
++    Fence delimiters that appear on lines with container markers (list items,
++    blockquotes) must not appear in marker lines. When a fence opens on a container
++    line, any markers inside are treated conservatively: they are hidden to prevent
++    false positives from ambiguous container parsing.
++
++    A fence opened on a container line is closed by a matching closer at the
++    same container depth (``> ``` `` for a ``> ``` `` opener) or at a shallower
++    one — including bare, top-level form — because the enclosing container
++    having ended also ends the fence inside it.  A genuine marker printed after
++    the container is therefore still observable.  A *deeper* delimiter is fence
++    content, never a closer (``> > ``` `` inside a ``> ``` `` fence): closing on
++    it made the real closer open a second fence that swallowed the rest of the
++    artifact (QA finding 1, PR #5750).  A fence opened at top level is likewise
++    not closed by any container-prefixed closer: that pairing is ambiguous, and
++    ambiguity stays hidden rather than being promoted to a match.
++    """
++    # None, or (delimiter_char, delimiter_count, opener_container_depth, opener_container_path).
++    active_fence = None
++    for raw_line in _physical_lines(text):
++        # Check for indented code blocks BEFORE checking for fences.
++        # Indented code blocks are 4+ spaces or a tab followed by anything:
++        # their content is a quotation, and inside a fence it is plain content.
++        if _INDENTED_CODE_RE.match(raw_line):
++            continue
++
++        line = raw_line.strip()
++        # Container framing (list item / blockquote, possibly nested or mixed)
++        # is stripped so a fence delimiter behind it is still seen as a fence.
++        # ``depth`` is the line's nesting level, which decides fence pairing.
++        in_container = bool(_CONTAINER_MARKER_RE.match(raw_line))
++        if in_container:
++            stripped_content, depth, path = _split_container_prefixes(raw_line)
++            content = stripped_content.strip()
++        else:
++            content, depth, path = line, 0, ""
++
++        fence_match = _FENCE_DELIM_RE.match(content)
++        if fence_match:
++            delimiter = fence_match.group(1)
++            delim_char = delimiter[0]
++            delim_count = len(delimiter)
++            info_string = fence_match.group("info")
++
++            if active_fence:
++                # We're inside a fence.  It closes only on a matching delimiter
++                # type, a long-enough run, no info string (closers carry none),
++                # a container depth no deeper than the opener's, AND the container
++                # path must match (or be shallower, indicating the container ended).
++                # Different paths at the same depth do not close the fence.
++                closes = (
++                    active_fence[0] == delim_char
++                    and delim_count >= active_fence[1]
++                    and info_string is None
++                    and depth <= active_fence[2]
++                    and (depth < active_fence[2] or path == active_fence[3])
++                )
++                if closes:
++                    active_fence = None
++                # else: treated as literal content; the fence stays open and
++                # never opens a nested fence.
++            else:
++                # Opens a new fence.  Remember the container depth and path it was
++                # opened at, because that decides which closers apply.
++                active_fence = (delim_char, delim_count, depth, path)
++            continue
++
++        # If we're inside a fence, skip this line
++        if active_fence:
++            continue
++
++        # Skip empty lines
++        if not line:
++            continue
++
++        # Skip lines with container markers (list items, blockquotes).
++        # These are quotations, not bare marker lines.
++        if in_container:
++            continue
++
++        # Skip lines that share a physical line with something else
++        if _NON_NEWLINE_BREAKS_RE.search(raw_line):
++            # Something else shares this physical line, separated only by a
++            # character this parser does not treat as a line break.
++            continue
++
++        yield _strip_single_bold_pair(line)
++
++
++def _classify_task_markers(result_text: str, expected_task: str):
++    matching = 0
++    conflicting = 0
++    for line in _receipt_lines(result_text):
++        match = _TASK_LINE_RE.match(line)
++        if not match:
++            continue
++        digest = match.group(1)
++        if digest == expected_task:
++            matching += 1
++        elif _HEX64_SHAPE_RE.match(digest):
++            # A complete marker line carrying a different 64-hex digest, in
++            # any hex case.  Case alone must not demote this to ``absent``.
++            conflicting += 1
++        # Anything else (partial hash, non-hex token) is not a complete
++        # receipt marker and is deliberately ignored.
++    if matching and conflicting:
++        return "unverifiable", "conflicting_markers", matching
++    if matching:
++        return "final_only", "final_result_marker", matching
++    if conflicting:
++        return "mismatch", "wrong_digest", 0
++    return "absent", "no_marker_in_result", 0
++
++
++def _observe_instruction(result_text: str, expected_instruction: Optional[str]) -> str:
++    if not expected_instruction:
++        return "not_applicable"
++    values = []
++    for line in _receipt_lines(result_text):
++        match = _INSTRUCTION_LINE_RE.match(line)
++        if match:
++            values.append(match.group(1))
++    if not values:
++        return "absent"
++
++    # Detect conflicts: contradictory values in the result.
++    # Classify each value:
++    # - "matching": matches expected_instruction (case-sensitive)
++    # - "none": normalized-to-lowercase equals "none"
++    # - "mismatch": everything else
++    classifications = []
++    for value in values:
++        if value == expected_instruction:
++            classifications.append("matching")
++        elif value.lower() == "none":
++            classifications.append("none")
++        else:
++            classifications.append("mismatch")
++
++    # Detect conflicts: if we have more than one distinct classification,
++    # that's a contradiction (e.g., matching + mismatch, or none + mismatch)
++    unique_classes = set(classifications)
++    if len(unique_classes) > 1:
++        return "unverifiable"
++
++    # No conflict: all values fall into the same category
++    if classifications[0] == "matching":
++        return "matching"
++    if classifications[0] == "none":
++        return "none"
++
++    # All values are "mismatch". Check for distinct value versions.
++    # Identical duplicates remain "mismatch"; distinct versions yield "unverifiable".
++    if classifications[0] == "mismatch":
++        # Collect all distinct mismatch values (case-sensitive)
++        mismatch_values = set(values)
++        if len(mismatch_values) > 1:
++            return "unverifiable"
++
++    return "mismatch"
++
++
++def _input_byte_length(raw) -> Optional[int]:
++    """Returns the artifact's byte length, or ``None`` for unsupported types."""
++    if isinstance(raw, str):
++        return len(raw.encode("utf-8", "surrogatepass"))
++    if isinstance(raw, (bytes, bytearray)):
++        return len(raw)
++    if isinstance(raw, memoryview):
++        return raw.nbytes
++    return None
++
++
++def _decode(raw) -> tuple:
++    """Returns ``(text, error_reason)``; never raises and never echoes input."""
++    if isinstance(raw, str):
++        return raw, None
++    try:
++        data = bytes(raw)
++    except Exception:
++        # e.g. a non-contiguous or non-byte-format buffer.
++        return None, "undecodable_input"
++    try:
++        return data.decode("utf-8"), None
++    except UnicodeDecodeError:
++        return None, "invalid_utf8"
++
++
++def _find_terminal_candidates(text: str):
++    """Returns (candidates, error_reason).
++
++    Scans complete physical lines for single-line JSON objects, using a JSON
++    decoder rather than a regex.  A line that looks like the start of a JSON
++    object but does not decode is a malformed candidate (this also covers
++    truncated objects and unsupported multi-line JSON); ordinary non-JSON
++    noise is ignored.  A decodable object that repeats a key anywhere, nested
++    objects included, is ``duplicate_json_keys`` — ambiguous, hence
++    ``unverifiable`` — rather than silently resolving to the last duplicate.  JSON shape is not authentication: noise on a merged
++    stdout/stderr stream can forge a result-shaped line, which is exactly why
++    more than one candidate is ambiguous rather than trusted.
++    """
++    candidates = []
++    for line in _physical_lines(text):
++        stripped = line.strip()
++        if not stripped.startswith("{"):
++            continue
++        if len(stripped.encode("utf-8", "surrogatepass")) > MAX_LINE_BYTES:
++            return [], "line_too_large"
++        try:
++            obj = json.loads(stripped, object_pairs_hook=_reject_duplicate_keys)
++        except _DuplicateJSONKey:
++            # Ambiguous envelope: which value of the repeated key is the real
++            # one is unknowable from the artifact.
++            return [], "duplicate_json_keys"
++        except ValueError:
++            return [], "malformed_json_candidate"
++        if isinstance(obj, dict) and obj.get("type") == "result":
++            candidates.append(obj)
++    return candidates, None
++
++
++def classify_claude_receipts(
++    raw: object,
++    expected_task: Optional[str],
++    expected_instruction: Optional[str] = None,
++) -> dict:
++    """Observes receipt markers in a captured Claude terminal JSON artifact.
++
++    *raw* is the captured artifact as ``str`` or a byte buffer (``bytes``,
++    ``bytearray``, ``memoryview``); any other type is ``unverifiable`` /
++    ``unsupported_input_type`` rather than an exception.
++
++    Returns a dict with ``task_classification`` (one of
++    :data:`TASK_CLASSIFICATIONS`), ``reason``, ``source_shape``,
++    ``instruction_observation`` (one of :data:`INSTRUCTION_OBSERVATIONS`) and
++    ``parser_version``.  No artifact content is included in the result.
++    """
++    if raw is None:
++        return _observation("unverifiable", "empty_input")
++    if not isinstance(raw, _SUPPORTED_RAW_TYPES):
++        return _observation("unverifiable", "unsupported_input_type")
++    total_bytes = _input_byte_length(raw)
++    if total_bytes is None:
++        return _observation("unverifiable", "unsupported_input_type")
++    if total_bytes == 0:
++        return _observation("unverifiable", "empty_input")
++    if total_bytes > MAX_TOTAL_BYTES:
++        return _observation("unverifiable", "input_too_large")
++    if not expected_task or not isinstance(expected_task, str) or not _DIGEST_RE.match(
++        expected_task
++    ):
++        return _observation("unverifiable", "invalid_expected_digest")
++
++    text, decode_error = _decode(raw)
++    if text is None:
++        return _observation("unverifiable", decode_error or "invalid_utf8")
++
++    candidates, error_reason = _find_terminal_candidates(text)
++    if error_reason:
++        return _observation("unverifiable", error_reason)
++    if not candidates:
++        return _observation("unverifiable", "no_terminal_result")
++    if len(candidates) > 1:
++        return _observation("unverifiable", "multiple_terminal_candidates")
++
++    terminal = candidates[0]
++    is_error = terminal.get("is_error", _MISSING)
++    if is_error is True:
++        return _observation("unverifiable", "error_terminal_result")
++    if is_error is not False:
++        # Missing or non-boolean: an unknown schema, not a success.
++        return _observation("unverifiable", "unsupported_schema")
++    subtype = terminal.get("subtype")
++    if not isinstance(subtype, str):
++        return _observation("unverifiable", "unsupported_schema")
++    if subtype != "success":
++        return _observation("unverifiable", "error_terminal_result")
++    result_text = terminal.get("result")
++    if not isinstance(result_text, str):
++        return _observation("unverifiable", "unsupported_schema")
++    if len(result_text.encode("utf-8", "surrogatepass")) > MAX_RESULT_TEXT_BYTES:
++        return _observation("unverifiable", "result_text_too_large")
++
++    classification, reason, matching = _classify_task_markers(result_text, expected_task)
++    return _observation(
++        classification,
++        reason,
++        source_shape="claude_terminal_json",
++        instruction_observation=_observe_instruction(result_text, expected_instruction),
++        task_marker_count=matching,
++        duplicate_task_markers=matching > 1,
++    )
+diff --git a/tests/test_adapter_conformance.py b/tests/test_adapter_conformance.py
+index ea66bf0e..34886549 100644
+--- a/tests/test_adapter_conformance.py
++++ b/tests/test_adapter_conformance.py
+@@ -89,6 +89,47 @@ def test_parse_output_flags_missing_receipt_marker(adapter_cls):
+     assert _check_task_receipt(raw_text, task_sha) == "absent"
+ 
+ 
++@pytest.mark.parametrize("adapter_cls", [c for c in ALL_ADAPTERS if c is not ClaudeAdapter])
++def test_structured_receipt_observation_is_claude_only(adapter_cls):
++    """Claude's structured parsing must not be guessed onto other harnesses.
++
++    Only the Claude adapter has a documented and tested terminal-JSON shape
++    (gh:#4327).  Local/Aider and the other adapters keep their existing
++    behavior until separately proven equivalent.
++    """
++    assert not hasattr(adapter_cls(), "observe_receipts")
++
++
++def test_claude_observation_never_claims_first_output():
++    """A terminal-only capture cannot establish ordering, even if the marker
++    is the first line of the final result."""
++    import json as _json
++
++    from synlynk.receipt_evidence import TASK_CLASSIFICATIONS
++
++    task_sha = hashlib.sha256(b"example task").hexdigest()
++    raw = (
++        _json.dumps(
++            {
++                "type": "result",
++                "subtype": "success",
++                "is_error": False,
++                "result": f"SYNLYNK_TASK_RECEIVED: {task_sha}\nthen the work",
++            }
++        )
++        + "\n"
++    ).encode()
++
++    observation = ClaudeAdapter().observe_receipts(raw, task_sha, None)
++
++    assert observation["task_classification"] == "final_only"
++    assert observation["task_classification"] in TASK_CLASSIFICATIONS
++    assert "first_observed" not in TASK_CLASSIFICATIONS
++    assert observation["capture_covers_start"] is False
++    # The legacy presence-only path is unaffected by the new observation.
++    assert _check_task_receipt(raw.decode(), task_sha) == "absent"
++
++
+ @pytest.mark.parametrize("adapter_cls", ALL_ADAPTERS)
+ def test_classify_failure_returns_known_failure_kind_or_none(adapter_cls):
+     adapter = adapter_cls()
+diff --git a/tests/test_claude_adapter.py b/tests/test_claude_adapter.py
+index 7ad49f21..88801299 100644
+--- a/tests/test_claude_adapter.py
++++ b/tests/test_claude_adapter.py
+@@ -33,6 +33,35 @@ def test_claude_parse_output_populates_lifecycle_and_compatibility_evidence():
+     assert parsed.compatibility_evidence["receipt"] == "digest"
+ 
+ 
++def test_claude_observe_receipts_is_separate_from_parse_output():
++    """The observation seam must not change parse_output's legacy contract."""
++    digest = "c" * 64
++    adapter = ClaudeAdapter()
++    raw = json.dumps({
++        "type": "result", "subtype": "success", "is_error": False,
++        "result": f"review text\nSYNLYNK_TASK_RECEIVED: {digest}",
++    }) + "\n"
++
++    observation = adapter.observe_receipts(raw.encode(), digest, "0.23.0-dev")
++    parsed = adapter.parse_output(raw)
++
++    assert observation["task_classification"] == "final_only"
++    assert observation["source_shape"] == "claude_terminal_json"
++    assert observation["instruction_observation"] == "absent"
++    # parse_output still reports only presence of a marker in the raw text,
++    # with no knowledge of the expected digest.
++    assert parsed.compatibility_evidence["receipt"] is None
++
++
++def test_claude_observe_receipts_rejects_unsupported_artifact():
++    digest = "c" * 64
++    observation = ClaudeAdapter().observe_receipts(
++        f"SYNLYNK_TASK_RECEIVED: {digest}\n".encode(), digest, None
++    )
++    assert observation["task_classification"] == "unverifiable"
++    assert observation["reason"] == "no_terminal_result"
++
++
+ def test_claude_classify_failure_returns_none():
+     assert ClaudeAdapter().classify_failure(1, "unrelated error", "") is None
+ 
+diff --git a/tests/test_receipt_evidence.py b/tests/test_receipt_evidence.py
+new file mode 100644
+index 00000000..afc98d6a
+--- /dev/null
++++ b/tests/test_receipt_evidence.py
+@@ -0,0 +1,1897 @@
++"""Bounded Claude receipt observations (gh:#4327, Task 1).
++
++Spec: docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md
++Plan: docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md
++
++These tests cover the observation parser only.  The parser is observe-only:
++it never yields ``first_observed``/``late_observed`` from a terminal-only
++Claude capture, and it never mutates job trust.
++"""
++
++import json
++
++import pytest
++
++from synlynk.receipt_evidence import (
++    MAX_RESULT_TEXT_BYTES,
++    MAX_TOTAL_BYTES,
++    PARSER_VERSION,
++    TASK_CLASSIFICATIONS,
++    classify_claude_receipts,
++)
++
++GOOD = "a" * 64
++OTHER = "b" * 64
++UPPER_OTHER = "B" * 64
++MIXED_OTHER = ("aB" * 32)[:64]
++MARKER = "SYNLYNK_TASK_RECEIVED:"
++IMARKER = "SYNLYNK_INSTRUCTION_VERSION:"
++VERSION = "0.23.0-dev"
++
++#: U+2028 LINE SEPARATOR / U+2029 PARAGRAPH SEPARATOR.  ``str.splitlines()``
++#: treats these as line breaks but JSON does not, and Node's
++#: ``JSON.stringify`` emits them raw inside strings.
++LS = chr(0x2028)
++PS = chr(0x2029)
++
++
++def envelope(result_text, raw_unicode=False, **overrides):
++    """One physical line holding a Claude terminal success envelope."""
++    obj = {
++        "type": "result",
++        "subtype": "success",
++        "is_error": False,
++        "result": result_text,
++        "usage": {"input_tokens": 1, "output_tokens": 2},
++    }
++    obj.update(overrides)
++    text = json.dumps(obj, ensure_ascii=not raw_unicode) + "\n"
++    return text.encode()
++
++
++def observe(raw, expected_task=GOOD, expected_instruction=None):
++    return classify_claude_receipts(raw, expected_task, expected_instruction)
++
++
++# --------------------------------------------------------------------------
++# Marker shapes inside the designated result text
++# --------------------------------------------------------------------------
++
++@pytest.mark.parametrize(
++    "result_text, expected_class, expected_reason",
++    [
++        # exact marker line
++        (f"{MARKER} {GOOD}", "final_only", "final_result_marker"),
++        # marker line wrapped in one matched pair of bold delimiters
++        (f"**{MARKER} {GOOD}**", "final_only", "final_result_marker"),
++        (f"__{MARKER} {GOOD}__", "final_only", "final_result_marker"),
++        # repeated identical markers: duplicates must not change the outcome
++        (f"{MARKER} {GOOD}\nreview text\n{MARKER} {GOOD}", "final_only", "final_result_marker"),
++        # marker after substantive review text (job-fc38d6de shape)
++        (f"LGTM, approving.\n\n{MARKER} {GOOD}\n", "final_only", "final_result_marker"),
++        # no marker at all in a complete, parsed envelope
++        ("I reviewed the PR and approved it.", "absent", "no_marker_in_result"),
++        # a complete marker line carrying a different 64-hex digest
++        (f"{MARKER} {OTHER}", "mismatch", "wrong_digest"),
++        # both a matching and a non-matching digest
++        (f"{MARKER} {GOOD}\n{MARKER} {OTHER}", "unverifiable", "conflicting_markers"),
++        (f"{MARKER} {OTHER}\n{MARKER} {GOOD}", "unverifiable", "conflicting_markers"),
++    ],
++)
++def test_marker_shapes_classify(result_text, expected_class, expected_reason):
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_class
++    assert obs["reason"] == expected_reason
++    assert obs["parser_version"] == PARSER_VERSION
++    assert obs["source_shape"] == "claude_terminal_json"
++
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        # fenced code block
++        f"Example:\n```\n{MARKER} {GOOD}\n```\n",
++        f"Example:\n~~~text\n{MARKER} {GOOD}\n~~~\n",
++        # quotation
++        f"> {MARKER} {GOOD}",
++        # partial hash
++        f"{MARKER} {GOOD[:32]}",
++        # digest with trailing junk on the same line
++        f"{MARKER} {GOOD} (done)",
++        # embedded in prose rather than a complete line
++        f"I printed {MARKER} {GOOD} as required.",
++        # indented-code / list framing is not a bare marker line
++        f"- {MARKER} {GOOD}",
++        # bold delimiters that are not a single matched pair around the line
++        f"**{MARKER}** {GOOD}",
++        f"*{MARKER} {GOOD}**",
++        # link
++        f"[{MARKER} {GOOD}](http://example.invalid)",
++    ],
++)
++def test_non_receipt_shapes_are_not_matches(result_text):
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == "no_marker_in_result"
++
++
++@pytest.mark.parametrize(
++    "indent",
++    [
++        "    ",          # 4-space Markdown indented code block
++        "        ",      # 8-space nested indented code block
++        "\t",            # tab-indented code block
++        "\t\t",
++        "  \t",
++    ],
++)
++def test_indented_code_block_marker_is_not_a_receipt(indent):
++    """An indented Markdown code block is a quotation, not a receipt."""
++    obs = observe(envelope(f"Example of the line I printed:\n\n{indent}{MARKER} {GOOD}\n"))
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == "no_marker_in_result"
++
++
++@pytest.mark.parametrize("indent", ["", " ", "  ", "   "])
++def test_up_to_three_spaces_is_still_a_receipt_line(indent):
++    """Below the 4-space code-block threshold the line is still a bare line."""
++    obs = observe(envelope(f"{indent}{MARKER} {GOOD}"))
++    assert obs["task_classification"] == "final_only"
++
++
++@pytest.mark.parametrize("wrong", [OTHER, UPPER_OTHER, MIXED_OTHER, GOOD.upper()])
++def test_wrong_digest_in_any_hex_case_is_a_mismatch(wrong):
++    """A complete marker line with a different 64-hex digest must not read as
++    'no marker at all', whatever case the hex is written in."""
++    obs = observe(envelope(f"{MARKER} {wrong}"))
++    assert obs["task_classification"] == "mismatch"
++    assert obs["reason"] == "wrong_digest"
++
++
++@pytest.mark.parametrize("wrong", [UPPER_OTHER, MIXED_OTHER, GOOD.upper()])
++def test_matching_plus_wrong_case_insensitive_digest_conflicts(wrong):
++    obs = observe(envelope(f"{MARKER} {GOOD}\n{MARKER} {wrong}"))
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "conflicting_markers"
++
++
++@pytest.mark.parametrize("sep", [LS, PS])
++def test_unicode_line_separator_inside_result_does_not_break_the_envelope(sep):
++    """JSON strings may carry raw U+2028/U+2029; the envelope is still one
++    physical line, so a real receipt must still be observed."""
++    raw = envelope(f"notes{sep}more notes\n{MARKER} {GOOD}\n", raw_unicode=True)
++    assert raw.count(b"\n") == 1
++    obs = observe(raw)
++    assert obs["task_classification"] == "final_only"
++    assert obs["reason"] == "final_result_marker"
++
++
++@pytest.mark.parametrize("sep", [LS, PS])
++def test_unicode_line_separator_is_not_a_line_break_for_markers(sep):
++    """A marker is a receipt only on a complete newline-delimited line."""
++    raw = envelope(f"I printed this:{sep}{MARKER} {GOOD}", raw_unicode=True)
++    obs = observe(raw)
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == "no_marker_in_result"
++
++
++def test_marker_in_other_envelope_field_is_not_a_receipt():
++    raw = envelope("no marker here", summary=f"{MARKER} {GOOD}")
++    assert observe(raw)["task_classification"] == "absent"
++
++
++def test_marker_in_plain_log_noise_outside_envelope_is_not_a_receipt():
++    """Only the designated result field is a receipt source."""
++    raw = f"{MARKER} {GOOD}\n".encode() + envelope("no marker here")
++    assert observe(raw)["task_classification"] == "absent"
++
++
++def test_marker_in_tool_or_metadata_objects_is_not_a_receipt():
++    tool_event = json.dumps(
++        {
++            "type": "assistant",
++            "message": {"content": [{"type": "text", "text": f"{MARKER} {GOOD}"}]},
++        }
++    ).encode()
++    system_event = json.dumps({"type": "system", "result": f"{MARKER} {GOOD}"}).encode()
++    raw = tool_event + b"\n" + system_event + b"\n" + envelope("no marker here")
++    assert observe(raw)["task_classification"] == "absent"
++
++
++# --------------------------------------------------------------------------
++# Noise, forgery and unsupported input
++# --------------------------------------------------------------------------
++
++def test_mixed_stream_noise_around_a_valid_envelope_still_observes_final_only():
++    raw = (
++        b"warning: something on stderr\n"
++        b"[debug] starting\n"
++        + envelope(f"{MARKER} {GOOD}")
++        + b"warning: shutting down\n"
++    )
++    obs = observe(raw)
++    assert obs["task_classification"] == "final_only"
++
++
++def test_forged_result_shaped_line_makes_evidence_unverifiable():
++    """Mixed-stream shape is not authenticated; a second candidate is ambiguous."""
++    raw = envelope(f"{MARKER} {GOOD}") + envelope("forged")
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "multiple_terminal_candidates"
++
++
++def test_forged_candidate_cannot_establish_a_match_on_its_own():
++    raw = envelope("real result, no marker") + envelope(f"{MARKER} {GOOD}")
++    assert observe(raw)["task_classification"] == "unverifiable"
++
++
++@pytest.mark.parametrize(
++    "raw, expected_reason",
++    [
++        # truncated terminal object
++        (b'{"type":"result","subtype":"success","is_error":false,"result":"x', "malformed_json_candidate"),
++        # unsupported multi-line JSON
++        (b'{\n  "type": "result",\n  "subtype": "success",\n  "result": "x"\n}\n', "malformed_json_candidate"),
++        # no terminal object anywhere
++        (b"just some text output\nand more\n", "no_terminal_result"),
++        # empty capture
++        (b"", "empty_input"),
++    ],
++)
++def test_unsupported_artifacts_are_unverifiable(raw, expected_reason):
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == expected_reason
++    assert obs["source_shape"] == "unknown"
++
++
++@pytest.mark.parametrize(
++    "overrides, expected_reason",
++    [
++        ({"is_error": True}, "error_terminal_result"),
++        ({"subtype": "error_during_execution"}, "error_terminal_result"),
++        ({"subtype": "error_max_turns", "is_error": True}, "error_terminal_result"),
++        ({"result": {"text": f"{MARKER} {GOOD}"}}, "unsupported_schema"),
++        ({"result": None}, "unsupported_schema"),
++        ({"is_error": "false"}, "unsupported_schema"),
++    ],
++)
++def test_bad_schema_and_error_terminals_are_unverifiable(overrides, expected_reason):
++    raw = envelope(f"{MARKER} {GOOD}", **overrides)
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == expected_reason
++
++
++def test_missing_required_field_is_unsupported_schema():
++    obj = {"type": "result", "subtype": "success", "result": f"{MARKER} {GOOD}"}
++    raw = (json.dumps(obj) + "\n").encode()
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "unsupported_schema"
++
++
++def test_invalid_utf8_is_unverifiable():
++    raw = b"\xff\xfe\x00bad\n" + envelope(f"{MARKER} {GOOD}")
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "invalid_utf8"
++
++
++@pytest.mark.parametrize("as_text", [False, True])
++def test_oversized_input_is_rejected_rather_than_truncated(as_text):
++    raw = b"x" * (MAX_TOTAL_BYTES + 1)
++    obs = observe(raw.decode() if as_text else raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "input_too_large"
++
++
++def test_oversized_input_is_rejected_even_when_a_valid_envelope_is_present():
++    raw = b"x" * MAX_TOTAL_BYTES + envelope(f"{MARKER} {GOOD}")
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "input_too_large"
++
++
++def test_oversized_result_text_is_unverifiable():
++    padding = "y" * (MAX_RESULT_TEXT_BYTES + 1)
++    raw = envelope(f"{MARKER} {GOOD}\n{padding}")
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "result_text_too_large"
++
++
++def test_line_bound_is_not_tighter_than_the_total_bound():
++    """Claude's terminal JSON is a single physical line, so the whole accepted
++    artifact can legitimately be one line.  A per-line bound below the total
++    bound would reject valid captures; it exists only as a belt-and-braces
++    guard for a pathological line, so ``line_too_large`` is unreachable while
++    the two are equal.
++    """
++    from synlynk.receipt_evidence import MAX_LINE_BYTES
++
++    assert MAX_LINE_BYTES >= MAX_TOTAL_BYTES
++
++    whole_artifact_on_one_line = envelope(f"{MARKER} {GOOD}")
++    assert whole_artifact_on_one_line.count(b"\n") == 1
++    assert observe(whole_artifact_on_one_line)["task_classification"] == "final_only"
++
++
++def test_reasons_never_leak_log_contents():
++    secret = "SECRET-TOKEN-ABCDEF"
++    raw = envelope(f"{secret}\n{MARKER} {GOOD}")
++    obs = observe(raw)
++    assert secret not in json.dumps(obs)
++
++
++@pytest.mark.parametrize("expected", [None, "", "not-a-digest", GOOD[:63], GOOD + "a", "A" * 64])
++def test_unusable_expected_digest_is_unverifiable(expected):
++    obs = classify_claude_receipts(envelope(f"{MARKER} {GOOD}"), expected, None)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "invalid_expected_digest"
++
++
++def test_accepts_str_input_as_well_as_bytes():
++    raw = envelope(f"{MARKER} {GOOD}").decode()
++    assert observe(raw)["task_classification"] == "final_only"
++
++
++@pytest.mark.parametrize("ctor", [bytearray, memoryview])
++def test_accepts_other_byte_buffers(ctor):
++    raw = ctor(envelope(f"{MARKER} {GOOD}"))
++    assert observe(raw)["task_classification"] == "final_only"
++
++
++@pytest.mark.parametrize(
++    "raw",
++    [
++        123,
++        1.5,
++        True,
++        {"result": "SECRET-TOKEN-ABCDEF"},
++        ["SECRET-TOKEN-ABCDEF"],
++        object(),
++    ],
++)
++def test_unsupported_raw_types_fail_safely_without_leaking(raw):
++    """An unsupported capture type must not raise and must not echo content."""
++    obs = classify_claude_receipts(raw, GOOD, VERSION)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "unsupported_input_type"
++    assert obs["source_shape"] == "unknown"
++    assert obs["instruction_observation"] == "unverifiable"
++    assert "SECRET-TOKEN-ABCDEF" not in json.dumps(obs)
++
++
++def test_strided_buffer_cannot_raise_or_match():
++    """A strided buffer is not the captured artifact; whether the runtime can
++    flatten it or not, the observation must be unverifiable, never a match,
++    and must not raise."""
++    base = memoryview(envelope(f"{MARKER} {GOOD}"))
++    obs = classify_claude_receipts(base[::2], GOOD, None)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] in (
++        "undecodable_input",
++        "invalid_utf8",
++        "malformed_json_candidate",
++        "no_terminal_result",
++    )
++
++
++# --------------------------------------------------------------------------
++# Timing: a terminal-only capture can never be a first-output receipt
++# --------------------------------------------------------------------------
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        f"{MARKER} {GOOD}",
++        f"{MARKER} {GOOD}\nthen the review",
++        f"{MARKER} {GOOD}\n{IMARKER} {VERSION}\nthen the review",
++    ],
++)
++def test_final_result_never_yields_first_observed(result_text):
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["task_classification"] == "final_only"
++    assert obs["task_classification"] not in ("first_observed", "late_observed")
++    assert obs["capture_covers_start"] is False
++
++
++def test_all_classifications_are_declared():
++    assert TASK_CLASSIFICATIONS == frozenset(
++        {"final_only", "absent", "mismatch", "unverifiable"}
++    )
++
++
++# --------------------------------------------------------------------------
++# Instruction receipt is a separate dimension
++# --------------------------------------------------------------------------
++
++@pytest.mark.parametrize(
++    "result_text, expected_instruction, expected_observation",
++    [
++        (f"{IMARKER} {VERSION}", VERSION, "matching"),
++        (f"**{IMARKER} {VERSION}**", VERSION, "matching"),
++        (f"{IMARKER} 0.1.0", VERSION, "mismatch"),
++        (f"{IMARKER} none", VERSION, "none"),
++        (f"{IMARKER} NONE", VERSION, "none"),
++        ("no instruction marker", VERSION, "absent"),
++        # Multiple matching values (duplicates OK)
++        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
++        # Contradictory values: mismatch followed by matching = unverifiable
++        (f"{IMARKER} 0.1.0\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
++        (f"I printed {IMARKER} {VERSION} inline", VERSION, "absent"),
++        (f"```\n{IMARKER} {VERSION}\n```", VERSION, "absent"),
++        (f"{IMARKER} {VERSION}", None, "not_applicable"),
++    ],
++)
++def test_instruction_observation(result_text, expected_instruction, expected_observation):
++    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
++    assert obs["instruction_observation"] == expected_observation
++
++
++def test_task_marker_does_not_confer_instruction_evidence():
++    obs = observe(envelope(f"{MARKER} {GOOD}"), expected_instruction=VERSION)
++    assert obs["task_classification"] == "final_only"
++    assert obs["instruction_observation"] == "absent"
++
++
++def test_instruction_marker_does_not_confer_task_evidence():
++    obs = observe(envelope(f"{IMARKER} {VERSION}"), expected_instruction=VERSION)
++    assert obs["task_classification"] == "absent"
++    assert obs["instruction_observation"] == "matching"
++
++
++def test_instruction_marker_outside_result_field_is_not_corroborated():
++    """The legacy raw-log regex can match noise; the observation may not."""
++    raw = f"{IMARKER} {VERSION}\n".encode() + envelope(f"{MARKER} {GOOD}")
++    obs = observe(raw, expected_instruction=VERSION)
++    assert obs["instruction_observation"] == "absent"
++
++
++def test_unverifiable_artifact_does_not_report_instruction_evidence():
++    raw = envelope(f"{IMARKER} {VERSION}", is_error=True)
++    obs = observe(raw, expected_instruction=VERSION)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["instruction_observation"] == "unverifiable"
++
++
++# --------------------------------------------------------------------------
++# Adapter seam
++# --------------------------------------------------------------------------
++
++def test_claude_adapter_exposes_observation_seam():
++    from synlynk.harness_adapters.claude import ClaudeAdapter
++
++    obs = ClaudeAdapter().observe_receipts(
++        envelope(f"{MARKER} {GOOD}\n{IMARKER} {VERSION}"), GOOD, VERSION
++    )
++    assert obs["task_classification"] == "final_only"
++    assert obs["instruction_observation"] == "matching"
++    assert obs["parser_version"] == PARSER_VERSION
++
++
++def test_claude_adapter_parse_output_contract_is_unchanged():
++    """parse_output must keep its legacy, presence-only compatibility evidence."""
++    from synlynk.harness_adapters.claude import ClaudeAdapter
++
++    event = ClaudeAdapter().parse_output(f"{MARKER} {GOOD}\nmore output\n")
++    assert event.compatibility_evidence["receipt"] == GOOD
++    assert event.compatibility_evidence["compatibility"] is True
++    assert not hasattr(event, "receipt_observation")
++
++
++def test_legacy_task_receipt_check_is_unchanged_by_this_work():
++    from synlynk.jobs import _check_task_receipt
++
++    raw = envelope(f"{MARKER} {GOOD}").decode()
++    assert _check_task_receipt(raw, GOOD) == "absent"
++    assert _check_task_receipt(f"{MARKER} {GOOD}\nx\n", GOOD) == "ok"
++
++
++# --------------------------------------------------------------------------
++# Prompt: request the markers in the final result as well
++# --------------------------------------------------------------------------
++
++OTHER_HARNESSES = ["codex", "agy", "grok", "local", "muse", None]
++
++
++def test_task_receipt_prompt_keeps_first_output_and_adds_final_result_request():
++    import synlynk.dispatch as dispatch_mod
++
++    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
++
++    assert "very first output" in text
++    assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in text
++    assert "final" in text.lower()
++    assert "complete line" in text.lower()
++
++
++def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_request():
++    import synlynk.dispatch as dispatch_mod
++
++    text = dispatch_mod._render_instruction_receipt_instruction("CLAUDE.md", harness="claude")
++
++    assert "## Instruction Receipt (required)" in text
++    assert "second output line" in text
++    assert "SYNLYNK_INSTRUCTION_VERSION: <version>" in text
++    assert "SYNLYNK_INSTRUCTION_VERSION: none" in text
++    assert "final" in text.lower()
++
++
++def test_prompt_does_not_claim_final_result_proves_first_output():
++    import synlynk.dispatch as dispatch_mod
++
++    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
++    assert "does not replace" in text.lower()
++
++
++@pytest.mark.parametrize("harness", OTHER_HARNESSES)
++def test_task_receipt_prompt_for_other_harnesses_is_the_legacy_text(harness):
++    """Only Claude has a terminal-only structured capture to compensate for;
++    every other harness prompt stays byte-identical to the legacy text."""
++    import synlynk.dispatch as dispatch_mod
++
++    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness=harness)
++
++    assert text == (
++        "## Task Receipt (required)\n"
++        "Before doing anything else, print this exact line as your very "
++        "first output:\n"
++        f"SYNLYNK_TASK_RECEIVED: {GOOD}\n"
++        "Then proceed with the task below.\n\n"
++    )
++
++
++@pytest.mark.parametrize("harness", OTHER_HARNESSES)
++def test_instruction_receipt_prompt_for_other_harnesses_is_the_legacy_text(harness):
++    import synlynk.dispatch as dispatch_mod
++
++    text = dispatch_mod._render_instruction_receipt_instruction("CLAUDE.md", harness=harness)
++
++    assert "final response" not in text
++    assert "structured capture" not in text
++    assert text.endswith("SYNLYNK_INSTRUCTION_VERSION: none\n\n")
++
++
++def test_prompt_default_harness_is_unchanged_from_legacy():
++    """Callers that do not know the harness (e.g. fleet live receipt checks)
++    must keep the legacy prompt rather than silently opt in."""
++    import synlynk.dispatch as dispatch_mod
++
++    assert dispatch_mod._render_task_receipt_instruction(
++        GOOD
++    ) == dispatch_mod._render_task_receipt_instruction(GOOD, harness="codex")
++
++
++@pytest.mark.parametrize("agent", ["claude", "codex", "agy"])
++def test_formatted_prompt_scopes_final_result_request_to_claude(agent, tmp_path, monkeypatch):
++    import synlynk.dispatch as dispatch_mod
++
++    monkeypatch.chdir(tmp_path)
++    prompt = dispatch_mod._format_prompt_for_agent(
++        agent,
++        "",
++        "story-1",
++        "do the thing",
++        "",
++        "",
++        cwd_hint=str(tmp_path),
++        task_sha256=GOOD,
++        instruction_file="CLAUDE.md",
++    )
++
++    assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in prompt
++    assert ("final response" in prompt) is (agent == "claude")
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1: Fenced Markdown markers must never match with mismatched
++# fence delimiters, and closing fences must match opening type/length
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_reason",
++    [
++        # Backticks inside a tilde fence must not match
++        (f"~~~\n{MARKER} {GOOD}\n```\n", "no_marker_in_result"),
++        # Tilde fence inside backticks must not match
++        (f"```\n~~~\n{MARKER} {GOOD}\n~~~\n```\n", "no_marker_in_result"),
++        # Mixed fence delimiters (opening backticks, closing tildes)
++        (f"```\n{MARKER} {GOOD}\n~~~\n", "no_marker_in_result"),
++        # Mixed fence delimiters (opening tildes, closing backticks)
++        (f"~~~\n{MARKER} {GOOD}\n```\n", "no_marker_in_result"),
++        # Backtick fence that never closes (marker not consumed by mismatched closer)
++        (f"```\n{MARKER} {GOOD}\nmore text\n", "no_marker_in_result"),
++        # Tilde fence that never closes
++        (f"~~~\n{MARKER} {GOOD}\nmore text\n", "no_marker_in_result"),
++    ],
++)
++def test_fence_mismatch_does_not_produce_receipt(result_text, expected_reason):
++    """Fences must have matching delimiters. Mismatched fences should keep the
++    marker inside the fence, never matching."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == expected_reason
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Properly matched backticks around marker: marker is inside fence
++        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Properly matched tildes around marker: marker is inside fence
++        (f"~~~\n{MARKER} {GOOD}\n~~~\n", "absent"),
++        # Marker outside fence after proper close (backticks)
++        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Marker outside fence after proper close (tildes)
++        (f"~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "final_only"),
++    ],
++)
++def test_matched_fence_delimiters_work_correctly(result_text, expected_classification):
++    """When fence delimiters properly match, the marker is correctly identified
++    as inside or outside the fence."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification
++
++
++# --------------------------------------------------------------------------
++# QA Finding 2: Contradictory instruction self-report values must never
++# yield matching and should report unverifiable conflict
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_instruction, expected_observation",
++    [
++        # Matching value first, then conflicting wrong value = conflict
++        (f"{IMARKER} {VERSION}\n{IMARKER} 0.1.0", VERSION, "unverifiable"),
++        # Wrong value first, then matching value = conflict
++        (f"{IMARKER} 0.1.0\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
++        # Matching value mixed with none = conflict
++        (f"{IMARKER} {VERSION}\n{IMARKER} none", VERSION, "unverifiable"),
++        (f"{IMARKER} none\n{IMARKER} {VERSION}", VERSION, "unverifiable"),
++        # None value mixed with wrong value = conflict
++        (f"{IMARKER} none\n{IMARKER} 0.1.0", VERSION, "unverifiable"),
++        (f"{IMARKER} 0.1.0\n{IMARKER} none", VERSION, "unverifiable"),
++        # Multiple matching values (duplicates OK) should not be unverifiable
++        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
++        # Multiple none values (duplicates OK) should stay as none
++        (f"{IMARKER} none\n{IMARKER} none", VERSION, "none"),
++        # Multiple wrong values (same wrong) should stay as mismatch
++        (f"{IMARKER} 0.1.0\n{IMARKER} 0.1.0", VERSION, "mismatch"),
++    ],
++)
++def test_contradictory_instruction_values_are_unverifiable(
++    result_text, expected_instruction, expected_observation
++):
++    """Contradictory instruction values (matching vs wrong, matching vs none,
++    none vs wrong) must be reported as unverifiable conflict, not coerced into
++    any single classification."""
++    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation} for {result_text}, "
++        f"got {obs['instruction_observation']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1b: Fence indentation rules - openers with leading spaces
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Fence opener with 0 leading spaces: valid fence (marker inside)
++        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Fence opener with 1 leading space: valid fence (marker inside)
++        (f" ```\n{MARKER} {GOOD}\n ```\n", "absent"),
++        # Fence opener with 2 leading spaces: valid fence (marker inside)
++        (f"  ```\n{MARKER} {GOOD}\n  ```\n", "absent"),
++        # Fence opener with 3 leading spaces: valid fence (marker inside)
++        (f"   ```\n{MARKER} {GOOD}\n   ```\n", "absent"),
++        # Fence opener with 4 leading spaces: indented code block, NOT a fence
++        # (marker should still be found as it's not really inside a code fence)
++        (f"    ```\n{MARKER} {GOOD}\n    ```\n", "final_only"),
++        # Fence opener with tab: indented code block, NOT a fence
++        (f"\t```\n{MARKER} {GOOD}\n\t```\n", "final_only"),
++    ],
++)
++def test_fence_indentation_rules(result_text, expected_classification):
++    """Fence openers must have 0-3 leading spaces. 4+ spaces or tab makes it
++    an indented code block, not a fence, so markers inside are still recognized."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for indentation case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1c: Fence closers with info text should not close the fence
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Fence closer with no trailing text: closes the fence
++        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Fence closer with trailing spaces only: closes the fence (whitespace OK)
++        (f"```\ncode\n```  \n{MARKER} {GOOD}\n", "final_only"),
++        # Fence closer with trailing tab: closes the fence (whitespace OK)
++        (f"```\ncode\n```\t\n{MARKER} {GOOD}\n", "final_only"),
++        # Fence closer with info string (e.g., language identifier):
++        # Does NOT close the fence, marker stays inside
++        (f"```python\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Fence closer with mixed info text: does NOT close
++        (f"```\ncode\n``` some text\n{MARKER} {GOOD}\n", "absent"),
++    ],
++)
++def test_fence_closer_info_text(result_text, expected_classification):
++    """Fence closers with info text after the delimiter should not close the fence.
++    Only whitespace is allowed after the closing delimiter."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for fence closer with info text, "
++        f"got {obs['task_classification']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1d: Fence delimiter length variations
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Opener with 3 backticks, closer with 3 backticks: valid, marker inside
++        (f"```\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Opener with 4 backticks, closer with 3 backticks: 3 >= 4? No, invalid
++        # So 3 backticks opens a NEW fence, doesn't close the first
++        (f"````\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Opener with 3 backticks, closer with 4 backticks: 4 >= 3? Yes, closes
++        # So marker is inside the fence
++        (f"```\n{MARKER} {GOOD}\n````\n", "absent"),
++        # Opener with 3 backticks, closer with 5 backticks: 5 >= 3? Yes, closes
++        (f"```\n{MARKER} {GOOD}\n`````\n", "absent"),
++        # Opener with 4 backticks, closer with 4 backticks: 4 >= 4? Yes, closes
++        # So marker is inside the fence
++        (f"````\n{MARKER} {GOOD}\n````\n", "absent"),
++        # Opener with 4 backticks, closer with 5 backticks: 5 >= 4? Yes, closes
++        (f"````\n{MARKER} {GOOD}\n`````\n", "absent"),
++    ],
++)
++def test_fence_delimiter_length_matching(result_text, expected_classification):
++    """Closing fence delimiter must be >= opening delimiter in length.
++    Shorter closers open a new fence instead of closing the existing one."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for fence length case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1e: Real markers after closed mixed fences remain observable
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Properly closed backtick fence, marker outside: observable
++        (f"```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Properly closed tilde fence, marker outside: observable
++        (f"~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "final_only"),
++        # Mixed fences (backtick opener, tilde closer): backtick fence never closes
++        # So marker inside is not observable
++        (f"```\ncode\n~~~\n{MARKER} {GOOD}\n", "absent"),
++        # Multiple fences: first closed properly, marker outside
++        (f"```\ncode1\n```\n~~~\ncode2\n~~~\n{MARKER} {GOOD}\n", "final_only"),
++        # Multiple fences: first unopened, second closed properly, marker outside
++        (f"~~~\ncode1\n~~~\n```\ncode2\n```\n{MARKER} {GOOD}\n", "final_only"),
++    ],
++)
++def test_markers_after_closed_fences_remain_observable(
++    result_text, expected_classification
++):
++    """Properly closed fences do not capture markers placed after them.
++    Mismatched fences keep any markers inside them inside (unobservable)."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for marker-after-fence case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 1f: Ambiguous/edge cases fail safely
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Unclosed fence with marker: marker not observable (stays inside open fence)
++        (f"```\n{MARKER} {GOOD}\n", "absent"),
++        # Fence opener followed immediately by identical closer
++        # (the second one closes the first per Markdown spec)
++        # Result: empty closed fence, marker outside, so marker is observable
++        (f"```\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Fence opener followed by fence of different type, then matching closer
++        # (the first ``` is never closed because ~~~ closes ~~~ instead, leaving ``` open)
++        # Result: marker inside the unclosed backtick fence, not observable
++        (f"```\n~~~\ncode\n~~~\n{MARKER} {GOOD}\n", "absent"),
++    ],
++)
++def test_ambiguous_fence_scenarios_fail_safely(result_text, expected_classification):
++    """Ambiguous or malformed fence scenarios are handled safely per Markdown spec.
++    Consecutive identical delimiters close each other (empty fences). Mismatched
++    delimiters leave the original fence open (markers inside stay hidden)."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for ambiguous case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding 5: Mixed-fence edge cases and instruction value edge cases
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Mixed fence: backtick opener, later a tilde closer should NOT close it
++        # (tildes don't match backticks)
++        (f"```\n{MARKER} {GOOD}\n~~~\n", "absent"),
++        # Mixed fence: opening backticks with 4 count, closing with 3 count
++        # (3 < 4, so it doesn't close, marker stays inside)
++        (f"````\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Fence with info string followed by fence of different type
++        # (info string on backtick means we don't close, tilde doesn't match anyway)
++        (f"``` python\n{MARKER} {GOOD}\n~~~\n", "absent"),
++        # Backtick fence, then tilde fence attempt, then backtick closer
++        # (The backtick closer matches the original backtick fence)
++        (f"```\n~~~\n{MARKER} {GOOD}\n```\n", "absent"),
++        # Multiple fence types in sequence without proper closing
++        # (backticks open, tildes are content, backticks never close, marker inside)
++        (f"```\n~~~python\n{MARKER} {GOOD}\n~~~\n```text\n", "absent"),
++    ],
++)
++def test_mixed_fence_edge_cases_should_not_open_nested_fences(
++    result_text, expected_classification
++):
++    """When inside a fence, mismatched delimiters should NOT open nested fences.
++    They are treated as literal content. Only valid matching closers close the fence."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for mixed fence case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_instruction, expected_observation",
++    [
++        # Instruction marker in backtick fence (marker inside fence, not observable)
++        (f"```\n{IMARKER} {VERSION}\n```\n", VERSION, "absent"),
++        # Instruction marker after fence closes (outside fence, observable)
++        (f"```\ncode\n```\n{IMARKER} {VERSION}\n", VERSION, "matching"),
++        # Mixed fence: instruction marker inside but mixed fence types (stays inside)
++        (f"```\n{IMARKER} {VERSION}\n~~~\n", VERSION, "absent"),
++        # Multiple instruction markers with fence boundaries, same value
++        (f"```\ncode\n```\n{IMARKER} {VERSION}\n{IMARKER} {VERSION}\n", VERSION, "matching"),
++        # Instruction marker visible outside fence with wrong value, plus hidden marker
++        (f"```\n{IMARKER} {VERSION}\n```\n{IMARKER} 0.1.0\n", VERSION, "mismatch"),
++        # Two markers outside fence with conflicting values
++        (f"```\ncode\n```\n{IMARKER} 0.1.0\n{IMARKER} {VERSION}\n", VERSION, "unverifiable"),
++    ],
++)
++def test_instruction_markers_with_fence_boundaries(
++    result_text, expected_instruction, expected_observation
++):
++    """Instruction markers must be recognized outside fences only.
++    Fences constrain which markers are observable for instruction verification too."""
++    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation} for instruction fence case, "
++        f"got {obs['instruction_observation']}"
++    )
++
++
++# --------------------------------------------------------------------------
++# QA Finding #1: Distinguish actual instruction marker VALUES
++# --------------------------------------------------------------------------
++
++@pytest.mark.parametrize(
++    "result_text, expected_instruction, expected_observation",
++    [
++        # Same mismatch value repeated: duplicates don't change outcome to unverifiable
++        (f"{IMARKER} 0.1.0\n{IMARKER} 0.1.0", VERSION, "mismatch"),
++        # Different mismatch values: distinct values yield unverifiable
++        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0", VERSION, "unverifiable"),
++        # Matching value repeated: duplicates don't change outcome
++        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
++        # "none" case-insensitive duplicates don't change outcome
++        (f"{IMARKER} none\n{IMARKER} NONE", VERSION, "none"),
++        # Different case variants of "none" duplicates are still "none" (normalized)
++        (f"{IMARKER} none\n{IMARKER} None\n{IMARKER} NONE", VERSION, "none"),
++        # Matching + same mismatch value still conflicts
++        (f"{IMARKER} {VERSION}\n{IMARKER} {VERSION}", VERSION, "matching"),
++    ],
++)
++def test_instruction_values_distinguish_distinct_versions(
++    result_text, expected_instruction, expected_observation
++):
++    """Instruction marker VALUE distinction: distinct incorrect versions yield
++    unverifiable. Identical duplicates remain mismatch/none/matching as appropriate."""
++    obs = observe(envelope(result_text), expected_instruction=expected_instruction)
++    assert obs["instruction_observation"] == expected_observation
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # Mismatch value 0.1.0 and mismatch value 0.2.0: distinct values unverifiable
++        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0", "unverifiable"),
++        # Three different mismatch values
++        (f"{IMARKER} 0.1.0\n{IMARKER} 0.2.0\n{IMARKER} 0.3.0", "unverifiable"),
++        # Matching, then different mismatch (not the matching)
++        (f"{IMARKER} {VERSION}\n{IMARKER} 0.1.0\n{IMARKER} 0.2.0", "unverifiable"),
++    ],
++)
++def test_distinct_instruction_values_yield_unverifiable(
++    result_text, expected_observation
++):
++    """When instruction markers have distinct VALUE strings (regardless of order),
++    the observation is unverifiable."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation
++
++
++# --------------------------------------------------------------------------
++# QA Finding #2: Markers inside list-items and blockquotes not accepted
++# --------------------------------------------------------------------------
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        # List item with dash
++        f"- {MARKER} {GOOD}",
++        # List item with asterisk
++        f"* {MARKER} {GOOD}",
++        # List item with plus
++        f"+ {MARKER} {GOOD}",
++        # Ordered list item
++        f"1. {MARKER} {GOOD}",
++        f"2. {MARKER} {GOOD}",
++        # Blockquote
++        f"> {MARKER} {GOOD}",
++        # Blockquote with multiple levels
++        f"> > {MARKER} {GOOD}",
++        # Blockquote with trailing whitespace
++        f">   {MARKER} {GOOD}",
++        # Indented list item continuation
++        f"  - {MARKER} {GOOD}",
++    ],
++)
++def test_markers_in_list_items_and_blockquotes_not_accepted(result_text):
++    """Markers inside list-item and blockquote framing are not receipts."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == "no_marker_in_result"
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # Instruction marker in list item
++        (f"- {IMARKER} {VERSION}", "absent"),
++        # Instruction marker in blockquote
++        (f"> {IMARKER} {VERSION}", "absent"),
++        # Instruction marker in ordered list
++        (f"1. {IMARKER} {VERSION}", "absent"),
++    ],
++)
++def test_instruction_markers_in_list_items_and_blockquotes_not_accepted(
++    result_text, expected_observation
++):
++    """Instruction markers in list-item and blockquote framing are not observable."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation
++
++
++# --------------------------------------------------------------------------
++# QA Finding #3: Fenced code blocks in containers (lists, blockquotes)
++# must not incorrectly match markers inside them
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Fenced code block inside a list item (marker at list continuation indent)
++        (f"- ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
++        # Fenced code block inside a blockquote (marker at blockquote continuation)
++        (f"> ```\n {MARKER} {GOOD}\n> ```\n", "absent"),
++        # Nested list with fenced code block
++        (f"- - ```\n    {MARKER} {GOOD}\n    ```\n", "absent"),
++        # Ordered list with fenced code block
++        (f"1. ```\n   {MARKER} {GOOD}\n   ```\n", "absent"),
++        # 2. prefix ordered list with fenced code
++        (f"2. ```\n   {MARKER} {GOOD}\n   ```\n", "absent"),
++        # Multiple levels of blockquote with fenced code
++        (f"> > ```\n   {MARKER} {GOOD}\n   > > ```\n", "absent"),
++        # Blockquote with trailing spaces then fence
++        (f">   ```\n    {MARKER} {GOOD}\n    ```\n", "absent"),
++        # List item with asterisk marker and fence
++        (f"* ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
++        # List item with plus marker and fence
++        (f"+ ```\n  {MARKER} {GOOD}\n  ```\n", "absent"),
++        # Fence opener on list line, real marker after fence closes
++        (f"- ```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # Fence opener on blockquote line, real marker after fence closes
++        (f"> ```\ncode\n```\n{MARKER} {GOOD}\n", "final_only"),
++    ],
++)
++def test_fenced_code_in_containers_does_not_produce_false_positives(
++    result_text, expected_classification
++):
++    """Fenced code blocks that appear inside list items or blockquotes should not
++    allow markers inside them to be matched. Only markers outside the container
++    structure should be recognized."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for container+fence case, "
++        f"got {obs['task_classification']}"
++    )
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # Instruction marker inside fenced code in list item
++        (f"- ```\n  {IMARKER} {VERSION}\n  ```\n", "absent"),
++        # Instruction marker inside fenced code in blockquote
++        (f"> ```\n {IMARKER} {VERSION}\n> ```\n", "absent"),
++        # Instruction marker after fence closes on list line, then marker outside
++        (f"- ```\ncode\n```\n{IMARKER} {VERSION}\n", "matching"),
++        # Instruction marker after fence closes on blockquote line
++        (f"> ```\ncode\n```\n{IMARKER} {VERSION}\n", "matching"),
++    ],
++)
++def test_instruction_markers_in_fenced_containers_not_observed(
++    result_text, expected_observation
++):
++    """Instruction markers inside fenced code in containers are not observable."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation
++
++
++# --------------------------------------------------------------------------
++# Independent QA job-e1abdf9c (commit 8489d655)
++#
++# Two confirmed container-fence defects, plus the disposition of reviewer
++# finding A.
++#
++# Repro 1 — a container-prefixed fence closer (``> ``` ``) never closed the
++# fence it opened, so the fence stayed open for the rest of the artifact and
++# swallowed a *genuine* later marker printed outside any container.  That is a
++# false negative (``absent`` for a real receipt), and it also made the
++# "same container opener/closer" pairing untestable.
++#
++# Repro 2 — ``_CONTAINER_MARKER_RE`` only recognised ``N.`` ordered-list
++# markers, not CommonMark's equally valid ``N)`` form.  A fence opened on a
++# ``1) ``` `` line therefore never opened at all, exposing the quoted marker
++# inside it as receipt evidence.  That is a false *positive* (the dangerous
++# direction) and must never happen.
++#
++# Reviewer finding A disposition: NOT a defect, no behaviour change.  The spec
++# excludes markers inside code fences from evidence entirely, so a fenced
++# wrong-digest marker is not "conflicting evidence" that should downgrade a
++# genuine outside marker to ``unverifiable``.  Excluded means excluded: fenced
++# content is neither corroborating nor conflicting.  Upgrading it to a conflict
++# signal would let any artifact that merely *quotes* a receipt (a transcript
++# paste, a docs excerpt) destroy real evidence.  The tests below pin that
++# disposition so a future change cannot silently adopt the reviewer's reading.
++# Ambiguity still never yields a match — it yields ``absent``/``unverifiable``.
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # REPRO 1 (task marker): blockquote fence, closed by its own
++        # container-prefixed closer, then a genuine marker outside.
++        (f"> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Same, with the quoted interior marker being the *expected* digest:
++        # still excluded inside, still matched outside.
++        (f"> ```\n> {MARKER} {GOOD}\n> ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Nested blockquote opener closed by an identically nested closer.
++        (f"> > ```\n> > {MARKER} {OTHER}\n> > ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Blockquote with padded marker, closed by a padded container closer.
++        (f">   ```\n>   {MARKER} {OTHER}\n>   ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Mixed container prefixes (blockquote wrapping a list item).
++        (f"> - ```\n> - {MARKER} {OTHER}\n> - ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Unordered list fence closed by its own container-prefixed closer.
++        (f"- ```\n- {MARKER} {OTHER}\n- ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Tilde container fence closed by a tilde container closer.
++        (f"> ~~~\n> {MARKER} {OTHER}\n> ~~~\n{MARKER} {GOOD}\n", "final_only"),
++        # A longer container closer still closes a shorter container opener.
++        (f"> ```\n> {MARKER} {OTHER}\n> ````\n{MARKER} {GOOD}\n", "final_only"),
++    ],
++)
++def test_container_fence_closes_and_releases_later_outside_marker(
++    result_text, expected_classification
++):
++    """A container-prefixed closer closes the container fence it opened.
++
++    Regression for QA repro 1: the fence used to stay open forever, hiding a
++    genuine marker that appeared after the container ended.
++    """
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for closed container fence, "
++        f"got {obs['task_classification']}"
++    )
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # REPRO 1 (instruction marker): same shape, instruction dimension.
++        (f"> ```\n> {IMARKER} 0.1.0\n> ```\n{IMARKER} {VERSION}\n", "matching"),
++        # A wrong version quoted inside the closed container fence must not
++        # conflict with the genuine one outside.
++        (f"> ```\n> {IMARKER} none\n> ```\n{IMARKER} {VERSION}\n", "matching"),
++        # Nested blockquote closer.
++        (f"> > ```\n> > {IMARKER} 0.1.0\n> > ```\n{IMARKER} {VERSION}\n", "matching"),
++        # List container closer, wrong value outside stays a plain mismatch.
++        (f"- ```\n- {IMARKER} {VERSION}\n- ```\n{IMARKER} 0.1.0\n", "mismatch"),
++    ],
++)
++def test_container_fence_closes_for_instruction_markers(
++    result_text, expected_observation
++):
++    """Instruction markers see the same corrected container-fence boundaries."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation} for closed container fence, "
++        f"got {obs['instruction_observation']}"
++    )
++
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        # REPRO 2: ``N)`` ordered-list fence, marker quoted at continuation
++        # indent.  Must never be exposed as a receipt.
++        f"1) ```\n   {MARKER} {GOOD}\n   ```\n",
++        f"9) ```\n   {MARKER} {GOOD}\n   ```\n",
++        f"10) ```\n    {MARKER} {GOOD}\n",
++        # Closed by its own container-prefixed closer, nothing outside.
++        f"1) ```\n1) {MARKER} {GOOD}\n1) ```\n",
++        # Tilde variant.
++        f"1) ~~~\n   {MARKER} {GOOD}\n   ~~~\n",
++        # ``N)`` marker directly on the marker line is list framing, not a
++        # receipt line.
++        f"1) {MARKER} {GOOD}",
++        f"12) {MARKER} {GOOD}",
++        # Mixed prefix: blockquote wrapping a ``N)`` list item.
++        f"> 1) ```\n> 1) {MARKER} {GOOD}\n",
++    ],
++)
++def test_paren_ordered_list_fence_never_exposes_interior_marker(result_text):
++    """``N)`` is a CommonMark ordered-list marker, exactly like ``N.``.
++
++    Regression for QA repro 2: ``N)`` was unrecognised, so a fence opened on
++    such a line never opened and leaked the quoted marker as real evidence.
++    """
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "absent", (
++        f"Interior marker leaked out of a 'N)' list fence: "
++        f"{obs['task_classification']}/{obs['reason']}"
++    )
++    assert obs["reason"] == "no_marker_in_result"
++    assert obs["task_marker_count"] == 0
++
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        f"1) ```\n   {IMARKER} {VERSION}\n   ```\n",
++        f"1) {IMARKER} {VERSION}",
++        f"> 1) ```\n> 1) {IMARKER} {VERSION}\n",
++    ],
++)
++def test_paren_ordered_list_fence_hides_instruction_marker(result_text):
++    """``N)`` list framing hides instruction markers too."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == "absent"
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # A ``N)`` fence that closes still releases a genuine outside marker:
++        # the repro-2 fix must not over-hide the rest of the artifact.
++        (f"1) ```\n   quoted\n   ```\n{MARKER} {GOOD}\n", "final_only"),
++        (f"1) ```\n1) quoted\n1) ```\n{MARKER} {GOOD}\n", "final_only"),
++    ],
++)
++def test_paren_ordered_list_fence_still_closes(result_text, expected_classification):
++    """The ``N)`` fix hides fence interiors without swallowing the document."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification
++
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        # Unclosed container fence: the document boundary is ambiguous, so the
++        # later bare marker is NOT promoted to a match.
++        f"> ```\n> quoted\n{MARKER} {GOOD}\n",
++        f"1) ```\n   quoted\n{MARKER} {GOOD}\n",
++        # Container closer of the wrong delimiter type does not close.
++        f"> ```\n> quoted\n> ~~~\n{MARKER} {GOOD}\n",
++        # Container closer that is too short does not close.
++        f"> ````\n> quoted\n> ```\n{MARKER} {GOOD}\n",
++        # Container closer carrying an info string is content, not a closer.
++        f"> ```\n> quoted\n> ``` python\n{MARKER} {GOOD}\n",
++        # A container-prefixed closer must not close a *top-level* fence: the
++        # pairing is ambiguous, so stay closed over the rest of the artifact.
++        f"```\nquoted\n> ```\n{MARKER} {GOOD}\n",
++        f"```\nquoted\n1) ```\n{MARKER} {GOOD}\n",
++    ],
++)
++def test_ambiguous_container_fence_boundaries_never_match(result_text):
++    """Ambiguity resolves to ``absent``, never to a receipt match."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "absent", (
++        f"Ambiguous container fence yielded a match: "
++        f"{obs['task_classification']}/{obs['reason']}"
++    )
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification, expected_reason",
++    [
++        # Exact outside control: nothing but the marker.
++        (f"{MARKER} {GOOD}\n", "final_only", "final_result_marker"),
++        # Exact outside control: wrong digest, no containers involved.
++        (f"{MARKER} {OTHER}\n", "mismatch", "wrong_digest"),
++    ],
++)
++def test_exact_outside_controls_unaffected_by_container_fixes(
++    result_text, expected_classification, expected_reason
++):
++    """The container-fence fixes do not change plain outside-marker behaviour."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification
++    assert obs["reason"] == expected_reason
++
++
++@pytest.mark.parametrize(
++    "result_text",
++    [
++        # Genuine marker first, wrong digest quoted inside a top-level fence.
++        f"{MARKER} {GOOD}\n```\n{MARKER} {OTHER}\n```\n",
++        # Wrong digest quoted first, genuine marker after the fence closes.
++        f"```\n{MARKER} {OTHER}\n```\n{MARKER} {GOOD}\n",
++        # Wrong digest quoted inside a blockquote fence that closes properly.
++        f"{MARKER} {GOOD}\n> ```\n> {MARKER} {OTHER}\n> ```\n",
++        # Wrong digest quoted inside a ``N)`` list fence.
++        f"{MARKER} {GOOD}\n1) ```\n   {MARKER} {OTHER}\n   ```\n",
++        # Wrong digest quoted in an indented code block.
++        f"{MARKER} {GOOD}\n\n    {MARKER} {OTHER}\n",
++        # Uppercase-hex wrong digest quoted inside a fence.
++        f"{MARKER} {GOOD}\n```\n{MARKER} {UPPER_OTHER}\n```\n",
++    ],
++)
++def test_finding_a_fenced_wrong_digest_is_not_conflicting_evidence(result_text):
++    """Reviewer finding A: fenced markers are excluded, not conflicting.
++
++    The spec excludes code-fence (and indented-code) content from evidence.
++    Excluded content must not be re-admitted as a *conflict* signal, which
++    would downgrade a genuine receipt to ``unverifiable`` whenever the artifact
++    merely quotes another digest.  Disposition: no behaviour change; pinned
++    here so the reviewer's reading cannot be adopted silently.
++    """
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "final_only", (
++        f"Fenced wrong digest was treated as evidence: "
++        f"{obs['task_classification']}/{obs['reason']}"
++    )
++    assert obs["reason"] == "final_result_marker"
++    assert obs["task_marker_count"] == 1
++    assert obs["duplicate_task_markers"] is False
++
++
++def test_finding_a_fenced_wrong_digest_alone_is_absent_not_mismatch():
++    """A wrong digest that exists *only* inside a fence is no evidence at all."""
++    obs = observe(envelope(f"```\n{MARKER} {OTHER}\n```\n"))
++    assert obs["task_classification"] == "absent"
++    assert obs["reason"] == "no_marker_in_result"
++
++
++def test_finding_a_two_genuine_markers_around_container_fence():
++    """Container fence between two genuine markers: both stay observable."""
++    obs = observe(
++        envelope(
++            f"{MARKER} {GOOD}\n> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n"
++        )
++    )
++    assert obs["task_classification"] == "final_only"
++    assert obs["task_marker_count"] == 2
++    assert obs["duplicate_task_markers"] is True
++
++
++def test_finding_a_real_conflict_outside_fences_still_unverifiable():
++    """A genuine conflict outside any fence is still ``unverifiable``.
++
++    Finding A's disposition narrows what counts as evidence, not what counts
++    as a conflict once two complete marker lines are genuinely observable.
++    """
++    obs = observe(envelope(f"{MARKER} {GOOD}\n{MARKER} {OTHER}\n"))
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "conflicting_markers"
++
++
++def test_finding_a_disposition_preserves_observe_only_contract():
++    """Observe-only invariants hold across every container-fence outcome."""
++    for result_text in (
++        f"> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n",
++        f"1) ```\n   {MARKER} {GOOD}\n   ```\n",
++        f"```\n{MARKER} {OTHER}\n```\n",
++    ):
++        obs = observe(envelope(result_text), expected_instruction=VERSION)
++        assert obs["task_classification"] in TASK_CLASSIFICATIONS
++        assert obs["task_classification"] not in {"first_observed", "late_observed"}
++        assert obs["capture_covers_start"] is False
++        assert obs["parser_version"] == PARSER_VERSION
++        assert obs["source_shape"] == "claude_terminal_json"
++        # No artifact content ever leaks into the observation.
++        assert GOOD not in json.dumps(obs)
++        assert OTHER not in json.dumps(obs)
++
++
++# --------------------------------------------------------------------------
++# Formal QA review of head 86f9fbf4 (PR #5750) — two confirmed defects.
++#
++# QA finding 1 — container depth was reduced to a *boolean*
++# (``opened_inside_container``), so any container-prefixed fence delimiter
++# closed a container fence regardless of nesting level.  A delimiter line in a
++# *deeper* blockquote is fence content, not a closer; treating it as a closer
++# made the real closer open a brand-new fence, which then swallowed a genuine
++# marker printed outside every container (false negative, ``absent``).
++# Container nesting depth is now preserved: a closer closes only at the
++# opener's depth or shallower (the container itself having ended).  A deeper
++# delimiter stays content, so the interior marker is never exposed either.
++#
++# QA finding 2 — ``json.loads`` silently keeps the *last* of duplicate object
++# keys, so a terminal envelope carrying two ``result`` keys (one wrong digest,
++# one expected) resolved to whichever came last.  Reversing the key order
++# flipped the outcome.  That artifact is ambiguous, and the spec requires
++# ambiguous evidence to be ``unverifiable``: duplicate keys anywhere in a
++# candidate object are now rejected outright.
++# --------------------------------------------------------------------------
++
++
++def raw_object_line(pairs):
++    """Builds one physical JSON-object line from literal ``(key, value)`` pairs.
++
++    ``json.dumps`` cannot emit duplicate keys, so the line is assembled by
++    hand.  Values are JSON-encoded; keys are emitted in the given order,
++    duplicates included.
++    """
++    body = ",".join(f"{json.dumps(k)}:{json.dumps(v)}" for k, v in pairs)
++    return ("{" + body + "}\n").encode()
++
++
++# --- QA finding 1: nested container depth ---------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # QA repro, verbatim shape: depth-1 opener, depth-2 delimiter (content),
++        # depth-1 closer, then a genuine bare marker outside every container.
++        (
++            f"> ```\n> > ```\n> {MARKER} {GOOD}\n> ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Reverse digest order inside: the quoted interior digest is excluded
++        # either way, the genuine outside marker still matches.
++        (
++            f"> ```\n> > ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Depth-2 opener, depth-3 delimiter (content), depth-2 closer.
++        (
++            f"> > ```\n> > > ```\n> > {MARKER} {OTHER}\n> > ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Mixed nesting: blockquote wrapping a list item, deeper delimiter.
++        (
++            f"> - ```\n> - - ```\n> - {MARKER} {OTHER}\n> - ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Shallower closer: the enclosing container has ended, so the fence
++        # ends with it and the later outside marker stays observable.
++        (f"> > ```\n> > quoted\n> ```\n{MARKER} {GOOD}\n", "final_only"),
++        # Top-level closer for a container fence (lazy continuation) — the
++        # pre-existing release path, unchanged by the depth fix.
++        (f"> > ```\n> > quoted\n```\n{MARKER} {GOOD}\n", "final_only"),
++        # A deeper delimiter alone does NOT close: the fence is still open at
++        # the end of the artifact, so the later bare marker is NOT promoted.
++        (f"> ```\n> > ```\n{MARKER} {GOOD}\n", "absent"),
++        (f"> ```\n> > ```\n> > quoted\n{MARKER} {GOOD}\n", "absent"),
++        # A top-level fence is still not closed by a deeper (container) closer.
++        (f"```\nquoted\n> > ```\n{MARKER} {GOOD}\n", "absent"),
++        # The interior marker in the nested-delimiter region is never exposed
++        # when nothing closes the fence.
++        (f"> ```\n> > ```\n> > {MARKER} {GOOD}\n", "absent"),
++    ],
++)
++def test_qa_nested_container_depth_task_evidence(result_text, expected_classification):
++    """QA finding 1: fence boundaries respect container nesting depth."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification} for nested container fence, "
++        f"got {obs['task_classification']}/{obs['reason']}"
++    )
++    if expected_classification == "absent":
++        assert obs["reason"] == "no_marker_in_result"
++        assert obs["task_marker_count"] == 0
++    # The quoted marker never surfaces in the observation payload.
++    assert GOOD not in json.dumps(obs)
++    assert OTHER not in json.dumps(obs)
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # QA repro on the instruction dimension.
++        (
++            f"> ```\n> > ```\n> {IMARKER} 0.1.0\n> ```\n{IMARKER} {VERSION}\n",
++            "matching",
++        ),
++        # Nested quoted ``none`` must not conflict with the genuine value.
++        (
++            f"> > ```\n> > > ```\n> > {IMARKER} none\n> > ```\n{IMARKER} {VERSION}\n",
++            "matching",
++        ),
++        # Shallower closer releases the instruction marker too.
++        (f"> > ```\n> > quoted\n> ```\n{IMARKER} {VERSION}\n", "matching"),
++        # Deeper delimiter does not close: the marker stays hidden.
++        (f"> ```\n> > ```\n{IMARKER} {VERSION}\n", "absent"),
++        # A genuine mismatching value outside a closed nested fence is still a
++        # plain mismatch, not conflated with the quoted interior value.
++        (
++            f"> ```\n> > ```\n> {IMARKER} {VERSION}\n> ```\n{IMARKER} 0.1.0\n",
++            "mismatch",
++        ),
++    ],
++)
++def test_qa_nested_container_depth_instruction_evidence(
++    result_text, expected_observation
++):
++    """QA finding 1: instruction observations see the same depth-aware bounds."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation} for nested container fence, "
++        f"got {obs['instruction_observation']}"
++    )
++    assert VERSION not in json.dumps(obs)
++
++
++# --- QA finding 2: duplicate keys in the terminal JSON --------------------
++
++
++def test_duplicate_result_keys_are_unverifiable_in_both_orders():
++    """QA finding 2: two ``result`` keys are ambiguous, whichever order."""
++    wrong_then_right = raw_object_line(
++        [
++            ("type", "result"),
++            ("subtype", "success"),
++            ("is_error", False),
++            ("result", f"{MARKER} {OTHER}"),
++            ("result", f"{MARKER} {GOOD}"),
++        ]
++    )
++    right_then_wrong = raw_object_line(
++        [
++            ("type", "result"),
++            ("subtype", "success"),
++            ("is_error", False),
++            ("result", f"{MARKER} {GOOD}"),
++            ("result", f"{MARKER} {OTHER}"),
++        ]
++    )
++    for raw in (wrong_then_right, right_then_wrong):
++        obs = observe(raw)
++        assert obs["task_classification"] == "unverifiable", obs
++        assert obs["reason"] == "duplicate_json_keys"
++        assert obs["task_marker_count"] == 0
++        assert obs["duplicate_task_markers"] is False
++        assert GOOD not in json.dumps(obs)
++        assert OTHER not in json.dumps(obs)
++
++
++@pytest.mark.parametrize(
++    "pairs, nested_duplicate",
++    [
++        # duplicate ``type``
++        (
++            [
++                ("type", "result"),
++                ("type", "assistant"),
++                ("subtype", "success"),
++                ("is_error", False),
++                ("result", f"{MARKER} {GOOD}"),
++            ],
++            False,
++        ),
++        # duplicate ``subtype``
++        (
++            [
++                ("type", "result"),
++                ("subtype", "error_during_execution"),
++                ("subtype", "success"),
++                ("is_error", False),
++                ("result", f"{MARKER} {GOOD}"),
++            ],
++            False,
++        ),
++        # duplicate ``is_error``
++        (
++            [
++                ("type", "result"),
++                ("subtype", "success"),
++                ("is_error", True),
++                ("is_error", False),
++                ("result", f"{MARKER} {GOOD}"),
++            ],
++            False,
++        ),
++        # duplicate key inside a nested object
++        (
++            [
++                ("type", "result"),
++                ("subtype", "success"),
++                ("is_error", False),
++                ("result", f"{MARKER} {GOOD}"),
++            ],
++            True,
++        ),
++    ],
++)
++def test_duplicate_envelope_fields_are_unverifiable(pairs, nested_duplicate):
++    """Any duplicated key in a candidate object makes the artifact ambiguous."""
++    raw = raw_object_line(pairs)
++    if nested_duplicate:
++        line = raw.decode().rstrip("\n")[:-1]
++        raw = (line + ',"usage":{"input_tokens":1,"input_tokens":2}}\n').encode()
++    obs = observe(raw)
++    assert obs["task_classification"] == "unverifiable", obs
++    assert obs["reason"] == "duplicate_json_keys"
++    assert GOOD not in json.dumps(obs)
++
++
++def test_unique_keys_still_parse_after_duplicate_rejection():
++    """Control: the duplicate-key guard does not reject well-formed envelopes."""
++    raw = raw_object_line(
++        [
++            ("type", "result"),
++            ("subtype", "success"),
++            ("is_error", False),
++            ("result", f"{MARKER} {GOOD}"),
++            ("usage", {"input_tokens": 1, "output_tokens": 2}),
++        ]
++    )
++    obs = observe(raw)
++    assert obs["task_classification"] == "final_only"
++    assert obs["reason"] == "final_result_marker"
++    assert obs["source_shape"] == "claude_terminal_json"
++
++
++def test_duplicate_keys_reuse_the_declared_unverifiable_outcome():
++    """The duplicate-key path adds no new classification value."""
++    raw = raw_object_line(
++        [
++            ("type", "result"),
++            ("subtype", "success"),
++            ("is_error", False),
++            ("result", f"{MARKER} {GOOD}"),
++            ("result", f"{MARKER} {GOOD}"),
++        ]
++    )
++    obs = observe(raw)
++    assert obs["task_classification"] in TASK_CLASSIFICATIONS
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["capture_covers_start"] is False
++    assert obs["instruction_observation"] == "unverifiable"
++
++
++# --- Regression tests for container depth and marker combinations -----------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Depth-1 fence, depth-2 deeper delimiter stays content
++        (
++            f"> ```\n> > ```\n> ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Depth-2 fence with depth-3 delimiter inside, depth-2 closer
++        (
++            f"> - ```\n> - > ```\n> - ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Depth-1 (plain blockquote) fence stays open if only deeper delimiters appear
++        (f"> ```\n> > ```\n{MARKER} {GOOD}\n", "absent"),
++        # Depth-2 mixed list+blockquote fence  with depth-3 delimiter inside
++        (
++            f"> - ```\n> - > ```\n> - ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Ordered list markers (N. variant)
++        (
++            f"1. ```\n1. text\n1. ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Ordered list markers (N) variant)
++        (
++            f"1) ```\n1) text\n1) ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Exact depth match for closing: > - depth 2 opens, > - depth 2 closes
++        (
++            f"> - ```\n> - content\n> - ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Exact depth match: > > depth 2, closes at > > depth 2
++        (
++            f"> > ```\n> > content\n> > ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Depth goes deeper inside fence, stays hidden even after close
++        (
++            f"> ```\n> > > ```\n> ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Multiple fence-pairs at different depths with markers outside
++        (
++            f"> ```\n> content\n> ```\n> > ```\n> > content\n> > ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++    ],
++)
++def test_regression_container_depth_scenarios(
++    result_text, expected_classification
++):
++    """Regression: container depth tracking correctly governs fence pairing."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification}, got {obs['task_classification']} / {obs['reason']}"
++    )
++    # Ensure no artifact content leaks
++    assert GOOD not in json.dumps(obs)
++    assert OTHER not in json.dumps(obs)
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # Instruction marker with nested container at different depths
++        (
++            f"> - {IMARKER} wrong\n> - > {IMARKER} none\n> - ```\n> - > ```\n"
++            f"> - {IMARKER} also_wrong\n> - ```\n{IMARKER} {VERSION}\n",
++            "matching",
++        ),
++        # Instruction marker hidden inside fence at depth 2, real one at depth 0
++        (
++            f"> ```\n> > {IMARKER} {VERSION}\n> ```\n{IMARKER} {VERSION}\n",
++            "matching",
++        ),
++        # Instruction marker stays absent if fence never closes
++        (
++            f"> > ```\n> > > ```\n{IMARKER} {VERSION}\n",
++            "absent",
++        ),
++        # Exact depth match for instruction observation
++        (
++            f"> - ```\n> - content\n> - ```\n{IMARKER} {VERSION}\n",
++            "matching",
++        ),
++    ],
++)
++def test_regression_instruction_markers_in_nested_containers(
++    result_text, expected_observation
++):
++    """Regression: instruction markers respect same container depth rules."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation}, got {obs['instruction_observation']}"
++    )
++    assert VERSION not in json.dumps(obs)
++
++
++def test_regression_valid_same_depth_closer_with_outside_marker():
++    """Regression: a valid closer at the same depth reveals the outside marker."""
++    # Depth 2 fence, deeper delimiter stays content, depth 2 closer is valid
++    result_text = (
++        f"> - ```\n"
++        f"> - > ```\n"  # depth 3, content inside fence
++        f"> - {MARKER} {OTHER}\n"  # depth 2 marker, still inside fence
++        f"> - ```\n"  # depth 2, closes the fence
++        f"{MARKER} {GOOD}\n"  # depth 0, now observable
++    )
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "final_only"
++    assert obs["reason"] == "final_result_marker"
++    assert GOOD not in json.dumps(obs)
++    assert OTHER not in json.dumps(obs)
++
++
++def test_regression_mixed_depths_do_not_interfere():
++    """Regression: mixed list and blockquote depths maintain independence."""
++    # > depth 1 fence, > - depth 2 (deeper), > depth 1 closer
++    result_text = (
++        f"> ```\n"
++        f"> - ```\n"  # depth 2 deeper, content
++        f"> ```\n"  # depth 1 closer, closes the fence
++        f"{MARKER} {GOOD}\n"  # observable
++    )
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == "final_only"
++    assert GOOD not in json.dumps(obs)
++
++
++def test_regression_duplicate_keys_still_rejected_with_nested_markers():
++    """Regression: duplicate keys remain rejected even with complex nested content."""
++    # This tests that the duplicate-key guard works even with nested containers
++    wrong_then_right = raw_object_line(
++        [
++            ("type", "result"),
++            ("subtype", "success"),
++            ("is_error", False),
++            ("result", f"> ```\n> {MARKER} {OTHER}\n> ```\n{MARKER} {GOOD}\n"),
++            ("result", f"> ```\n> {MARKER} {GOOD}\n> ```\n{MARKER} {GOOD}\n"),
++        ]
++    )
++    obs = observe(wrong_then_right)
++    assert obs["task_classification"] == "unverifiable"
++    assert obs["reason"] == "duplicate_json_keys"
++    assert GOOD not in json.dumps(obs)
++    assert OTHER not in json.dumps(obs)
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Three nesting levels: > > -, each with their own fence pair
++        (
++            f"> > - ```\n> > - content\n> > - ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Lazy continuation: fence opened at depth 2, closed at depth 1 (container ends)
++        (
++            f"> - ```\n> - content\n> ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++        # Lazy continuation with no fence match in original container
++        (
++            f"> - ```\n> - content\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++        # Depth 3: > - * with deeper delimiter at depth 4 (content)
++        (
++            f"> - * ```\n> - * + ```\n> - * {MARKER} {OTHER}\n> - * ```\n{MARKER} {GOOD}\n",
++            "final_only",
++        ),
++    ],
++)
++def test_regression_various_nesting_depth_scenarios(
++    result_text, expected_classification
++):
++    """Regression: depth counting works correctly for all nesting scenarios."""
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification}, got {obs['task_classification']} / {obs['reason']}"
++    )
++    assert GOOD not in json.dumps(obs)
++    assert OTHER not in json.dumps(obs)
++
++
++# --------------------------------------------------------------------------
++# QA Finding: Container path mismatch must prevent fence closing
++#
++# A fence opened at `> - \`\`\`` (depth 2: blockquote then list) must
++# NOT be closed by `- > \`\`\`` (also depth 2 but DIFFERENT path).
++# Container paths must match exactly, not just depths.
++# --------------------------------------------------------------------------
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_classification",
++    [
++        # Fence opener: > - (blockquote then list)
++        # Closer: - > (list then blockquote) - DIFFERENT PATH, should NOT close
++        # Result: marker stays inside unclosed fence
++        (
++            f"> - ```\n- > ```\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++        # Another path mismatch: > > (nested blockquotes)
++        # vs > - > (blockquote, list, blockquote)
++        (
++            f"> > ```\n> - > ```\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++        # Mixed list markers: 1) then 2.
++        (
++            f"1) ```\n2. ```\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++        # Blockquote with list: > -
++        # Reversed: - >
++        (
++            f"> - ```\n- > text\n- > ```\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++        # Different ordered list numbers but same marker type
++        (
++            f"1. ```\n2. ```\n{MARKER} {GOOD}\n",
++            "absent",
++        ),
++    ],
++)
++def test_qa_container_path_mismatch_does_not_close_fence(
++    result_text, expected_classification
++):
++    """Container paths must match exactly to close a fence.
++
++    A fence opened at depth 2 with path `> -` cannot be closed by a
++    delimiter at depth 2 with path `- >`, even though both have the same
++    depth. The container path (the specific sequence of markers) must match.
++    """
++    obs = observe(envelope(result_text))
++    assert obs["task_classification"] == expected_classification, (
++        f"Expected {expected_classification}, got {obs['task_classification']} / {obs['reason']}"
++    )
++    assert GOOD not in json.dumps(obs)
++
++
++@pytest.mark.parametrize(
++    "result_text, expected_observation",
++    [
++        # Instruction marker with mismatched container paths
++        (
++            f"> - ```\n- > ```\n{IMARKER} {VERSION}\n",
++            "absent",
++        ),
++        # Blockquote path mismatch
++        (
++            f"> > ```\n> - > ```\n{IMARKER} {VERSION}\n",
++            "absent",
++        ),
++    ],
++)
++def test_qa_instruction_markers_with_path_mismatch(
++    result_text, expected_observation
++):
++    """Instruction markers also respect container path matching."""
++    obs = observe(envelope(result_text), expected_instruction=VERSION)
++    assert obs["instruction_observation"] == expected_observation, (
++        f"Expected {expected_observation}, got {obs['instruction_observation']}"
++    )
++    assert VERSION not in json.dumps(obs)
+diff --git a/GEMINI.md b/GEMINI.md
+index 1651b62d..3a85670b 100644
+--- a/GEMINI.md
++++ b/GEMINI.md
+@@ -32,7 +32,7 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ 
+ <!-- synlynk:end -->
+ 
+-<!-- synlynk:harness v2.0.0 verified:2026-10-02T10:15:16Z -->
++<!-- synlynk:harness v2.0.0 verified:2026-12-08T17:51:39Z -->
+ # Harness Instructions (synlynk-managed — do not edit)
+ 
+ ## Headless Execution Contract
+@@ -43,7 +43,6 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ - Valid: --print --model --add-dir --sandbox --dangerously-skip-permissions --print-timeout --mode
+ - Invalid (do not use): --always-approve --non-interactive
+ ## Network Dependencies
+-<!-- constitution: law-0 -->
+ - Required: generativelanguage.googleapis.com:443
+ - Required: oauth2.googleapis.com:443
+ ## PR Review Discipline

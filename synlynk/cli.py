@@ -2,6 +2,7 @@ import argparse
 import contextlib
 import json
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -2421,6 +2422,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     release_parser.add_argument(
         '--post-release', action='store_true',
         help='Execute autonomous post-release SOP (tagging, GitHub release, collateral sync, milestone closeout)')
+    release_sub = release_parser.add_subparsers(dest="release_action")
+    request_approval = release_sub.add_parser(
+        "request-approval", help="Request human approval for a release candidate")
+    request_approval.add_argument("--version", required=True)
+    request_approval.add_argument("--role", choices=("pm", "tpm"), default=argparse.SUPPRESS)
 
     release_split_parser = subparsers.add_parser("release-split", help="Manage release splits (gh:#5525)")
     release_split_sub = release_split_parser.add_subparsers(dest="release_split_action")
@@ -3670,6 +3676,8 @@ def _dispatch_command(argv=None) -> None:
             f"sweep pass: {summary['advanced']} advanced, "
             f"{summary['parked']} parked, {summary['failed']} failed"
         )
+        for failure in summary.get("failure_reasons", []):
+            print(f"  failed {failure['story_id']}: {failure['reason']}")
     elif args.command == "tpm" and args.tpm_command == "wake":
         from synlynk.tpm_sweep import run_tpm_wake_cycle
 
@@ -4467,7 +4475,17 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "roles":
         cmd_roles(fix=getattr(args, "fix", False))
     elif args.command == "release":
-        if getattr(args, "post_release", False):
+        if args.release_action == "request-approval":
+            from synlynk.release_approval_request import request_release_approval
+
+            if any((args.post_release, args.auto_publish, args.check_docs, args.dry_run,
+                    args.minor, args.pr_mode, args.waive)):
+                parser.error("request-approval cannot be combined with release preparation flags")
+            try:
+                print(request_release_approval(".", args.version, args.role))
+            except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+                parser.exit(1, f"Release approval request failed: {exc}\n")
+        elif getattr(args, "post_release", False):
             from synlynk.release_sop import execute_post_release_sop
             res = execute_post_release_sop(
                 version=getattr(args, "version", None),
