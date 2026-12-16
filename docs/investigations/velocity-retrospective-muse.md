@@ -31,14 +31,20 @@ and wasteful to land*, not *few commits*.
 
 No dispatch-funnel telemetry was reachable (canonical state.db is
 write-gated; the `/private/tmp` copy holds 1 `daemon_jobs` row; `synlynk gh`
-role wrapper is broken in this sandbox). Shares below are issue-evidence
-proxies, not funnel percentages — treat the ranking as the finding.
+role wrapper is broken in this sandbox). The ordering below is a directional
+hypothesis from issue-evidence proxies, not measured funnel percentages (distinct
+from Codex's measured `daemon_jobs` proxy). The issue examples establish
+specific delays and failure modes; they suggest prominence in issue reports
+rather than establishing true funnel shares.
 
-- **Review-dispatch failures (largest waste):** #5876 reports Claude review
-  dispatches ending `FAILED_NOOP_DENIED` ~50% of attempts with no review
-  posted; #5917 (job-6a592d8b, job-8963aca8) shows the same zero-post exit-0
-  path with empty `permission_denials` — i.e. the model ended its turn, nothing
-  denied it. Flow-control PRs fell back to in-session PM review.
+- **Review-dispatch failures (directional issue-evidence rank; largest share not established):**
+  #5876 reports a local sample of Claude review dispatches ending
+  `FAILED_NOOP_DENIED` ~50% of attempts with no review posted; #5917
+  (job-6a592d8b, job-8963aca8) shows the same zero-post exit-0 path with empty
+  `permission_denials` — i.e. the model ended its turn, nothing denied it.
+  Flow-control PRs fell back to in-session PM review. This evidence is
+  consistent with recurring review waste, but does not establish that review
+  failures were the largest waste overall.
 - **Silent Agy exits:** #5918 — Agy jobs exit in seconds, $0 cost, zero files,
   status `PENDING_VERIFICATION`. Same shape as earlier Agy review timeouts.
 - **Mislabeled outcomes:** #5919 — `FAILED_NOOP_DENIED` /
@@ -65,8 +71,16 @@ proxies, not funnel percentages — treat the ranking as the finding.
 
 ## 3. The four untriaged `synlynk report` tickets
 
-All four filed 2026-12-14, zero labels, report-style bodies. Recommended
-one-line triage each:
+Separating existence, triage state, and submission provenance: (a) all four
+issues (#5887–#5890) exist on GitHub (filed 2026-12-14) and have four
+`tpm_drafted` rows with no linked stories in canonical `state.db`; (b) they had
+zero labels when filed, and received the `triaged` label (plus type and
+priority labels) on 2026-12-16; (c) their `synlynk report` submission provenance
+is unverified — their titles lack the `[report]` prefix emitted by
+`synlynk/report_cmd.py:173` (and they lack `early-adopter`), so issue existence
+does not resolve the Codex report's provenance caveat. GitHub labels both #5887
+and #5890 `priority:p1` (P1); #5887 is the reports' recommended first priority,
+not the only P1. Recommended one-line triage each:
 
 - **#5890 — scan infers parent dir as workspace for nested repos.** Triage:
   `bug`, route to CLI plumbing; fix is a `--root`/opt-in discovery flag.
@@ -77,7 +91,8 @@ one-line triage each:
   health).** Triage: `tech-debt`/UX; split required-vs-optional checks so
   unconfigured harnesses read as unconfigured, not unhealthy.
 - **#5887 — schema version 42 masks incomplete migrations (status/doctor
-  crash).** Triage: `bug`, highest of the four — startup-crash path; validate
+  crash).** Triage: `bug`, recommended first priority of the four (both #5887 and
+  #5890 are labeled `priority:p1` on GitHub) — startup-crash path; validate
   schema objects, not just `user_version`, on boot.
 
 ## 4. Why TPM and MAINTAINER sweeps are not running
@@ -131,9 +146,9 @@ explicitly marking 0.41.0 unreleased-in-DB removes the ambiguity.
 
 | Hypothesis | Verdict | Basis |
 |---|---|---|
-| (1) Hardened GOVERNS adherence slowed execution | **Confirmed** | Median open-to-merge 0.23 h → 9 h; fail-closed linkage (`dispatch.py:4848`), drift gate #5856, BEHIND-retry cap #5624, review gate fallback #5876 |
+| (1) Hardened GOVERNS adherence slowed execution | **Partly confirmed (directional)** | Issue examples (fail-closed linkage `dispatch.py:4848`, drift gate #5856, BEHIND-retry cap #5624, review gate fallback #5876) establish specific delays and are consistent with the median open-to-merge rise (0.23 h → 9 h), which suggests governance friction contributed, but do not establish that GOVERNS drove the aggregate latency increase (distinct from Codex's measured gate-event proxy) |
 | (2) First public release stalled at approval gate | **Confirmed** | #5894 merged 12-15, `VERSION` 0.41.0, latest tag v0.40.0, 196 commits since v0.40.0, zero 0.41.0 tag/release; gate series #5895–#5904 closed design, #5906 still open |
-| (3) Four `synlynk report` tickets untriaged | **Confirmed** | #5887–#5890, filed 12-14, no labels, no assignment; triage lines in §3 |
+| (3) Four `synlynk report` tickets untriaged | **Partly confirmed (as of 12-14 filing)** | #5887–#5890 exist on GitHub (and have four `tpm_drafted` rows with no linked stories in `state.db`) and had no labels when filed 12-14; the `triaged` label (plus type and priority, with both #5887 and #5890 labeled `priority:p1`) was applied 2026-12-16. Their `synlynk report` submission provenance remains unverified (titles lack the `[report]` prefix emitted by `synlynk/report_cmd.py:173`), so existence does not resolve the Codex report's provenance caveat; #5887 is the recommended first priority, not the only P1. |
 | (4) TPM/MAINTAINER stalled by worktree bloat + merged-unreleased | **Partly confirmed** | Worktree cap trip is evidenced (#5914, cap code); merged-unreleased ambiguity is real for 0.41.0 but the sweep blocker is the cap + auth/identity limits, not the tag per se |
 | (5) Roadmap Studio practically non-functional | **Refuted as stated** | Core `studio_data` + 20 unit tests pass; serving path untested here (sandbox), not proven broken; usage evidence absent, which is different from broken |
 
