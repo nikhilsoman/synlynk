@@ -183,14 +183,14 @@ C is the right long-term surface and A does not preclude it: the Studio writes b
 6. Integration: `stage-sequence --manifest` dry-run prints a plan and writes nothing; apply twice is a no-op the second time; one bad item rolls back all.
 7. Regression: the migration is additive and old rows render unchanged (golden Studio payload).
 8. Authority: `stage` as `qa` or `dev` is refused; goal creation by `tpm` remains refused.
-10. Status guard: Studio and CLI approve of a held ticket raise "activate first" and promote zero stories.
-11. Parts: a goal over the ceiling stages part 1..N, re-stage after membership change recomputes N of M and keeps owner edits; part N+1 cannot activate before part N.
-12. Tentative version: activation refuses a label with a matching tag or another live claim; renaming a staged label keeps the ticket id and `provisional://<id>` valid.
-13. External effects: crash after the GitHub comment but before the DB commit is completed on retry via the marker; GitHub failure leaves the DB unchanged.
-14. Scoping: two open tickets, a comment on one never approves the other.
-15. Mode guard: `dry_run`/`off` is honored identically from CLI, batch and wake; rank-only manifest change is reported as its own action.
-16. Migration guard: apply is refused while a held ticket's label collides with a shipped tag.
-17. Run `pytest -q`, not `-v` (see `[[feedback_dispatch_verbose_test_suite_cost]]`).
+9. Status guard: Studio and CLI approve of a held ticket raise "activate first" and promote zero stories.
+10. Parts: a goal over the ceiling stages part 1..N, re-stage after membership change recomputes N of M and keeps owner edits; part N+1 cannot activate before part N.
+11. Tentative version: activation refuses a label with a matching tag or another live claim; renaming a staged label keeps the ticket id and `provisional://<id>` valid.
+12. External effects: crash after the GitHub comment but before the DB commit is completed on retry via the marker; GitHub failure leaves the DB unchanged.
+13. Scoping: two open tickets, a comment on one never approves the other.
+14. Mode guard: `dry_run`/`off` is honored identically from CLI, batch and wake; rank-only manifest change is reported as its own action.
+15. Migration guard: apply is refused while a held ticket's label collides with a shipped tag.
+16. Run `pytest -q`, not `-v` (see `[[feedback_dispatch_verbose_test_suite_cost]]`).
 
 ## 9. Release placement
 
