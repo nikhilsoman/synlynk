@@ -22,7 +22,7 @@ Each release makes the next one cheaper or safer: first releases that finish by 
 | 8 | **v0.43.0** Synlynk Native Skill | minor | Procedure layer for every harness | goal-483f99a3 (29), goal-75aba14e skill-tree delivery (2), goal-90e73dfd GOVERNS checkpoint directives (27), goal-a222b393 Charter v3 (12). Spec chain already merged (surface design, CLI coverage, modular providers) |
 | 9 | **v0.44.0** Domain Pack Creator and Updater | minor | Packs built and kept current by a role, activated only after review | goal-pack-taxonomy, one reference pack, deterministic composition and upgrade fixtures. Needs a new goal and spec; today it exists only as a module line in the 12-12 proposal. Framework itself shipped in v0.40.0 (goal-4459c851) |
 | 10 | **v0.45.0** Autonomous delivery on other repos | minor | Same L1 model on rxcc, then vdowrx, then hitchcock | arc-24 phase goals 75CE74B9 (rxcc), 721333D7 (vdowrx), 5D639C7A (hitchcock), 693618FF cross-repo dispatch, goal-cb4e9769 autonomy models (11), goal-06758149 per-project roles. rxcc first, decided by the owner 2026-12-16; vdowrx and hitchcock follow only after rxcc meets the L2 evidence bar |
-| 11 | **v0.46.0** Hosted: accounts, MAPs, hosted Domain Pack Creator | minor | synlynk.com runs what v0.44.0 does locally | goal-256d17d6 MAPs (18), goal-56bfbfa1 accounts (2), goal-d8cb407d sync (2), goal-ef42902a messaging (2), goal-9897a44d billing (2); hosted pack creator as a new goal on top of release 6 |
+| 11 | **v0.46.0** Hosted: accounts, MAPs, hosted Domain Pack Creator | minor | synlynk.com runs what v0.44.0 does locally | goal-256d17d6 MAPs (18), goal-56bfbfa1 accounts (2), goal-d8cb407d sync (2), goal-ef42902a messaging (2), goal-9897a44d billing (2); hosted pack creator as a new goal on top of release 9 |
 | 12 | **v0.47.0** Core + Personal public preview | minor | Install, onboard, support loop for strangers | arc-20 phases (task receipt, clean-VM onboarding, zero-friction Personal, support loop), goal-528ecd19 zero-risk distribution (8), goal-8d34c416 local harness (5), goal-791b2c8a baseline (8) |
 | 13 | **v1.0.0** General availability | major | Public release | Gate: 5 consecutive clean releases, two other repos at L1, public-preview matrix passed. Includes arc-22 Fly burst execution, goal-20bb3987 capability index |
 
@@ -44,9 +44,9 @@ Candidate further hygiene items for MAINTAINER to file and TPM to slot: `unknown
 
 ## Things the owner should know
 
-- **Domain Pack Creator and the hosted service have no goal yet.** Releases 6 and 8 are placeholders until PM raises goals and an Architect specs them.
+- **Domain Pack Creator and the hosted service have no goal yet.** Releases 9 and 11 are placeholders until PM raises goals and an Architect specs them.
 - **Existing held proposals are stale.** Studio holds `release_proposal` tickets numbered v0.40.0 to v0.44.0 from 2026-11-17 whose numbers collide with what has since shipped. They should be superseded rather than reused.
-- **Several stories sit under goals with many open stories and few done** (Native Skill 29 open, 9 done; GOVERNS checkpoints 27 open, 71 done). Release 5 may be too large for one minor; TPM sizing should decide whether to split.
+- **Several stories sit under goals with many open stories and few done** (Native Skill 29 open, 9 done; GOVERNS checkpoints 27 open, 71 done). Release 8 may be too large for one minor; TPM sizing should decide whether to split.
 - **rxcc is the first repo** (owner decision, 2026-12-16).
 
 ## How this reaches Roadmap Studio
