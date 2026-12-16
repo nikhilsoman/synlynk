@@ -81,6 +81,8 @@ def test_request_creates_manifest_and_reuses_same_digest(candidate_repo, github)
     calls, issues = github
     assert request(root) == request(root) == "https://github.com/example/synlynk/issues/1"
     assert sum(call[:2] == ["issue", "create"] for call in calls) == 1
+    create = next(call for call in calls if call[:2] == ["issue", "create"])
+    assert create[create.index("--label") + 1] == "release-approval"
     assert issues[0]["title"] == "[RELEASE-APPROVAL] v1.2.3"
     body = issues[0]["body"]
     assert f"approve v1.2.3 {digest}" in body.splitlines()

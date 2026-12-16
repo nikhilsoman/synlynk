@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from synlynk.policy import check_authority
 from synlynk.release_approval import Candidate, changelog_digest, short_digest
+from synlynk.release_approval_github import APPROVAL_TICKET_LABEL
 from synlynk.release_authority import validate_release_authority
 from synlynk.release_publish import _release_git
 from synlynk.release_readme import validate_readme_for_release
@@ -106,7 +107,9 @@ def request_release_approval(root, version: str, role: str) -> str:
         raise ValueError("origin must point to a GitHub repository")
     repo = match[1]
     pages = json.loads(_role_gh(
-        root, role, "api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100",
+        root, role, "api", "--paginate", "--slurp",
+        f"repos/{repo}/issues?state=open&labels={APPROVAL_TICKET_LABEL}"
+        f"&sort=created&direction=desc&per_page=100",
     ))
     tickets = [
         issue for page in pages for issue in page
@@ -132,6 +135,9 @@ def request_release_approval(root, version: str, role: str) -> str:
         f"```text\napprove v{version} {digest}\n```\n\n"
         f"```text\nrevoke v{version} {digest}\n```\n"
     )
-    url = _role_gh(root, role, "issue", "create", "--repo", repo, "--title", title, "--body", body)
+    url = _role_gh(
+        root, role, "issue", "create", "--repo", repo,
+        "--label", APPROVAL_TICKET_LABEL, "--title", title, "--body", body,
+    )
     _comment_supersession(root, role, repo, tickets, url, digest)
     return url

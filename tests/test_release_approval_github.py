@@ -32,7 +32,9 @@ COMMENT = {
 def fake_runner(*, tickets=None, comment_pages=None, claim=404, done=404):
     ref = f"repos/{REPO}/git/ref/release-claims/v0.41.0-{DIGEST}"
     responses = {
-        ("api", "--paginate", "--slurp", f"repos/{REPO}/issues?state=all&per_page=100"):
+        ("api", "--paginate", "--slurp",
+         f"repos/{REPO}/issues?state=all&labels=release-approval"
+         f"&sort=created&direction=desc&per_page=100"):
             [[TICKET]] if tickets is None else tickets,
         ("api", "--paginate", "--slurp", f"repos/{REPO}/issues/10/comments?per_page=100"):
             [[COMMENT]] if comment_pages is None else comment_pages,

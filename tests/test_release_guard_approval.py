@@ -64,7 +64,8 @@ def fake_api(candidate, scenario):
         comment["body"] = f"approve {TAG} {short_digest(other)}"
     obj = {"object": {"sha": candidate.commit_sha}}
     responses = {
-        f"repos/{REPO}/issues?state=all&per_page=100": [[issue]],
+        f"repos/{REPO}/issues?state=all&labels=release-approval"
+        f"&sort=created&direction=desc&per_page=100": [[issue]],
         f"repos/{REPO}/issues/42/comments?per_page=100": [[comment]],
         f"repos/{REPO}/git/ref/{ref}": 404 if scenario == "unclaimed" else obj,
         f"repos/{REPO}/git/ref/{ref}-done": obj if scenario == "done" else 404,
