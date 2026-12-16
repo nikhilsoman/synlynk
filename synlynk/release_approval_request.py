@@ -29,8 +29,30 @@ def _role_gh(root, role: str, *args: str) -> str:
             cwd=root, env=env, capture_output=True, text=True, timeout=30,
         )
     if result.returncode:
-        raise RuntimeError(f"Role GitHub command {args[0]} failed (exit {result.returncode})")
+        detail = (result.stderr or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"Role GitHub command {args[0]} failed (exit {result.returncode}){suffix}")
     return result.stdout.strip()
+
+
+def _ensure_approval_label(root, role: str, repo: str) -> None:
+    try:
+        _role_gh(root, role, "api", f"repos/{repo}/labels/{APPROVAL_TICKET_LABEL}")
+        return
+    except RuntimeError:
+        pass
+    try:
+        _role_gh(
+            root, role, "api", "--method", "POST", f"repos/{repo}/labels",
+            "-f", f"name={APPROVAL_TICKET_LABEL}",
+            "-f", "color=0E8A16",
+            "-f", "description=Release approval requests",
+        )
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "422" in message or "already exists" in message or "already_exists" in message:
+            return
+        raise
 
 
 def _ci_status(root, role: str, repo: str, sha: str) -> str:
@@ -135,6 +157,7 @@ def request_release_approval(root, version: str, role: str) -> str:
         f"```text\napprove v{version} {digest}\n```\n\n"
         f"```text\nrevoke v{version} {digest}\n```\n"
     )
+    _ensure_approval_label(root, role, repo)
     url = _role_gh(
         root, role, "issue", "create", "--repo", repo,
         "--label", APPROVAL_TICKET_LABEL, "--title", title, "--body", body,
