@@ -1,0 +1,33 @@
+# Claude review dispatches without GitHub reviews
+
+Investigated 2026-12-16 on dispatch base `9b5d46d1`. Prior incident: [#5876](https://github.com/nikhilsoman/synlynk/issues/5876).
+
+## What happened
+
+Both jobs exited 0 and omitted the required `gh pr review` call. They stopped at different points.
+
+| Job | Target | Evidence |
+| --- | --- | --- |
+| `job-6a592d8b` | [PR #5915](https://github.com/nikhilsoman/synlynk/pull/5915) | Claude ran Bash, including GitHub reads, and reported a failing Python 3.10 check and a red QA gate. It ended with a prose escalation before posting a formal review. The structured result shows `end_turn`, `success`, and `permission_denials: []`. Its opening instruction receipt used `claude-sonnet-4-6` where the job expected `0.23.0-dev`. No tool wrote the receipt file or attempted a review. |
+| `job-8963aca8` | [PR #5912](https://github.com/nikhilsoman/synlynk/pull/5912) | Claude's only assistant message was the task receipt. The message has `stop_reason: end_turn`, no instruction receipt, and zero tool calls. The saved summary says `succeeded_gh_write_failed`; the project job registry now records `failed_noop_denied`. The raw job log is missing, so the recorded transcript establishes where execution ended, while the reason Claude chose to end remains unknown. |
+
+Evidence came from the main checkout's `.synlynk/jobs.json` and job summaries, the retained worktree JSON result for `job-6a592d8b`, and Claude session transcripts `91612d0b-8508-413d-bf10-158d6eee2d09` and `e161cb9b-ffec-4631-8ba4-9d7bbca28684`. `synlynk logs --job` from the dispatch worktree could not see either record. From the main checkout, `SYNLYNK_SKIP_RECONCILE=1` let the command show the first job's summary and confirm the second job's log was missing, without requiring writes to the live job ledger. `synlynk report --job` rejected the option for both jobs (exit 2); the installed command exposes `--last`, which cannot select either historical job.
+
+App-authenticated `gh pr view --json reviews` returned only one submitted review per PR, both by the QA App at approximately 04:13 UTC, after the investigated transcripts ended at approximately 03:46 and 03:45 UTC. The reviews therefore do not corroborate delivery by these jobs.
+
+## Dispatch and verification
+
+- Claude's baseline declares GitHub-write capability and uses pipe-based `--print` with native output flushing and no required environment flags (`synlynk/_constants.py:71-93`). Dispatch adds `--output-format json` (`synlynk/dispatch.py:5988-5989`). Scoped permissions are the default. A GitHub-write dispatch adds `run:shell` (`dispatch.py:5826-5839`), which maps to Bash (`_constants.py:52-58`) via Claude's `--allowedTools` (`dispatch.py:1604-1611`). Review mode removes file-write scopes while retaining shell grants (`dispatch.py:1496-1519`). Codex receives an additional network grant and workspace sandbox configuration (`dispatch.py:1612-1620,5829-5833,5994-5998`). Agy uses its sandbox flag with execution grants (`dispatch.py:1594-1603`).
+- Role auth and shim setup are shared (`dispatch.py:1864-1929`). The dispatcher resolves the daemon-cached App token for the role, with the catch-all App candidate when applicable (`dispatch.py:1215-1240`), and supplies both token variables and an isolated GH config directory. It fails closed on missing auth by default. It prepends a temporary shim to PATH and supplies shell startup hooks and the role name to both Claude and Codex. The shim can refresh the role token and delegates to the real CLI (`synlynk/gh_shim.py:365-405`). Neither transcript shows a write reaching the shim, CLI, or GitHub, so there is no observed write-time permission, sandbox, or auth error to attribute to Claude.
+- The separate receipt gate is real. Dispatch requests the exact project version and exports the expected version, log path, and receipt path (`dispatch.py:3105-3124,6325-6331`). The shim checks these before invoking the real CLI and exits 1 on an untrusted receipt for approval or merge (`gh_shim.py:168-183,320-370`). This would have blocked an approval with either recorded receipt state. It does not explain the absence of a submitted review in either transcript.
+- Dispatch already requires shell-based GitHub writes and exit-code reporting (`dispatch.py:3473-3484`). The verifier emits `FAILED_NOOP_DENIED` when it cannot corroborate a GitHub effect (`synlynk/verify_effects.py:268-288,327-333`). The daemon can also downgrade a process completion to `succeeded_gh_write_failed` after failed review verification (`synlynk/jobs.py:5496-5506`). These are delivery outcomes. Neither status establishes a tool denial.
+
+## Scope and confidence
+
+High confidence in the immediate causes: #5915 stopped at a CI blocker without publishing its findings, and #5912 finished the initial reply before doing the task. Moderate confidence that the first job interpreted the approval and merge gate as a reason to stop the review workflow, based on its final response. Low confidence in why the second model stopped after the receipt. These are observed Claude behaviors, but the evidence does not establish a Claude-specific permissions defect. The missing-effect verifier and receipt gate apply across harnesses, and #5876 records both successful and unsuccessful Claude dispatches with the same recipe.
+
+## Minimal fix proposal and workaround
+
+In the GitHub-write review prompt, make publication explicit on both paths: submit an approval only when the required gates pass, and submit a formal `gh pr review --comment` with the findings when CI or the QA gate blocks approval. State that receipts are the first lines of the task, then execution must continue until the review command has run and its exit status is recorded. Keep role auth and permission flags intact. For receipt-only exits, record the structured stop reason, tool-call count, and any permission denials so future incidents can distinguish an early model stop from a rejected command. Exercise a red-CI review, a receipt-only completion, and a real tool denial in the dispatcher tests.
+
+Today, route a missing review to a non-authoring Codex QA dispatch with `--task-type review --force-harness --requires-gh-write --as-agent qa` and the explicit blocked-CI publication instruction above. Require the genuine project-version receipt before approval, use the role App, and confirm a review by that App on the intended head with `gh pr view --json reviews`. Keep the existing two-cycle limit for branch updates. No review retry is needed on #5915 or #5912 for this investigation because both now show an approval.
