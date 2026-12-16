@@ -2171,6 +2171,34 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
         version, findings = validate_release_authority(os.getcwd())
         print(format_version_authority_report(version, findings))
+        from synlynk import policy, release_approval_github
+        from synlynk.release_gate_config import load_gate_config
+        from synlynk.release_sop import _approval_repo
+
+        mode, count = "invalid", 0
+        try:
+            gate_policy = policy.load_policy(os.getcwd())
+            authority = gate_policy.get("release_authority", {})
+            mode = authority.get("approval_gate_mode", "off")
+            approvers = authority.get("approvers", [])
+            count = len(approvers) if isinstance(approvers, list) else 0
+            config = load_gate_config(gate_policy)
+        except (ValueError, TypeError, AttributeError, OSError) as exc:
+            print(f"Release approval gate: mode={mode} approvers={count} "
+                  f"ticket=not checked; error: {exc}")
+            return 1
+        ticket_state = "not checked"
+        if config.mode != "off" and version:
+            try:
+                ticket = release_approval_github.find_approval_ticket(
+                    release_approval_github._run_api, _approval_repo(os.getcwd()), version,
+                )
+                ticket_state = f"{ticket['state']} (#{ticket['number']})" if ticket else "missing"
+            except Exception as exc:
+                ticket_state = f"unknown ({type(exc).__name__})"
+        state = "; closed" if config.mode == "off" else ""
+        print(f"Release approval gate: mode={config.mode} approvers={len(config.approvers)} "
+              f"ticket={ticket_state}{state}")
         return 1 if findings else 0
     if args is not None and getattr(args, "fix", None):
         return cmd_doctor_fix(getattr(args, "fix"), args=args)
