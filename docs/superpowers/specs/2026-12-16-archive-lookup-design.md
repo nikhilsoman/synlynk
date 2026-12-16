@@ -1,6 +1,6 @@
 # Archive lookup: recover pruned worktree work by story, goal and path
 
-2026-12-16 · Amended after DECIDE panel (claude, codex, muse); awaiting owner approval · gh:#5922 · Related: PR #5915, gh:#5886
+2026-12-16 · Amended after DECIDE panel (claude, codex, muse); awaiting owner approval · gh:#5922 · Related: PR #5915, gh:#5886 · parent gh:#5925 · goal-4347534d
 
 ## Intent
 
@@ -137,9 +137,61 @@ confirmed done or superseded by a merged PR, and the removal list needs owner
 approval before pruning begins. `docs/archive/README.md` states this rule. A
 zero landed-on-main signal does not prove the work is unwanted.
 
+### 6. Archive triage owned by the sweeps
+
+An archive that is only ever added to defeats its purpose, so clearing it is a
+standing sweep responsibility, not a one-off. This extends the task-type
+ownership registry (PR #5912) and its sweep responsibilities; it does not
+change who may merge, publish or dispatch.
+
+**Lifecycle.** Every entry ends in a terminal state: `recovered`, `superseded`
+or `expired`. `expired` is new: the work was reviewed and is deliberately
+dropped. The patch file stays in git history; only the manifest `status` and a
+`disposition_note` change. Mutable-field rules from section 1 apply, and
+`expired` is operator-set only, like `superseded`.
+
+**TTL.** An entry still `available` 60 days after `created` is *overdue*.
+`synlynk doctor` reports the overdue count, and `archive lookup --overdue`
+lists them.
+
+**Registered task type.** One new key in the registry, default `off`:
+
+| Task type | Owner role | Mode | Cap slice |
+| --- | --- | --- | --- |
+| `archive-triage` | `maintainer` | `off` | `maintainer` |
+
+**MAINTAINER (hygiene).** On each sweep it reads overdue and newly archived
+entries and groups them by story or goal, then by normalized module path. For
+each group it files one combined dev ticket with a *recommended* disposition:
+`recover` (the story is open and `--check` is `clean`), `supersede` candidate
+(a merged PR touches the same files), or `expire` candidate (story dropped, or
+`conflicts` with no open story). It files tickets only. It never recovers,
+supersedes, expires, or dispatches, which keeps it inside the registry's
+MAINTAINER contract. A durable group key prevents duplicate tickets.
+
+**PM (decision).** PM already scans open goals and stories. For each
+archive-triage ticket it confirms the recommended disposition against the
+roadmap. `recover` becomes a normal story under the owning goal, dispatched
+through the usual gates, with the recovered patch named in the brief.
+`supersede` and `expire` are recorded by PM through a manifest PR, and
+`expire` needs owner approval because it discards spent work.
+
+**TPM.** No change: TPM slots recovery stories like any other approved story.
+
+**Drain target.** The sweep goal is that overdue entries reach zero. If the
+overdue count rises for two consecutive sweeps, the sweep reports it in its
+status rollup and stops filing new groups until PM has cleared a batch, so the
+backlog cannot grow silently.
+
+**Registry follow-up.** Adding `archive-triage` needs a small amendment to the
+registry spec and the MAINTAINER charter task list, delivered as its own PR
+after both specs are approved. No sweep activates before the registry's
+existing pre-activation steps (including removing `release_cut`).
+
 ## Non-goals
 
-- Auto-applying patches or auto-resuming a story.
+- Auto-applying patches, auto-resuming a story, or letting MAINTAINER act on an
+  archive entry (it files tickets only).
 - Changing the worktree cap or prune behaviour (separate follow-up: observe mode
   should honour `flow_control.worktrees.max`).
 - Guaranteeing a link for every historical job; unlinked entries stay findable
@@ -167,6 +219,9 @@ zero landed-on-main signal does not prove the work is unwanted.
   idempotent; a pending `recover/*` branch is reported by lookup and preflight.
 - Preflight prints `unchecked` unless the applicability check ran, runs it for
   at most 3 matches, and drops denylisted paths from the overlap count.
+- Triage: overdue detection at the 60-day boundary; MAINTAINER groups produce
+  one ticket per durable key and never mutate the manifest; a rising overdue
+  count for two sweeps stops new groups; `expired` requires owner approval.
 - `COMMAND_TAXONOMY` and README commands block updated; `release --check-docs`
   passes.
 
@@ -181,6 +236,10 @@ zero landed-on-main signal does not prove the work is unwanted.
    path-only matches must show at least 70% relevant. If neither passes, the
    hint stays `off` and the spec is revisited. Only after the gate passes does
    `archive.hint` move from `off` to `observe`.
+5. `expired` status, `--overdue`, the doctor check, and the `archive-triage`
+   registry entry plus MAINTAINER/PM charter amendments (own PR, after the
+   registry spec's activation prerequisites). Sweeps stay `off` until the owner
+   enables them in `observe`.
 
 Each step is its own small PR; none touches dispatch behaviour until step 3.
 
