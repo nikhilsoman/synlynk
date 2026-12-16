@@ -1,6 +1,6 @@
 # Archive lookup: recover pruned worktree work by story, goal and path
 
-2026-12-16 · Amended after DECIDE panel (claude, codex, muse); awaiting owner approval · gh:#5922 · Related: PR #5915, gh:#5886 · parent gh:#5925 · goal-4347534d
+2026-12-16 · Amended after DECIDE panel (claude, codex, muse); owner approved 2026-12-16 · gh:#5922 · Related: PR #5915, gh:#5886 · parent gh:#5925 · goal-4347534d
 
 ## Intent
 
