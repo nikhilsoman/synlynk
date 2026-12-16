@@ -15,7 +15,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 
 **v0.41.0:** Autonomous-pipeline release: pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
 
-7401 tests collected.
+7409 tests collected.
 
 ## Install
 
