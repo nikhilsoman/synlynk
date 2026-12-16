@@ -1,7 +1,7 @@
 # Design Spec: TPM stages and supersedes release proposals
 
 **Date:** 2026-12-16
-**Status:** Draft for review. Not approved. A DECIDE panel is required before any plan (Brainstorm-First).
+**Status:** Revision 2, not approved. DECIDE panel (claude/agy/codex) recorded `request changes` on revision 1 (`project-docs/decisions/2026-12-16-should-the-design-in-docs-superpowers-sp.md`); this revision answers its three blocking defects and eight questions (section 10) and reconciles the design with earlier strategy, decisions and specs (section 3). A fresh panel pass is required before any plan.
 **Tickets:** gh:#5950 (no way to stage held proposals), gh:#5951 (no way to supersede stale proposals), gh:#5952 (TPM charter vs `can_create_goals` policy). Parent for the release path: gh:#5895 / goal-12917323.
 **Target:** v0.41.1 candidate (see "Release placement").
 **Companion docs:** `docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md` (the sequence this has to carry), `docs/strategy/2026-12-16-v0.41.0-release-retro-and-autonomy-recovery.md` (why).
@@ -39,12 +39,16 @@ Two consequences matter for this design.
 - **dec-fcec4295 (2026-11-18, panel claude/agy/codex/grok, approved):** packaging is goal-aware, bounded at a phase-sized ceiling of about 12, theme derived from the winning goal, never merge across themes, re-package the held queue by `goal_id`. Staging must reuse that packager, not reimplement selection.
 - **Release approval gate (gh:#5895, `2026-12-15-governed-release-approval-gate-design.md`):** approving a *proposal* (which stories are in a release) is a different act from approving a *release candidate* (the frozen commit that gets tagged and published). This spec concerns only the first. It must not weaken or shortcut the second.
 - **L1 advisory model (retro doc):** the owner touches exactly two surfaces, initiative proposals and release proposals. A staged proposal is a release proposal. Everything that gets it there is role work.
+- **Goal-cohesive packaging spec (2026-11-25, dec-fb8ce5f7):** a goal ships whole; over the ceiling it splits only at a phase boundary with dependency closure; a continuation "<theme> (part N)" is idempotent on goal+theme+part, exempt from `max_active_proposals`, and part 2 depends on part 1. Staging must carry this through rather than flatten it: **one ticket carries one goal's packaged part**, and parts are first-class (5.1).
+- **Release versioning framework (2026-12-02, gh:#5647):** arc labels must not look like package versions, `tpm_sweep.py` and `gh_sync.py` read the arc/version string literally, and version is a single-writer fact bound at cut. A staged version is therefore a tentative label that never claims a real version (5.3).
+- **Release tracks and candidate selection (2026-12-04):** a release is a frozen immutable candidate; the Maintainer creates the single release issue, QA verifies, the owner approves exactly that revision; TPM cannot trigger a cut. A staged ticket is an **initiative-level plan, not a candidate**, and staging or activation never creates, freezes or authorizes one. The charter conflict this exposes (TPM `release_trigger`) is tracked in section 11.
+- **Autonomy release operating proposal (2026-12-12):** `tpm wake` takes no release identifier and stages one proposal at a time. `stage` and `stage-sequence` are additive planning verbs and do not change the wake contract.
 - **Invariants always hold** (`feedback_invariants_always_hold`): no convenience exceptions to review or merge gates, structural enforcement over discipline. Hand-inserting rows is the failure mode this replaces.
 
 ## 4. Goals and non-goals
 
 **Goals**
-1. A TPM-callable, audited way to create a **held** release proposal for a named version and named goals, with no GitHub issue and no effect on the open-proposal cap.
+1. A TPM-callable, audited way to create a **held** release proposal (one goal, or one part of a goal, per ticket) under a tentative version, with no GitHub issue and no effect on the open-proposal cap.
 2. A TPM-callable, audited way to **supersede** a proposal with a recorded reason, never touching shipped history.
 3. A release-level **sequence rank** so the owner can reorder releases in Studio without renumbering, with version numbers treated as working titles until a release is actually cut.
 4. A defined, tested **activation** path from held to open, so the existing approve flow works on a staged proposal.
@@ -63,31 +67,35 @@ Two consequences matter for this design.
 
 Added in a new module `synlynk/proposal_staging.py` and exposed as `synlynk tpm stage` and `synlynk tpm supersede`. The module is small, imports `package_next_release_proposal` and the existing DB helper, and holds no packaging logic of its own.
 
-**`synlynk tpm stage --version vX.Y.Z --goals goal-a,goal-b [--theme TEXT] [--rank N] [--reason TEXT] [--dry-run]`**
+**`synlynk tpm stage --version vX.Y.Z --goal goal-a [--part N] [--theme TEXT] [--rank N] [--reason TEXT] [--dry-run]`**
+
+One goal per ticket (panel blocking defect 1). A multi-goal release is several tickets sharing a `release_group` label, ranked adjacently. This keeps the packager's single-goal contract, makes continuation parts addressable, and avoids merging across themes (dec-fcec4295).
 
 1. Validate role: caller must resolve to `tpm` (or `pm`). Role comes from role identity, never from a flag.
 2. Validate the version is a well-formed working title (`vMAJOR.MINOR.PATCH`) that is **not** already released (no matching shipped ticket, no matching git tag).
-3. Validate each goal exists and is not `done` or `archived`.
-4. Compute constituents by calling the existing packager once per goal in "stage" mode. Goal-aware selection and the ceiling of about 12 are unchanged. Overflow follows the existing continuation rule, so a goal with 74 open stories yields a first part plus same-theme continuation parts, and the staging report says so.
-5. Insert one `approval_tickets` row: `action='release_proposal'`, `status='held'`, `issue_url='provisional://<version>'`, `story_id=<version>`, `theme`, `constituent_story_ids`, plus the new rank and provenance columns (5.3).
-6. Idempotent on `(version, sorted goals)`: re-running with identical inputs reports "unchanged". Re-running with different goals or theme **updates the same held ticket** and records the prior values in the audit event. It never creates a second held ticket for one version.
-7. Refuse if the version already has an `open` ticket, to avoid two live proposals for one release.
-8. `--dry-run` prints what would be written and writes nothing. This is the default when run under `--as-agent` automation until the registry mode for this action is `enforce` (5.6).
+3. Validate the goal exists and is not `done` or `archived`.
+4. Compute constituents by calling the existing packager for that goal in "stage" mode, using the packaging-spec rules (ceilings from `policy.json` `release_packaging`, phase-boundary splits, escalation on an unsafe cut). A goal over the ceiling yields part 1 plus continuation parts named `<theme> (part N of M)`, each its own held ticket keyed by `(goal, theme, part)`, with part N depending on part N-1 and ranks kept contiguous. Re-staging after story membership changes recomputes N of M and preserves any owner edits (drops, pins, reorders) on stories that remain.
+5. Insert one `approval_tickets` row: `action='release_proposal'`, `status='held'`, `issue_url='provisional://<ticket-id>'` (keyed by the immutable ticket id, not the version, so renumbering never breaks the reference), `story_id` holding the tentative label, `theme`, `constituent_story_ids`, plus the rank, goal and provenance columns (5.3).
+6. Idempotent on `(goal, part)`: identical inputs report "unchanged"; a different theme, rank or version **updates the same held ticket** and records prior values in the audit event. Never a second held ticket for one `(goal, part)`.
+7. Refuse if another non-terminal ticket (held or open) already claims the same tentative version for a different goal-and-part, or an `open` ticket claims it at all, so two live proposals cannot claim one release.
+8. `--dry-run` prints what would be written and writes nothing. Effective mode comes from the registry for **every entry point** (CLI, batch, TPM wake, any future Studio caller) via one shared guard, so a direct CLI call cannot bypass `dry_run` or `off` (5.6).
 
 **`synlynk tpm supersede --ticket N --reason TEXT [--by vX.Y.Z]`**
 
-1. Allowed only from `held` or `open`. Refuses `shipped`, `consumed`, `resolved`, `cancelled`, `closed`, and `superseded` (already superseded).
+1. Allowed only from `held` or `open`. Refuses `shipped`, `consumed`, `resolved`, `cancelled`, `closed`, and `superseded`. A held or open ticket whose version already has a matching git tag is refused as well.
 2. Sets `status='superseded'`, `resolved_at`, and records the reason, actor role, and optional replacement version.
-3. For an `open` ticket that has a real GitHub issue, posts one comment on the issue stating it was superseded and why, and closes it as "not planned". It never edits or deletes the issue body.
+3. For an `open` ticket that has a real GitHub issue, posts one comment stating it was superseded and why, and closes it as "not planned". It never edits or deletes the issue body. Ordering is defined in 5.4 (GitHub effects first, DB commit last, retry-safe).
 4. Does **not** change story readiness. Stories in a superseded proposal go back to the backlog exactly as they were; `deferred` and `ready` flags set by earlier owner actions are left alone.
 
 ### 5.2 Batch entry point
 
 `synlynk tpm stage-sequence --manifest docs/strategy/<file>.yaml [--dry-run] [--apply]`
 
-The manifest lists releases in order, each with `version`, `theme`, `goals`, and an optional `supersedes` list of ticket ids. The command computes a plan (create, update, unchanged, supersede) and prints it. `--apply` executes it in one transaction. The manifest is committed, so the sequence the owner reviews in Studio is reviewable as a git diff, and a re-stage after PM reprioritizes is a manifest edit plus one command. Rank is assigned from manifest order unless a release sets `rank` explicitly.
+The manifest lists releases in order; each entry names one goal (a multi-goal release repeats `release_group`), with `version`, `theme`, optional `part`, `rank`, and an optional `supersedes` list of ticket ids. The command computes a plan (create, update, unchanged, supersede) and prints it. `--apply` executes it in one transaction. The manifest is committed, so the sequence the owner reviews in Studio is reviewable as a git diff, and a re-stage after PM reprioritizes is a manifest edit plus one command. Rank is assigned from manifest order unless a release sets `rank` explicitly.
 
 The default is dry-run. `--apply` is refused for any role other than `tpm`.
+
+Replay semantics (panel blocking defect 3b): the plan is computed against current state and classifies each item as create, update, rank-only change, unchanged, supersede or refuse. A rank-only change is a first-class action with its own audit event, not an "unchanged". Re-applying an identical manifest is a no-op; applying after a mid-batch failure resumes idempotently because every item is keyed by `(goal, part)` and GitHub effects are retry-safe (5.4). The batch checks role and registry mode once up front and again per item against the same shared guard.
 
 ### 5.3 Release-level rank and provenance (the one schema change)
 
@@ -96,42 +104,51 @@ Add to `approval_tickets`, all nullable and additive, via the existing migration
 | Column | Type | Meaning |
 |---|---|---|
 | `sequence_rank` | INTEGER | Owner-visible order across proposals. NULL for tickets that predate this change |
+| `goal_id` | TEXT | The single goal this ticket packages (null for legacy mixed-pool tickets) |
+| `part_no` / `part_total` | INTEGER | Continuation part, per the packaging spec |
+| `tentative_version` | TEXT | Working label shown as `vX.Y.Z-proposed`. `story_id` keeps the legacy version slot for old rows only |
 | `staged_by` | TEXT | Role that staged it (`tpm`) |
 | `supersede_reason` | TEXT | Why it was superseded |
 | `superseded_by_version` | TEXT | Replacement version, if any |
 
 `studio_data()` sorts by `sequence_rank` ascending with NULLS LAST, then by version (the current key) as a tiebreaker, so existing data renders exactly as before. Reordering releases becomes "write new ranks", which is one small Studio write (`reorder_proposals`) that is out of scope here but unblocked by this column.
 
-Version numbers on held tickets are **working titles**. They become real only when a release is cut, at which point release governance assigns the version and the ticket is renamed in the same transaction as activation. Studio should display held proposals as "working title vX.Y.Z".
+Version numbers on held tickets are **tentative labels**, never claims on a real version (panel blocking defect 2). The ticket id is the immutable identity; the label is display. Activation may set or confirm a tentative version only after checking authoritative state (git tags, shipped tickets, other live claims). The **release approval gate alone binds the final version** at cut (version, commit sha, changelog digest), so renumbering or reordering a staged ticket can never change a bound version. If a staged label is later renamed or renumbered, the ticket keeps its id, `provisional://<id>` stays valid, and the audit event records old and new label. Studio shows held proposals as `vX.Y.Z-proposed` (answers Q7).
+
+Rank is nullable in v0.41.1 and `studio_data()` stays version-ordered when rank is NULL. The rank-writing Studio action is out of scope. The packaging and tracks specs gave no precedent for release-level ordering, so this is new surface; it is recorded as such (Q8).
 
 ### 5.4 Activation: held to open
 
-New `synlynk tpm activate --ticket N`: the only path from a staged proposal to something the owner can approve. It re-validates (goals still live, version still unreleased, constituents recomputed and diffed against the staged list), opens the GitHub issue through the existing filing code, sets `status='open'`, and counts against `max_active_proposals`. Activation is what the sweep does on its own when a slot opens, so the unattended flow is:
+New `synlynk tpm activate --ticket N`: the only path from a staged proposal to something the owner can approve. It re-validates (goal still live, tentative version still unclaimed and no matching tag, constituents recomputed and diffed against the staged list, ticket still `held`), opens the GitHub issue through the existing filing code, sets `status='open'`, and counts against `max_active_proposals`. Continuation parts are exempt from the cap per the packaging spec but only part 1 is activated first; part N+1 cannot activate until part N is `open` or later. Activation is what the sweep does on its own when a slot opens, so the unattended flow is:
 
 - PM orders priorities, TPM stages (held, no cap, no issue).
 - When the slot opens or the owner pulls one forward, TPM activates the next ranked ticket.
 - The owner approves or revises it through the existing E2 flow, which is unchanged.
 
-`_apply_approve` and `_apply_hold` keep their `status='open'` filter. Approving a held ticket remains impossible by design, and Studio's approve control must be disabled for held tickets (a one-line change deferred to the Studio follow-up; until then the CLI refuses and says "activate first"). This closes the silent-promotion gap in section 2.
+**Status guard (panel blocking defect 3a).** Today the story-promotion loop runs even when the ticket UPDATE matches no row. This release adds one guard in the shared approval helper, run **before any mutation**: if the ticket is not `open`, raise a typed "not approvable: activate first" error from both the CLI and the Studio write path, and promote nothing. Tests cover both entry points and assert no story changed status.
+
+**Recoverable external effects.** SQLite rollback cannot undo a GitHub issue or comment. Sequence for `activate` and for supersede of an open ticket: (1) write an intent row, (2) perform the GitHub effect with an idempotency key (a hidden marker `synlynk-ticket:<id>` in the body or comment, probed before retry), (3) commit the DB status change only after the effect is confirmed, (4) on crash, the next run finds the marker and completes step 3. A GitHub failure leaves the DB unchanged and the command exits non-zero.
+
+**Per-ticket scoping.** `poll_and_process_proposal_comments` and approval act on one ticket id, not "the newest open ticket", so several open tickets cannot cross-approve. This is a required change in this release, not a follow-up.
 
 ### 5.5 Interaction with existing behavior
 
 - **Auto-supersede stays.** The version-stale pass in `dispatch_tpm_advisory_proposal` is untouched. It considers only `open` tickets, so it will not fight staged held tickets.
-- **Horizon text.** `_compute_bookends` takes the first two held-or-open proposals when it builds horizon text for every new proposal. Staged tickets would now feed that text. This is intended, because it is the sequence the owner approved to *see*, but it is the reason stale tickets 18 to 23 must be superseded in the same release, or the new proposals will keep quoting them. Called out as a review question (Q3).
+- **Horizon text.** `_derive_dynamic_bookends` takes the first two held-or-open proposals when it builds horizon text for every new proposal. Staged tickets would now feed that text. This is intended, because it is the sequence the owner approved to *see*, but it is the reason stale tickets 18 to 23 must be superseded in the same release, or the new proposals will keep quoting them. Decided with the panel: only `open` tickets plus the single next-ranked held ticket feed horizon text (Q3).
 - **Polling.** Unchanged and already correct: held and `provisional://` tickets are ignored.
 - **Cap.** `max_active_proposals` counts only `open` tickets, so any number of held staged tickets is allowed. Staging 13 held proposals does not reduce capacity for the live one.
 
 ### 5.6 Authority, modes and audit
 
-- **Ownership registry.** Register `stage`, `supersede` and `activate` as TPM actions with the standard modes off, dry_run, observe, enforce (the registry from the sweep-roles brainstorm, `maintainer_registry.register_action`). Ship in `dry_run`; promote to `enforce` only after a clean-pass streak, matching how other gates mature (policy-enforcement-maturity design).
+- **Ownership registry.** Register `stage`, `supersede` and `activate` as TPM actions with the standard modes off, dry_run, observe, enforce (the registry from the sweep-roles brainstorm, `maintainer_registry.register_action`). Ship in `dry_run`; promote to `enforce` only after a clean-pass streak, matching how other gates mature (policy-enforcement-maturity design). One guard function resolves role and mode and is called from the CLI, the batch, the wake loop and any Studio caller.
 - **gh:#5952.** Do not add `tpm` to `can_create_goals`. Goals are a PM and Architect act: they define outcomes and acceptance criteria. TPM *stages* goals PM has created. The fix is to correct the TPM charter text and to make `tpm stage` name goals only, never create them. The staging job's use of the `pm` role was the correct reading of policy; the charter was wrong. (Q4 asks the panel to confirm.)
 - **Audit.** Every stage, update, supersede and activate emits one event (actor role, ticket id, version, before and after values, reason). Supersede and update require `--reason`.
 - **Identity.** All GitHub effects (issue comment, close) go through `synlynk gh --role tpm`. The personal token is never used. A missing role token is a hard error, not a fallback.
-- **No hand edits.** The `provisional://` rows from 2026-11-17 are the last rows that may exist outside this path. After this ships, a doctor check flags any `provisional://` ticket with NULL `staged_by`.
+- **No hand edits.** The `provisional://` rows from 2026-11-17 are the last rows that may exist outside this path. After this ships, a doctor check flags any `provisional://` ticket that has no matching stage audit event, not merely a NULL `staged_by` (a column alone can be written by hand).
 
 ### 5.7 Migration of the six existing held tickets
 
-Ids 18 to 23 (v0.40.0, v0.41.0, v0.42.0, v0.43.0, v0.44.0, v0.40.1) are superseded by the TPM job using `tpm supersede --reason "version collides with shipped release; replaced by sequence 2026-12-16"`. Their themes are not lost: the sequence doc carries them (Cloud Wedge, Intent-Based Engineering, Sovereign Silicon, Ambient Co-Pilot, Capability Index) and the manifest re-stages each under its new working title, per dec-fcec4295's rule to re-package the held queue by `goal_id`.
+Ids 18 to 23 (v0.40.0, v0.41.0, v0.42.0, v0.43.0, v0.44.0, v0.40.1) are superseded by the TPM job using `tpm supersede --reason "version collides with shipped release; replaced by sequence 2026-12-16"`. This is part of the migration, ordered **before** the first `stage-sequence --apply`, and enforced by a guard: apply is refused while any held ticket's tentative version collides with a shipped tag. Their themes are not lost: the sequence doc carries them (Cloud Wedge, Intent-Based Engineering, Sovereign Silicon, Ambient Co-Pilot, Capability Index) and the manifest re-stages each under its new working title, per dec-fcec4295's rule to re-package the held queue by `goal_id`.
 
 ## 6. Approaches considered
 
@@ -162,22 +179,33 @@ C is the right long-term surface and A does not preclude it: the Studio writes b
 6. Integration: `stage-sequence --manifest` dry-run prints a plan and writes nothing; apply twice is a no-op the second time; one bad item rolls back all.
 7. Regression: the migration is additive and old rows render unchanged (golden Studio payload).
 8. Authority: `stage` as `qa` or `dev` is refused; goal creation by `tpm` remains refused.
+9. Status guard: Studio and CLI approve of a held ticket raise "activate first" and promote zero stories.
+10. Parts: a goal over the ceiling stages part 1..N, re-stage after membership change recomputes N of M and keeps owner edits; part N+1 cannot activate before part N.
+11. Tentative version: activation refuses a label with a matching tag or another live claim; renaming a staged label keeps the ticket id and `provisional://<id>` valid.
+12. External effects: crash after the GitHub comment but before the DB commit is completed on retry via the marker; GitHub failure leaves the DB unchanged.
+13. Scoping: two open tickets, a comment on one never approves the other.
+14. Mode guard: `dry_run`/`off` is honored identically from CLI, batch and wake; rank-only manifest change is reported as its own action.
+15. Migration guard: apply is refused while a held ticket's label collides with a shipped tag.
 9. Run `pytest -q`, not `-v` (see `[[feedback_dispatch_verbose_test_suite_cost]]`).
 
 ## 9. Release placement
 
 Candidate for v0.41.1 alongside the release-path fixes, because without it the Studio sequence cannot exist and every later release proposal inherits the stale horizon text. It is independent of #5948 (the tag check), so it can ship in the same release without blocking it. If the panel judges the schema change too large for a patch, split: stage, supersede and activate ship in v0.41.1 without rank (Studio keeps version order), and rank follows in v0.41.2. Open question Q1.
 
-## 10. Questions for the DECIDE panel
+## 10. DECIDE panel answers (revision 1) and how this revision applies them
 
-1. **Placement and split.** Should this ship in v0.41.1 with the release-path fixes, or should rank be split into v0.41.2?
-2. **Rank vs renumber.** Is a `sequence_rank` column the right way to make releases reorderable, versus keeping version-as-order and renumbering on reprioritization (cheaper, but versions then change under the owner and collide with the gate's version binding)?
-3. **Horizon text.** Should staged held tickets feed `_compute_bookends`, or should only `open` tickets do? Feeding it shows the sequence but means staging order affects every new proposal's wording.
-4. **gh:#5952.** Confirm the resolution: keep `can_create_goals` at PM and Architect, fix the TPM charter, and have TPM only stage goals.
-5. **Activation ownership.** Should activation be TPM-automatic when a slot opens, or require the owner to pull one forward? Automatic matches L1 and the retro; manual is safer for the first release.
-6. **Supersede scope.** Is it right that supersede never changes story readiness? A superseded proposal that was partially edited by the owner (dropped or pinned stories) keeps those edits on the stories, which might surprise a later proposal.
-7. **Version namespace.** Should held working titles use a distinct form (for example `v0.41.2-proposed`) so they can never be confused with, or collide with, a released version, which is what happened to ids 18 to 23?
-8. **Missing precedent.** The 2026-11-17 `provisional://` rows were inserted outside any governed path and we could not find the code or session that wrote them. Is there prior work or a decision on provisional proposals we should reconcile with before building a second mechanism?
+Panel verdict: request changes. Three blocking defects are answered in 5.1 to 5.4 (one goal per ticket with parts; tentative version, release gate binds; status guard plus recoverable external effects plus per-ticket scoping). Answers to the eight questions:
+
+1. **Placement.** Ship stage, supersede, activate and the status guard in v0.41.1. Rank is nullable; split rank-writing out only if the migration review finds risk.
+2. **Rank vs renumber.** Rank column, nullable, additive; renumbering is rejected because it changes labels under the owner.
+3. **Horizon text.** Open tickets plus the single next-ranked held ticket only.
+4. **gh:#5952.** Confirmed: keep `can_create_goals` at PM and Architect, fix the TPM charter.
+5. **Activation.** Manual first (owner or `tpm activate`); automatic when a slot opens only after a clean-pass streak.
+6. **Supersede scope.** Never changes story readiness, but `stage` offers `--reset-stories` to clear stale `deferred`/pin flags when re-using stories.
+7. **Version namespace.** Tentative labels display as `vX.Y.Z-proposed`; identity is the ticket id.
+8. **Precedent.** The strategy and decision review (section 3) found no governed precedent for provisional proposals; recorded here.
+
+Muse opinion: not yet obtained. See section 12.
 
 ## 11. Relationship to open work
 
@@ -185,3 +213,10 @@ Candidate for v0.41.1 alongside the release-path fixes, because without it the S
 - Story `story-769239f3` (staging) is finished by this feature; its job covered goal creation only.
 - Constituent goal overlap: goals 4c20a25c and 5bc9889f (drift gate) are touched only in that held proposals reference goals; this design does not change the drift gate.
 - Not addressed here and tracked separately: the roadmap placement blocker (`goal-483f99a3` on `arc-27` with no `roadmap_arcs` row, plus arc anchors that would renumber live arcs). Staging does not write arc anchors.
+- **Charter conflict to resolve with the tracks spec:** the tracks spec makes the Maintainer the creator of the single stable-release issue, while the operating proposal and this design have TPM staging and activating release proposals. Reconciliation used here: TPM owns the *initiative-level proposal* (what goals ship together, in what order); the Maintainer owns the *candidate and release issue* once a proposal is approved. Activation therefore files the proposal issue, not the release-cut issue. The charter text for both roles needs a matching edit, tracked with gh:#5952.
+- **Arc relabeling (versioning framework section 5):** staging must not read or write the `arc_version` string as a version. It uses `goal_id` and ticket id only, so the later arc-label migration does not touch it.
+- **Open story-count caution:** goals with very large open-story counts (Native Skill 29, GOVERNS checkpoints 27) will stage as multi-part; sizing review is TPM's, per the sequence doc.
+
+## 12. Muse opinion
+
+Not part of the recorded panel. Plan: a separately labelled calibration run (claude, agy, codex, muse) on this revision once it is pushed, recorded as calibration data and not as a replacement for the approved decision; Muse shadow review stays held. Pending the owner's go-ahead on cost.
