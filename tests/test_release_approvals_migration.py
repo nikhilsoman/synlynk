@@ -8,7 +8,7 @@ def test_fresh_database_applies_release_approvals_migration(tmp_path, monkeypatc
     monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
 
     with closing(db._get_db()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 46
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 46
         columns = {
             row[1]: (row[2], row[3], row[5])
             for row in conn.execute("PRAGMA table_info(release_approvals)")

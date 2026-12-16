@@ -288,6 +288,11 @@ def cmd_release(
         _run_auto_publish(root, version, minor, waivers, pr_mode, candidate)
         return
 
+    if auto_publish and dry_run and not check_docs:
+        from synlynk.release_sop import _rehearse_approval
+
+        print(f"Release approval rehearsal: {_rehearse_approval(root, version)}")
+
     current_version, next_version = _resolve_release_version(root, version, minor)
     expected_readme_version = current_version if check_docs and version is None and not minor else next_version
     _prepare_release(root, next_version, expected_readme_version, waivers,

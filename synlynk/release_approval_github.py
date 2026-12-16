@@ -17,6 +17,9 @@ from synlynk.release_gate_config import GateConfig
 Runner = Callable[[list[str]], CompletedProcess[str]]
 
 
+APPROVAL_TICKET_LABEL = "release-approval"
+
+
 class AmbiguousApproval(ValueError):
     """More than one ticket could supply approval."""
 
@@ -63,7 +66,14 @@ def _list_objects(runner: Runner, endpoint: str) -> list[dict]:
 
 def find_approval_ticket(runner: Runner, repo: str, version: str) -> dict | None:
     """Find an exact-title issue, preferring the active request."""
-    issues = _list_objects(runner, f"repos/{repo}/issues?state=all&per_page=100")
+    # Server-side label filter keeps this to one small query no matter how
+    # many issues the repo holds (gh:#5939). Tickets created before the
+    # label existed are intentionally not found; re-request after the fix.
+    endpoint = (
+        f"repos/{repo}/issues?state=all&labels={APPROVAL_TICKET_LABEL}"
+        f"&sort=created&direction=desc&per_page=100"
+    )
+    issues = _list_objects(runner, endpoint)
     title = f"[RELEASE-APPROVAL] v{version}"
     matching = [issue for issue in issues if issue["title"] == title and "pull_request" not in issue]
     for issue in matching:
