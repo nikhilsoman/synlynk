@@ -31,6 +31,9 @@ jobs:
     name: Package and publish extension
     needs: approval-check
     runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
     steps:
       - name: Checkout repository
@@ -64,26 +67,29 @@ jobs:
         working-directory: clients/vscode
 
       - name: Publish to Visual Studio Marketplace
+        id: publish_vsce
         if: env.VSCE_PAT != ''
-        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Visual Studio Marketplace..."
           npx @vscode/vsce publish --packagePath "$vsix_file" --skip-license
         working-directory: clients/vscode
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX Registry
+        id: publish_ovsx
         if: env.OVSX_PAT != ''
-        continue-on-error: true
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Open VSX Registry..."
           npx ovsx publish "$vsix_file"
         working-directory: clients/vscode
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      - name: Require successful publication
+        run: |
+          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] && [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
+            echo "No registry publication succeeded" >&2
+            exit 1
+          fi
 
       - name: Upload VSIX release artifact
         if: always()

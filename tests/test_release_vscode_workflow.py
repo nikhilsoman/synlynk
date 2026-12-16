@@ -3,6 +3,8 @@ import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 
 WORKFLOW = Path(".github/workflows/release-vscode.yml")
 
@@ -97,3 +99,41 @@ def test_release_vscode_workflow_requires_approval_and_marks_completion():
     assert "vsce publish" in publish_steps
     assert "ovsx publish" in publish_steps
     assert "actions/upload-artifact@v4" in publish_steps
+
+
+@pytest.mark.parametrize(
+    ("vsce_outcome", "ovsx_outcome", "can_complete"),
+    [
+        ("skipped", "skipped", False),
+        ("failure", "skipped", False),
+        ("skipped", "failure", False),
+        ("success", "skipped", True),
+        ("skipped", "success", True),
+    ],
+)
+def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, can_complete):
+    doc, _ = _load_workflow()
+    jobs = doc["jobs"]
+    publish = jobs["publish"]
+    steps = publish["steps"]
+    publishers = {
+        "vsce": next(step for step in steps if "vsce publish" in step.get("run", "")),
+        "ovsx": next(step for step in steps if "ovsx publish" in step.get("run", "")),
+    }
+    for name, secret in (("vsce", "VSCE_PAT"), ("ovsx", "OVSX_PAT")):
+        step = publishers[name]
+        assert not step.get("continue-on-error")
+        assert publish["env"][secret] == f"${{{{ secrets.{secret} }}}}"
+        assert step["if"] == f"env.{secret} != ''"
+
+    gate = next(step for step in steps if step.get("name") == "Require successful publication")
+    assert steps.index(gate) > max(steps.index(step) for step in publishers.values())
+    assert "if" not in gate
+    script = gate["run"]
+    for name, outcome in (("vsce", vsce_outcome), ("ovsx", ovsx_outcome)):
+        script = script.replace(f"${{{{ steps.{publishers[name]['id']}.outcome }}}}", outcome)
+    result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
+    publish_succeeded = result.returncode == 0 and "failure" not in (vsce_outcome, ovsx_outcome)
+    assert "publish" in _needs_list(jobs["mark-complete"])
+    assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(jobs["mark-complete"].get("if") or ""))
+    assert publish_succeeded is can_complete
