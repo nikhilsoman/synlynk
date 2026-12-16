@@ -1,6 +1,6 @@
 # Archive lookup: recover pruned worktree work by story, goal and path
 
-2026-12-16 · Proposed for owner approval · gh:#5922 · Related: PR #5915, gh:#5886
+2026-12-16 · Amended after DECIDE panel (claude, codex, muse); awaiting owner approval · gh:#5922 · Related: PR #5915, gh:#5886
 
 ## Intent
 
@@ -37,15 +37,37 @@ A new `schema_version: 2` manifest keeps v1 fields and adds, per entry:
 | `spent_cost_usd`, `tokens_in`, `tokens_out` | From `cost_entries` for the job, else `null`. |
 | `files` | Complete sorted list of repo paths the patch touches, parsed from the patch headers. This replaces the 12-entry `dirty_files` cap for matching. |
 | `archive_id` | Stable key `<archive-set>/<worktree>`, for example `worktree-triage-2026-12/job-043f72ab`. |
-| `status` | `available`, `superseded` (a later merged PR touched the same files with the same story), or `recovered`. |
+| `status` | `available`, `superseded` (set by an operator only, after confirming a merged PR absorbed the work), or `recovered`. |
 
-Manifests are append-only. Each archive set lives in its own directory
-(`docs/archive/<set>/manifest.json`); lookup reads every set. A prune never
-rewrites an earlier set.
+Each archive set lives in its own directory (`docs/archive/<set>/manifest.json`);
+lookup reads every set. A prune never adds entries to, or removes them from, an
+earlier set.
+
+**Mutable fields.** Entries are immutable except for the fields below, which
+only `backfill` and `recover` may write, each via a normal PR:
+
+| Field | Written by |
+| --- | --- |
+| `story_id`, `goal_id`, `link_source`, `spent_cost_usd`, `tokens_in`, `tokens_out`, `files` | `backfill` (fills nulls only; never overwrites a non-null value) |
+| `status` | `recover` (`available` to `recovered`) or an operator (`superseded`) |
+
+**Authority for `status`.** The manifest on `origin/main` is the single source
+of truth. `recover` therefore marks an entry `recovered` in the same branch it
+creates, so the status lands on main only when the recovery PR merges. Until
+then a second worktree may still see the entry as `available`; the preflight
+hint and `lookup` also report an unmerged `recover/*` branch when one exists
+for that archive id.
+
+**Failure handling.** `recover` applies the patch and writes the status in one
+step. If `git apply --3way` conflicts, it aborts, deletes the branch it
+created, and leaves the manifest untouched. If the patch applies but the
+status write fails, it keeps the branch, prints the exact fix-up command, and
+exits non-zero; re-running on the same branch is idempotent.
 
 ### 2. Backfill
 
-`synlynk archive backfill <set>` upgrades a v1 manifest in place and reports
+`synlynk archive backfill <set>` upgrades a v1 manifest in place (only the
+mutable fields above) and reports
 counts per `link_source`, including how many entries stayed `unlinked`.
 Resolution order: `cost_entries` by `job` id; then story id embedded in the
 branch name; then the PR's linked story. A missing link is recorded as
@@ -65,7 +87,8 @@ synlynk archive lookup [--story ID] [--goal ID] [--path GLOB ...] [--job ID]
   commits ahead, overlap count), sorted by overlap then recency.
 - `--check` runs `git apply --3way --check` for each result against current
   `origin/main` in a throwaway detached worktree and reports `clean`,
-  `conflicts` or `stale`. It never modifies the working tree.
+  `conflicts` or `stale`. It never modifies the working tree. Without
+  `--check`, no applicability result is shown, only metadata.
 - `--json` is the stable contract for dispatch and Vizor.
 - Exit 0 whether or not anything matches; no match is not an error.
 
@@ -77,16 +100,24 @@ initiated; dispatch only suggests it.
 ### 4. Dispatch preflight hint
 
 `_preflight_dispatch` calls the lookup library function (not the CLI) with the
-story's id, goal id, and the file paths named by the story's plan or task text.
-When entries match with `status: available`, the job header prints at most
-three lines:
+story's id, goal id, and extracted file paths. Matching is metadata-only; it
+runs the applicability check only for the top 3 matches and only while the 2
+second budget lasts. When entries match with `status: available`, the job
+header prints at most three lines. The applicability column shows `clean` or
+`conflicts` only when the check actually ran, otherwise `unchecked`:
 
 ```
 archive: 2 prior attempts overlap this story (spent $4.10)
-  worktree-triage-2026-12/job-1a2b3c4d  codex  3 files overlap  clean
+  worktree-triage-2026-12/job-1a2b3c4d  codex  3 files overlap  unchecked
   recover: synlynk archive recover worktree-triage-2026-12/job-1a2b3c4d --branch <name>
 ```
 
+**Path extraction.** Paths come from (a) files named in the story's plan task
+(`Files:` blocks), then (b) repo-relative paths matched by regex in the task
+text that exist in `origin/main`. Paths on a denylist never count toward the
+overlap threshold: `README.md`, `CHANGELOG.md`, lockfiles, `synlynk/taxonomy.py`,
+`docs/commands.md`, and generated files. A path-only match (no story or goal
+equality) prints a weaker line, "possible overlap (path only)".
 Rules:
 
 - Advisory only. No dispatch is delayed, refused or altered.
@@ -100,9 +131,11 @@ Rules:
 ### 5. Prune convention
 
 Every future prune writes its archive set with schema v2 and runs backfill
-before removal. `docs/archive/README.md` states this and the removal rule from
-the 2026-12-16 README: remove only after the archive PR merges and the entry's
-patch is verified present on `origin/main`.
+before removal. The removal rule from the 2026-12-16 README is kept unchanged:
+a worktree may be removed only after the archive PR is merged AND its story is
+confirmed done or superseded by a merged PR, and the removal list needs owner
+approval before pruning begins. `docs/archive/README.md` states this rule. A
+zero landed-on-main signal does not prove the work is unwanted.
 
 ## Non-goals
 
@@ -129,6 +162,11 @@ patch is verified present on `origin/main`.
   lookup times out without delaying dispatch.
 - `recover` creates the branch, applies the patch, refuses a dirty tree, and
   refuses an entry already `recovered`.
+- `recover` failure paths: a conflicting patch deletes its branch and leaves the
+  manifest untouched; a failed status write keeps the branch and a retry is
+  idempotent; a pending `recover/*` branch is reported by lookup and preflight.
+- Preflight prints `unchecked` unless the applicability check ran, runs it for
+  at most 3 matches, and drops denylisted paths from the overlap count.
 - `COMMAND_TAXONOMY` and README commands block updated; `release --check-docs`
   passes.
 
@@ -138,16 +176,22 @@ patch is verified present on `origin/main`.
 2. `synlynk archive lookup` and `recover` commands, taxonomy and README.
 3. Preflight hint behind `archive.hint` in workspace settings, default `off`,
    then `observe` (hint printed and logged) once step 2 is verified.
-4. Run backfill on the 2026-12-16 set and report link coverage before enabling
-   the hint.
+4. Run backfill on the 2026-12-16 set and report link coverage. Gate: at least
+   50% of entries must resolve to a story or goal, or a manual spot-check of 20
+   path-only matches must show at least 70% relevant. If neither passes, the
+   hint stays `off` and the spec is revisited. Only after the gate passes does
+   `archive.hint` move from `off` to `observe`.
 
 Each step is its own small PR; none touches dispatch behaviour until step 3.
 
-## Open owner questions
+## Decisions and open items
 
-- Is a 2-file overlap the right threshold for a hint, or should path-only
-  matching require a story or goal link?
-- Should `superseded` be set automatically (same story, later merged PR) or
-  only by an operator?
-- Should recovered patches count against any budget, or stay free as reuse of
-  sunk cost?
+Resolved by the DECIDE panel (2026-12-16): 2-file overlap threshold with a
+denylist and a weaker path-only line; `superseded` is operator-set only; spend
+is sunk cost. Remaining:
+
+- Scale: lookup reads every manifest linearly. Fine at ~140 entries; add an
+  index cache or pagination when the archive passes about 2,000 entries.
+- Spend recorded in the archive is sunk cost: recovered patches do not count
+  against any budget. Work done to adapt or finish a recovered patch is charged
+  to the current job as usual.
