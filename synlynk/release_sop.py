@@ -16,6 +16,7 @@ import os
 import re
 import subprocess
 from datetime import datetime, timezone
+from dataclasses import replace
 from typing import Any, Dict, List, Optional
 from uuid import uuid4
 
@@ -65,6 +66,24 @@ def _publication_candidate(root: str, version: str | None = None) -> Candidate |
         return candidate
     except Exception as exc:
         raise ReleasePublicationBlocked(f"Cannot build release candidate: {exc}") from exc
+
+
+def _rehearse_approval(root: str, version: str | None = None, candidate: Candidate | None = None) -> str:
+    """Evaluate approval without authorizing or performing publication."""
+    try:
+        config = load_gate_config(policy.load_policy(root))
+        if config.mode == "off":
+            return "not approved: approval gate is off"
+        candidate = candidate or build_candidate(root)
+        if version and candidate.version != version.lstrip("v"):
+            raise ValueError("requested version does not match committed VERSION")
+        result = approval_github.verify_release_approval(
+            candidate, repo=_approval_repo(root), config=replace(config, mode="enforce"),
+            now=datetime.now(timezone.utc),
+        )
+        return f"approved-but-blocked: {result.reason}" if result.approved else f"not approved: {result.reason}"
+    except Exception as exc:
+        return f"not approved: release verification failed: {exc}"
 
 
 def assert_release_publication_enabled(
@@ -506,6 +525,8 @@ def execute_post_release_sop(
         "steps": {},
         "errors": [],
     }
+    if dry_run:
+        results["steps"]["approval"] = {"message": _rehearse_approval(repo_root, version, candidate)}
 
     # 1. Marketing Release Ceremony
     if not skip_marketing:

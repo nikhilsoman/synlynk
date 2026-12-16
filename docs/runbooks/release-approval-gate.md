@@ -20,11 +20,10 @@ the request command requires `VERSION` at HEAD to match the requested version.
 4. Run `synlynk doctor --version` to inspect the gate mode, approver count and
    ticket state, then run `synlynk release --auto-publish --dry-run`. The
    intended rehearsal outcome is approved-but-blocked, with no publication.
-   **Current limitation:** the release command's `--dry-run` path skips the
-   approval verifier, so its output alone does not establish that approval was
-   evaluated. Treat the rehearsal as incomplete if it does not report that
-   outcome; do not interpret a successful dry-run as approval evidence.
+   The command reports `approved-but-blocked` when approval is valid, or
+   `not approved` with a reason. Treat the rehearsal as incomplete unless it
+   reports `approved-but-blocked`.
 5. Once a clean approved-but-blocked rehearsal is demonstrated, record the
    candidate SHA, ticket, digest, command output and outcome in parent issue
-   #5895. Escalate failures or the limitation above to the release coordinator.
+   #5895. Escalate failures to the release coordinator.
    Enabling enforce mode and publishing are separate human steps.
