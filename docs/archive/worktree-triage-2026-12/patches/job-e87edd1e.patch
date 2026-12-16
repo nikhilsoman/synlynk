@@ -1,0 +1,58 @@
+diff --git a/synlynk/jobs.py b/synlynk/jobs.py
+index 42fdbf1a..69f00805 100644
+--- a/synlynk/jobs.py
++++ b/synlynk/jobs.py
+@@ -266,7 +266,17 @@ def _reconciliation_lock():
+     jobs_file = _pkg("JOBS_FILE")
+     lock_path = f"{jobs_file}.reconcile.lock"
+     lock_dir = os.path.dirname(lock_path)
+-    if not os.path.isdir(lock_dir):
++    try:
++        lock_dir_exists = os.path.isdir(lock_dir)
++    except OSError as exc:
++        print(
++            f"  warning: reconciliation lock unavailable at {lock_path} "
++            f"({type(exc).__name__}: {exc}); continuing without the lock",
++            file=sys.stderr,
++        )
++        yield
++        return
++    if not lock_dir_exists:
+         yield
+         return
+     handle = None
+diff --git a/tests/test_jobs.py b/tests/test_jobs.py
+index ce6c4daa..61b404ab 100644
+--- a/tests/test_jobs.py
++++ b/tests/test_jobs.py
+@@ -283,6 +283,30 @@ def test_reconcile_jobs_continues_when_reconciliation_lock_is_unavailable(monkey
+     assert "continuing without the lock" in capsys.readouterr().err
+ 
+ 
++def test_reconcile_jobs_continues_when_lock_directory_check_is_denied(monkeypatch, capsys):
++    import synlynk.jobs as jobs_mod
++
++    calls = []
++    monkeypatch.setattr(
++        jobs_mod,
++        "_pkg",
++        lambda name, default=None: ".synlynk/jobs.json" if name == "JOBS_FILE" else default,
++    )
++
++    def deny_lock_directory(path):
++        if path == ".synlynk":
++            raise PermissionError("read-only sandbox")
++        return False
++
++    monkeypatch.setattr(jobs_mod.os.path, "isdir", deny_lock_directory)
++    monkeypatch.setattr(jobs_mod, "_reconcile_jobs_unlocked", lambda: calls.append("reconciled"))
++
++    jobs_mod._reconcile_jobs()
++
++    assert calls == ["reconciled"]
++    assert "continuing without the lock" in capsys.readouterr().err
++
++
+ def test_sentinel_cotrip_forces_scope_review_regardless_of_job_status(monkeypatch):
+     import synlynk.jobs as jobs_mod
+ 

@@ -1,0 +1,46 @@
+diff --git a/synlynk/autonomy.py b/synlynk/autonomy.py
+index 79921826..901ced96 100644
+--- a/synlynk/autonomy.py
++++ b/synlynk/autonomy.py
+@@ -34,6 +34,11 @@ def _get_config_path() -> str:
+ 
+ 
+ def get_autonomy_mode() -> AutonomyMode:
++    # The supervised default is appropriate for interactive commands, but a
++    # daemon explicitly launched in autonomous mode must retain that contract
++    # even when the persisted workspace config predates autonomous mode.
++    if os.environ.get("SYNLYNK_AUTONOMOUS") == "1":
++        return AutonomyMode.AUTONOMOUS
+     path = _get_config_path()
+     if os.path.exists(path):
+         try:
+diff --git a/tests/test_daemon_autonomous_schedule.py b/tests/test_daemon_autonomous_schedule.py
+index d4d3e02c..01d71ada 100644
+--- a/tests/test_daemon_autonomous_schedule.py
++++ b/tests/test_daemon_autonomous_schedule.py
+@@ -114,6 +114,25 @@ def test_autonomy_pass_autonomous_dispatches(scheduler_db, monkeypatch):
+     assert row == ("queued",)
+ 
+ 
++def test_daemon_autonomous_environment_overrides_default_supervised_mode(
++    scheduler_db, monkeypatch
++):
++    from synlynk import scheduler as scheduler_mod
++
++    _seed_schedulable_story(scheduler_db, "story-daemon-autonomous")
++    _disable_backlog_stages(monkeypatch, scheduler_mod)
++    dispatched = []
++    monkeypatch.setenv("SYNLYNK_AUTONOMOUS", "1")
++    monkeypatch.setattr(
++        "synlynk._dispatch_ready_jobs",
++        lambda *args, **kwargs: dispatched.append(True) or 1,
++    )
++
++    scheduler_mod._autonomy_pass()
++
++    assert dispatched == [True]
++
++
+ def test_autonomy_pass_manual_skips_scheduling(scheduler_db, monkeypatch):
+     from synlynk import scheduler as scheduler_mod
+ 

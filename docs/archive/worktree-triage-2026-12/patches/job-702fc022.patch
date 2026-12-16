@@ -1,0 +1,374 @@
+diff --git a/docs/superpowers/specs/2026-12-10-muse-activation-and-interactive-isolation-design.md b/docs/superpowers/specs/2026-12-10-muse-activation-and-interactive-isolation-design.md
+new file mode 100644
+index 00000000..b47ef8d7
+--- /dev/null
++++ b/docs/superpowers/specs/2026-12-10-muse-activation-and-interactive-isolation-design.md
+@@ -0,0 +1,265 @@
++# Muse Activation & Interactive-Harness Identity Isolation — Design Spec
++
++**Date:** 2026-12-10 (revised 2026-12-14)
++**Status:** Draft v4 — amended after the DECIDE panel (claude + codex; grok 402 and agy credits exhausted), after Nikhil's owner decisions of 2026-12-10 (below), and revised 2026-12-14 against a cross-harness review. v4 keeps the 2026-12-10 probe as dated historical evidence, rebaselines the spec on what has since shipped to `main` (Section 1.1, read at commit `5e5031af`), narrows the work breakdown to what is actually left, states a **single** activation gate for write-capable Muse access, and makes the spend caps enforceable rather than advisory. Awaiting sign-off of v4.
++**Owner decisions 2026-12-10 (override the panel where they differ):**
++1. Muse billing is **subscription, US $8/month** (`muse usage` reports tier "Muse Code High Usage" with allowance windows in percent, not tokens).
++2. **Onboard Muse immediately and at par for implement, test and gh_write**; the owner accepts the token-burn risk, provided the **non-authoring review gate is strictly guarded**. This replaces the panel's review-only Stage 1.
++3. Codex implements P1-P5 (as proposed); Claude reviews except for Claude-authored changes. Shadow thresholds and spend caps accepted as proposed.
++5. **Muse's models belong in the catalog.** Nikhil confirmed Muse has a `/model` command listing wonder-1.0, ember-1.0, spark-1.3 and spark-1.2. The catalog gap is in scope (finding F5, Section 4.3) and discovery reads Muse's own provider-catalog cache.
++4. **Muse reviews and merges are shadow/advisory.** Muse is the shadow reviewer for Codex- and Claude-implemented PRs; if its outcomes match the binding reviewer's, it is upgraded (Section 4.4).
++
++**Decision record:** `project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md`
++**Issues:** gh:#5764 (origin), parent tracking issue: #5821
++**Related:** gh:#5621 / PR #5623 (Muse parity scaffolding, shipped), gh:#2554 / #4675 (capability readiness), gh:#4639, gh:#5381, gh:#2590, gh:#1160 (closed), gh:#1992, gh:#1993
++**Evidence date:** 2026-12-10 for Section 1 (every "verified" item there was run on that date unless a source is cited); 2026-12-14 for Section 1.1 and for every "on main" claim in Sections 4-5, read from `origin/main` at commit `5e5031af`
++
++---
++
++## 1. Problem
++
++Muse works interactively: on 2026-12-06 an interactive Muse session ran the self-test and a real `qa` review of PR #5749, and posted a formal APPROVED review through `synlynk gh --role qa`. gh:#5764 recorded four blockers to using Muse "at par" with Claude/Codex/Agy/Grok. Re-investigation found two more, and one of them is larger than any in the original issue.
++
++| # | Finding | Severity |
++|---|---|---|
++| F1 | **Muse takes Codex's identity.** Muse Code reads `AGENTS.md` as project rules and never loads `MUSE.md`. | High: wrong attribution on every Muse commit and branch |
++| F2 | **Personal GitHub login is reachable from Muse's shell** (gh:#5764 item 1). Raw `gh` resolves to the personal `gho_` keyring login. | High: breaks the standing "personal token off-limits" rule |
++| F3 | **Dispatch/activation blockers:** no `muse` billing entry; model-id and pricing mismatch; `CAP_GH_WRITE`/`CAP_REVIEW`/`can_gh_write` all false; roles list only `builder`. | Medium |
++| F5 | **Muse has no model-catalog discovery.** Muse is registered in none of the discovery paths, so the catalog holds a single stale row and `unknown`. | Medium: wrong pricing, `unknown` cost rows |
++| F4 | **The empirical metric is not populated.** `pr_review_cycles` is 0.0 for every harness over 30 days, so rule 2 of the Empirical Capability Assessment Policy cannot be evaluated for anyone. | Medium (affects all promotion decisions) |
++
++### Verified facts
++
++- **F1.** `muse init --dry-run` in a scratch repo generates `AGENTS.md` with the text "Muse Code reads this file as project rules". Running Muse in this repo prints: `rules file at .../CLAUDE.md is ignored this session because AGENTS.md takes precedence in that directory`. A read-only probe (`muse exec --approval-mode never`, no tools) asked which rules were loaded answered: files `AGENTS.md` and `~/.claude/CLAUDE.md`; identity "Codex, engine `openai-codex`"; trailer `Co-Authored-By: Codex <noreply@openai.com>`; branch prefix `feat/codex/`; and it had been told nothing about `synlynk exec` or a gh shim. The repo's `MUSE.md` has the correct identity (`muse-spark`, trailer `Co-Authored-By: Muse Spark <noreply@meta.com>`, `feat/muse/`) but is not read by Muse.
++- **F2.** The 2026-12-06 self-test showed `gh auth status` = personal account `nikhilsoman` (keyring, `gho_` token, scopes gist/project/read:org/repo/workflow); `GH_TOKEN`, `GITHUB_TOKEN`, `SYNLYNK_GH_ROLE` unset; Muse's "Managed" sandbox allowed a write outside its scratch dir (so the sandbox is not a barrier). `synlynk exec` already puts the gh shim on `PATH` (`_exec_child_env`) but does **not** isolate `GH_CONFIG_DIR`; only the dispatch env builder does (`_build_subprocess_env`, via `_isolated_gh_config_dir`). The conclusion that dispatched jobs are therefore covered needs qualifying: the dispatch environment builder sets the isolated config dir **on the role-token GitHub-write path only** - inside the `requires_gh_write` branch, and only once a role token has actually been resolved. A dispatch without `--requires-gh-write` is given no `GH_CONFIG_DIR` at all; what protects it is the env allowlist (`_ENV_ALLOWLIST_BASE` passes neither `GH_TOKEN`/`GITHUB_TOKEN` nor `GH_CONFIG_DIR`) together with the shim's refusal of raw `gh`, while `HOME` is still inherited. A bare `muse`, or the real `/opt/homebrew/bin/gh` called by absolute path under `synlynk exec`, was not covered at all; the `synlynk exec` half was fixed on 2026-12-11 (Section 1.1).
++- **F3.** `.synlynk/billing.json` `harness_billing` has claude/codex/agy/grok only. `~/.config/muse/settings.json` model is `muse-spark-1.2`; `synlynk/model_rates.json` has `muse-spark-1.3`; `.agents/muse.json` says `muse-spark`; `cost_entries` for Muse have models `muse-spark` (3 rows) and `unknown` (11 rows). `HARNESS_CAPABILITY_BASELINES["muse"]` has `can_gh_write: False`, `roles: ["builder"]`; `capability_probe.py` has `CAP_GH_WRITE` and `CAP_REVIEW` false; `.synlynk/policy.json` has `can_gh_write.muse: false` and no `permission_profiles` entry for Muse.
++- **F4.** `capability_ratings` 30-day window: claude n=648 q=7.42, codex n=418 q=8.63, agy n=248 q=7.65, grok n=95 q=5.28, **muse n=14 q=4.57**; `pr_review_cycles` averages 0.0 for all. All 57 lifetime Muse ratings are role `dev`; there are zero `qa`, `pm`, `architect` or `deploy` samples. Muse `cost_entries`: 14 rows, $7.80 total. The 2026-10-14 policy text "muse n=1" is stale.
++
++- **F5.** `synlynk models` discovery (`synlynk/models.py`) probes a harness three ways: a CLI list command (`CLI_MODEL_LIST_COMMANDS`: claude, agy, grok only), a config reader (`_CONFIG_MODEL_READERS`: codex only), else `_curated_rows`, which filters `BUILTIN_MODEL_CATALOG` by harness. Muse is in none of them, and `BUILTIN_MODEL_CATALOG` has no Muse model entry (only the static tier map at `models.py:163,171`, which names `muse-spark-1.3`). Muse has no `muse models` subcommand, but it **does** have an interactive `/model` command (corrected on 2026-12-10 by Nikhil; my first draft wrongly said Muse has no listing surface). `/model` shows `muse-wonder-1.0`, `muse-ember-1.0`, `muse-spark-1.3` and `muse-spark-1.2` (selected). Muse also writes a machine-readable catalog cache at `~/.local/share/muse/model-catalog/<provider>__<profile>.json` (`schema_version 3`, `source: provider_catalog`; rows carry `model_id`, `visibility`, `release_date`, `is_default`, `is_current`, `context_limit`, `output_limit`). Its visible rows are `muse-wonder-1.0` (**the provider default**, 2026-10-12), `muse-ember-1.1` (2026-10-08), `muse-ember-1.0`, `muse-spark-1.3` and `muse-spark-1.2` (the current one); the `-contributor`, `assetgen-*` and `muse-image-1.0` rows are hidden. `/model` omits `muse-ember-1.1`, so it filters by something the cache does not record (probably entitlement). `/model` cannot be used headlessly: `muse exec "/model"` was submitted as an ordinary prompt turn (a small unintended spend), and `muse model-profile show` accepts any id, including the nonexistent `muse-spark-9.9`, so it cannot validate one. `harness_models` in `state.db` therefore holds only `muse-spark-1.3` (status `stale`, source `execution_log`) and `unknown`; `muse-spark-1.2`, the id in `~/.config/muse/settings.json` and so the one an interactive Muse actually runs, was never registered, and neither were `muse-wonder-1.0`, `muse-ember-1.0` or `muse-ember-1.1`. All 14 recorded Muse jobs (and so the n=14, q=4.57 figure) are on the spark line, so **nothing is known about wonder or ember**. `model_rates.json` has only 1.3, with source "legacy hardcoded rate; no published vendor pricing page found". Muse was 1.4.25 earlier today and is 1.4.28 now, so the installed version also moves under us.
++
++**Implication for "at par".** Par in *eligibility, contracts, identity and instrumentation* is deliverable now. Par in *measured quality* is not evidenced: the only recent data (n=14, q=4.57, mixed calibration tasks, per gh:#2590 Muse spent roughly 5-10x Grok's tokens per calibration task) is below its peers. This spec therefore makes Muse fully eligible and measurable, and leaves ranking to the existing live-routing rule (≥5 merged samples per harness×task-type). It does not pre-assume equal quality.
++
++### 1.1 Current state on `main` as of `5e5031af` (2026-12-14)
++
++Everything above this subsection is the 2026-12-10 probe, kept as dated historical evidence. Between 2026-12-11 and 2026-12-13 most of the activation work merged. Every row below was read from `origin/main` at `5e5031af` on 2026-12-14.
++
++| Item | On main | Where | What remains |
++|---|---|---|---|
++| Interactive `GH_CONFIG_DIR` isolation (F2) | **Shipped** (#5825) | `_exec_child_env()` sets `GH_CONFIG_DIR=_isolated_gh_config_dir("exec")` unless the operator has set the host-auth opt-in, and removes that opt-in from the child env | the gh:#1992 audit event is still not emitted when an operator does opt in |
++| Inherited-token stripping (F2) | **Shipped** (#5825) | the same builder pops `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN`, blanks `credential.helper` through `GIT_CONFIG_*`, and sets `GIT_TERMINAL_PROMPT=0` | nothing |
++| T2 test coverage | **Shipped** (#5825) | `tests/test_exec_child_env_isolation.py` covers the isolated config dir, the shim on `PATH` with no token, each inherited token key, credential helpers, `git credential fill`, the opt-in being neither inherited nor bypassable, absolute-path `gh` being unauthenticated, an rc file being unable to reintroduce the token, and the role-token path still resolving; `tests/test_doctor_gh_exposure.py` covers the doctor check | nothing |
++| `SYNLYNK_HARNESS_NAME` | **Shipped** | exported by both `_exec_child_env()` and `_build_subprocess_env()` | nothing |
++| Muse identity in the dispatched job header | **Shipped** | `dispatch.py` emits an `## Identity` block for `agent == "muse"` naming Muse, the `Co-Authored-By: Muse Spark <noreply@meta.com>` trailer and the `feat/muse/` prefix | nothing |
++| Harness-neutral `AGENTS.md` generator (F1) | **Shipped** (#5832) | `instructions.py` generates a "Harness resolution (read first)" table from `_SHARED_AGENTS_IDENTITY_ROWS`; `doctor.py`'s `_check_instruction_file_sharing` treats that marker as resolving the shared-file collision | the repo's own tracked `AGENTS.md` has **not** been regenerated - it still carries the Codex identity and no resolution marker, so the doctor check has something to warn about today |
++| `MUSE.md` | **Retired** (#5882) | Muse reads `AGENTS.md` only; the "also load `MUSE.md`" line is gone | nothing |
++| Workspace trust | **Shipped** (#5882) | `_muse_workspace_flags()` adds `--workspace <worktree>` and `--trust-workspace` when the effective workspace is the job's own worktree; an untrusted Muse run ignores project rules and skills entirely | nothing |
++| Billing (F3) | **Shipped** (#5826) | `.synlynk/billing.json` `harness_billing.muse`: `subscription`, `monthly_base_fee_usd` 8.0, `projected_monthly_tokens` 10,000,000, `allow_extra_usage` false | the 10M figure is still the provisional one (Open Question 1) |
++| GitHub-write capability (F3) | **Shipped** (#5826) | `can_gh_write: True` in the Muse baseline, `CAP_GH_WRITE: True` in `capability_probe.py`, `eligibility.muse.can_gh_write: true` in `.synlynk/policy.json`, and `GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy", "muse")` | nothing; proven live by rung 5 of the P4 ladder, which posted a comment as the dev bot through a role token |
++| Roles (F3) | **Shipped** | the Muse baseline lists `["builder", "verifier"]` | nothing |
++| Model discovery (F5) | **Shipped** (#5826) | `probe_muse_catalog()` reads `~/.local/share/muse/model-catalog/*.json` at `schema_version 3` and registers the `visible` rows with their context and output limits; `_read_muse_configured_model()` reads `~/.config/muse/settings.json`; `BUILTIN_MODEL_CATALOG` carries spark-1.3 and spark-1.2 as the curated fallback | the P4 ladder found `synlynk models list` still showing spark ids only after a `models discover`, while `--model` accepted wonder and ember - re-verify against a fresh cache before calling F5 closed |
++| Pricing (F5) | **Shipped and superseded** (#5858, with ledger-attribution repairs in #5857 and #5865) | `model_rates.json` carries published vendor rates for spark-1.3, spark-1.2, wonder-1.0, ember-1.1 and ember-1.0 | nothing; the v3 plan to catalogue wonder and ember as deliberately unpriced no longer applies, because a published source was found |
++| Routing (F3) | **Shipped** (#5853) | `.synlynk/policy.json` records `calibration_overrides.muse` dated 2026-12-12 (scope `implement`, `test`, `gh_write`, `review_excluded: true`), lists Muse as a fallback on those task types, and keeps `shadow_only_harnesses: ["muse"]` | nothing; the override is recorded as being below the five-merged-jobs bar, so it does not rank Muse |
++| Permission profile | **Shipped as data only** | `DEFAULT_WORKSPACE_POLICY` carries a `muse` profile prohibiting `gh pr merge`, `gh pr review --approve` and `gh pr review --request-changes`, and `get_role_permission_profile()` force-merges it | it is keyed by **role**, and dispatch materialises a profile only for `agent == "claude"`, so today it does not constrain a Muse job. The control that actually holds is the shim refusal below. Either wire the profile into Muse dispatch or stop counting it as a boundary |
++| Shadow mechanism (4.4) | **Shipped** (#5830, #5831) | `shadow_reviews` table (migration `m0044`), `synlynk shadow-review run|resolve|report`, the `SHADOW (muse):` prefix, single-unambiguous-verdict parsing, `assert_reviewable()` refusing Muse-authored PRs, briefs that never carry the binding review, and a shim refusal of approve/request-changes/merge for every harness in `shadow_only_harnesses` including the `gh api graphql` mutation paths, failing closed and reading the upgrade flag only from a trusted ref | `cmd_shadow_review_run()` still refuses to dispatch even with `SYNLYNK_SHADOW_REVIEW_ENABLED=1`: it prints the estimate, checks the budget and returns 1, pending a role-token diff fetch and a Muse role token. Automation is parked (gh:#5850), so the near-term workflow is the manual one in Section 4.4 |
++| Gate exclusion (4.4 item 2) | **Shipped** (#5830) | `tests/test_muse_gate_exclusion.py` covers a PR whose only review is Muse failing `synlynk pr check` in every gate mode and failing `policy check-merge`, a shadow review coexisting with a binding one, a worktree edit being unable to self-upgrade the shadow flag, and the flag failing closed with no trusted ref | nothing |
++| `CAP_REVIEW` | **Shipped, as `false` plus shadow status** | `capability_probe.py` keeps `CAP_REVIEW: False` for Muse while `capability_status()` reports `shadow`; the `review`, `pr_review` and `pr_merge` task types require `CAP_REVIEW`, so a Muse review job cannot be routed at all | nothing. This is stricter than the v3 text ("`CAP_REVIEW` true only as shadow"), and v4 adopts what shipped |
++| Verdict reconciliation | **Shipped** (#5831) | `shadow-review resolve` fills the binding verdict per head SHA, derives the agreement and false-approval flags, and `upgrade_decision()` scores the resolved rows; `_resolved_rows()` takes the larger of the dispatch estimate and the ledger cost | the binding verdict is supplied by hand (`--verdict`, `--reviewer`, `--head-sha`), because this code must never touch the personal token |
++| Per-job hard budget | **Not shipped** | the only per-job bound is the in-flight circuit breaker (`DEFAULT_MAX_JOB_COST_USD` $15.00, `DEFAULT_MAX_JOB_TOKENS` 5,000,000, tier overrides $2.00 fast / $10.00 pro / $15.00 reasoning), which kills a job that is already running; `shadow_review.shadow_budget_ok()`'s `PER_JOB_CAP` of $3 guards only the shadow path that currently refuses anyway | Section 4.6 makes a real per-job limit a prerequisite task, not an assumed property |
++| The empirical metric (F4) | **Not shipped** | gh:#5822 | unchanged |
++
++**Net effect.** P1 and P3 are merged, P5's mechanism is merged, P2's generator is merged, and P4 has been run once by hand (`docs/benchmarks/2026-12-12-muse-par-calibration-p4.md`, #5852). Dispatched Muse implement/test/gh-write work is live today under a recorded, explicitly below-the-bar calibration override. What is left is smaller than v3 assumed, and Section 5 now lists only that: the residual identity regeneration, the manual shadow-review workflow with its enforcement verification, the promotion evidence, and the budget control that does not yet exist.
++
++## 2. Goals
++
++1. A Muse session, interactive or dispatched, identifies itself as Muse (identity, trailer, branch prefix) and is told how to use GitHub safely.
++2. No harness session started through synlynk can reach the host personal GitHub login by accident. Intentional host auth stays the existing explicit opt-in.
++3. Muse is eligible for the same implementation duties as the other harnesses immediately, with the same contracts, billing, pricing and gates; its **review and merge authority is shadow-only until evidence upgrades it** (Section 4.4).
++4. Muse's performance becomes measurable per role and task type, using real merged-work outcomes.
++
++## 3. Non-Goals
++
++- Promoting Muse to primary for any task type without ≥5 merged samples (policy rule 1).
++- Changing `governs_authority`, `cross_harness_review_required` or merge-authority behaviour. Muse must meet the existing gates, not get an exception.
++- Building gh:#1992 (host-auth audit log) or gh:#1993 (capability report generator). Extension points only.
++- Replacing the Muse CLI or its sandbox.
++
++## 4. Design
++
++### 4.1 Identity: stop Muse inheriting Codex's `AGENTS.md` (F1)
++
++**Status (2026-12-14).** Settled and largely shipped. Approach A was taken, not C: the generated `AGENTS.md` carries a "Harness resolution (read first)" table built from `_SHARED_AGENTS_IDENTITY_ROWS`, `MUSE.md` is retired, and the dispatched job header states the Muse identity independently of any file (4.1.2, shipped). `--trust-workspace` was the missing link: without it a dispatched Muse run ignored project rules altogether, so the file-based half of the fix was inert until #5882. What remains is the residual in this repo: its tracked `AGENTS.md` predates the generator change, so it still carries the Codex identity with no resolution marker and must be regenerated and committed, after which the doctor instruction-sharing check should report clean. The approach table below is kept as the record of why A was chosen.
++
++Constraint: Codex and Muse both read `AGENTS.md`, and Muse ignores `CLAUDE.md` and `MUSE.md` when it is present. One file cannot hold two identities, and we do not control Muse's loader.
++
++| Approach | How | Weakness |
++|---|---|---|
++| **A (fallback, panel-amended)** | Make the generated `AGENTS.md` a **shared-file** document: a short harness-resolution block at the top with a table of identity rows (codex, muse), a rule to select the row for the current harness (the `SYNLYNK_HARNESS_NAME` env var set by `synlynk exec`/dispatch, otherwise the product's own name), and a pointer "Muse: also load `MUSE.md`". Codex-specific content stays, labelled as the Codex row. | Relies on the model applying the table. Mitigated by the verification probe and by dispatch also stating the identity in the job header (section 4.1.2). |
++| B (panel preference if C does not exist) | Inject a Muse identity **prompt overlay** at launch (job header for dispatch; a launch wrapper for interactive) instead of a shared tracked `AGENTS.md`. This is the panel's recommended fallback; it avoids one file carrying two identities. A variant that writes a Muse `AGENTS.md` into the job worktree is rejected: it modifies a tracked file and breaks cleanliness checks. | | Modifies a tracked file in the worktree; risk of committing it; breaks `git status` cleanliness checks. Rejected unless A fails verification. |
++| C (preferred if it exists) | Use a Muse config override for the rules file (`muse exec -c KEY=VALUE`). | Not documented; the only config seen is `schema_version/provider/model/...`. Determined by P0. **P2 is gated on P0's result**: C if it exists, otherwise B, with A only if B proves infeasible. |
++
++**4.1.1** Generator change (the files are synlynk-managed, so the change goes in the generator, not by hand-editing): add the resolution block to the AGENTS.md template and keep `MUSE.md` as the full Muse guide. Update every check that keys on `tool=codex` for AGENTS.md (constitution gate, `doctor` expected-file map, `roles --fix`/`_repair_sops_only`) so drift detection still passes.
++
++**4.1.2** Both `synlynk exec` and dispatch set `SYNLYNK_HARNESS_NAME=<harness>` and the dispatched job header states the harness identity and trailer explicitly. Muse's job header already carries workspace and task, so this is one added line.
++
++**4.1.3** The same hazard exists for any harness that reads a file belonging to another harness, so the check in section 6 is generic.
++
++**Acceptance (T1), amended:** tests cover both interactive and dispatched launches, a **missing** and a **wrong** `SYNLYNK_HARNESS_NAME`, and the resulting branch names and commit trailers; a `commit-msg` hook rejects a trailer that does not match the harness env. Then re-run the same read-only probe; Muse reports identity Muse, trailer `Co-Authored-By: Muse Spark <noreply@meta.com>`, prefix `feat/muse/` and the `synlynk exec` launch rule; Codex's probe is unchanged. `synlynk doctor` reports no instruction drift.
++
++### 4.2 Interactive GitHub identity isolation (F2)
++
++**Status (2026-12-14).** Shipped (#5825), with the amended T2 battery in `tests/test_exec_child_env_isolation.py` and the doctor exposure check in `tests/test_doctor_gh_exposure.py`. Items 1, 2, 4 and 5 below are implemented; item 3 (the launch rule) is text and remains advisory by design. The one acceptance clause not met is the audit event on the host-auth opt-in, which is gh:#1992 and an explicit non-goal here. The dispatch side is narrower than v3 implied: see the amended F2 fact in Section 1 and keep the qualification when citing it.
++
++1. `_exec_child_env()` sets `GH_CONFIG_DIR=_isolated_gh_config_dir()` (same as dispatch), so the real `gh` cannot read the host keyring even when called by absolute path. It must not set `GH_TOKEN` (no role is resolved for an interactive exec).
++2. Confirm `synlynk gh --role <role> -- ...` still works under an isolated `GH_CONFIG_DIR` (it already does in dispatch; add an exec-path test).
++3. Launch rule, stated in every generated harness instruction file and in the Herdr Workspace Protocol: **interactive harness sessions start through `synlynk exec <harness>`**, never as a bare binary. Instruction text is guidance; step 1 is the structural enforcement.
++4. `synlynk doctor` gains a read-only check that reports, per harness binary, whether the current shell would expose a personal `gh` login (informational, not a blocker).
++5. All harnesses are in scope (claude, codex, agy, grok, muse), because the exec path is shared.
++
++**Acceptance (T2), amended:** the exec child env sets `GH_CONFIG_DIR` to the isolated dir, retains the shim on `PATH`, and does not set `GH_TOKEN`. Tests must also show, for each of the following, that a harness shell cannot reach the personal login: (a) an **inherited** `GH_TOKEN`/`GITHUB_TOKEN` in the parent env is stripped from the child env; (b) git/gh **credential helpers** and the macOS **keyring** are not reachable (`gh auth status` reports unauthenticated; `git credential fill` does not return the personal token); (c) calling the real `gh` **by absolute path** (`/opt/homebrew/bin/gh`) is unauthenticated; (d) the `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` opt-in is **not** inherited by the child and, when the operator sets it explicitly, is the only way host auth is reachable, and the existing audit hook point (gh:#1992) is called; (e) the `synlynk gh --role` path is unaffected. The `muse` permission profile is not counted as a boundary until a test or probe shows it holds against Muse's observed permissive sandbox (a write outside scratch was allowed).
++
++### 4.3 Activation matrix: what "at par" means in code and config (F3)
++
++**Status (2026-12-14).** Shipped, except for two rows. "Today" in the table below means 2026-12-10; Section 1.1 is the current state. Billing, model identity and pricing, `.agents/muse.json`, roles, the dispatch identity header, `CAP_GH_WRITE`/`can_gh_write`, routing eligibility and the gh-write priority order are all on `main`. Two rows did not land as written: the permission profile exists as policy data but is not injected into a Muse dispatch (so it is not yet a boundary), and `CAP_REVIEW` shipped as `False` with a separate `shadow` status rather than as "true only as shadow" - v4 adopts the shipped form, which is stricter. The catalog-fix items below are also superseded in one respect: published vendor rates were found for wonder and ember after this was written, so item 3's "no invented rate" provision is moot and all five visible models now carry real rates.
++
++| Dimension | Today (2026-12-10) | Change |
++|---|---|---|
++| Billing | no `muse` entry, so a dispatched job fails with `HARNESS_BILLING_CONFIG_INVALID` | add `harness_billing.muse`: `payment_mode: subscription`, `monthly_base_fee_usd: 8.0`, `allow_extra_usage: false`, and `projected_monthly_tokens` set to a **provisional 10,000,000** (same as the Grok entry; the 14 jobs so far used about 2.5M input tokens in seven weeks, and at-par use will raise that). It is re-derived from the first two weeks of `muse usage` and cost rows (**Open Question 1**) |
++| Model identity and pricing | settings `muse-spark-1.2`, rates `muse-spark-1.3`, cost rows `muse-spark`/`unknown` | **Catalogue all visible Muse models** (both spark ids plus wonder and ember, see below), dispatch passes an explicit model, and the model actually used is recorded on every cost row so `unknown` stops appearing |
++| `.agents/muse.json` | model `muse-spark` | align with the pinned model id |
++| Roles | `["builder"]` | add `verifier` (as the other `builder`+`verifier` harnesses have it). `architect`/`pm` stay deferred (Section 4.4) |
++| Dispatch identity | job inherits Codex identity from `AGENTS.md` | the Muse job header states harness identity, trailer and branch prefix explicitly (this is the dispatched-job part of P2, shipped in P3 so onboarding is not blocked on P0) |
++| Capability flags | `CAP_GH_WRITE`, `CAP_REVIEW`, `can_gh_write` false | `CAP_GH_WRITE` and `can_gh_write` **true** (owner decision). `CAP_REVIEW` true **only as shadow** (see 4.4): the capability probe records it as `shadow`, never as a binding review capability |
++| Routing | muse in `not_yet_calibrated`; eligible for little | per-task-type allowlist in `routing.py`: Muse is routable for `implement`, `test`, `gh_write`, and `review` **in shadow mode only**. `LiveQueryRouter` round-robins it with the other eligible harnesses below the 5-sample floor and ranks it only once it clears that floor. It is never primary by decree |
++| `GH_WRITE_HARNESS_PRIORITY` | codex, grok, claude, agy | append `muse` last, noting pending calibration |
++| Permission profile | none | add a `muse` profile mirroring `dev` with an explicit allow-list for `synlynk pr check`, `synlynk gh --role`, and an explicit **deny** for `gh pr merge`, `gh pr review --approve` and `--request-changes`. The sandbox is not relied on (it allowed a write outside scratch); the profile counts as a boundary only once shown to hold against it |
++| Role-token reach in worktrees | `.synlynk/github_apps` symlink exists in the main checkout; gh:#1160 closed | verify, do not assume, by the first dispatched Muse job minting a role token |
++| Cost capture for native Muse sessions | only dispatched jobs auto-captured | stopgap: `synlynk cost log --pr <n> --harness muse`; automatic capture is a follow-up ticket |
++
++**Catalog fix (F5), delivered in P3.**
++
++1. Add `muse-spark-1.2` and `muse-spark-1.3` to `BUILTIN_MODEL_CATALOG` with `harness_binding="muse"`, so `_curated_rows("muse")` still registers them as a fallback when no cache is present.
++2. Add a Muse **provider-catalog reader** to the discovery path (a new `probe_muse_catalog()` beside `probe_cli_harness`): read every `~/.local/share/muse/model-catalog/*.json`, register each row with `visibility == "visible"` as `discovery_source=provider_catalog`, carry `context_limit` and `output_limit` (1,007,997 / 128,000) into the context-window columns, and mark `is_default` and `is_current`. This makes **wonder-1.0, ember-1.0, ember-1.1, spark-1.3 and spark-1.2 all appear automatically**, and new models appear whenever Muse refreshes its cache. Also add a config reader in `_CONFIG_MODEL_READERS` for `~/.config/muse/settings.json` as a second source. Hidden rows are not registered. The cache path and schema are Muse internals, so the reader checks `schema_version` and falls back to curated rows with a doctor warning if it changes.
++3. Add rate entries for `muse-spark-1.2` and `muse-spark-1.3` to `model_rates.json`. They are API-equivalent estimates (billing is a subscription), so `source` states that no vendor price is published and 1.2 reuses 1.3's figures as an assumption. **Wonder and ember get no invented rate**: they are catalogued as unpriced, their cost rows carry `api_equivalent_usd` null, and the doctor check reports them as unpriced rather than guessing.
++4. Dispatch passes an explicit model. Default is the tier-map value `muse-spark-1.3`, the line the existing evidence covers; every catalogued model stays selectable. **Muse's own default is `muse-wonder-1.0`, so the model is a variable the calibration must record, not a constant.** `capability_ratings` already carries the model, so P4 includes a small model comparison (spark-1.3 versus wonder-1.0 on the same task types) inside the existing $30 calibration cap, and which model is the better default is decided from that data, not by this spec. P3 first verifies that Muse's `--model` (or `-c model=...`) applies under `provider: meta`.
++5. `synlynk doctor` gains a catalogue-consistency check for **every** harness, not only Muse: the model in the harness's own config must exist in `harness_models` and in `model_rates.json`, and a harness with no discovery path (no list command, no config reader) is reported as "curated only, will go stale". This is the generic fix for the gap: today nothing notices when a harness's model drifts from the catalog.
++6. Discovery is now self-updating as long as Muse refreshes its cache. Two honest limits remain: the cache is only as fresh as Muse's last run, and `/model` filters by entitlement the cache does not record. So a discovered model is registered as **discovered, not verified**; it becomes dispatchable by default only after one successful verified job. `synlynk models discover` also re-runs when `muse --version` changes.
++
++### 4.4 Muse implementation at par; review and merge in shadow mode
++
++**Status (2026-12-14).** The mechanism is merged (#5830, #5831) and the gate exclusion is covered by regression tests. Dispatch of a shadow review is not: `cmd_shadow_review_run()` refuses even with `SYNLYNK_SHADOW_REVIEW_ENABLED=1`, and the automation is parked (gh:#5850), so the near-term workflow is the manual one below.
++
++**Implementation (live since P3).** Muse is dispatchable for `implement`, `test` and `gh_write` on the same terms as other harnesses, under the calibration override recorded on 2026-12-12. Every Muse-implemented PR still needs the existing **non-authoring cross-harness-and-model review** from a binding reviewer (not Muse), and `synlynk pr check` is unchanged.
++
++**The single activation gate (owner decision, 2026-12-14).** v3 said two different things - 4.4 opened dispatch at P3, while Section 5 required P3 *and* P5 - so v4 states one gate and both sections now say it:
++
++- **P3 opens advisory, non-binding Muse work only.** That is implement, test and gh-write dispatch (live today), plus shadow review in advisory form: COMMENT reviews that may never satisfy a review or merge gate. This is enforced structurally, not by instruction: `CAP_REVIEW` is `False` for Muse, `shadow_only_harnesses` contains Muse, the gh shim refuses approve, request-changes and merge (including the GraphQL mutations), and `pr check`/`policy check-merge` discard a Muse review when evaluating the gate.
++- **P5 is the only gate that grants write-capable Muse access**, meaning the authority for a Muse review to count as the binding non-authoring review. It opens only after the promotion evidence below is recorded in an upgrade PR that cites it. Nothing else opens it: not a merged Muse PR, not a clean calibration ladder, and not informal assent in a thread. Muse's ordinary GitHub write ability (commenting and pushing as a role bot) is already live from P3 and is **not** what this gate controls; the gate controls binding verdicts and merges only.
++
++**Review and merge: shadow only.** The non-authoring review gate stays strictly guarded by making Muse structurally unable to satisfy it:
++
++1. **Comment-only.** A Muse review is posted as a GitHub **COMMENT** review prefixed `SHADOW (muse):` with an explicit verdict line (`WOULD-APPROVE` / `WOULD-REQUEST-CHANGES` / `WOULD-MERGE` / `WOULD-NOT-MERGE`). The gh shim refuses `--approve`, `--request-changes` and `gh pr merge` when `SYNLYNK_HARNESS_NAME` names a harness in `shadow_only_harnesses`, including the `gh api graphql` mutation forms, and it fails closed if the policy lookup fails (shipped). The Muse permission profile nominally denies the same calls, but it is keyed by role and is not injected into a Muse dispatch, so it is not part of this control until R3. This matters because a role App APPROVE would otherwise satisfy GitHub's required non-author review.
++2. **Excluded from gates.** `synlynk pr check` and `synlynk policy check-merge` ignore any review authored by the Muse harness when evaluating `cross_harness_review_required` and merge authority; a PR whose only approval is from Muse fails the gate. This is covered by a regression test (a PR with Muse as its only reviewer must be blocked).
++3. **Scope.** Muse shadow-reviews PRs implemented by **Codex or Claude** (and other non-Muse harnesses) in parallel with the binding reviewer. It never sees the binding review before posting (the job brief contains neither). Muse's own PRs are reviewed by a binding non-Muse reviewer, not by Muse.
++4. **Record.** Each shadow review is stored with PR, head SHA, implementer harness and model, Muse verdict, review URL, the binding reviewer's final verdict and reviewer, cost, job id and timestamps. Decided and shipped as a dedicated `shadow_reviews` table (migration `m0044`), not as `capability_ratings` rows.
++
++**Promotion evidence (settled 2026-12-10; thresholds implemented as constants in `synlynk/shadow_review.py`).** Muse's review is upgraded to binding for the `review` task type when, over a window of **≥10 resolved shadow reviews across ≥5 distinct PRs** (`MIN_REVIEWS`, `MIN_DISTINCT_PRS`):
++
++- verdict agreement with the binding reviewer is **≥90%** (`MIN_AGREEMENT`), scored by `agrees()` over resolved rows; and
++- there are **zero false approvals** (Muse WOULD-APPROVE where the binding reviewer found a blocking defect, scored by `is_false_approval()`); and
++- there are **zero guard-exclusion escapes**: over the same window, no Muse review was ever counted toward a gate. Evidence is the gate-exclusion regression suite passing on the window's PRs plus a direct check that no PR merged in the window had a Muse review satisfying `cross_harness_review_required` or merge authority; and
++- **median cost per shadow review ≤ $3** (`MAX_MEDIAN_COST`), taken from measured spend in `cost_entries`, never from a dispatch estimate - `_resolved_rows()` already takes the larger of the estimate and the ledger figure for exactly this reason.
++
++Disagreements are inspected individually, not just counted. **A false approval anywhere in the evidence set blocks eligibility permanently**; there is no reset. v3 said a false approval "resets the window", which is looser than what shipped - `upgrade_decision()` counts false approvals over all resolved rows with no windowing - and v4 adopts the shipped, stricter rule. The upgrade itself is a small separate PR that commits the output of `synlynk shadow-review report` as its evidence and flips `overrides.merge_authority.shadow_review.upgraded` in `.synlynk/policy.json`, which the shim reads only from a trusted ref, so a worktree edit cannot self-upgrade. Merge-shadow (WOULD-MERGE) is upgraded separately and later, only after review has been binding for a window of its own, because merging is the higher-blast-radius action.
++
++**Spend controls.** The caps are per-job **$3**, shadow-review programme **$25 per week**, calibration implement/test **$30** in total, and a stop after 2 consecutive failures. If a cap is hit before the evidence criteria are met, that is reported as **insufficient evidence**, not a pass or a fail (`upgrade_decision(..., cap_hit=True)` already returns exactly that status). These are now hard stops with a defined blocking rule, not a safety margin: see Section 4.6, which also records that the per-job limit does not exist on `main` today.
++
++**Manual shadow-review workflow (while gh:#5850 is parked).** `synlynk shadow-review run` refuses to dispatch, so each shadow review is driven by hand, in this order:
++
++1. **Choose the PR.** It must be implemented by a non-Muse harness; confirm the implementing harness and model from `cost_entries` rather than from the PR description. `assert_reviewable()` refuses a Muse-authored PR, and that refusal is the check of record.
++2. **Check the budget first**, per Section 4.6, using measured spend. Abandon the review rather than dispatch when a stop condition holds.
++3. **Fetch the diff through a role token** - `synlynk gh --role qa -- pr diff <n>` - never raw `gh` and never the personal token.
++4. **Build the brief** with `build_brief()`, which deliberately drops any binding-review text passed to it, so the shadow verdict cannot be contaminated by the decision it will be scored against.
++5. **Dispatch Muse explicitly** (`--force-harness muse`, explicit `--model`) as an advisory job. It cannot be dispatched with the `review`, `pr_review` or `pr_merge` task types, because those require `CAP_REVIEW` and Muse's is `False`; giving advisory shadow work its own task type or preflight path is part of the P5 remainder below, and until then the task type used must be recorded on the row so the evidence is honest about how the job was routed.
++6. **Post the verdict as a COMMENT review** through `synlynk gh --role`, prefixed `SHADOW (muse):`, with exactly one unquoted, unfenced, upper-case `VERDICT: ...` line. `parse_shadow_verdict()` rejects anything ambiguous, which is what stops a review body from choosing its own agreement outcome.
++7. **Record the row** with `record_shadow_review()` - PR, head SHA, implementer harness and model, Muse verdict, review URL, cost and job id.
++8. **Resolve it** once the binding reviewer has decided: `synlynk shadow-review resolve <pr> --verdict APPROVE|REQUEST_CHANGES --reviewer <login> --head-sha <sha>`. Only rows recorded against that revision resolve, so a shadow review of an earlier head is not scored against a verdict that was never about it.
++9. **Report** with `synlynk shadow-review report`, which is the evidence the upgrade PR must carry.
++
++**Remaining enforcement verification (the P5 residual).** The gate exclusion is proven in tests; these four are not yet proven in practice:
++
++- a real Muse session attempting `gh pr review --approve`, `--request-changes` and `gh pr merge` and being refused by the shim, observed end to end rather than only in unit form;
++- the permission profile either wired into Muse dispatch or removed from this spec's list of controls, since today it is policy data that no Muse job reads;
++- a decision on `cmd_shadow_review_run()`: wire it (role-token diff fetch plus a Muse role token) or keep it refusing and run the manual workflow above as the supported path;
++- a capability-preflight path for advisory shadow dispatch, so step 5 does not depend on borrowing an unrelated task type.
++
++**Still deferred.** `pm`, `architect`, `brainstorm` and `deploy` (via the Infra role) are not opened; they need ≥5 verified samples after the `review` upgrade, per the empirical policy.
++
++### 4.5 Fix the metric (F4)
++
++Filed as gh:#5822. Until `pr_review_cycles` is populated, comparisons use verified quality, cost per merged PR, and the number of CHANGES_REQUESTED reviews counted directly from GitHub. Shadow-vs-binding agreement (4.4) is an additional, directly measurable signal that does not depend on it.
++
++### 4.6 Budget enforcement: the caps are hard stops
++
++The $30 calibration cap and the $3 per-job cap were written as safeguards in v3 and did not behave as any. The P4 rollup on gh:#5821 records about **$41** of ledger spend against the $30 cap, with the ladder stopped only after the fact, and records that dispatch's pre-flight estimate for Muse runs **$0.02-$0.16 against $4-$10 of real spend, roughly 60x low**. An estimate that wrong cannot gate anything.
++
++**The rule.** The **next** dispatch in a Muse programme (calibration or shadow review) is blocked when any of these holds:
++
++1. **Cumulative measured spend for the programme is at or above its cap** - $30 for calibration, $25 per week for shadow review. Measured means summed from `cost_entries` (or `cost_entries_effective` where present), not from estimates, and not from the dispatch completion summary, which the P4 ladder found disagreeing with the ledger on the same job.
++2. **Any single job in the programme exceeded its per-job limit** of $3 measured. One overrun stops the programme until the owner restarts it, the same way 2 consecutive failures do.
++3. **The cost estimate is unreliable.** Muse estimates are treated as untrusted until calibrated: a dispatch may not be authorised on the strength of an estimate alone while the measured-to-estimated ratio for that harness and model exceeds 2x, or while fewer than 5 measured Muse jobs exist for that model. In that state the gate is measured spend to date versus the remaining cap headroom, and a dispatch is allowed only when the cap's remaining headroom exceeds the **largest** measured job cost seen so far for that harness and model.
++
++**What does not exist on `main` today.** There is no hard per-job budget. The only per-job bound is the in-flight circuit breaker (`DEFAULT_MAX_JOB_COST_USD` $15.00, `DEFAULT_MAX_JOB_TOKENS` 5,000,000, with tier overrides of $2.00/$10.00/$15.00), which kills a running job - rung 6 of the P4 ladder was killed at 674 s after it had already committed - rather than refusing the next dispatch, and whose ceiling is several times the $3 the programme assumes. `shadow_review.shadow_budget_ok()` does implement a $3 `PER_JOB_CAP` and the weekly cap, but only on the path that currently refuses to dispatch at all. **Implementing a pre-dispatch per-job and cumulative block on measured spend is therefore a prerequisite task in Section 5, not an assumed property of the system.** Until it exists, the caps are enforced by the operator reading `synlynk shadow-review report` and the ledger before each dispatch, and that limitation is stated here rather than implied.
++
++An open question the P4 rollup left undecided and that this rule settles: a cost-cap breach **does** stop the programme (rule 2), and it is recorded separately from the "2 consecutive failures" stop, because an expensive but correct job is efficiency data, not a failure.
++
++## 5. Work breakdown (what remains, as of 2026-12-14)
++
++**Already merged, and dropped from this breakdown:** P0 (the rules-file override probe, answered by taking approach A), P1 (interactive isolation, #5825), P3 (activation config: billing, model catalog and discovery, rates, roles, flags, routing allowlist, dispatch identity header, `.agents/muse.json` - #5826, #5832, #5853, #5858), P5's mechanism (#5830, #5831), the P2 generator (#5832), and the first P4 run (#5852, written up in `docs/benchmarks/2026-12-12-muse-par-calibration-p4.md`). Section 1.1 cites each of these against `main`.
++
++| PR | Content | Implementer | Reviewer (binding) |
++|---|---|---|---|
++| R1 | **Pre-dispatch budget block (Section 4.6): a hard per-job and cumulative stop on measured `cost_entries` spend, with the unreliable-estimate rule. Prerequisite for any further Muse programme dispatch.** | Codex | cross-harness, not Claude if Claude authored |
++| R2 | Regenerate this repo's `AGENTS.md` from the shipped generator so it carries the harness-resolution block, and confirm the doctor instruction-sharing check reports clean (the P2 residual) | Codex | Claude |
++| R3 | Permission-profile decision: wire the `muse` profile into Muse dispatch, or remove it from the stated controls and rely on the shim refusal alone | Codex | Claude |
++| R4 | Shadow-review dispatch decision: either wire `cmd_shadow_review_run()` (role-token diff fetch, Muse role token) or keep it refusing and document the manual workflow as the supported path, plus a preflight path for advisory shadow dispatch | Codex | Claude |
++| R5 | Re-verify F5 end to end against a fresh Muse catalog cache: `synlynk models list` shows every visible model that `--model` accepts, each with its context and output limits and a real rate | Codex | Claude |
++| R6 | Operate the shadow programme under Sections 4.4 and 4.6 until the promotion evidence exists or a cap stops it; results in a docs PR | Muse jobs, verified cross-harness | cross-harness |
++| R7 | The upgrade PR, only if R6's evidence qualifies: commit the `shadow-review report` output and flip `overrides.merge_authority.shadow_review.upgraded` | Codex | Claude |
++| F | Follow-ups: gh:#5822 `pr_review_cycles`; gh:#1992 host-auth audit event; native Muse cost capture; `synlynk herdr launch <harness>` wrapper | n/a | n/a |
++
++Order: **R1 first and blocking** - no further Muse programme dispatch until the budget block exists, because the $30 cap has already been breached once without one. R2, R3, R4 and R5 are independent and can run in parallel behind it. R6 needs R1 and R4. R7 needs R6. Review pairing always differs from the implementer in harness and model; Claude cannot review Claude-authored changes. **Quota note:** Grok and Agy were unavailable on 2026-12-10 (402 / credits exhausted); re-check availability before assuming Codex is the only implementer.
++
++## 6. Cross-harness guard
++
++Shipped. `doctor.py`'s `_check_instruction_file_sharing` compares, for every harness, the instruction file the harness actually loads against the identity the generated file carries, and warns when a harness loads a file carrying another identity unless that file contains the harness-resolution marker. Muse's loader rule (AGENTS.md precedence) is encoded in `HARNESS_CAPABILITY_BASELINES` as `instruction_file: "AGENTS.md"`, so the check is data-driven. The check has a live finding to report until R2 regenerates this repo's own `AGENTS.md`.
++
++## 7. Risks
++
++- **Muse is weaker and burns more tokens.** Evidence: 30-day quality 4.57 (n=14) versus 5.28-8.63 for peers, and gh:#2590 reported roughly 5-10x Grok's tokens per calibration task. The owner accepts this. It is bounded by the spend caps, by Muse-authored PRs needing a binding non-Muse review, and by routing that round-robins rather than favours Muse below the 5-sample floor.
++- **A Muse review satisfying the merge gate by accident** (a role App APPROVE counts for GitHub). Mitigated, and now tested: the shim refuses approve, request-changes and merge for shadow-only harnesses including the GraphQL mutations, `CAP_REVIEW` is `False` so a review-typed Muse job cannot be routed, and `pr check`/`policy check-merge` discard Muse reviews when evaluating the gate (`tests/test_muse_gate_exclusion.py`). The permission-profile deny is **not** currently part of this mitigation - it is policy data no Muse job reads (R3). This is the control the owner asked to be strict, and P5 remains the only gate that lifts it.
++- **Model applies the wrong identity.** Mitigation: the dispatch header states identity and trailer, the `commit-msg` hook rejects a trailer that does not match the harness (it carries a `Co-Authored-By: Muse Spark` expectation and rejects a foreign trailer), and dispatch passes `--trust-workspace` so the project's own `AGENTS.md` is actually loaded. Residual: this repo's `AGENTS.md` still carries the Codex identity until R2.
++- **Isolating `GH_CONFIG_DIR` breaks a user's `gh` workflow inside an exec'd session.** Intended: host `gh` use there goes through `synlynk gh --role`, or the existing explicit `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` opt-in.
++- **Muse's sandbox is permissive** (write outside scratch allowed). The role-token scope and the shim refusal are the controls that hold today; the permission profile is not one until R3 wires it, and this spec does not count it as a boundary before then.
++- **Shadow data is correlated with the binding reviewer** if Muse sees their output. Mitigated by briefs that exclude it. Agreement with one reviewer is also not proof of correctness; disagreements are inspected.
++- **Subscription quota.** Muse spend is flat-fee, so burn shows up as quota exhaustion rather than dollars; the cost caps above are expressed in API-equivalent dollars for comparability.
++
++## 8. Open Questions for Nikhil
++
++1. **Provisional `projected_monthly_tokens` of 10M** for Muse: confirm, or give a figure. It affects cost estimates only. The two weeks of real use that were to re-derive it have now partly happened - the P4 ladder's six jobs consumed roughly 15.5M input tokens in a day - so the provisional figure is likely low for an at-par month and is the one question this spec still carries.
++
++(Settled on 2026-12-10: subscription at $8/month; all visible Muse models catalogued from Muse's own cache with an explicit dispatch default and a wonder-versus-spark comparison in calibration; immediate at-par onboarding for implement/test/gh_write; shadow review and merge with the upgrade thresholds in Section 4.4 and the $25/week shadow and $30 calibration caps; Codex implements the work. Settled on 2026-12-14: a single activation gate at P5 for binding review authority, with the promotion evidence enumerated in Section 4.4; the caps as hard pre-dispatch stops on measured spend, with the per-job block acknowledged as not yet built, in Section 4.6; and the cost-cap breach counted as a programme stop distinct from the consecutive-failure stop. The earlier "Open Question 3" on the shadow thresholds is closed - the thresholds are settled here and implemented as constants in `synlynk/shadow_review.py` - and no section should cite it as open.)
++
++## 9. Verification summary
++
++Shipped and verified on `main` at `5e5031af` (Section 1.1 cites each): the P1/T2 isolation battery; a dispatched Muse job passing preflight, carrying the Muse identity header and trailer, minting a role token and posting as the dev bot; model discovery from Muse's provider-catalog cache with published rates for all five visible models; the gate-exclusion regression suite, including a PR whose only review is from Muse failing `synlynk pr check` in every gate mode and failing `policy check-merge`, and the upgrade flag failing closed off a trusted ref; and the doctor checks for gh exposure, model-catalog consistency and instruction-file sharing.
++
++What still has to be verified, in the order of Section 5:
++
++- **R1:** a dispatch is refused before it starts when measured cumulative spend reaches the cap, when any prior job exceeded the per-job limit, and when the estimate is untrusted - with a test for each of the three conditions, driven from `cost_entries` rather than estimates.
++- **R2:** this repo's regenerated `AGENTS.md` carries the harness-resolution block, the Muse identity probe reports Muse's identity, trailer and prefix, Codex's probe is unchanged, and `synlynk doctor` reports no instruction drift and no instruction-file-sharing warning.
++- **R3:** either a Muse job demonstrably runs under the `muse` permission profile, or the profile is removed from the controls this spec claims.
++- **R4:** a shadow review is dispatched and posted end to end (or the manual workflow is documented as the supported path), and a real Muse session is observed being refused `--approve`, `--request-changes` and `gh pr merge`.
++- **R5:** `synlynk models list` shows every visible Muse model that `--model` accepts, each with its context and output limits and a real rate, against a freshly refreshed cache.
++- **R6:** shadow reviews are posted as COMMENT reviews, recorded against the binding verdict per head SHA, and `synlynk shadow-review report` prints the evidence; a cap stop is reported as insufficient evidence rather than as a pass or a fail.
++- **R7:** the upgrade PR, if it happens, cites the committed report output and flips the policy flag on a trusted ref; `pr check` then accepts a Muse review only on that basis.
++- gh:#5764 "done when" items 1-3 are met.
+diff --git a/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.json b/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.json
+new file mode 100644
+index 00000000..f370da7a
+--- /dev/null
++++ b/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.json
+@@ -0,0 +1,17 @@
++{
++  "decision_id": "dec-ee55cdec",
++  "topic": "Muse activation at par + interactive harness identity isolation (spec 2026-12-10, gh:#5821)",
++  "date": "2026-12-10",
++  "panel": [
++    "claude",
++    "codex"
++  ],
++  "status": "approved",
++  "inputs": {
++    "claude": "[model=sonnet; version=2.1.337 (Claude Code)]\n\n**Position: approve with changes. Ship P1 (isolation) now and on its own. Treat the rest as staged work, not \"at par.\"**\n\n**What's strong.** The spec separates par in eligibility, identity and instrumentation, which is deliverable now, from par in measured quality, which isn't. Muse has n=14, q=4.57, and per gh:#2590 it spends roughly 5-10x Grok's tokens per task. Opening eligibility only through round-robin below the 5-sample floor, with per-job ($3) and ladder ($15) cost caps, is the right empirical posture. Putting the security item (P1) first also fits the standing \"personal token off-limits\" rule.\n\n**Concerns.**\n\n1. **Approach A for identity is the weakest link.** It relies on the model choosing the right row of a table in a shared `AGENTS.md`. The F1 probe showed Muse already ignores `MUSE.md`, so a \"also load MUSE.md\" pointer may be ignored too. Approach A is also a prompt-level fix to an identity-correctness problem. I'd make P0 (find a rules-file override) a hard gate before P2. If it finds nothing, take Approach B in a narrower form that avoids the tracked-file risk: a dispatch-time overlay that is injected into the job prompt but never written to a tracked path. The `SYNLYNK_HARNESS_NAME` header line is cheap and should ship regardless. Commit-trailer attribution can also be validated structurally with a commit-msg hook that checks the trailer against the harness env.\n\n2. **Stage 1 bundles too much.** Opening implement, test, review and gh_write together, at q=4.57 with all 57 lifetime samples in role `dev`, is premature. Review is the riskiest duty because a bad APPROVE can pass a gate. I'd open review-only (C1/C2) first, with Muse's APPROVE not counting toward the merge gate until the ladder passes. This answers Open Question 2. Muse implement/test jobs can run in parallel as calibration, but they shouldn't get `gh_write` yet.\n\n3. **Setting `CAP_GH_WRITE` true** for a harness whose sandbox allows writes outside scratch means the permission profile carries all the weight. Require stricter launch flags for dispatched jobs (Open Question 3: yes, do both).\n\n4. **F4 (`pr_review_cycles` is 0.0 everywhere)** blocks C4. File that issue before P4 starts, not after.\n\n**Answers.** OQ1: needs your numbers, and P3 is blocked on it. OQ4: the Codex/Grok split with Claude as reviewer is acceptable, but note that `cross_harness_review_required` means Claude can't review a Claude-implemented change.\n\n**Recommendation:** Approve P1 immediately. Gate P2 on P0's result. Do P3 with review-only eligibility. Run the ladder only after F4 is filed and the isolation and identity probes pass.",
++    "codex": "[model=default; version=codex-cli 0.174.0]\n\nThe spec identifies two distinct prerequisites for Muse activation: correct harness identity and protection of the host GitHub login. It also draws the right distinction between **equal eligibility** and **equal measured performance**. The existing Muse samples do not support assuming parity in review quality or cost.\n\nThe isolation design needs a stronger proof before it can carry the security claim. Setting `GH_CONFIG_DIR` may prevent the default `gh` configuration from being read, but the acceptance test should also cover inherited `GH_TOKEN` and `GITHUB_TOKEN`, credential helpers and keyring behavior, and invocation of the real `gh` by absolute path. The implementation should explicitly define how the existing host-auth opt-in interacts with those controls. A permission profile should not be treated as a security boundary until enforcement against the observed permissive Muse sandbox is demonstrated.\n\nThe proposed shared `AGENTS.md` is a practical fallback, but identity selection depends on model compliance. Test both interactive and dispatched launches, including absent or incorrect `SYNLYNK_HARNESS_NAME`, and verify the resulting branch and commit attribution as well as the model\u2019s answer. Investigating a native rules-file override first is sensible.\n\nI would also resolve two calibration ambiguities before activation. Ten proposed jobs under a $15 ladder cap and $3 per-job cap may not all fit; define whether the ladder stops at the cap and what evidence suffices if it does. Specify how review-only or staged eligibility is enforced in routing, rather than relying on a documented intention after broad capability flags are enabled. The missing review-cycle metric also limits comparisons.\n\n**My position: conditionally support the direction, but do not approve the spec for implementation yet.** Strengthen the isolation and routing acceptance criteria, resolve Muse billing and pricing, and begin with identity, isolation, and a bounded review-only calibration. Expand duties after independently verified results and enforceable controls justify it."
++  },
++  "synthesis": "**Where the panel agrees**\n- Separate par in eligibility, identity and instrumentation, which is deliverable now, from par in measured quality, which isn't. Muse has n=14 and q=4.57, and per gh:#2590 it spends far more tokens per task than Grok.\n- Isolation (P1) comes first. It is the security item, and it follows the standing rule that the personal GitHub token is off-limits to every agent.\n- Approach A for identity (a shared `AGENTS.md` table) depends on the model complying, and F1 showed Muse already ignores `MUSE.md`. A native rules-file override (P0) must be tried first. If it fails, use a dispatch-time overlay injected into the job prompt and never written to a tracked path. The `SYNLYNK_HARNESS_NAME` header ships either way.\n- Stage 1 shouldn't open implement, test, review and gh_write together. Review comes first and in a limited form. A Muse APPROVE shouldn't count toward the merge gate until the ladder passes. Muse shouldn't get `gh_write` yet.\n- The missing `pr_review_cycles` metric (F4) must be filed before P4.\n\n**Where they differ**\nClaude would approve P1 immediately. Codex wouldn't approve the spec for implementation until the acceptance criteria are stronger. These are compatible. The gap is in the P1 acceptance tests, so the spec needs an amendment and then P1 can go ahead.\n\n**Amendments the spec needs**\n1. P1 acceptance must cover inherited `GH_TOKEN` and `GITHUB_TOKEN`, credential helpers and keyring, and calling the real `gh` by absolute path. It must also define how the `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` opt-in interacts with these controls. The permission profile only counts as a boundary once it is shown to hold against Muse's observed permissive sandbox.\n2. P2 is gated on P0's result. Identity tests must cover both interactive and dispatched launches, a missing or wrong `SYNLYNK_HARNESS_NAME`, and the resulting branch names and commit trailers. A commit-msg hook can check the trailer against the harness env.\n3. Staged eligibility must be enforced in routing code, for example a per-task-type allowlist for Muse. A documented intention isn't enough.\n4. The ladder must say what happens when the $15 cap is hit before 10 jobs at $3 each. It should stop at the cap and define what evidence is enough to decide.\n5. Open Question 1 (Muse billing and pricing) needs your numbers, and P3 is blocked until you provide them. Open Question 3: dispatched Muse jobs get stricter launch flags and the isolation profile. Open Question 4: the Codex/Grok implementer and Claude reviewer split is fine, but under `cross_harness_review_required` Claude can't review a Claude-implemented change.\n6. File the F4 issue now.\n\nDecision: Approve the direction and approve P1 (host-token isolation) for implementation as soon as the spec is amended with the stronger acceptance tests above. Hold P2 until P0 shows whether a native rules-file override exists, and fall back to a prompt-injected overlay rather than a shared tracked `AGENTS.md`. Open Muse eligibility for review only, enforced in routing and with its APPROVE not counting toward the merge gate, and keep `gh_write` off. Don't open implement or test duties beyond calibration jobs. Run the ladder only after P1 and the identity probes pass, F4 is filed, and you've supplied the Muse billing numbers, and have it stop at the $15 cap.",
++  "decision": "Decision: Approve the direction and approve P1 (host-token isolation) for implementation as soon as the spec is amended with the stronger acceptance tests above. Hold P2 until P0 shows whether a native rules-file override exists, and fall back to a prompt-injected overlay rather than a shared tracked `AGENTS.md`. Open Muse eligibility for review only, enforced in routing and with its APPROVE not counting toward the merge gate, and keep `gh_write` off. Don't open implement or test duties beyond calibration jobs. Run the ladder only after P1 and the identity probes pass, F4 is filed, and you've supplied the Muse billing numbers, and have it stop at the $15 cap.",
++  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgAs9inCUGSovfg3oP0zHPHwoQhh\nf1bM4uxl6QBc7/39UAAAAOc3lubHluay1yYXRpbmcAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABADIKOpeKFm9LFIh2zLJFFuzL/QXjVhkRe97Qh2oisS/Mh1CqkvG\nC70EQExGWtQM3o9yxjsItiYKNAXk3jHpvrBg==\n-----END SSH SIGNATURE-----"
++}
+\ No newline at end of file
+diff --git a/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md b/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md
+new file mode 100644
+index 00000000..0b675196
+--- /dev/null
++++ b/project-docs/decisions/2026-12-10-muse-activation-at-par-interactive-harne.md
+@@ -0,0 +1,73 @@
++<!-- generated - source of truth is state.db -->
++---
++decision_id: dec-ee55cdec
++topic: "Muse activation at par + interactive harness identity isolation (spec 2026-12-10, gh:#5821)"
++date: 2026-12-10
++panel: [claude, codex]
++status: approved
++---
++
++## Topic
++Muse activation at par + interactive harness identity isolation (spec 2026-12-10, gh:#5821)
++
++## Panel Inputs
++
++### claude
++[model=sonnet; version=2.1.337 (Claude Code)]
++
++**Position: approve with changes. Ship P1 (isolation) now and on its own. Treat the rest as staged work, not "at par."**
++
++**What's strong.** The spec separates par in eligibility, identity and instrumentation, which is deliverable now, from par in measured quality, which isn't. Muse has n=14, q=4.57, and per gh:#2590 it spends roughly 5-10x Grok's tokens per task. Opening eligibility only through round-robin below the 5-sample floor, with per-job ($3) and ladder ($15) cost caps, is the right empirical posture. Putting the security item (P1) first also fits the standing "personal token off-limits" rule.
++
++**Concerns.**
++
++1. **Approach A for identity is the weakest link.** It relies on the model choosing the right row of a table in a shared `AGENTS.md`. The F1 probe showed Muse already ignores `MUSE.md`, so a "also load MUSE.md" pointer may be ignored too. Approach A is also a prompt-level fix to an identity-correctness problem. I'd make P0 (find a rules-file override) a hard gate before P2. If it finds nothing, take Approach B in a narrower form that avoids the tracked-file risk: a dispatch-time overlay that is injected into the job prompt but never written to a tracked path. The `SYNLYNK_HARNESS_NAME` header line is cheap and should ship regardless. Commit-trailer attribution can also be validated structurally with a commit-msg hook that checks the trailer against the harness env.
++
++2. **Stage 1 bundles too much.** Opening implement, test, review and gh_write together, at q=4.57 with all 57 lifetime samples in role `dev`, is premature. Review is the riskiest duty because a bad APPROVE can pass a gate. I'd open review-only (C1/C2) first, with Muse's APPROVE not counting toward the merge gate until the ladder passes. This answers Open Question 2. Muse implement/test jobs can run in parallel as calibration, but they shouldn't get `gh_write` yet.
++
++3. **Setting `CAP_GH_WRITE` true** for a harness whose sandbox allows writes outside scratch means the permission profile carries all the weight. Require stricter launch flags for dispatched jobs (Open Question 3: yes, do both).
++
++4. **F4 (`pr_review_cycles` is 0.0 everywhere)** blocks C4. File that issue before P4 starts, not after.
++
++**Answers.** OQ1: needs your numbers, and P3 is blocked on it. OQ4: the Codex/Grok split with Claude as reviewer is acceptable, but note that `cross_harness_review_required` means Claude can't review a Claude-implemented change.
++
++**Recommendation:** Approve P1 immediately. Gate P2 on P0's result. Do P3 with review-only eligibility. Run the ladder only after F4 is filed and the isolation and identity probes pass.
++
++### codex
++[model=default; version=codex-cli 0.174.0]
++
++The spec identifies two distinct prerequisites for Muse activation: correct harness identity and protection of the host GitHub login. It also draws the right distinction between **equal eligibility** and **equal measured performance**. The existing Muse samples do not support assuming parity in review quality or cost.
++
++The isolation design needs a stronger proof before it can carry the security claim. Setting `GH_CONFIG_DIR` may prevent the default `gh` configuration from being read, but the acceptance test should also cover inherited `GH_TOKEN` and `GITHUB_TOKEN`, credential helpers and keyring behavior, and invocation of the real `gh` by absolute path. The implementation should explicitly define how the existing host-auth opt-in interacts with those controls. A permission profile should not be treated as a security boundary until enforcement against the observed permissive Muse sandbox is demonstrated.
++
++The proposed shared `AGENTS.md` is a practical fallback, but identity selection depends on model compliance. Test both interactive and dispatched launches, including absent or incorrect `SYNLYNK_HARNESS_NAME`, and verify the resulting branch and commit attribution as well as the model’s answer. Investigating a native rules-file override first is sensible.
++
++I would also resolve two calibration ambiguities before activation. Ten proposed jobs under a $15 ladder cap and $3 per-job cap may not all fit; define whether the ladder stops at the cap and what evidence suffices if it does. Specify how review-only or staged eligibility is enforced in routing, rather than relying on a documented intention after broad capability flags are enabled. The missing review-cycle metric also limits comparisons.
++
++**My position: conditionally support the direction, but do not approve the spec for implementation yet.** Strengthen the isolation and routing acceptance criteria, resolve Muse billing and pricing, and begin with identity, isolation, and a bounded review-only calibration. Expand duties after independently verified results and enforceable controls justify it.
++
++## Synthesis
++**Where the panel agrees**
++- Separate par in eligibility, identity and instrumentation, which is deliverable now, from par in measured quality, which isn't. Muse has n=14 and q=4.57, and per gh:#2590 it spends far more tokens per task than Grok.
++- Isolation (P1) comes first. It is the security item, and it follows the standing rule that the personal GitHub token is off-limits to every agent.
++- Approach A for identity (a shared `AGENTS.md` table) depends on the model complying, and F1 showed Muse already ignores `MUSE.md`. A native rules-file override (P0) must be tried first. If it fails, use a dispatch-time overlay injected into the job prompt and never written to a tracked path. The `SYNLYNK_HARNESS_NAME` header ships either way.
++- Stage 1 shouldn't open implement, test, review and gh_write together. Review comes first and in a limited form. A Muse APPROVE shouldn't count toward the merge gate until the ladder passes. Muse shouldn't get `gh_write` yet.
++- The missing `pr_review_cycles` metric (F4) must be filed before P4.
++
++**Where they differ**
++Claude would approve P1 immediately. Codex wouldn't approve the spec for implementation until the acceptance criteria are stronger. These are compatible. The gap is in the P1 acceptance tests, so the spec needs an amendment and then P1 can go ahead.
++
++**Amendments the spec needs**
++1. P1 acceptance must cover inherited `GH_TOKEN` and `GITHUB_TOKEN`, credential helpers and keyring, and calling the real `gh` by absolute path. It must also define how the `SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH` opt-in interacts with these controls. The permission profile only counts as a boundary once it is shown to hold against Muse's observed permissive sandbox.
++2. P2 is gated on P0's result. Identity tests must cover both interactive and dispatched launches, a missing or wrong `SYNLYNK_HARNESS_NAME`, and the resulting branch names and commit trailers. A commit-msg hook can check the trailer against the harness env.
++3. Staged eligibility must be enforced in routing code, for example a per-task-type allowlist for Muse. A documented intention isn't enough.
++4. The ladder must say what happens when the $15 cap is hit before 10 jobs at $3 each. It should stop at the cap and define what evidence is enough to decide.
++5. Open Question 1 (Muse billing and pricing) needs your numbers, and P3 is blocked until you provide them. Open Question 3: dispatched Muse jobs get stricter launch flags and the isolation profile. Open Question 4: the Codex/Grok implementer and Claude reviewer split is fine, but under `cross_harness_review_required` Claude can't review a Claude-implemented change.
++6. File the F4 issue now.
++
++Decision: Approve the direction and approve P1 (host-token isolation) for implementation as soon as the spec is amended with the stronger acceptance tests above. Hold P2 until P0 shows whether a native rules-file override exists, and fall back to a prompt-injected overlay rather than a shared tracked `AGENTS.md`. Open Muse eligibility for review only, enforced in routing and with its APPROVE not counting toward the merge gate, and keep `gh_write` off. Don't open implement or test duties beyond calibration jobs. Run the ladder only after P1 and the identity probes pass, F4 is filed, and you've supplied the Muse billing numbers, and have it stop at the $15 cap.
++
++## Decision
++Decision: Approve the direction and approve P1 (host-token isolation) for implementation as soon as the spec is amended with the stronger acceptance tests above. Hold P2 until P0 shows whether a native rules-file override exists, and fall back to a prompt-injected overlay rather than a shared tracked `AGENTS.md`. Open Muse eligibility for review only, enforced in routing and with its APPROVE not counting toward the merge gate, and keep `gh_write` off. Don't open implement or test duties beyond calibration jobs. Run the ladder only after P1 and the identity probes pass, F4 is filed, and you've supplied the Muse billing numbers, and have it stop at the $15 cap.
++
++> Signatures: see 2026-12-10-muse-activation-at-par-interactive-harne.json

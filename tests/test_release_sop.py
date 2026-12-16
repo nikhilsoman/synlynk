@@ -125,12 +125,12 @@ def test_check_and_trigger_post_release_all_done(tmp_path, monkeypatch):
     conn.commit()
 
     called = []
-    def mock_execute_sop(version=None, repo_root=".", dry_run=False):
+    def mock_execute_sop(version=None, repo_root=".", dry_run=False, *, candidate=None):
         called.append(version)
         return {"success": True}
 
     # Simulate unlocked publication gate to retain unit coverage of post-gate trigger wiring.
-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", mock_execute_sop)
 
     res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
@@ -175,7 +175,7 @@ def test_check_and_trigger_post_release_equal_version_remains_active(tmp_path, m
     conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
     conn.commit()
     called = []
-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", lambda **kwargs: called.append(kwargs) or {"success": True})
     assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is not None
     assert called[0]["version"] == "v0.33.0"
@@ -251,7 +251,7 @@ def test_check_and_trigger_post_release_skips_existing_release_commit(tmp_path, 
     def fail_if_called(**kwargs):
         pytest.fail("shipped release triggered the post-release SOP again")
 
-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", fail_if_called)
 
     assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is None
@@ -274,7 +274,7 @@ def test_create_and_push_git_tag_refuses_when_head_already_tagged(tmp_path, monk
             return subprocess_mod.CompletedProcess(args, 1, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 
-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr(subprocess_mod, "run", fake_run)
     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
     assert ok is False
@@ -303,7 +303,7 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
             return subprocess_mod.CompletedProcess(args, 0, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 
-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr(subprocess_mod, "run", fake_run)
     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
     assert ok is True
@@ -384,6 +384,58 @@ def test_reconcile_latest_release_does_not_promote_on_other_lookup_errors(monkey
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("object_type,peeled,message", [
+    ("tag", "stale", "synlynk-release: stale"),
+    ("commit", "head", "synlynk-release: head"),
+    ("tag", "head", "missing provenance"),
+])
+def test_existing_release_tag_must_have_valid_provenance(monkeypatch, object_type, peeled, message):
+    import subprocess
+    import synlynk.release_sop as sop
+
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **k: None, raising=False)
+    monkeypatch.setattr(sop.policy, "load_policy", lambda root: {})
+
+    def run(args, **kwargs):
+        if args[:3] == ["git", "tag", "--points-at"]:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        if args[:3] == ["git", "rev-parse", "-q"]:
+            return subprocess.CompletedProcess(args, 0, stdout="tag-object\n", stderr="")
+        if args == ["git", "rev-parse", "HEAD"]:
+            return subprocess.CompletedProcess(args, 0, stdout="head\n", stderr="")
+        if args[:2] == ["git", "for-each-ref"]:
+            return subprocess.CompletedProcess(args, 0, stdout=f"{object_type}\n{peeled}\n{message}\n", stderr="")
+        raise AssertionError(f"unexpected Git mutation: {args}")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    ok, message = create_and_push_git_tag("1.3.0")
+    assert not ok
+    assert "provenance" in message
+
+
+def test_publish_recognizes_release_created_before_response_was_lost(monkeypatch):
+    import subprocess
+    import synlynk.gh_role as gh_role
+    import synlynk.release_sop as sop
+
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **k: None)
+    monkeypatch.setattr(sop.policy, "load_policy", lambda root: {})
+
+    def run(args, **kwargs):
+        if args[:3] == ["gh", "release", "create"]:
+            return subprocess.CompletedProcess(args, 1, stdout="", stderr="already exists")
+        if args[:3] == ["gh", "release", "view"]:
+            return subprocess.CompletedProcess(
+                args, 0, stdout='{"tagName":"v1.3.0","url":"https://example.test/release","isDraft":false}', stderr="",
+            )
+        raise AssertionError(args)
+
+    monkeypatch.setattr(gh_role, "run_gh_as_role", lambda role, args, **kw: run(["gh", *args], **kw))
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(sop, "reconcile_latest_release", lambda **kw: (True, "ok"))
+    assert sop.publish_github_release("1.3.0", "notes") == (True, "https://example.test/release")
+
+
 def test_reconcile_latest_release_promotes_max_semver(monkeypatch):
     import subprocess as subprocess_mod
     from synlynk.release_sop import reconcile_latest_release
@@ -433,8 +485,9 @@ def test_reconcile_latest_release_noop_when_already_correct(monkeypatch):
 def test_publish_github_release_calls_reconcile_on_success(monkeypatch):
     import synlynk.release_sop as release_sop
 
-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
     monkeypatch.setattr(release_sop, "run_gh_as_role", None, raising=False)
+    monkeypatch.setattr(release_sop.policy, "load_policy", lambda root: {})
 
     reconcile_calls = []
     monkeypatch.setattr(
