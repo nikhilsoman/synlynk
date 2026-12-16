@@ -1,7 +1,7 @@
 # Design Spec: TPM stages and supersedes release proposals
 
 **Date:** 2026-12-16
-**Status:** Revision 2, not approved. DECIDE panel (claude/agy/codex) recorded `request changes` on revision 1 (`project-docs/decisions/2026-12-16-should-the-design-in-docs-superpowers-sp.md`); this revision answers its three blocking defects and eight questions (section 10) and reconciles the design with earlier strategy, decisions and specs (section 3). A fresh panel pass is required before any plan.
+**Status:** Revision 3, not approved (rev 2 plus the four gaps from the standalone Muse calibration review, section 12). DECIDE panel (claude/agy/codex) recorded `request changes` on revision 1 (`project-docs/decisions/2026-12-16-should-the-design-in-docs-superpowers-sp.md`); this revision answers its three blocking defects and eight questions (section 10) and reconciles the design with earlier strategy, decisions and specs (section 3). A fresh panel pass is required before any plan.
 **Tickets:** gh:#5950 (no way to stage held proposals), gh:#5951 (no way to supersede stale proposals), gh:#5952 (TPM charter vs `can_create_goals` policy). Parent for the release path: gh:#5895 / goal-12917323.
 **Target:** v0.41.1 candidate (see "Release placement").
 **Companion docs:** `docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md` (the sequence this has to carry), `docs/strategy/2026-12-16-v0.41.0-release-retro-and-autonomy-recovery.md` (why).
@@ -80,7 +80,11 @@ One goal per ticket (panel blocking defect 1). A multi-goal release is several t
 7. Refuse if another non-terminal ticket (held or open) already claims the same tentative version for a different goal-and-part, or an `open` ticket claims it at all, so two live proposals cannot claim one release.
 8. `--dry-run` prints what would be written and writes nothing. Effective mode comes from the registry for **every entry point** (CLI, batch, TPM wake, any future Studio caller) via one shared guard, so a direct CLI call cannot bypass `dry_run` or `off` (5.6).
 
-**`synlynk tpm supersede --ticket N --reason TEXT [--by vX.Y.Z]`**
+**`synlynk tpm supersede --ticket N --reason TEXT [--by TICKET_ID]`**
+
+`--by` names the replacement **ticket id** (not a version, since labels are tentative), is optional, and is stored in `superseded_by_version` as the replacement's label plus its id in the audit event; a replacement must exist and be `held` or `open`. Superseding part N of a goal **cascades a hold**: later parts of the same goal stay `held` and cannot activate until a replacement part N is `open` or later, or the owner explicitly supersedes them too. Auto-supersede (5.5) never touches part chains.
+
+`synlynk tpm stage ... --reset-stories` clears stale `deferred` and pin flags on stories being re-used from a superseded ticket, with the cleared flags recorded in the audit event; it is off by default.
 
 1. Allowed only from `held` or `open`. Refuses `shipped`, `consumed`, `resolved`, `cancelled`, `closed`, and `superseded`. A held or open ticket whose version already has a matching git tag is refused as well.
 2. Sets `status='superseded'`, `resolved_at`, and records the reason, actor role, and optional replacement version.
@@ -95,7 +99,7 @@ The manifest lists releases in order; each entry names one goal (a multi-goal re
 
 The default is dry-run. `--apply` is refused for any role other than `tpm`.
 
-Replay semantics (panel blocking defect 3b): the plan is computed against current state and classifies each item as create, update, rank-only change, unchanged, supersede or refuse. A rank-only change is a first-class action with its own audit event, not an "unchanged". Re-applying an identical manifest is a no-op; applying after a mid-batch failure resumes idempotently because every item is keyed by `(goal, part)` and GitHub effects are retry-safe (5.4). The batch checks role and registry mode once up front and again per item against the same shared guard.
+Replay semantics (panel blocking defect 3b): the plan is computed against current state and classifies each item as create, update, rank-only change, unchanged, supersede or refuse. A rank-only change is a first-class action with its own audit event, not an "unchanged". Re-applying an identical manifest is a no-op; applying after a mid-batch failure resumes idempotently because every item is keyed by `(goal, part)` and GitHub effects are retry-safe (5.4). The batch checks role and registry mode once up front and again per item against the same shared guard. The migration collision guard of 5.7 also runs in this plan step: any held ticket whose tentative label collides with a shipped tag is a `refuse` item unless the same manifest supersedes it.
 
 ### 5.3 Release-level rank and provenance (the one schema change)
 
@@ -134,7 +138,7 @@ New `synlynk tpm activate --ticket N`: the only path from a staged proposal to s
 ### 5.5 Interaction with existing behavior
 
 - **Auto-supersede stays.** The version-stale pass in `dispatch_tpm_advisory_proposal` is untouched. It considers only `open` tickets, so it will not fight staged held tickets.
-- **Horizon text.** `_derive_dynamic_bookends` takes the first two held-or-open proposals when it builds horizon text for every new proposal. Staged tickets would now feed that text. This is intended, because it is the sequence the owner approved to *see*, but it is the reason stale tickets 18 to 23 must be superseded in the same release, or the new proposals will keep quoting them. Decided with the panel: only `open` tickets plus the single next-ranked held ticket feed horizon text (Q3).
+- **Horizon text.** `_derive_dynamic_bookends` takes the first two held-or-open proposals when it builds horizon text for every new proposal. Staged tickets would now feed that text. This is intended, because it is the sequence the owner approved to *see*, but it is the reason stale tickets 18 to 23 must be superseded in the same release, or the new proposals will keep quoting them. Decided with the panel: only `open` tickets plus the single next-ranked held ticket feed horizon text (Q3). Tie-break when `sequence_rank` is NULL: order by tentative label (semantic version order), then ticket id ascending, so the choice is deterministic.
 - **Polling.** Unchanged and already correct: held and `provisional://` tickets are ignored.
 - **Cap.** `max_active_proposals` counts only `open` tickets, so any number of held staged tickets is allowed. Staging 13 held proposals does not reduce capacity for the live one.
 
@@ -142,7 +146,7 @@ New `synlynk tpm activate --ticket N`: the only path from a staged proposal to s
 
 - **Ownership registry.** Register `stage`, `supersede` and `activate` as TPM actions with the standard modes off, dry_run, observe, enforce (the registry from the sweep-roles brainstorm, `maintainer_registry.register_action`). Ship in `dry_run`; promote to `enforce` only after a clean-pass streak, matching how other gates mature (policy-enforcement-maturity design). One guard function resolves role and mode and is called from the CLI, the batch, the wake loop and any Studio caller.
 - **gh:#5952.** Do not add `tpm` to `can_create_goals`. Goals are a PM and Architect act: they define outcomes and acceptance criteria. TPM *stages* goals PM has created. The fix is to correct the TPM charter text and to make `tpm stage` name goals only, never create them. The staging job's use of the `pm` role was the correct reading of policy; the charter was wrong. (Q4 asks the panel to confirm.)
-- **Audit.** Every stage, update, supersede and activate emits one event (actor role, ticket id, version, before and after values, reason). Supersede and update require `--reason`.
+- **Audit.** Every stage, update, rank change, supersede and activate emits one event with a fixed schema: `event_id`, `ts`, `actor_role`, `entry_point` (cli, batch, wake, studio), `action`, `ticket_id`, `goal_id`, `part_no`, `before` and `after` (JSON of changed columns), `reason`, `mode` (registry mode in force) and `external_effect` (none, pending, confirmed, with the GitHub marker). Events are append-only in the existing audit table and retained as long as the ticket row; deletion of a ticket is not supported, only supersede. Supersede and update require `--reason`. Registry mode for the Studio caller is resolved by the same shared guard with `entry_point='studio'`, defaulting to the strictest mode of the three actions.
 - **Identity.** All GitHub effects (issue comment, close) go through `synlynk gh --role tpm`. The personal token is never used. A missing role token is a hard error, not a fallback.
 - **No hand edits.** The `provisional://` rows from 2026-11-17 are the last rows that may exist outside this path. After this ships, a doctor check flags any `provisional://` ticket that has no matching stage audit event, not merely a NULL `staged_by` (a column alone can be written by hand).
 
@@ -165,9 +169,9 @@ C is the right long-term surface and A does not preclude it: the Studio writes b
 
 - Unknown goal, finished goal, malformed or already-released version, open ticket for the same version: refuse with the specific reason and exit non-zero, write nothing.
 - Packager returns an escalation (goal has no ready stories): stage the ticket with an empty constituent list and `sizing=needs-grooming` in the report, since the sequence doc already has three such goals. Do not fail the batch.
-- Batch is all-or-nothing under `--apply`; any refused item aborts and rolls back.
+- **Batch atomicity is split by effect type** (Muse gap 1). `--apply` runs in two phases. Phase 1 validates every item and applies all **DB-only** changes (stage, update, rank, supersede of held tickets) in one transaction; any refusal rolls back all of phase 1 and nothing external has happened. Phase 2 performs **GitHub-effect** items (activate, supersede of open tickets) one at a time using the intent, effect, commit sequence of 5.4; each item is individually retry-safe and a failure stops phase 2 with a report of completed and pending items, never a silent partial. Phase 2 items are never rolled back, they are completed on re-run. The manifest plan labels each item `db-only` or `github` so the diff shows which phase it belongs to.
 - GitHub failure during `supersede` of an open ticket: the DB change is **not** committed unless the issue comment succeeded (so state and mirror cannot diverge); retry is safe.
-- Concurrent writers: use the existing `state.db` writer discipline (single transaction, `BEGIN IMMEDIATE`). LIVE-17 and `[[uncommitted-transaction-ci-cascade]]` are the cautionary precedents; the plan must include the commit and a test that fails if it is missing.
+- Concurrent writers: use the existing `state.db` writer discipline (single transaction, `BEGIN IMMEDIATE`) with the existing busy-timeout, and retry a locked write up to 3 times with backoff before failing with a clear "state.db busy" error; GitHub effects are never performed while a write transaction is open. LIVE-17 and `[[uncommitted-transaction-ci-cascade]]` are the cautionary precedents; the plan must include the commit and a test that fails if it is missing.
 
 ## 8. Testing
 
@@ -205,7 +209,7 @@ Panel verdict: request changes. Three blocking defects are answered in 5.1 to 5.
 7. **Version namespace.** Tentative labels display as `vX.Y.Z-proposed`; identity is the ticket id.
 8. **Precedent.** The strategy and decision review (section 3) found no governed precedent for provisional proposals; recorded here.
 
-Muse opinion: not yet obtained. See section 12.
+Muse calibration: see section 12.
 
 ## 11. Relationship to open work
 
@@ -217,6 +221,13 @@ Muse opinion: not yet obtained. See section 12.
 - **Arc relabeling (versioning framework section 5):** staging must not read or write the `arc_version` string as a version. It uses `goal_id` and ticket id only, so the later arc-label migration does not touch it.
 - **Open story-count caution:** goals with very large open-story counts (Native Skill 29, GOVERNS checkpoints 27) will stage as multi-part; sizing review is TPM's, per the sequence doc.
 
-## 12. Muse opinion
+## 12. Muse calibration
 
-Not part of the recorded panel. Plan: a separately labelled calibration run (claude, agy, codex, muse) on this revision once it is pushed, recorded as calibration data and not as a replacement for the approved decision; Muse shadow review stays held. Pending the owner's go-ahead on cost.
+Muse was added to the review as calibration data, not as a member of the recorded decision. A panel run including Muse (`synlynk decide --panel claude,agy,codex,muse`) failed: the Meta model stream timed out and the panel refuses to synthesize without every member. A standalone `muse exec --trust-workspace` run then completed. Verdict: request changes on revision 2; it judged the three blocking defects fixed in design and raised four gaps, all folded into this revision:
+
+1. Batch atomicity contradicted the GitHub-first ordering: now split into a DB-only phase and a per-item GitHub phase (section 7).
+2. Supersede and activate lifecycle: `--by` is a ticket id, part chains cascade a hold, `--reset-stories` is in the command spec (5.1).
+3. Collision guard and horizon tie-break: guard is a plan step in batch replay (5.2), NULL-rank tie-break defined (5.5).
+4. Concurrency and audit: busy-timeout retry and no GitHub effect inside a write transaction (section 7), fixed audit schema and retention, Studio entry point in the mode guard (5.6).
+
+Muse shadow review remains held. A fresh claude/agy/codex pass on this revision is still required before any plan.
