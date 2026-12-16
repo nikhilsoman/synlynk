@@ -278,7 +278,7 @@
         "pm"
       ],
       "requires_human_approval": true,
-      "approval_gate_mode": "dry_run",
+      "approval_gate_mode": "enforce",
       "approvers": [
         "nikhilsoman"
       ]
