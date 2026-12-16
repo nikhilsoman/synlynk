@@ -4,6 +4,16 @@ from synlynk import db
 from synlynk.migrations.runner import run_pending_migrations
 
 
+def test_migration_skips_database_without_backlog_items():
+    from synlynk.migrations.m0047_backlog_priority import MIGRATION
+
+    with sqlite3.connect(":memory:") as conn:
+        MIGRATION.up(conn)
+        assert conn.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'backlog_items'"
+        ).fetchone() is None
+
+
 def test_v46_database_gains_priority_and_preserves_rows(tmp_path):
     conn = sqlite3.connect(tmp_path / "state.db")
     conn.execute("CREATE TABLE backlog_items (id INTEGER PRIMARY KEY, title TEXT)")
