@@ -1,7 +1,7 @@
 # Design Spec: TPM stages and supersedes release proposals
 
 **Date:** 2026-12-16
-**Status:** Revision 3, not approved (rev 2 plus the four gaps from the standalone Muse calibration review, section 12). DECIDE panel (claude/agy/codex) recorded `request changes` on revision 1 (`project-docs/decisions/2026-12-16-should-the-design-in-docs-superpowers-sp.md`); this revision answers its three blocking defects and eight questions (section 10) and reconciles the design with earlier strategy, decisions and specs (section 3). A fresh panel pass is required before any plan.
+**Status:** Revision 3 plus errata (section 13), not owner-approved. DECIDE panel on revision 3 (claude, agy, codex, muse; `project-docs/decisions/2026-12-16-should-revision-3-of-docs-superpowers-sp.md`) approved it for planning conditional on that errata, with no new panel round. Revision history: rev 2 answered the first panel; rev 3 folded in the standalone Muse review (section 12). DECIDE panel (claude/agy/codex) recorded `request changes` on revision 1 (`project-docs/decisions/2026-12-16-should-the-design-in-docs-superpowers-sp.md`); this revision answers its three blocking defects and eight questions (section 10) and reconciles the design with earlier strategy, decisions and specs (section 3). A fresh panel pass is required before any plan.
 **Tickets:** gh:#5950 (no way to stage held proposals), gh:#5951 (no way to supersede stale proposals), gh:#5952 (TPM charter vs `can_create_goals` policy). Parent for the release path: gh:#5895 / goal-12917323.
 **Target:** v0.41.1 candidate (see "Release placement").
 **Companion docs:** `docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md` (the sequence this has to carry), `docs/strategy/2026-12-16-v0.41.0-release-retro-and-autonomy-recovery.md` (why).
@@ -75,7 +75,7 @@ One goal per ticket (panel blocking defect 1). A multi-goal release is several t
 2. Validate the version is a well-formed working title (`vMAJOR.MINOR.PATCH`) that is **not** already released (no matching shipped ticket, no matching git tag).
 3. Validate the goal exists and is not `done` or `archived`.
 4. Compute constituents by calling the existing packager for that goal in "stage" mode, using the packaging-spec rules (ceilings from `policy.json` `release_packaging`, phase-boundary splits, escalation on an unsafe cut). A goal over the ceiling yields part 1 plus continuation parts named `<theme> (part N of M)`, each its own held ticket keyed by `(goal, theme, part)`, with part N depending on part N-1 and ranks kept contiguous. Re-staging after story membership changes recomputes N of M and preserves any owner edits (drops, pins, reorders) on stories that remain.
-5. Insert one `approval_tickets` row: `action='release_proposal'`, `status='held'`, `issue_url='provisional://<ticket-id>'` (keyed by the immutable ticket id, not the version, so renumbering never breaks the reference), `story_id` holding the tentative label, `theme`, `constituent_story_ids`, plus the rank, goal and provenance columns (5.3).
+5. Insert one `approval_tickets` row: `action='release_proposal'`, `status='held'`, `issue_url='provisional://<ticket-id>'` (keyed by the immutable ticket id, not the version, so renumbering never breaks the reference), `tentative_version` holding the label (and `story_id` set to the same label only so existing readers keep working, see 13.2), `theme`, `constituent_story_ids`, plus the rank, goal and provenance columns (5.3).
 6. Idempotent on `(goal, part)`: identical inputs report "unchanged"; a different theme, rank or version **updates the same held ticket** and records prior values in the audit event. Never a second held ticket for one `(goal, part)`.
 7. Refuse if another non-terminal ticket (held or open) already claims the same tentative version for a different goal-and-part, or an `open` ticket claims it at all, so two live proposals cannot claim one release.
 8. `--dry-run` prints what would be written and writes nothing. Effective mode comes from the registry for **every entry point** (CLI, batch, TPM wake, any future Studio caller) via one shared guard, so a direct CLI call cannot bypass `dry_run` or `off` (5.6).
@@ -86,7 +86,7 @@ One goal per ticket (panel blocking defect 1). A multi-goal release is several t
 
 `synlynk tpm stage ... --reset-stories` clears stale `deferred` and pin flags on stories being re-used from a superseded ticket, with the cleared flags recorded in the audit event; it is off by default.
 
-1. Allowed only from `held` or `open`. Refuses `shipped`, `consumed`, `resolved`, `cancelled`, `closed`, and `superseded`. A held or open ticket whose version already has a matching git tag is refused as well.
+1. Allowed only from `held` or `open`. Refuses `shipped`, `consumed`, `resolved`, `cancelled`, `closed`, and `superseded`. A held or open ticket whose version already has a matching git tag is refused unless the call carries `--collision-cleanup`, which is allowed only for a **held** ticket and records `reason_code=collision_with_shipped` (13.4).
 2. Sets `status='superseded'`, `resolved_at`, and records the reason, actor role, and optional replacement version.
 3. For an `open` ticket that has a real GitHub issue, posts one comment stating it was superseded and why, and closes it as "not planned". It never edits or deletes the issue body. Ordering is defined in 5.4 (GitHub effects first, DB commit last, retry-safe).
 4. Does **not** change story readiness. Stories in a superseded proposal go back to the backlog exactly as they were; `deferred` and `ready` flags set by earlier owner actions are left alone.
@@ -95,7 +95,7 @@ One goal per ticket (panel blocking defect 1). A multi-goal release is several t
 
 `synlynk tpm stage-sequence --manifest docs/strategy/<file>.yaml [--dry-run] [--apply]`
 
-The manifest lists releases in order; each entry names one goal (a multi-goal release repeats `release_group`), with `version`, `theme`, optional `part`, `rank`, and an optional `supersedes` list of ticket ids. The command computes a plan (create, update, unchanged, supersede) and prints it. `--apply` executes it in one transaction. The manifest is committed, so the sequence the owner reviews in Studio is reviewable as a git diff, and a re-stage after PM reprioritizes is a manifest edit plus one command. Rank is assigned from manifest order unless a release sets `rank` explicitly.
+The manifest lists releases in order; each entry names one goal (a multi-goal release repeats `release_group`), with `version`, `theme`, optional `part`, `rank`, and an optional `supersedes` list of ticket ids. The command computes a plan (create, update, unchanged, supersede) and prints it. `--apply` executes it in two phases (DB-only items in one transaction, then GitHub items one at a time; see section 7 and 13.1). The manifest is committed, so the sequence the owner reviews in Studio is reviewable as a git diff, and a re-stage after PM reprioritizes is a manifest edit plus one command. Rank is assigned from manifest order unless a release sets `rank` explicitly.
 
 The default is dry-run. `--apply` is refused for any role other than `tpm`.
 
@@ -183,14 +183,14 @@ C is the right long-term surface and A does not preclude it: the Studio writes b
 6. Integration: `stage-sequence --manifest` dry-run prints a plan and writes nothing; apply twice is a no-op the second time; one bad item rolls back all.
 7. Regression: the migration is additive and old rows render unchanged (golden Studio payload).
 8. Authority: `stage` as `qa` or `dev` is refused; goal creation by `tpm` remains refused.
-9. Status guard: Studio and CLI approve of a held ticket raise "activate first" and promote zero stories.
-10. Parts: a goal over the ceiling stages part 1..N, re-stage after membership change recomputes N of M and keeps owner edits; part N+1 cannot activate before part N.
-11. Tentative version: activation refuses a label with a matching tag or another live claim; renaming a staged label keeps the ticket id and `provisional://<id>` valid.
-12. External effects: crash after the GitHub comment but before the DB commit is completed on retry via the marker; GitHub failure leaves the DB unchanged.
-13. Scoping: two open tickets, a comment on one never approves the other.
-14. Mode guard: `dry_run`/`off` is honored identically from CLI, batch and wake; rank-only manifest change is reported as its own action.
-15. Migration guard: apply is refused while a held ticket's label collides with a shipped tag.
-9. Run `pytest -q`, not `-v` (see `[[feedback_dispatch_verbose_test_suite_cost]]`).
+10. Status guard: Studio and CLI approve of a held ticket raise "activate first" and promote zero stories.
+11. Parts: a goal over the ceiling stages part 1..N, re-stage after membership change recomputes N of M and keeps owner edits; part N+1 cannot activate before part N.
+12. Tentative version: activation refuses a label with a matching tag or another live claim; renaming a staged label keeps the ticket id and `provisional://<id>` valid.
+13. External effects: crash after the GitHub comment but before the DB commit is completed on retry via the marker; GitHub failure leaves the DB unchanged.
+14. Scoping: two open tickets, a comment on one never approves the other.
+15. Mode guard: `dry_run`/`off` is honored identically from CLI, batch and wake; rank-only manifest change is reported as its own action.
+16. Migration guard: apply is refused while a held ticket's label collides with a shipped tag.
+17. Run `pytest -q`, not `-v` (see `[[feedback_dispatch_verbose_test_suite_cost]]`).
 
 ## 9. Release placement
 
@@ -231,3 +231,24 @@ Muse was added to the review as calibration data, not as a member of the recorde
 4. Concurrency and audit: busy-timeout retry and no GitHub effect inside a write transaction (section 7), fixed audit schema and retention, Studio entry point in the mode guard (5.6).
 
 Muse shadow review remains held. A fresh claude/agy/codex pass on this revision is still required before any plan.
+
+## 13. Errata from the revision 3 panel
+
+Required by the recorded decision before a plan may be written.
+
+**13.1 Batch is two-phase.** Sections 5.2 and 7 now agree: phase 1 is one DB transaction for DB-only items, phase 2 is per-item GitHub effects. Replay after a completed phase 1 **skips** supersedes and stages whose recorded state already matches the plan (classified `unchanged`), so a retry never refuses its own earlier work.
+
+**13.2 Version storage contract.** `tentative_version` is the source of truth for staged tickets. `story_id` is written with the same label for staged tickets solely so unchanged readers (Studio's `story_id AS release_version`) still work; new code reads `COALESCE(tentative_version, story_id)`. Activation or cut never reads `story_id` as a claim on a real version. A test asserts Studio renders staged tickets as `vX.Y.Z-proposed`.
+
+**13.3 `release_group`.** Added to the 5.3 column table as nullable TEXT. A group has **no version claim of its own**: each member ticket carries its own tentative label, and members of one group must share one label to be activated together; activation of a group is all-or-refuse, in rank order. Part chains (13.5) are within a goal, groups are across goals.
+
+**13.4 Migration versus supersede refusal.** Tickets 18 to 23 are held with labels that collide with shipped tags. They are retired through `supersede --collision-cleanup` (held tickets only, reason code recorded), which is the single named exception to the tag refusal. An open ticket with a matching tag still cannot be superseded.
+
+**13.5 Further hardening.**
+- **Marker race:** the GitHub marker probe and the intent row are taken under the same `BEGIN IMMEDIATE`; a second worker that finds a pending intent for the ticket waits or exits, never files a second issue.
+- **Stale-open sweep:** `_is_version_stale` auto-supersede skips any ticket with `part_no` set whose earlier part is not yet terminal, so it cannot bypass the part hold of 5.1.
+- **Studio under `dry_run`:** a Studio-originated stage or supersede in `dry_run` returns an explicit "dry run, nothing written" result to the UI, never a silent success.
+- **Replacement label:** `superseded_by_version` is advisory; the authoritative link is the replacement ticket id in the audit event.
+- **Re-run semantics:** `stage-sequence` always recomputes from current state; a manifest is a desired state, not a log.
+
+**13.6 Plan acceptance tests (in addition to section 8):** tagged legacy cleanup; replay after phase 1 commits; simultaneous activation (marker race); two-phase partial failure with resume; `--by` validation; part-hold cascade; tie-break determinism with NULL rank; busy-retry limit. First plan task: a characterization test of the unverified code claims (the approve helpers' `status='open'` filter, the unconditional story promotion). Rank is sequenced last so its migration does not gate the verbs. Sign-off by Nikhil is recorded as an owner decision; Muse remains shadow-only.
