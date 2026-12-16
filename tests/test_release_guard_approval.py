@@ -36,12 +36,32 @@ def release(tmp_path, monkeypatch):
         sha = git("rev-parse", "HEAD")
         git("update-ref", "refs/remotes/origin/main", sha)
         git("tag", "-am", f"synlynk-release: {sha}", TAG)
+        remote = tmp_path / "remote.git"
+        subprocess.run(["git", "clone", "--bare", str(tmp_path), str(remote)], check=True, capture_output=True)
+        git("remote", "add", "origin", str(remote))
         monkeypatch.setenv("GITHUB_REF", f"refs/tags/{TAG}")
         monkeypatch.setenv("GITHUB_REPOSITORY", REPO)
         monkeypatch.setenv("GITHUB_TOKEN", "fake-workflow-token")
         return Candidate("0.41.0", sha, changelog_digest(CHANGELOG, "0.41.0"))
 
     return tag
+
+
+def test_require_approval_restores_annotation_after_checkout(release, monkeypatch):
+    candidate = release("enforce")
+    subprocess.run(["git", "update-ref", f"refs/tags/{TAG}", candidate.commit_sha], check=True)
+    monkeypatch.setattr(release_guard, "_workflow_api", fake_api(candidate, "valid"))
+    assert release_guard.main(["--require-approval", TAG]) == 0
+
+
+def test_require_approval_rejects_remote_lightweight_tag(release, monkeypatch, capsys):
+    candidate = release("enforce")
+    subprocess.run(["git", "--git-dir", subprocess.check_output(
+        ["git", "remote", "get-url", "origin"], text=True).strip(),
+        "update-ref", f"refs/tags/{TAG}", candidate.commit_sha], check=True)
+    monkeypatch.setattr(release_guard, "_workflow_api", fake_api(candidate, "valid"))
+    assert release_guard.main(["--require-approval", TAG]) == 1
+    assert "requires an annotated tag" in capsys.readouterr().out
 
 
 def fake_api(candidate, scenario):
