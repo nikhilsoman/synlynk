@@ -3,12 +3,14 @@
 import fcntl
 import glob
 import http.server
+import errno
 import json
 import os
 import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback as _traceback
@@ -1579,9 +1581,16 @@ class SynlynkDaemon(WatchDaemon):
         target_pid = self._resolve_live_pid()
         lock_path = _daemon_lock_path(self.pidfile)
         start_file = self.pidfile.replace(".pid", ".start")
+        heartbeat = self.pidfile.replace(".pid", ".heartbeat")
 
         if not target_pid:
             cleaned = False
+            if os.path.exists(heartbeat):
+                try:
+                    os.remove(heartbeat)
+                    cleaned = True
+                except OSError:
+                    pass
             if os.path.exists(self.pidfile):
                 try:
                     os.remove(self.pidfile)
@@ -1622,6 +1631,8 @@ class SynlynkDaemon(WatchDaemon):
                     pass
             if os.path.exists(self.pidfile):
                 os.remove(self.pidfile)
+            if os.path.exists(heartbeat):
+                os.remove(heartbeat)
             if os.path.exists(start_file):
                 os.remove(start_file)
             if os.path.exists(lock_path):
@@ -1634,6 +1645,11 @@ class SynlynkDaemon(WatchDaemon):
                         pass
             print("  ✓ synlynk daemon stopped.")
         except (ProcessLookupError, ValueError):
+            if os.path.exists(heartbeat):
+                try:
+                    os.remove(heartbeat)
+                except OSError:
+                    pass
             if os.path.exists(self.pidfile):
                 try:
                     os.remove(self.pidfile)
@@ -1724,18 +1740,57 @@ class SynlynkDaemon(WatchDaemon):
         print(f"    jobs: {counts['queued']} queued · {counts['running']} running "
               f"· {counts['done']} done · {counts['failed']} failed · {counts['permission_denied']} permission_denied")
         print(f"    http: http://localhost:{self.HTTP_PORT}")
+        apps_dir = str(resolve_github_apps_dir(self.workspace_root))
+        now = time.time()
+        for config_path in sorted(glob.glob(os.path.join(apps_dir, "*.json"))):
+            if config_path.endswith(".token.json"):
+                continue
+            role = os.path.basename(config_path)[:-len(".json")]
+            try:
+                with open(config_path, encoding="utf-8") as f:
+                    app_config = json.load(f)
+                if (app_config.get("installation_id") and
+                        not os.path.exists(os.path.join(apps_dir, f"{role}.token.json"))):
+                    print(f"    no token cache {role}: [MISSING]")
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
+        for cache_path in sorted(glob.glob(os.path.join(apps_dir, "*.token.json"))):
+            role = os.path.basename(cache_path)[:-len(".token.json")]
+            try:
+                with open(cache_path, encoding="utf-8") as f:
+                    cache = json.load(f)
+                expires_at = float(cache["expires_at"])
+                age = max(0, int(now - os.path.getmtime(cache_path)))
+                expiry = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires_at))
+                expired = " [EXPIRED]" if expires_at <= now else ""
+                print(f"    token cache {role}: age {age}s · expires {expiry}{expired}")
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+                print(f"    token cache {role}: unavailable [EXPIRED]")
+        heartbeat = self.pidfile.replace(".pid", ".heartbeat")
+        try:
+            with open(heartbeat, encoding="utf-8") as f:
+                heartbeat_timestamp = float(f.read().strip())
+            heartbeat_age = max(0, int(now - heartbeat_timestamp))
+            print(f"    heartbeat: {heartbeat_age}s ago")
+            if heartbeat_age > 120:
+                print("    [WEDGED] heartbeat is stale")
+        except (OSError, ValueError):
+            print("    heartbeat: unavailable [WEDGED]")
         if degraded:
             print("    (pidfile missing — reporting degraded evidence)")
 
     def _record_heartbeat(self) -> None:
         """Write current timestamp to heartbeat file for dead-man's switch."""
-        hb_path = self.pidfile.replace(".pid", ".heartbeat") if self.pidfile else None
-        if hb_path:
-            try:
-                with open(hb_path, "w", encoding="utf-8") as f:
-                    f.write(str(time.time()))
-            except Exception:
-                pass
+        hb_path = self.pidfile.replace(".pid", ".heartbeat")
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(hb_path) or ".", delete=False) as f:
+                tmp_path = f.name
+                f.write(str(time.time()))
+            os.replace(tmp_path, hb_path)
+        except OSError:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     def _safe_autonomous_tick(self) -> bool:
         """Run autonomous tick inside robust exception boundary."""
@@ -1801,7 +1856,6 @@ class SynlynkDaemon(WatchDaemon):
         while True:
             try:
                 time.sleep(interval)
-                self._record_heartbeat()
                 current_mtimes = self._get_mtimes("project-docs")
                 changed = [f for f in current_mtimes
                            if current_mtimes[f] != last_mtimes.get(f)]
@@ -1826,7 +1880,17 @@ class SynlynkDaemon(WatchDaemon):
                     _traceback.print_exc()
                 try:
                     _reconcile_daemon_jobs()
+                    self._record_heartbeat()
                     launched = _dispatch_ready_jobs(max_parallel=max_parallel)
+                except OSError as exc:
+                    if exc.errno == errno.EMFILE:
+                        print(
+                            f"  ✗ daemon loop stopping: too many open files (EMFILE): {exc}",
+                            file=sys.stderr,
+                        )
+                        raise SystemExit(1) from exc
+                    _traceback.print_exc()
+                    launched = 0
                 except Exception:
                     _traceback.print_exc()
                     launched = 0
@@ -1859,6 +1923,14 @@ class SynlynkDaemon(WatchDaemon):
                     except Exception:
                         _traceback.print_exc()
                     last_quota_poll = time.time()
+            except OSError as exc:
+                if exc.errno == errno.EMFILE:
+                    print(
+                        f"  ✗ daemon loop stopping: too many open files (EMFILE): {exc}",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(1) from exc
+                _traceback.print_exc()
             except Exception:
                 _traceback.print_exc()
 
@@ -1884,6 +1956,7 @@ def _synlynk_daemon_child_main(*, blocking_lock: bool = True) -> None:
     start_file = d.pidfile.replace(".pid", ".start")
     with open(start_file, "w") as f:
         f.write(str(start_time))
+    d._record_heartbeat()
     # Crash-recovery pass: settle dead orphans / adopt still-alive ones before
     # the poll loop begins, so reconciliation is not stuck waiting for a
     # daemon that already died (#349).
