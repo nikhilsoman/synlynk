@@ -8,6 +8,10 @@ from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
 
 from synlynk.graph_schema import CALL_RELATIONS, edges_with_relation, load_repo_graph
+from synlynk.domain_pack_schema import DomainPackV2
+
+
+_DOMAIN_SLICE_TOKENS = 1500
 
 
 def pack_body(pack: str) -> str:
@@ -104,7 +108,7 @@ def extract_domain_context_slice(
     domaingraph: Any,
     task_id: str,
     story_title: str = "",
-    max_tokens: int = 1500,
+    max_tokens: int = _DOMAIN_SLICE_TOKENS,
 ) -> str:
     """Render a compact domain-graph prior for one task.
 
@@ -152,11 +156,27 @@ def extract_domain_context_slice(
         for anti_pattern in competency.get("anti_patterns") or []:
             lines.append(f"  - Anti-pattern: {anti_pattern}")
 
+    if "composition_sha256" in graph:
+        max_tokens = min(max_tokens, _DOMAIN_SLICE_TOKENS)
+        rendered = "\n".join(lines)
+        if len(json.dumps(rendered, ensure_ascii=False)) <= max_tokens * 4:
+            return rendered
+        marker = f"[Context truncated to {max_tokens} token budget]"
+        remaining = max_tokens * 4 - len(marker) - 6  # Quotes and two escaped newlines.
+        kept = []
+        for line in lines:
+            remaining -= len(json.dumps(line, ensure_ascii=False))
+            if remaining < 0:
+                break
+            kept.append(line)
+        return "\n\n".join(("\n".join(kept), marker)) if kept else marker[:max_tokens * 4]
     return _cut_to_token_budget("\n".join(lines), token_budget=max_tokens)
 
 
 def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any]:
     """Add validated pack task and stack guidance to a compact graph sidecar."""
+    if "composition_sha256" in graph:
+        return graph
     pack_meta = graph.get("pack") or {}
     domain_id = pack_meta.get("domain") if isinstance(pack_meta, dict) else None
     if not domain_id:
@@ -170,6 +190,11 @@ def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any
     if pack is None:
         return graph
 
+    return _with_domain_guidance(graph, pack)
+
+
+def _with_domain_guidance(graph: Dict[str, Any], pack: DomainPackV2) -> Dict[str, Any]:
+    """Attach renderable task and stack guidance from an already resolved pack."""
     enriched = dict(graph)
     stack_index: Dict[str, Any] = {}
     for stack_id, stack in pack.stacks.items():
@@ -546,7 +571,7 @@ def synthesize_sub3k_context_pack(
         domain_graph,
         task_id="",
         story_title=task_text,
-        max_tokens=1500,
+        max_tokens=_DOMAIN_SLICE_TOKENS,
     ) if domain_graph else ""
 
     # Extract primary communities / subsystems
