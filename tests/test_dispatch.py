@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import subprocess
+from pathlib import Path
 
 import pytest
 import synlynk as sl
@@ -384,6 +385,24 @@ def test_format_job_summary_flags_cancelled_github_mcp_write():
     )
 
     assert "status:   OK (exit 0) — GH WRITE CANCELLED" in summary
+
+
+@pytest.mark.parametrize("denials", [[], [{"tool_name": "Bash", "tool_use_id": "tool-1"}]])
+def test_claude_receipt_only_summary_records_structured_diagnostics(denials, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = tmp_path / ".claude" / "projects" / "project" / f"{session_id}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    content = [{"type": "tool_use", "id": "tool-1"}] if denials else []
+    transcript.write_text(json.dumps({"type": "assistant", "message": {"id": "msg-1", "stop_reason": "end_turn", "content": content}}) + "\n")
+    log = json.dumps({"type": "result", "session_id": session_id, "result":
+                      "SYNLYNK_TASK_RECEIVED: abc", "permission_denials": denials})
+    summary = _format_job_summary("job-receipt", "claude", None, 0, 1.0, 0, 0, 0.0, log_text=log)
+    assert "stop_reason: end_turn" in summary
+    assert f"tool_call_count: {len(denials)}" in summary
+    assert f"permission_denials: {json.dumps(denials, sort_keys=True)}" in summary
 
 
 def test_format_job_summary_does_not_false_positive_on_success():
@@ -966,6 +985,18 @@ def test_gh_write_review_prompt_caps_behind_update_branch_cycles():
     assert "stop retrying" in prompt
 
 
+def test_gh_write_review_prompt_requires_publication_when_ci_is_red():
+    from synlynk.dispatch import _format_prompt_for_agent
+
+    prompt = _format_prompt_for_agent(
+        "claude", "context", "story-1", "review PR 1038", "", "", requires_gh_write=True,
+    )
+    assert "gh pr review --comment" in prompt
+    assert "CI or the QA gate" in prompt
+    assert "exit status" in prompt
+    assert "approval" in prompt
+
+
 def test_gh_write_instruction_absent_when_not_required():
     from synlynk.dispatch import _format_prompt_for_agent
 
@@ -1392,9 +1423,12 @@ def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, 
 
     monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
     monkeypatch.setattr(sl, "_preflight_dispatch", lambda harness_name, dispatch_flags, db_conn=None, _task_hint="": {"passed": True, "sentinel": None, "reason": None})
+    verification = "## How to Verify\npytest tests/test_example.py"
+    monkeypatch.setattr(sl, "_verify_contract_for_story", lambda *a, **kw: "\n\n" + verification)
     job = sl.dispatch_agent("claude", "task text with #999", story_id="story-manual-1", context_mode="none")
 
     assert job["story_id"] == "story-manual-1"
+    assert verification in Path(job["prompt_file"]).read_text()
     conn = sl._get_db()
     try:
         assert conn.execute(
@@ -3379,6 +3413,9 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
         })
 
     monkeypatch.setattr("synlynk.local_pilot.build_isolated_compose_shell", fake_build)
+    monkeypatch.setattr(
+        sl, "_verify_contract_for_story", lambda *a, **kw: "\n\n## How to Verify\npytest"
+    )
     spawned = []
     original_popen = dispatch_mod.subprocess.Popen
 
@@ -3409,6 +3446,7 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
     )
 
     assert len(runner_calls) == 1
+    assert "## How to Verify" not in Path(runner_calls[0]["prompt_file"]).read_text()
     assert runner_calls[0]["aider_args"]
     assert spawned[0][0] == ["python", "-m", "synlynk.local_pilot_runner"]
     assert spawned[0][1]["env"]["OPENAI_API_KEY"] == "local-pilot-test-key"
@@ -3691,11 +3729,16 @@ def test_local_pilot_rejects_forged_and_cross_story_replayed_receipts(project_di
     import synlynk.dispatch as dispatch_mod
 
     forged = {"route_local": True, "pilot_class": "test_summary"}
-    with pytest.raises(RuntimeError, match="invalid Local Pilot routing receipt"):
-        dispatch_mod.dispatch_agent(
-            agent="local", task="summarize something", role="dev",
-            local_pilot_receipt=forged,
-        )
+    with monkeypatch.context() as forged_dispatch:
+        def unexpected_prompt(*args, **kwargs):
+            pytest.fail("A forged Local Pilot receipt reached prompt assembly")
+
+        forged_dispatch.setattr(sl, "_format_prompt_for_agent", unexpected_prompt)
+        with pytest.raises(RuntimeError, match="invalid Local Pilot routing receipt"):
+            dispatch_mod.dispatch_agent(
+                agent="local", story_id="story-8", task="summarize something", role="dev",
+                local_pilot_receipt=forged,
+            )
 
     monkeypatch.setattr("synlynk.local_pilot.load_pilot_runtime", lambda root: {
         "enabled": True, "qualified": True, "isolated": True,
@@ -4729,3 +4772,38 @@ def test_append_grok_dispatch_rules_does_not_duplicate_custom_rules(tmp_path):
     (tmp_path / "GROK.md").write_text("rules\n")
     flags = ["--rules", "custom-rules.md"]
     assert dispatch._append_grok_dispatch_rules(flags, str(tmp_path)) == flags
+
+
+def test_observe_review_launch_records_running_attempt(project_dir, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+    from synlynk import review_fallback
+
+    class FakeProc:
+        pid = 12345
+
+        def poll(self):
+            if getattr(self, "checked", False):
+                return 0
+            import synlynk
+            with synlynk._get_db() as conn:
+                assert conn.execute(
+                    "SELECT status FROM review_attempts WHERE job_id=?",
+                    ("job-observe-review",),
+                ).fetchone() == ("running",)
+            self.checked = True
+            return None
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: FakeProc())
+    monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", lambda role: "token")
+    monkeypatch.setattr(review_fallback, "dispatch_head", lambda number, **kw: "abc")
+    monkeypatch.setattr("synlynk.flow_control.mode", lambda item: "observe")
+    job = dispatch_mod.dispatch_agent(
+        "codex", "review PR #937 and post findings", task_type="review",
+        requires_gh_write=True, role="qa", story_id="story-937",
+        job_id="job-observe-review", skip_preflight=True,
+    )
+    import synlynk
+    with synlynk._get_db() as conn:
+        assert conn.execute(
+            "SELECT status FROM review_attempts WHERE job_id=?", ("job-observe-review",)
+        ).fetchone() == ("running",)

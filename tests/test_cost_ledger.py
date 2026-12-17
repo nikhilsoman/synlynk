@@ -1700,7 +1700,7 @@ def test_dispatch_writes_cost_row_even_on_zero_token_extraction(project_dir, mon
     monkeypatch.setattr(
         synlynk,
         "extract_model_version",
-        lambda _text, agent=None: "claude-sonnet-4-6",
+        lambda _text, agent=None, cli_args=None: "claude-sonnet-4-6",
     )
     monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **k: _FakeProcess())
 

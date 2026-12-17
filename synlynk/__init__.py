@@ -1005,16 +1005,23 @@ def cmd_roles(fix: bool = False) -> None:
         print(f"  {agent:<10}  {roles_str:<40}  {file_status:<12}  {fence_status}")
 
         if fix and file_exists and not fence_present:
-            roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
-            try:
-                _upsert_harness_fence(
-                    fname,
-                    harness_version="roles",
-                    body=f"## Your Role\n{roles_line}\n",
-                )
-                print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
-            except Exception as exc:
-                print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
+            # A shared directive file (AGENTS.md) must not carry a single
+            # harness's role row: each loader resolves identity from the
+            # file's harness-resolution block instead.
+            sharers = [a for a in visible_agents if _directive_file_for_agent(a) == fname]
+            if len(sharers) > 1:
+                print(f"    {_DIM}· {fname} is shared by {', '.join(sorted(sharers))} — skipping single-harness role fence{_RESET}")
+            else:
+                roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
+                try:
+                    _upsert_harness_fence(
+                        fname,
+                        harness_version="roles",
+                        body=f"## Your Role\n{roles_line}\n",
+                    )
+                    print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
+                except Exception as exc:
+                    print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
 
     if fix:
         try:
@@ -1197,6 +1204,8 @@ _AGENT_DIRECTIVE_FILES = {
     "agy": "GEMINI.md",
     "grok": "GROK.md",
     "codex": "AGENTS.md",
+    # Shared file: codex and muse both resolve identity from its resolution block.
+    "muse": "AGENTS.md",
 }
 
 
@@ -2998,355 +3007,15 @@ def checkpoint() -> None:
         print(f"  Archived: {names}")
     print(f"  Budget: ${total_usd:.2f} / ${limit_usd:.2f} ({pct:.0f}%)  ·  {total_requests} requests")
 
-def _mark_roadmap_arc_shipped(version: str) -> None:
-    """Flip a roadmap arc to shipped and sync its Milestone closed."""
-    conn = _get_db()
-    try:
-        conn.execute(
-            "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (version,)
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    _try_sync_arc_by_version(version)
-
-
 def cmd_release(
-    dry_run: bool = False,
-    version: Optional[str] = None,
-    bump: bool = False,
-    minor: bool = False,
-    role: str = "pm",
-    check_docs: bool = False,
-    pr_mode: bool = False,
-    waive: Optional[list] = None,
-    auto_publish: bool = False,
+    dry_run: bool = False, version: Optional[str] = None, bump: bool = False,
+    minor: bool = False, role: str = "pm", check_docs: bool = False,
+    pr_mode: bool = False, waive: Optional[list] = None, auto_publish: bool = False,
 ) -> None:
-    """Cut a named release: bump version, prepend CHANGELOG.md, write blog stub, print checklist."""
-    import datetime
-    import re
-    from synlynk.policy import check_authority
-    from synlynk.release_readme import (
-        format_readme_check_report,
-        parse_waivers,
-        validate_readme_for_release,
-    )
+    """Cut a named release."""
+    from synlynk.release_publish import cmd_release as release
 
-    try:
-        waivers = parse_waivers(waive)
-    except ValueError as exc:
-        raise RuntimeError(str(exc)) from exc
-
-    if not check_docs:
-        authority = check_authority("release_cut", role=role, repo_path=os.getcwd())
-        if not authority.allowed:
-            raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
-
-    if auto_publish and not dry_run and not check_docs:
-        from synlynk.release_sop import assert_release_publication_enabled
-
-        assert_release_publication_enabled()
-
-    # Resolve project root:
-    # First priority: check if a VERSION file exists in CWD. If so, root is CWD.
-    if os.path.exists(os.path.join(os.getcwd(), "VERSION")):
-        root = os.getcwd()
-    else:
-        root = _get_project_root()
-
-    version_path = os.path.join(root, "VERSION")
-    changelog_path = os.path.join(root, "CHANGELOG.md")
-    blog_dir = os.path.join(root, "docs", "blog")
-
-    # Step a: Determine next version
-    current_version = ""
-    if version:
-        next_version = version
-    else:
-        # read current VERSION file
-        if os.path.exists(version_path):
-            with open(version_path, "r") as f:
-                current_version = f.read().strip()
-        else:
-            current_version = "0.10.0"
-        
-        # parse current_version
-        parts = current_version.split(".")
-        if len(parts) >= 3:
-            try:
-                major = int(parts[0])
-                minor_ver = int(parts[1])
-                patch = int(parts[2].split("-")[0].split("+")[0]) # strip any prerelease suffix
-            except ValueError:
-                major, minor_ver, patch = 0, 10, 0
-        else:
-            major, minor_ver, patch = 0, 10, 0
-
-        if minor:
-            next_version = f"{major}.{minor_ver + 1}.0"
-        else:
-            next_version = f"{major}.{minor_ver}.{patch + 1}"
-
-    next_version = next_version.lstrip("v")
-    print(f"Proposed version: v{next_version}")
-
-    if check_docs and version is None and not minor:
-        expected_readme_version = current_version.lstrip("v")
-    else:
-        expected_readme_version = next_version
-
-    findings = validate_readme_for_release(
-        root,
-        expected_readme_version,
-        waivers=waivers,
-        pr_mode=pr_mode,
-        check_docs=check_docs,
-    )
-    if findings and not check_docs:
-        print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
-        from synlynk.release_readme import collect_pytest_test_count, sync_readme_for_release
-        collected = collect_pytest_test_count(root)
-        sync_readme_for_release(root, expected_readme_version, collected_count=collected)
-        findings = validate_readme_for_release(
-            root,
-            expected_readme_version,
-            waivers=waivers,
-            pr_mode=pr_mode,
-            check_docs=check_docs,
-        )
-
-    report = format_readme_check_report(
-        findings, expected_readme_version, waivers=waivers
-    )
-    print(report)
-    if check_docs:
-        from synlynk.release_authority import (
-            format_version_authority_report,
-            validate_release_authority,
-        )
-
-        authority_version, authority_findings = validate_release_authority(
-            root, expected_version=expected_readme_version
-        )
-        print(format_version_authority_report(authority_version, authority_findings))
-        findings.extend(authority_findings)
-    if findings:
-        if check_docs:
-            sys.exit(1)
-        raise RuntimeError(
-            "README is not synchronized for this named release. "
-            "Update README.md or re-run with --check-docs / --waive check=reason."
-        )
-    if check_docs:
-        return
-
-    # Execute marketing release ceremony across collateral
-    from synlynk.release_marketing import execute_release_ceremony
-    print(f"🚀 [Marketing Ceremony] Executing release ceremony for v{next_version}...")
-    ceremony_res = execute_release_ceremony(
-        root=root,
-        version=next_version,
-        dry_run=dry_run,
-        skip_build=False,
-    )
-    if not ceremony_res.ok:
-        print(f"⚠️ [Marketing Ceremony] Notice: {', '.join(ceremony_res.errors)}")
-    else:
-        print(f"✅ [Marketing Ceremony] Collateral synchronized (README, {len(ceremony_res.docs_updated)} docs bundles, website)")
-
-    # Step b: Read merged stories since last git tag
-    try:
-        tag_cmd = "git describe --tags --abbrev=0 2>/dev/null || echo ''"
-        last_tag = subprocess.check_output(tag_cmd, shell=True).decode("utf-8").strip()
-    except Exception:
-        last_tag = ""
-
-    if last_tag:
-        git_cmd = f"git log {last_tag}..HEAD --oneline"
-    else:
-        git_cmd = "git log -n 20 --oneline"
-
-    try:
-        log_output = subprocess.check_output(git_cmd, shell=True).decode("utf-8").strip()
-    except Exception:
-        log_output = ""
-
-    lines = log_output.splitlines() if log_output else []
-    added = []
-    fixed = []
-    changed = []
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        parts = line.split(" ", 1)
-        if len(parts) < 2:
-            continue
-        msg = parts[1].strip()
-        
-        match = re.match(r"^([a-zA-Z0-9_\-]+)(?:\(.*?\))?\s*:\s*(.*)", msg)
-        if match:
-            prefix = match.group(1).lower()
-        else:
-            prefix = ""
-
-        if prefix == "feat":
-            added.append(msg)
-        elif prefix == "fix":
-            fixed.append(msg)
-        else:
-            changed.append(msg)
-
-    # Step c: Build CHANGELOG entry
-    today = datetime.date.today().isoformat()
-    changelog_parts = [f"## [v{next_version}] - {today}"]
-    if added:
-        changelog_parts.append("### Added")
-        changelog_parts.extend(f"- {item}" for item in added)
-    if fixed:
-        changelog_parts.append("### Fixed")
-        changelog_parts.extend(f"- {item}" for item in fixed)
-    if changed:
-        changelog_parts.append("### Changed")
-        changelog_parts.extend(f"- {item}" for item in changed)
-    
-    changelog_entry = "\n".join(changelog_parts) + "\n\n"
-
-    # Step d: Build blog post stub
-    # Determine NN
-    next_nn = 0
-    if os.path.exists(blog_dir):
-        existing_numbers = []
-        for name in os.listdir(blog_dir):
-            if name.endswith(".md"):
-                match = re.match(r"^(\d+)-", name)
-                if match:
-                    existing_numbers.append(int(match.group(1)))
-        if existing_numbers:
-            next_nn = max(existing_numbers) + 1
-
-    nn_str = f"{next_nn:02d}"
-    blog_filename = f"{nn_str}-prTBD-v{next_version}.md"
-    blog_path = os.path.join(blog_dir, blog_filename)
-
-    # Read template from docs/blog/README.md if it exists
-    readme_path = os.path.join(blog_dir, "README.md")
-    template_content = None
-    if os.path.exists(readme_path):
-        try:
-            with open(readme_path, "r") as f:
-                readme_text = f.read()
-            h_idx = readme_text.find("## Per-PR Post Template")
-            if h_idx != -1:
-                sub = readme_text[h_idx:]
-                m_idx = sub.find("```markdown")
-                if m_idx != -1:
-                    start_idx = m_idx + len("```markdown")
-                    end_idx = sub.find("```", start_idx)
-                    if end_idx != -1:
-                        template_content = sub[start_idx:end_idx].strip()
-        except Exception:
-            pass
-
-    if not template_content:
-        template_content = """---
-title: "PR #N — <theme>"
-date: YYYY-MM-DD
-series: "Building the OS for Multi-Agent Development"
-post: N
-pr: "#N"
-merged: YYYY-MM-DD (or status: open)
----
-
-## The Broader Goal at the End of the Previous PR
-[What was the stated/understood goal before this work started?]
-
-## Strategic Shifts in This PR (if any)
-[What changed in the broader strategy? What moved the goalpost and why?]
-
-## What This PR Shipped
-[Deep technical description: commands, key implementation decisions, data structures, test approach]
-
-## Brainstorm Visuals Used
-[Links to any HTML brainstorm files in docs/brainstorm/ that informed decisions in this PR]
-
-## What This Achieved on the Path to Autonomy
-[Specific ways this PR advances the eventual goal of autonomous multi-agent dispatch]
-
-## Strategic Note: The Goal at the End of This PR
-[The new goalpost, as understood after this PR's decisions]"""
-
-    stub_content = template_content
-    stub_content = stub_content.replace('title: "PR #N — <theme>"', f'title: "PR #TBD — v{next_version} Release"')
-    stub_content = stub_content.replace('date: YYYY-MM-DD', f'date: {today}')
-    stub_content = stub_content.replace('post: N', f'post: {next_nn}')
-    stub_content = stub_content.replace('pr: "#N"', 'pr: "#TBD"')
-    stub_content = stub_content.replace('merged: YYYY-MM-DD (or status: open)', 'status: open')
-    stub_content = stub_content.replace('merged: status' + ': open', 'status: open')
-
-    if dry_run:
-        # Step f: In dry-run mode, print everything but write nothing
-        print("\n--- Proposed CHANGELOG Entry ---")
-        print(changelog_entry.strip())
-        print("\n--- Proposed Blog Post Stub ---")
-        print(f"Path: docs/blog/{blog_filename}")
-        print(stub_content.strip())
-        print("\n--------------------------------")
-    else:
-        # Write the single canonical VERSION source.
-        with open(version_path, "w") as f:
-            f.write(next_version + "\n")
-
-        # Prepend to CHANGELOG.md (create if missing)
-        if os.path.exists(changelog_path):
-            with open(changelog_path, "r") as f:
-                old_content = f.read()
-            match = re.search(r"##\s*\[v?\d+\.\d+\.\d+\]", old_content)
-            if match:
-                idx = match.start()
-                new_changelog = old_content[:idx] + changelog_entry + "---\n\n" + old_content[idx:]
-            else:
-                idx = old_content.find("## ")
-                if idx != -1:
-                    new_changelog = old_content[:idx] + changelog_entry + "---\n\n" + old_content[idx:]
-                else:
-                    new_changelog = old_content + "\n\n" + changelog_entry
-        else:
-            new_changelog = "# Changelog\n\nAll notable changes to synlynk are documented here.\n\n" + changelog_entry
-            
-        with open(changelog_path, "w") as f:
-            f.write(new_changelog)
-
-        # Write blog post stub
-        os.makedirs(os.path.dirname(blog_path), exist_ok=True)
-        with open(blog_path, "w") as f:
-            f.write(stub_content + "\n")
-
-    # Step e: Print named release checklist
-    print(f"synlynk release checklist for v{next_version}")
-    print("[x] VERSION bumped")
-    print("[x] CHANGELOG entry written")
-    print(f"[x] Blog post stub: docs/blog/{blog_filename}")
-    print("[x] README synchronized (version, collected test-count not pass/fail, hero, install, links, commands)")
-    print("[x] Marketing Release Ceremony completed:")
-    print("    - [x] GitHub README synchronized")
-    print(f"    - [{'x' if ceremony_res.website_updated else ' '}] Synlynk.com website (website/) updated for release")
-    print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
-    if auto_publish and not dry_run:
-        from synlynk.release_sop import create_and_push_git_tag, publish_github_release
-        tag_ok, tag_msg = create_and_push_git_tag(next_version, repo_root=root, dry_run=False, push=True)
-        print(f"[{'x' if tag_ok else ' '}] git tag v{next_version} && git push --tags: {tag_msg}")
-        gh_ok, gh_msg = publish_github_release(next_version, notes=changelog_entry, repo_root=root, dry_run=False)
-        print(f"[{'x' if gh_ok else ' '}] gh release create v{next_version}: {gh_msg}")
-    else:
-        print(f"[ ] git tag v{next_version} && git push --tags")
-        print(f"[ ] gh release create v{next_version}")
-    if dry_run:
-        print(f"  [ ] Roadmap row would be marked shipped and Milestone closed — {next_version}")
-    else:
-        _mark_roadmap_arc_shipped(next_version)
-        print(f"  [x] Roadmap row marked shipped and Milestone closed — {next_version}")
+    return release(dry_run, version, bump, minor, role, check_docs, pr_mode, waive, auto_publish)
 
 
 def cmd_marketing_ceremony(

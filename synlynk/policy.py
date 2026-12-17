@@ -64,7 +64,13 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
         },
         "sub_floor_exploration_mode": "observe",
         "conductor_authority": ["claude", "agy", "codex", "grok"],
-        "release_authority": {"can_cut_release": ["pm"], "requires_human_approval": True},
+        "release_authority": {
+            "can_cut_release": ["pm"],
+            "requires_human_approval": True,
+            "approval_gate_mode": "off",
+            "approvers": [],
+            "approval_ttl_hours": 72,
+        },
         "release_packaging": {
             "goal_story_ceiling": 30,
             "goal_token_ceiling": 1_500_000,
@@ -101,6 +107,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
                     "network",
                     "modify_git_config",
                     "host_files",
+                ],
+            },
+            "muse": {
+                "allowed_tools": [
+                    "read_file", "write_file", "replace_file_content",
+                    "run_command:pytest", "run_command:python",
+                    "run_command:git status", "run_command:git add",
+                    "run_command:git commit", "run_command:git diff",
+                    "run_command:synlynk pr check",
+                    "run_command:synlynk gh --role",
+                ],
+                "prohibited": [
+                    "network", "modify_git_config", "host_files",
+                    "run_command:gh pr merge",
+                    "run_command:gh pr review --approve",
+                    "run_command:gh pr review --request-changes",
                 ],
             },
             "qa": {
@@ -226,7 +248,10 @@ class AuthorityResult:
     reason: str = ""
 
 
-_ACTION_PREFIXES = ("roadmap_edit", "goal_create", "merge", "release_cut", "release_split_approve", "task_dispatch:")
+_ACTION_PREFIXES = (
+    "roadmap_edit", "goal_create", "merge", "release_cut",
+    "release_request_approval", "release_split_approve", "task_dispatch:",
+)
 
 
 def _matches_approval_rule(action: str, policy: Dict[str, Any]) -> Optional[str]:
@@ -295,6 +320,8 @@ def check_authority(
         allowed = _merge_role_allowed(role, policy, repo_path)
     elif action == "release_cut":
         allowed = role in policy["release_authority"]["can_cut_release"]
+    elif action == "release_request_approval":
+        allowed = role in ("pm", "tpm")
     elif action == "release_split_approve":
         allowed = role in policy.get("release_authority", {}).get("can_split_releases", ["pm"])
     elif action.startswith("task_dispatch:"):
@@ -372,7 +399,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
     policy = load_policy(repo_path=repo_path)
     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
-    return profiles.get(role, profiles.get("dev", {}))
+    profile = profiles.get(role, profiles.get("dev", {}))
+    if role == "muse":
+        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
+        return {
+            "allowed_tools": list(dict.fromkeys(
+                profile.get("allowed_tools", []) + required["allowed_tools"]
+            )),
+            "prohibited": list(dict.fromkeys(
+                profile.get("prohibited", []) + required["prohibited"]
+            )),
+        }
+    return profile
 
 
 DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]

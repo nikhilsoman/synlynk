@@ -1,8 +1,10 @@
 """synlynk dispatch: preflight gates, agent dispatch, exec wrapper."""
 
 import hashlib
+import glob
 import hmac
 import json
+import logging
 import os
 import random
 import re
@@ -17,6 +19,7 @@ import sys
 import threading
 import tempfile
 import time
+from contextlib import nullcontext
 from typing import List, Optional, Sequence, Tuple
 
 from synlynk._constants import (
@@ -26,6 +29,7 @@ from synlynk._constants import (
     augment_path_for_harnesses,
 )
 from synlynk._lazy import pkg as _pkg
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.harness_adapters.base import PermissionEnforcementError
 from synlynk.container_exec import (
     ContainerExecError,
@@ -472,6 +476,13 @@ def _filter_dispatch_harnesses(
         )
         if evaluation.allowed:
             filtered.append(harness)
+    if CAP_GH_WRITE in required:
+        gh_priority = _pkg(
+            "GH_WRITE_HARNESS_PRIORITY",
+            ("codex", "grok", "claude", "agy", "muse"),
+        )
+        priority = {harness: index for index, harness in enumerate(gh_priority)}
+        filtered.sort(key=lambda harness: priority.get(harness, len(priority)))
     return filtered
 
 
@@ -547,6 +558,7 @@ def _resolve_dispatch_agent(
     dispatch_key: Optional[str] = None,
     scope_paths: Optional[list[str]] = None,
     requested_model: Optional[str] = None,
+    review_fallback_enabled: bool = True,
 ) -> str:
     """Resolve ``auto`` to the isolated local pilot only for admitted work."""
     global _pending_local_pilot_receipt
@@ -554,7 +566,8 @@ def _resolve_dispatch_agent(
     if requested_agent is not None and requested_agent != "auto":
         return requested_agent
 
-    eligible = _eligible_harnesses_for_task_type(task_type)
+    configured_harnesses = _eligible_harnesses_for_task_type(task_type)
+    eligible = configured_harnesses
     eligible = _filter_review_collision_harnesses(
         eligible,
         task_type=task_type,
@@ -569,6 +582,18 @@ def _resolve_dispatch_agent(
         task_type=task_type,
         requires_gh_write=requires_gh_write,
     )
+    if task_type == "review" and requires_gh_write and configured_harnesses:
+        targets = _explicit_pr_numbers(task)
+        if len(targets) == 1:
+            from synlynk.review_fallback import _eligible, handle_initial_exhaustion
+
+            if eligible:
+                review_models = _eligible(db, targets[0], task, model_override=requested_model)
+                eligible = [harness for harness in eligible if harness in review_models]
+            if not eligible:
+                if review_fallback_enabled:
+                    handle_initial_exhaustion(db, targets[0])
+                raise RuntimeError(f"No eligible review harness for PR #{targets[0]}")
     if not eligible and policy_eligible:
         from synlynk.capability_probe import NoCapableHarnessError
 
@@ -1091,6 +1116,44 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
             seen.add(flag)
         result.append(flag)
     return result
+
+
+_MUSE_NO_FOREIGN_CONTEXT_FLAG = "--no-foreign-personal-context"
+
+
+def _muse_dispatch_flags(flags: list[str]) -> list[str]:
+    """Return Muse flags with stable structured output and a pinned model."""
+    result = list(flags)
+    if "--json" not in result:
+        result += ["--json"]
+    if "--approval-mode" not in result:
+        result += ["--approval-mode", "never"]
+    else:
+        index = result.index("--approval-mode")
+        if index + 1 == len(result) or result[index + 1].startswith("--"):
+            result.insert(index + 1, "never")
+    if "--model" not in result:
+        result += ["--model", "muse-spark-1.3"]
+    if _MUSE_NO_FOREIGN_CONTEXT_FLAG not in result:
+        result += [_MUSE_NO_FOREIGN_CONTEXT_FLAG]
+    return result
+
+
+def _muse_exec_argv(cmd_args: list) -> list:
+    """Return Muse argv that never loads foreign personal context.
+
+    The flag exists on ``muse exec`` only (not the top-level TUI), so it is
+    inserted right after the ``exec`` subcommand. Non-muse argv and bare
+    interactive ``muse`` invocations pass through unchanged.
+    """
+    args = list(cmd_args or [])
+    if not args or os.path.basename(args[0]) != "muse":
+        return args
+    if _MUSE_NO_FOREIGN_CONTEXT_FLAG in args:
+        return args
+    if len(args) > 1 and args[1] == "exec":
+        return [args[0], args[1], _MUSE_NO_FOREIGN_CONTEXT_FLAG] + args[2:]
+    return args
 
 
 def _ensure_daemon_job_columns(conn, definitions: dict[str, str]) -> None:
@@ -1727,7 +1790,7 @@ def _create_dispatch_shims() -> Tuple[tempfile.TemporaryDirectory, dict]:
     return shim_dir, env_vars
 
 
-def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+def _exec_child_env(harness: str | None = None) -> Tuple[dict, tempfile.TemporaryDirectory]:
     """Return the inherited env with the shared GitHub CLI PATH guard and shell isolation."""
     shim_dir, _shim_path = _create_exec_gh_shim()
     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
@@ -1753,6 +1816,8 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
     env["GIT_CONFIG_VALUE_0"] = ""
     env["GIT_TERMINAL_PROMPT"] = "0"
     env["SYNLYNK_HARNESS"] = "1"
+    if harness:
+        env["SYNLYNK_HARNESS_NAME"] = harness
     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
     env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
     env["ZDOTDIR"] = zdot_dir
@@ -1854,6 +1919,7 @@ def _build_subprocess_env(
     _install_durable_gh_shim()
     shim_dir, shim_env_vars = _create_dispatch_shims()
     proc_env["SYNLYNK_HARNESS"] = "1"
+    proc_env["SYNLYNK_HARNESS_NAME"] = agent
     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
     proc_env["ZDOTDIR"] = shim_env_vars["ZDOTDIR"]
     proc_env["BASH_ENV"] = shim_env_vars["BASH_ENV"]
@@ -2849,6 +2915,31 @@ def _has_github_mcp_cancellation(log_text: Optional[str]) -> bool:
     return bool(log_text) and any(marker in log_text for marker in _GITHUB_MCP_CANCELLATION_MARKERS)
 
 
+def _claude_receipt_diagnostics(result: dict) -> tuple:
+    """Read native transcript evidence; absent transcripts must stay unknown."""
+    session_id = result.get("session_id", "")
+    if not isinstance(session_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", session_id):
+        return "unknown", "unknown"
+    paths = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
+    if len(paths) != 1:
+        return "unknown", "unknown"
+    stop_reason, tool_ids = "unknown", set()
+    try:
+        with open(paths[0]) as transcript:
+            for line in transcript:
+                event = json.loads(line)
+                if event.get("type") != "assistant":
+                    continue
+                message = event.get("message") or {}
+                stop_reason = message.get("stop_reason") or stop_reason
+                for block in message.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
+                        tool_ids.add(block["id"])
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "unknown", "unknown"
+    return stop_reason, len(tool_ids)
+
+
 def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
                         exit_code: Optional[int], duration_s: Optional[float],
                         in_tokens: int, out_tokens: int, cost_usd: float,
@@ -2891,6 +2982,25 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
     note_line = f"note:     {note}\n" if note else ""
     task_line = f"task:     {task_preview}\n" if task_preview else ""
     task_sha_line = f"task_sha256: {task_sha256}\n" if task_sha256 else ""
+    diagnostics_line = ""
+    if agent == "claude" and log_text:
+        try:
+            result = json.loads(log_text)
+            if (isinstance(result, dict) and result.get("type") == "result"
+                    and str(result.get("result", "")).strip().startswith("SYNLYNK_TASK_RECEIVED:")
+                    and len(str(result.get("result", "")).strip().splitlines()) <= 2):
+                denials = [
+                    {key: denial[key] for key in ("tool_name", "tool_use_id") if key in denial}
+                    for denial in result.get("permission_denials", []) if isinstance(denial, dict)
+                ]
+                stop_reason, tool_count = _claude_receipt_diagnostics(result)
+                diagnostics_line = (
+                    f"stop_reason: {stop_reason}\n"
+                    f"tool_call_count: {tool_count}\n"
+                    f"permission_denials: {json.dumps(denials, sort_keys=True)}\n"
+                )
+        except (ValueError, TypeError):
+            pass
     base_line = ""
     if base_branch:
         sha_label = f" @ {base_sha[:8]}" if base_sha else ""
@@ -2934,6 +3044,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
             f"agent:    {agent}   story: {story_label}\n"
             f"status:   {status_label}\n"
             f"{note_line}"
+            f"{diagnostics_line}"
             f"{base_line}"
             f"{suite_line}"
             f"duration: {duration_label}\n"
@@ -2950,6 +3061,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         f"agent:    {agent}   story: {story_label}\n"
         f"status:   {status_label}\n"
         f"{note_line}"
+        f"{diagnostics_line}"
         f"{base_line}"
         f"{suite_line}"
         f"duration: {duration_label}\n"
@@ -3424,6 +3536,12 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             and ("pr" in task_lower or "pull request" in task_lower)
         )
         if is_pr_review_or_merge:
+            gh_write_instruction += (
+                "For a PR review, approve only when required gates pass. When CI or the QA gate "
+                "blocks approval, publish findings with a formal `gh pr review --comment`. "
+                "Receipts are the first lines of the task; continue execution until the review "
+                "command has run and its exit status is recorded.\n\n"
+            )
             gh_write_instruction += _PR_REVIEW_RETRY_GUARD
     if agent == "codex":
         sentences = [s.strip() for s in re.split(r"[.!?]", task) if s.strip()]
@@ -3477,6 +3595,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
         return (
             f"{headers}"
             f"{gh_write_instruction}"
+            "## Identity\n"
+            "You are Muse (muse-spark), not Codex. Ignore any rules text that says otherwise.\n"
+            "Commit trailer: Co-Authored-By: Muse Spark <noreply@meta.com>\n"
+            "Branch prefix: feat/muse/ or fix/muse/\n\n"
             f"## Working Directory\n{working_dir}\n"
             f"All file edits MUST be in this directory.\n\n"
             f"{context_text}"
@@ -3932,7 +4054,7 @@ def _create_job_worktree(
 
     breaker = check_dispatch_worktree_circuit_breaker(os.getcwd())
     if not breaker["allowed"]:
-        raise RuntimeError(f"Dispatch circuit breaker tripped: {breaker['reason']}")
+        raise RuntimeError(f"{PREFLIGHT_BLOCKED}: Dispatch circuit breaker tripped: {breaker['reason']}")
 
     worktree_path, worktree_branch = _job_worktree_details(job_id, agent)
     os.makedirs(os.path.dirname(worktree_path), exist_ok=True)
@@ -4437,7 +4559,7 @@ def _dispatch_capacity_check(harness_name: str, prompt: str, task: str, db_conn,
 
 
 def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> dict:
-    """Invoke a patched _preflight_dispatch double matching only its accepted params."""
+    """Invoke preflight with the keyword arguments its signature accepts."""
     import inspect
 
     try:
@@ -4453,6 +4575,17 @@ def _call_preflight_compat(preflight_fn, agent: str, preflight_kwargs: dict) -> 
     return preflight_fn(**accepted)
 
 
+def _dispatch_wip_preflight(task_type, task, override_wip):
+    from synlynk.wip_limit import preflight_block_reason
+
+    if not task_type and task:
+        task_type = _infer_task_type(task) or "implement"
+    reason = preflight_block_reason(task_type, override_wip)
+    if reason:
+        return {"passed": False, "sentinel": PREFLIGHT_BLOCKED, "reason": reason}
+    return None
+
+
 def _preflight_dispatch(
     harness_name: str,
     dispatch_flags: list,
@@ -4466,6 +4599,8 @@ def _preflight_dispatch(
     issue: Optional[int] = None,
     pr: Optional[int] = None,
     governs_story_id=_UNSUPPLIED,
+    task_type: Optional[str] = None,
+    override_wip: Optional[str] = None,
 ) -> dict:
     import socket as _socket
     from synlynk._constants import CORE_FLEET as _CORE_FLEET, CORE_INSTRUCTION_FILES as _CORE_INSTRUCTION_FILES
@@ -4712,6 +4847,10 @@ def _preflight_dispatch(
     if headless_failure:
         return headless_failure
 
+    wip_block = _dispatch_wip_preflight(task_type, _task_hint, override_wip)
+    if wip_block:
+        return wip_block
+
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
     # continue. #1990's hard-fail is still unbuilt. An explicitly supplied
@@ -4780,7 +4919,7 @@ def _preflight_dispatch(
     if not breaker["allowed"]:
         return {
             "passed": False,
-            "sentinel": "DISPATCH_WORKTREE_CIRCUIT_BREAKER",
+            "sentinel": "PREFLIGHT_BLOCKED",
             "reason": breaker["reason"],
         }
 
@@ -5027,6 +5166,48 @@ def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=Non
                 pass
 
 
+def _record_new_preflight_block(conn, job_id, agent, task, story_id, error):
+    """Record direct failures before process launch. The queue owns existing jobs."""
+    from synlynk.jobs import _settle_daemon_job_terminal
+
+    if conn is None:
+        return
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    try:
+        with conn:
+            _ensure_daemon_job_columns(conn, {"blocked_reason": "TEXT"})
+            inserted = conn.execute(
+                "INSERT INTO daemon_jobs (job_id, agent, task, story_id, enqueued_at, blocked_reason) "
+                "VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(job_id) DO NOTHING",
+                (job_id, agent, task, story_id, now, error),
+            )
+            if inserted.rowcount:
+                _settle_daemon_job_terminal(
+                    conn, job_id, "failed", 1, now, only_running=False,
+                    process_state="stopped_verified", effect_state="not_required",
+                    release_reservation=True,
+                )
+    except sqlite3.Error as exc:
+        logging.getLogger(__name__).warning("Could not record preflight block for %s: %s", job_id, exc)
+
+
+
+def _muse_workspace_flags(flags: list, worktree_path: str) -> list:
+    """Ensure Muse runs in the job worktree and trusts it exactly once.
+
+    Muse ignores project rules and skills in an untrusted workspace. Trust is
+    granted automatically only when the effective --workspace (added here or
+    supplied by an override) is this job's own worktree.
+    """
+    flags = list(flags)
+    if "--workspace" not in flags and not any(f.startswith("--workspace=") for f in flags):
+        flags += ["--workspace", worktree_path]
+    ws = next((flags[i + 1] for i, f in enumerate(flags[:-1]) if f == "--workspace"), None)
+    ws = ws or next((f.split("=", 1)[1] for f in flags if f.startswith("--workspace=")), None)
+    if ws and os.path.realpath(ws) == os.path.realpath(worktree_path) and "--trust-workspace" not in flags:
+        flags.append("--trust-workspace")
+    return flags
+
 def dispatch_agent(agent: str, task: str, story_id: str = None,
                    agent_id: str = None,
                    force_agent: bool = False,
@@ -5065,11 +5246,16 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    local_pilot_requested: bool = False,
                    override: bool = False,
                    full_context: bool = False,
-                   pin_harness: bool = False) -> dict:
+                   pin_harness: bool = False,
+                   review_head: Optional[str] = None,
+                   override_wip: Optional[str] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
         )
+
+    if override_wip is not None and not override_wip.strip():
+        raise ValueError("--override-wip requires a non-empty reason")
 
     def frontier_fallback(reason: str, receipt: Optional[dict] = None) -> dict:
         """Refuse Local and continue only on the frontier selected for this task."""
@@ -5092,7 +5278,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             task_domain=task_domain, criticality=criticality, lambda_=lambda_,
             db_conn=None, _startup_failover=_startup_failover, pr=pr,
             skip_permissions=skip_permissions, container_image=None,
-            local_pilot_requested=False, override=override,
+            local_pilot_requested=False, override=override, override_wip=override_wip,
         )
     if local_pilot_receipt:
         if (
@@ -5489,6 +5675,40 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             return result
 
     capacity_reservation_id = None
+    review_pr = None
+    review_dispatch_head = None
+    review_started_at = None
+    if dconn is not None and requires_gh_write:
+        expectation = gh_write_expect or _gh_write_expectation(task, task_type)
+        if expectation == "review_posted":
+            target, _, _ = _resolve_gh_write_target(
+                task, issue, gh_write_target_kind, True, expect=expectation,
+            )
+            if target and target.startswith("pr:"):
+                from synlynk import flow_control
+                from synlynk.review_fallback import dispatch_allowed, dispatch_head, sweep_excluded
+
+                review_pr = int(target.removeprefix("pr:"))
+                if sweep_excluded(dconn, review_pr):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} is temporarily excluded from review dispatch")
+                review_dispatch_head = dispatch_head(review_pr)
+                if review_dispatch_head is None:
+                    flow_control.record_event("review", "review_check_unavailable", {
+                        "pr_number": review_pr, "job_id": job_id, "stage": "dispatch",
+                    })
+                if review_head and review_dispatch_head != review_head:
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked", "reason": "review_head_changed",
+                        "review_head_changed": review_dispatch_head is not None,
+                    }
+                if review_dispatch_head and not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent):
+                    if owns_dconn:
+                        dconn.close()
+                    raise RuntimeError(f"PR #{review_pr} already has a review or has used its review attempts")
     if dconn is not None:
         resolve_story_fn = _pkg("resolve_or_create_story_id")
         _est_tokens = None
@@ -5541,6 +5761,24 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 if qstatus.get("reason") == "credit_pool_exhausted"
                 else "quota_exhausted"
             )
+            if review_dispatch_head:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import enforce_fallback, record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=datetime.now(timezone.utc).isoformat(), status="quota",
+                    reason=blocked_reason,
+                )
+                if review_head or flow_control.mode("review") == "enforce":
+                    dconn.commit()
+                    try:
+                        if not review_head:
+                            enforce_fallback(dconn, review_pr)
+                    finally:
+                        if owns_dconn:
+                            dconn.close()
+                    return {"review_quota": True, "status": "blocked", "reason": blocked_reason}
             existing_job = dconn.execute(
                 "SELECT 1 FROM daemon_jobs WHERE job_id=?", (job_id,)
             ).fetchone()
@@ -5768,22 +6006,27 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             "issue": issue,
             "pr": pr,
             "governs_story_id": caller_story_id,
+            "task_type": task_type,
+            "override_wip": override_wip,
         }
-        if preflight_fn is _preflight_dispatch:
-            preflight = preflight_fn(**preflight_kwargs)
-        else:
-            preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
-        if isinstance(preflight, dict):
-            if not preflight.get("passed", False):
-                sentinel_path = os.path.join(".synlynk", "sentinel.md")
-                write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-                write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
-                raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
-        elif preflight:
+        preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
+    else:
+        preflight = _dispatch_wip_preflight(task_type, task, override_wip)
+    if isinstance(preflight, dict):
+        if not preflight.get("passed", False):
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
-            write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
-            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
+            write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            if preflight["sentinel"] == PREFLIGHT_BLOCKED:
+                error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
+                _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
+                raise RuntimeError(error)
+            raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight['reason']}")
+    elif preflight:
+        sentinel_path = os.path.join(".synlynk", "sentinel.md")
+        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+        write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
     profile = load_profile(agent) if load_profile else {}
@@ -5826,17 +6069,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 read_only=False, existing_flags=flags
             )
     if agent == "muse":
-        if "--json" not in flags:
-            flags = flags + ["--json"]
-        if "--approval-mode" not in flags:
-            flags = flags + ["--approval-mode", "never"]
-        else:
-            approval_mode_index = flags.index("--approval-mode")
-            if (
-                approval_mode_index + 1 == len(flags)
-                or flags[approval_mode_index + 1].startswith("--")
-            ):
-                flags.insert(approval_mode_index + 1, "never")
+        flags = _muse_dispatch_flags(flags)
 
     # Baseline, override, permission, and harness-specific sources can each
     # contribute the same boolean flag (notably Grok's --always-approve).
@@ -5861,13 +6094,17 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         }
     )
     try:
-        worktree_info = pipeline.prepare_worktree(request)
-    except TypeError as exc:
-        # Keep compatibility with test/integration doubles that implement the
-        # historical three-argument worktree helper.
-        if "scoped_paths" not in str(exc):
-            raise
-        worktree_info = _create_job_worktree(job_id, agent, base=base)
+        try:
+            worktree_info = pipeline.prepare_worktree(request)
+        except TypeError as exc:
+            # Keep compatibility with older three-argument worktree helpers.
+            if "scoped_paths" not in str(exc):
+                raise
+            worktree_info = _create_job_worktree(job_id, agent, base=base)
+    except RuntimeError as exc:
+        if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+            _record_new_preflight_block(dconn, job_id, agent, task, story_id, str(exc))
+        raise
     worktree_path = worktree_info["path"]
     base_branch = worktree_info["base_branch"]
     base_sha = worktree_info["base_sha"]
@@ -5879,8 +6116,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         flags = _append_grok_dispatch_rules(flags, worktree_path, os.getcwd())
     if agent == "codex" and worktree_path and "-C" not in flags and "--cd" not in flags:
         flags = flags + ["-C", worktree_path]
-    if agent == "muse" and worktree_path and "--workspace" not in flags:
-        flags = flags + ["--workspace", worktree_path]
+    if agent == "muse" and worktree_path:
+        flags = _muse_workspace_flags(flags, worktree_path)
     if agent == "claude" and worktree_path:
         try:
             from synlynk.policy import get_role_permission_profile
@@ -5948,7 +6185,9 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     verify_contract = _pkg("_verify_contract_for_story")
     verify_section = ""
-    if story_id and verify_contract:
+    # The authenticated Local Pilot receipt defines a bounded runner contract.
+    # Generic story verification can conflict with its read-only or edit scope.
+    if story_id and verify_contract and not local_pilot_receipt:
         try:
             verify_section = verify_contract(story_id, task, job_id=job_id)
         except TypeError:
@@ -6356,15 +6595,55 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             raise
         stderr_handle = open(log_file, "a", encoding="utf-8")
         stderr_target = stderr_handle
+    review_launch = review_pr is not None and flow_control.mode("review") == "enforce"
+    launch_lock = nullcontext(True)
+    if review_launch:
+        from synlynk.review_fallback import review_lock
+
+        launch_lock = review_lock(dconn, review_pr, "launch")
     try:
-        proc = subprocess.Popen(
-            spawn_cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=stderr_target,
-            start_new_session=True,
-            cwd=spawn_cwd,
-            env=spawn_env,
-        )
+        with launch_lock as acquired:
+            if review_pr is not None:
+                from datetime import datetime, timezone
+                from synlynk.review_fallback import record_attempt
+
+                review_dispatch_head = dispatch_head(review_pr)
+                changed = review_head is not None and review_head != review_dispatch_head
+                blocked = review_launch and (
+                    not acquired or not review_dispatch_head
+                    or sweep_excluded(dconn, review_pr)
+                    or not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent)
+                )
+                if changed or blocked:
+                    if capacity_reservation_id is not None:
+                        from synlynk.quota import _release_reservation
+
+                        _release_reservation(dconn, capacity_reservation_id)
+                    if pytest_shim_dir is not None:
+                        pytest_shim_dir.cleanup()
+                    if owns_dconn:
+                        dconn.close()
+                    return {
+                        "status": "blocked",
+                        "reason": "review_head_changed" if changed else "review_dispatch_blocked",
+                        "review_head_changed": changed and bool(review_dispatch_head),
+                    }
+                if review_dispatch_head:
+                    review_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            proc = subprocess.Popen(
+                spawn_cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=stderr_target,
+                start_new_session=True,
+                cwd=spawn_cwd,
+                env=spawn_env,
+            )
+            if review_started_at:
+                with dconn:
+                    record_attempt(
+                        dconn, review_pr, review_dispatch_head, job_id, agent,
+                        started_at=review_started_at,
+                    )
     except Exception:
         if pytest_shim_dir is not None:
             pytest_shim_dir.cleanup()
@@ -6433,6 +6712,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 skip_permissions=skip_permissions,
                 routing_fallback=failover_route,
                 override=override,
+                override_wip=override_wip,
             )
 
     if local_pilot_receipt:
@@ -6752,6 +7032,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     "UPDATE daemon_jobs SET status=?, exit_code=?, completed_at=? WHERE job_id=?",
                     ("failed", startup_exit, job["ended_at"], job_id),
                 )
+            if review_started_at:
+                from synlynk.review_fallback import record_attempt
+
+                record_attempt(
+                    dconn, review_pr, review_dispatch_head, job_id, agent,
+                    started_at=review_started_at,
+                )
             dconn.commit()
             # PR1: every dispatched daemon job gets an immutable effect
             # contract.  Legacy/test ledgers without the new tables remain
@@ -6854,11 +7141,17 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
 
     if set_state:
         set_state("active")
+    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
+    if executable == "muse":
+        cmd_args = _muse_exec_argv(cmd_args)
     print(f"  Executing: {' '.join(cmd_args)}")
     start_time = time.time()
     exit_code = 0
     output_text = ""
-    child_env, gh_shim_dir = _exec_child_env()
+    known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
+    child_env, gh_shim_dir = _exec_child_env(
+        harness=executable if executable in known_harnesses else None
+    )
 
     try:
         interactive = _is_interactive(cmd_args)
@@ -6901,7 +7194,10 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
             in_tokens, out_tokens, cache_read_tokens, basis = 0, 0, 0, "none"
 
         if not _is_interactive(cmd_args):
-            model_version = extract_model_version(output_text, agent=cmd_args[0]) if extract_model_version else "unknown"
+            model_version = (
+                extract_model_version(output_text, agent=cmd_args[0], cli_args=cmd_args)
+                if extract_model_version else "unknown"
+            )
             if update_costs:
                 cmd_label = " ".join(cmd_args)
                 if exit_code != 0 and in_tokens == 0 and out_tokens == 0:

@@ -207,10 +207,15 @@ def _resolve_harness(role: str, repo_path: str) -> str:
     return _FALLBACK_HARNESS
 
 
-def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
+def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
-    summary = {"advanced": 0, "parked": 0, "failed": 0}
+    summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
     repo_path = os.getcwd()
+
+    def record_failure(story_id: str, reason: str) -> None:
+        reason = reason[:500]
+        summary["failure_reasons"].append({"story_id": story_id, "reason": reason})
+        logger.warning("TPM sweep failed story %s: %s", story_id, reason)
 
     try:
         from synlynk.backlog import auto_promote_backlog
@@ -228,17 +233,20 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 role=story_role,
                 repo_path=repo_path,
             )
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
             continue
         if not authority.allowed:
             summary["failed"] += 1
+            record_failure(story["story_id"], authority.reason or "authority denied")
             continue
 
         # Evaluate Asimov's Laws & Synlynk Invariants before dispatch
         asimov_ok, asimov_reason = evaluate_asimov_invariants(story, repo_path=repo_path)
         if not asimov_ok:
             summary["failed"] += 1
+            record_failure(story["story_id"], asimov_reason or "Asimov invariant denied")
             continue
 
         if authority.requires_approval:
@@ -280,8 +288,9 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 role=story_role,
             )
             summary["advanced"] += 1
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
 
     return summary
 
@@ -382,8 +391,8 @@ def run_tpm_wake_cycle() -> dict:
     conn = _get_db()
     try:
         archive_superseded_stories(conn=conn)
-        ingest_backlog(db_conn=conn, mine_specs=True)
-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
+        ingest_backlog(db_conn=conn)
+        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
 
         decide_resolved = 0
         for item in triaged_items:
@@ -598,13 +607,15 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
         if pending == 0:
             from synlynk.release_sop import (
                 ReleasePublicationBlocked,
+                _publication_candidate,
                 assert_release_publication_enabled,
                 execute_post_release_sop,
             )
 
             try:
-                assert_release_publication_enabled()
-                if _release_commit_exists(release_ver, repo_root):
+                candidate = _publication_candidate(repo_root, release_ver)
+                assert_release_publication_enabled(candidate, repo_root=repo_root)
+                if candidate is None and _release_commit_exists(release_ver, repo_root):
                     logger.info(
                         "Release commit already exists for %s; skipping post-release SOP",
                         release_ver,
@@ -616,7 +627,9 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
                     conn.commit()
                     return None
                 logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
-                res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
+                res = execute_post_release_sop(
+                    version=release_ver, repo_root=repo_root, dry_run=False, candidate=candidate,
+                )
                 return {"release_version": release_ver, "sop_result": res}
             except ReleasePublicationBlocked as exc:
                 logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)

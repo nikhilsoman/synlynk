@@ -1,10 +1,12 @@
 import json
+import re
 import subprocess
 from pathlib import Path
 
+import pytest
+
 
 WORKFLOW = Path(".github/workflows/release-vscode.yml")
-HOLD_MESSAGE = "Release publication disabled pending gh:#5706"
 
 
 def _load_workflow():
@@ -61,41 +63,33 @@ def test_release_vscode_workflow_covers_all_configured_release_events():
     assert "v*" in trigger["push"]["tags"]
 
 
-def test_release_vscode_workflow_publication_hold_blocks_every_event_and_job():
+def test_release_vscode_workflow_requires_approval_and_marks_completion():
     doc, _trigger = _load_workflow()
     jobs = doc["jobs"]
 
-    assert "publication-hold" in jobs
-    hold = jobs["publication-hold"]
-    assert "if" not in hold
-    assert not hold.get("continue-on-error")
+    assert "publication-hold" not in jobs
+    approval = jobs["approval-check"]
+    assert "if" not in approval
+    assert approval["permissions"] == {"contents": "read", "issues": "read"}
 
-    steps = hold.get("steps") or []
-    assert steps, "publication-hold must define at least one failing step"
-    for step in steps:
-        assert "if" not in step
-        assert not step.get("continue-on-error")
+    completion = jobs["mark-complete"]
+    assert completion["permissions"] == {"contents": "write"}
+    assert set(_needs_list(completion)) >= {"approval-check", "publish"}
 
-    hold_scripts = [step["run"] for step in steps if isinstance(step, dict) and "run" in step]
-    assert any(HOLD_MESSAGE in script for script in hold_scripts)
-    combined_script = "\n".join(hold_scripts)
-    proc = subprocess.run(
-        ["bash", "-c", combined_script],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert proc.returncode != 0
-    assert HOLD_MESSAGE in (proc.stdout + proc.stderr)
+    for job, flag in ((approval, "--require-approval"), (completion, "--mark-complete")):
+        steps = job["steps"]
+        for step in steps:
+            assert "if" not in step
+            assert not step.get("continue-on-error")
+        command = next(step for step in steps if "run" in step)
+        assert command["run"] == f'python3 scripts/release_guard.py {flag} "${{GITHUB_REF_NAME}}"'
+        assert command["env"]["GITHUB_TOKEN"] == "${{ github.token }}"
 
     for job_name, job in jobs.items():
-        if job_name == "publication-hold":
-            continue
-        assert "publication-hold" in _needs_list(job), f"{job_name} must depend on publication-hold"
-        assert not job.get("continue-on-error"), f"{job_name} must not set continue-on-error"
-        job_if = str(job.get("if") or "")
-        for bypass_fn in ("always(", "failure(", "cancelled("):
-            assert bypass_fn not in job_if, f"{job_name} must not bypass publication-hold via {bypass_fn}"
+        if job_name != "approval-check":
+            assert "approval-check" in _needs_list(job)
+        assert not job.get("continue-on-error")
+        assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(job.get("if") or ""))
 
     publish_steps = "\n".join(
         str(step.get("run") or step.get("uses") or "")
@@ -105,3 +99,41 @@ def test_release_vscode_workflow_publication_hold_blocks_every_event_and_job():
     assert "vsce publish" in publish_steps
     assert "ovsx publish" in publish_steps
     assert "actions/upload-artifact@v4" in publish_steps
+
+
+@pytest.mark.parametrize(
+    ("vsce_outcome", "ovsx_outcome", "can_complete"),
+    [
+        ("skipped", "skipped", False),
+        ("failure", "skipped", False),
+        ("skipped", "failure", False),
+        ("success", "skipped", True),
+        ("skipped", "success", True),
+    ],
+)
+def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, can_complete):
+    doc, _ = _load_workflow()
+    jobs = doc["jobs"]
+    publish = jobs["publish"]
+    steps = publish["steps"]
+    publishers = {
+        "vsce": next(step for step in steps if "vsce publish" in step.get("run", "")),
+        "ovsx": next(step for step in steps if "ovsx publish" in step.get("run", "")),
+    }
+    for name, secret in (("vsce", "VSCE_PAT"), ("ovsx", "OVSX_PAT")):
+        step = publishers[name]
+        assert not step.get("continue-on-error")
+        assert publish["env"][secret] == f"${{{{ secrets.{secret} }}}}"
+        assert step["if"] == f"env.{secret} != ''"
+
+    gate = next(step for step in steps if step.get("name") == "Require successful publication")
+    assert steps.index(gate) > max(steps.index(step) for step in publishers.values())
+    assert "if" not in gate
+    script = gate["run"]
+    for name, outcome in (("vsce", vsce_outcome), ("ovsx", ovsx_outcome)):
+        script = script.replace(f"${{{{ steps.{publishers[name]['id']}.outcome }}}}", outcome)
+    result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
+    publish_succeeded = result.returncode == 0 and "failure" not in (vsce_outcome, ovsx_outcome)
+    assert "publish" in _needs_list(jobs["mark-complete"])
+    assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(jobs["mark-complete"].get("if") or ""))
+    assert publish_succeeded is can_complete

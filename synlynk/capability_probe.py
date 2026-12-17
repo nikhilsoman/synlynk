@@ -80,6 +80,25 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
     },
 }
 
+def capability_status(harness: str, capability: str) -> str:
+    """Report a harness capability as capable, shadow, or incapable.
+
+    A review capability the harness lacks is "shadow" when the harness is listed
+    in ``capability_policy.shadow_only_harnesses`` (single source of truth, shared
+    with dispatch routing): it is tracked for evidence but must not gate live
+    dispatch decisions.
+    """
+    harness_key = harness.strip().lower()
+    norm_cap = normalize_capability_name(capability)
+    profile = HARNESS_CAPABILITY_PROFILES.get(harness_key, {})
+    # Shadow policy takes precedence over a static "capable" profile.
+    if norm_cap == CAP_REVIEW and harness_key in _shadow_only_harnesses():
+        return "shadow"
+    if profile.get(norm_cap, False):
+        return "capable"
+    return "incapable"
+
+
 # Standard Capability Aliases
 _CAP_ALIASES = {
     "shell": CAP_SHELL,
