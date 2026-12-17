@@ -69,7 +69,7 @@ rather than establishing true funnel shares.
   token 401s on push), #5833 (review task silently reroutes harness to
   shadow-only Muse), #5859 (auto-mode classifier blocks pushes).
 
-## 3. The four untriaged `synlynk report` tickets
+## 3. The four 2026-12-14 issues (#5887–#5890)
 
 Separating existence, triage state, and submission provenance: (a) all four
 issues (#5887–#5890) exist on GitHub (filed 2026-12-14) and have four
@@ -148,7 +148,7 @@ explicitly marking 0.41.0 unreleased-in-DB removes the ambiguity.
 |---|---|---|
 | (1) Hardened GOVERNS adherence slowed execution | **Partly confirmed (directional)** | Issue examples (fail-closed linkage `dispatch.py:4848`, drift gate #5856, BEHIND-retry cap #5624, review gate fallback #5876) establish specific delays and are consistent with the median open-to-merge rise (0.23 h → 9 h), which suggests governance friction contributed, but do not establish that GOVERNS drove the aggregate latency increase (distinct from Codex's measured gate-event proxy) |
 | (2) First public release stalled at approval gate | **Confirmed** | #5894 merged 12-15, `VERSION` 0.41.0, latest tag v0.40.0, 196 commits since v0.40.0, zero 0.41.0 tag/release; gate series #5895–#5904 closed design, #5906 still open |
-| (3) Four `synlynk report` tickets untriaged | **Partly confirmed (as of 12-14 filing)** | #5887–#5890 exist on GitHub (and have four `tpm_drafted` rows with no linked stories in `state.db`) and had no labels when filed 12-14; the `triaged` label (plus type and priority, with both #5887 and #5890 labeled `priority:p1`) was applied 2026-12-16. Their `synlynk report` submission provenance remains unverified (titles lack the `[report]` prefix emitted by `synlynk/report_cmd.py:173`), so existence does not resolve the Codex report's provenance caveat; #5887 is the recommended first priority, not the only P1. |
+| (3) Four 2026-12-14 issues (#5887–#5890) lacked labels and story promotion | **Partly confirmed (as of 12-14 filing)** | #5887–#5890 exist on GitHub (and have four `tpm_drafted` rows with no linked stories in `state.db`) and had no labels when filed 12-14; the `triaged` label (plus type and priority, with both #5887 and #5890 labeled `priority:p1`) was applied 2026-12-16. Their `synlynk report` submission provenance remains unverified (titles lack the `[report]` prefix emitted by `synlynk/report_cmd.py:173`), so existence does not resolve the Codex report's provenance caveat; #5887 is the recommended first priority, not the only P1. |
 | (4) TPM/MAINTAINER stalled by worktree bloat + merged-unreleased | **Partly confirmed** | Worktree cap trip is evidenced (#5914, cap code); merged-unreleased ambiguity is real for 0.41.0 but the sweep blocker is the cap + auth/identity limits, not the tag per se |
 | (5) Roadmap Studio practically non-functional | **Refuted as stated** | Core `studio_data` + 20 unit tests pass; serving path untested here (sandbox), not proven broken; usage evidence absent, which is different from broken |
 
