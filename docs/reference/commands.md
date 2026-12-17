@@ -46,6 +46,12 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `domain list` (secondary) — visualize
 - `domain inspect` (secondary) — visualize
 - `domain status` (secondary) — visualize
+- `domain activate` (secondary) — execute
+- `domain approve` (secondary) — execute
+- `domain draft` (secondary) — execute
+- `domain enroll` (secondary) — execute
+- `domain review` (secondary) — execute
+- `domain validate` (secondary) — execute
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
