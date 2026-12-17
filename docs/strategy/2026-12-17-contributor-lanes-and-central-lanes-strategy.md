@@ -1,6 +1,6 @@
 # Contributor lanes, repo organization and central capacity
 
-**December 17, 2026 · Draft for decide panel and owner approval · Proposal only, nothing here is approved**
+**December 17, 2026 · Revision 2 (decide panel amendments folded in, section 10) · Proposal only, awaiting owner approval**
 
 ## 1. Purpose and decisions requested
 
@@ -221,3 +221,31 @@ Risks and costs:
 - Muse is uncalibrated and its shadow review is held; the panel includes it per the standing instruction, but its verdict should be read as unmeasured.
 - This proposal adds a gateway reviewer harness kind and a release-node runtime; each needs its own spec before implementation.
 - The hosted-services policy is still a draft, so the Stage 2 extraction of producers depends on it.
+
+## 10. Revision 2: decide panel amendments
+
+The panel (claude, agy, codex, muse; record `project-docs/decisions/2026-12-17-review-docs-strategy-2026-12-17-contribu.md`) approved D1 to D4 with the amendments below. Where they conflict with sections 1 to 9, this section governs. Muse is uncalibrated, so its vote is unmeasured.
+
+**D1. Lanes.** ceeborg owns Domain Pack Creator; j8fuel owns Native Skill. Native Skill's shared core files (`instruction_sync`, `fencing`, `worktree_sparse`, `roadmap_studio`) are declared in the ownership registry and handled as Track B before either lane starts.
+
+**D2. Envelope completeness.** An envelope is frozen before work begins and contains: file footprint, interface contract, spend ceiling, exit criteria, a mechanical stop when the lane breaches its footprint, and an exception that lets security fixes bypass the freeze.
+
+**D3. Repos and packs.**
+- One repo with `contracts/` and `services/` seams, path-filtered CI, namespaced tags and the extraction triggers in section 6.
+- Versioned axes shift the combinatorial cost into compatibility testing, so packs also require: a deterministic resolver with explicit precedence rules; digest-pinned composition locks that pass a fixture suite at lock time; load-time compatibility checks; and a bounded set of supported compositions.
+- `synlynk-packs` is created only when the first pack is publishable.
+
+**D4. Two separate observe-only pilots.**
+1. *Shadow review through OpenRouter.* Non-binding. A gateway reviewer satisfies the model half of the cross-harness rule, not the harness half. It cannot count as review until the owner amends policy to register `gateway` as a distinct harness kind, record the resolved model family (including fallbacks) and cap its risk class, and five merged samples per task type exist.
+2. *Ephemeral Hetzner or Fly node for the release lane only.* Credential scoping and teardown-on-failure must be rehearsed before any real tag push. CI and merge stay on GitHub; review stays API-only unless checkout or test execution is shown to be a measured bottleneck.
+
+**Prerequisites before ceeborg and j8fuel start.**
+1. Quota data: `synlynk quota` is empty, so spend ceilings are guesses.
+2. A review turnaround target with a named backup reviewer.
+3. A GitHub-based backlog of ready and blocked stories, because `state.db` is host-local.
+
+**Further gaps to close.**
+- `synlynk identity join` (gh:#5883) and role-token onboarding are unfinished on both hosts.
+- Reservation and overlap checks run only in `observe`, so there is no conflict signal before work starts.
+- No fallback exists for an Agy outage or quota exhaustion.
+- No path exists for a contributor to propose a change to a core contract.
