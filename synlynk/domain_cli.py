@@ -110,16 +110,20 @@ def add_lifecycle_commands(domain_sub) -> None:
     from synlynk.domain_pack_creator import Budget
 
     domain_sub.add_parser("enroll", help="Enroll this workspace under the local OS owner")
-    draft = domain_sub.add_parser("draft", help="Stage a local JSON build request")
-    draft.add_argument("request", type=Path)
-    draft.add_argument("--job", help="Drafting job ID (defaults to SYNLYNK_JOB_ID)")
-    draft.add_argument("--print-binding", action="store_true",
-                       help="Print the binding line for an implementation dispatch task")
     defaults = Budget()
-    draft.add_argument("--max-spend", default=defaults.max_spend)
-    draft.add_argument("--max-tokens", type=int, default=defaults.max_tokens)
-    draft.add_argument("--max-input-bytes", type=int, default=defaults.max_input_bytes)
-    draft.add_argument("--max-retries", type=int, default=defaults.max_retries)
+    for verb, help_text in (
+        ("draft", "Stage a local JSON build request"),
+        ("upgrade", "Stage a replacement against the active domain pack"),
+    ):
+        draft = domain_sub.add_parser(verb, help=help_text)
+        draft.add_argument("request", type=Path)
+        draft.add_argument("--job", help="Drafting job ID (defaults to SYNLYNK_JOB_ID)")
+        draft.add_argument("--print-binding", action="store_true",
+                           help="Print the binding line for an implementation dispatch task")
+        draft.add_argument("--max-spend", default=defaults.max_spend)
+        draft.add_argument("--max-tokens", type=int, default=defaults.max_tokens)
+        draft.add_argument("--max-input-bytes", type=int, default=defaults.max_input_bytes)
+        draft.add_argument("--max-retries", type=int, default=defaults.max_retries)
     validate = domain_sub.add_parser(
         "validate", help="Validate a staged revision and print its review task",
         description="Use the emitted review_task JSON as the task for a QA review dispatch, "
@@ -133,13 +137,23 @@ def add_lifecycle_commands(domain_sub) -> None:
     approve.add_argument("revision")
     approve.add_argument("--review-job", required=True)
     approve.add_argument("--architect-job")
+    approve.add_argument("--accept-breaking", action="store_true",
+                         help="Accept the reviewed migration guidance for a breaking change")
     activate = domain_sub.add_parser("activate", help="Activate the approved revision")
     activate.add_argument("revision")
+    drift = domain_sub.add_parser("drift", help="Check the active lock and evidence for drift")
+    drift.add_argument("--snapshots", type=Path,
+                       help="Local JSON object with optional evidence and manifests arrays")
+    rollback = domain_sub.add_parser("rollback", help="Restore a previously approved generation")
+    rollback.add_argument("generation")
+    rollback.add_argument("--reason", required=True)
 
 
 def cmd_domain_lifecycle(args, workspace_root: str = ".") -> int:
-    from synlynk import domain_pack_activation as gate
-    from synlynk.domain_pack_creator import Budget, BuildError, BuildRequest, stage, validate
+    from synlynk import domain_pack_activation as gate, domain_pack_updater as updater
+    from synlynk.domain_pack_creator import (
+        Budget, BuildError, BuildRequest, read_staged, read_validation, stage, validate,
+    )
 
     try:
         action = args.domain_action
@@ -155,7 +169,7 @@ def cmd_domain_lifecycle(args, workspace_root: str = ".") -> int:
         if action == "enroll":
             gate.enroll(workspace_root)
             print("Workspace enrolled")
-        elif action == "draft":
+        elif action in {"draft", "upgrade"}:
             budget = Budget(args.max_spend, args.max_tokens, args.max_input_bytes, args.max_retries)
             with args.request.open("rb") as handle:
                 content = handle.read(budget.max_input_bytes + 1)
@@ -171,16 +185,35 @@ def cmd_domain_lifecycle(args, workspace_root: str = ".") -> int:
             ))
             if len(content) > build.budget.max_input_bytes:
                 raise BuildError("Build input size exceeded")
-            if args.print_binding:
+            job = args.job or os.environ.get("SYNLYNK_JOB_ID", "")
+            if action == "upgrade":
+                print(updater.draft_replacement(workspace_root, build, job,
+                                                print_binding=args.print_binding))
+            elif args.print_binding:
                 print(gate.TASK_BINDING_PREFIX + json.dumps(gate.draft_binding(workspace_root, build),
                                                             sort_keys=True))
             else:
-                print(stage(workspace_root, build, args.job or os.environ.get("SYNLYNK_JOB_ID", "")))
+                print(stage(workspace_root, build, job))
         elif action == "validate":
             result = validate(workspace_root, args.revision)
-            print(json.dumps({"validation": result, "review_task": gate.review_binding(
-                workspace_root, args.revision,
-            )}, sort_keys=True))
+            binding = gate.review_binding(workspace_root, args.revision)
+            active = gate.resolve(workspace_root)
+            output = {"validation": result, "review_task": binding}
+            if active.revision == binding["baseline"]:
+                build, _ = read_staged(workspace_root, args.revision)
+                artifact = read_validation(workspace_root, args.revision, build)["artifact"]
+                previous, _ = updater._replacement(active, build, artifact)
+                if previous is not None:
+                    comparison = updater.compare(
+                        previous, artifact, gate._workspace(workspace_root),
+                        check_pins=active.generation is not None,
+                    )
+                    if comparison["new_graph_sha256"] != result["graph_sha256"]:
+                        raise BuildError("Workspace compilation changed during comparison")
+                    if comparison["classification"] == "major":
+                        output["migration_guidance"] = updater._require_guidance(build)
+                    output["comparison"] = comparison
+            print(json.dumps(output, sort_keys=True))
         elif action == "review":
             gate.record_review(workspace_root, args.revision, args.decision)
             print(f"Review recorded for {args.revision}")
@@ -189,9 +222,28 @@ def cmd_domain_lifecycle(args, workspace_root: str = ".") -> int:
             typed = input(f"Type the staged revision to approve {args.revision}: ").strip()
             if typed != args.revision:
                 raise gate.GateError("Approval confirmation did not match the staged revision")
-            print(gate.approve(workspace_root, args.revision, args.review_job, args.architect_job))
+            print(gate.approve(workspace_root, args.revision, args.review_job, args.architect_job,
+                               accept_breaking=args.accept_breaking))
         elif action == "activate":
             print(gate.activate(workspace_root, args.revision))
+        elif action == "drift":
+            snapshots = {}
+            if args.snapshots is not None:
+                limit = Budget().max_input_bytes
+                with args.snapshots.open("rb") as handle:
+                    content = handle.read(limit + 1)
+                if len(content) > limit:
+                    raise BuildError("Snapshot input size exceeded")
+                snapshots = json.loads(content)
+                if not isinstance(snapshots, dict) or any(
+                    key not in {"evidence", "manifests"} or not isinstance(value, list)
+                    or not all(isinstance(item, dict) for item in value)
+                    for key, value in snapshots.items()
+                ):
+                    raise BuildError("Expected evidence or manifests arrays of snapshot objects")
+            print(json.dumps(updater.drift_check(workspace_root, **snapshots), sort_keys=True))
+        elif action == "rollback":
+            print(updater.rollback(workspace_root, args.generation, args.reason, os.geteuid()))
     except (OSError, ValueError, TypeError, KeyError, EOFError, sqlite3.Error) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1

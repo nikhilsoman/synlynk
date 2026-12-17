@@ -49,8 +49,11 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `domain activate` (secondary) — execute
 - `domain approve` (secondary) — execute
 - `domain draft` (secondary) — execute
+- `domain drift` (secondary) — sustain
 - `domain enroll` (secondary) — execute
 - `domain review` (secondary) — execute
+- `domain rollback` (secondary) — sustain
+- `domain upgrade` (secondary) — execute
 - `domain validate` (secondary) — execute
 - `pack` (primary) — execute
 - `impact` (primary) — execute

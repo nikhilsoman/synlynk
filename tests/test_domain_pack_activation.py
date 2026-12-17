@@ -340,13 +340,14 @@ def test_permission_boundary_change_requires_attested_architect(workspace):
 
     build = request()
     build.candidate["stacks"]["android_kotlin"]["tools"].append("new-tool")
+    build.candidate["migration_guidance"] = "Provision the new stack tool before upgrading."
     build.lock[0]["sha256"] = digest(build.candidate)
     db, draft, reviewer = prepare(workspace, build=build)
     with pytest.raises(gate.GateError, match="architect review"):
         gate.approve(workspace, draft, reviewer)
     attested_job(db, "architect-review", gate.review_binding(workspace, draft),
                  role="architect", harness="claude", model="sonnet")
-    gate.approve(workspace, draft, reviewer, "architect-review")
+    gate.approve(workspace, draft, reviewer, "architect-review", accept_breaking=True)
     assert gate.activate(workspace, draft)
 
 
