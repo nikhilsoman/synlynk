@@ -37,6 +37,32 @@ def test_finds_decision_linked_to_unplaced_goal(tmp_path, monkeypatch):
     assert "unplaced" in matches[0]["detail"]
 
 
+def test_decision_goal_placement_statuses(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        for status in ("placed", "post_launch", "unplaced", "unresolved"):
+            conn.execute(
+                "INSERT INTO goals (goal_id, outcome, criterion, placement_status) "
+                "VALUES (?, 'ship X', 'X ships', ?)",
+                (f"goal-{status}", status),
+            )
+            conn.execute(
+                "INSERT INTO decisions (decision_id, topic, date, panel, status, inputs, synthesis, decision_text, goal_id) "
+                "VALUES (?, 'topic', '2026-11-13', 'pm', 'approved', 'in', 'syn', 'text', ?)",
+                (f"dec-{status}", f"goal-{status}"),
+            )
+        conn.commit()
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert {f["goal_id"] for f in findings if f["kind"] == "DECISION_GOAL_UNPLACED"} == {
+        "goal-unplaced", "goal-unresolved"
+    }
+
+
 def test_finds_arc_with_no_backing_decision(tmp_path, monkeypatch):
     from synlynk.roadmap_drift import find_roadmap_drift
 
