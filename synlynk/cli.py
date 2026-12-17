@@ -4369,7 +4369,8 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(cmd_domain_inspect(args.domain_id))
         elif action == "status":
             sys.exit(cmd_domain_status())
-        elif action in {"draft", "validate", "review", "approve", "activate", "enroll"}:
+        elif action in {"draft", "validate", "review", "approve", "activate", "enroll",
+                        "drift", "upgrade", "rollback"}:
             sys.exit(cmd_domain_lifecycle(args))
         else:
             help_parsers.get("domain", parser).print_help()

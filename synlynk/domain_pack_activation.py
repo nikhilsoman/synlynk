@@ -195,13 +195,18 @@ def enroll(root: str | Path) -> Path:
         raise GateError(f"Cannot enroll domain packs: {exc}") from exc
 
 
-def _pointer(location: Path) -> str:
+def _pointer_record(location: Path) -> dict:
     path = location / "active.json"
     _owned(path)
-    revision = json.loads(path.read_bytes())["revision"]
+    pointer = json.loads(path.read_bytes())
+    revision = pointer["revision"]
     if revision != BUILTINS and not _is_digest(revision):
         raise GateError("Invalid active generation pointer")
-    return revision
+    return pointer
+
+
+def _pointer(location: Path) -> str:
+    return _pointer_record(location)["revision"]
 
 
 def _binding(root, revision, request, validation, baseline) -> dict:
@@ -351,33 +356,48 @@ def _requires_architect(active: Resolution, pack: dict) -> bool:
     return _boundary(baseline) != _boundary(pack)
 
 
-def _approval(conn, location, root, revision, reviewer, architect) -> dict:
+def _approval(conn, location, root, revision, reviewer, architect, accept_breaking) -> dict:
     from synlynk.domain_pack_composition import ComposedPack
     from synlynk.domaingraph import compile_candidate_graph
+    from synlynk.domain_pack_updater import _replacement, _require_guidance, compare
 
     active = _baseline(location)
     request, drafter = read_staged(root, revision)
     validation = read_validation(root, revision, request)
-    compiled = compile_candidate_graph(_workspace(root), ComposedPack(canonical_json(validation["artifact"])))
-    if digest(compiled) != validation["record"]["graph_sha256"]:
+    artifact = validation["artifact"]
+    previous, classification = _replacement(active, request, artifact)
+    comparison = None
+    if previous is not None:
+        comparison = compare(previous, artifact, _workspace(root), check_pins=active.generation is not None)
+        classification = comparison["classification"]
+        graph_digest = comparison["new_graph_sha256"]
+    else:
+        graph_digest = digest(compile_candidate_graph(_workspace(root), ComposedPack(canonical_json(artifact))))
+    if graph_digest != validation["record"]["graph_sha256"]:
         raise GateError("Validated graph differs from the current workspace compilation")
     binding = _binding(root, revision, request, validation, active.revision)
     if _requires_architect(active, validation["artifact"]["pack"]) and not architect:
         raise GateError("An architect review is required for contract or permission changes")
+    if classification == "major":
+        _require_guidance(request)
+        if accept_breaking is not True:
+            raise GateError("Breaking change requires explicit owner acceptance")
     reviews = _reviews(conn, binding, drafter, reviewer, architect)
     return {
         "binding": binding, "drafter": drafter, "reviews": reviews,
         "owner_uid": os.geteuid(), "decision": "approve", "validation": validation["record"],
+        "comparison": comparison, "accepted_breaking": classification == "major",
     }
 
 
-def approve(root: str | Path, revision: str, reviewer: str, architect: str | None = None) -> str:
+def approve(root: str | Path, revision: str, reviewer: str, architect: str | None = None,
+            *, accept_breaking: bool = False) -> str:
     _interactive_owner()
     location = _location(root)
     try:
         _secure_directory(location)
         with _lock(location), closing(_database(location, root, write=True)) as conn, conn:
-            record = _approval(conn, location, root, revision, reviewer, architect)
+            record = _approval(conn, location, root, revision, reviewer, architect, accept_breaking)
             approval_id = digest(record)
             conn.execute("INSERT OR IGNORE INTO domain_pack_approvals VALUES (?, ?, ?)",
                          (_workspace(root), approval_id, canonical_json(record).decode()))
@@ -408,13 +428,20 @@ def _read_generation(location, revision) -> dict:
         raise GateError("Invalid generation revision")
     path = location / f"generation-{revision}.json"
     _owned(path)
-    generation = json.loads(path.read_bytes())
-    if digest(generation) != revision:
+    payload = path.read_bytes()
+    generation = json.loads(payload)
+    if canonical_json(generation) != payload or digest(generation) != revision:
         raise GateError("Generation digest mismatch")
     validation = generation["approval"]["validation"]
     if (validation["artifact_sha256"] != digest(generation["artifact"])
             or validation["graph_sha256"] != digest(generation["graph"])):
         raise GateError("Generation artifact digest mismatch")
+    if "request" in generation:
+        binding = generation["approval"]["binding"]
+        request = generation["request"]
+        if (digest(request) != binding["revision"] or digest(request["candidate"]) != binding["candidate_sha256"]
+                or digest(request["lock"]) != binding["lock_sha256"]):
+            raise GateError("Generation request digest mismatch")
     return generation
 
 
@@ -448,6 +475,8 @@ def resolve(root: str | Path) -> Resolution:
 
 
 def activate(root: str | Path, revision: str) -> str:
+    from synlynk.domain_pack_updater import _replacement
+
     location = _location(root)
     _secure_directory(location)
     with _lock(location), closing(_database(location, root)) as conn:
@@ -474,31 +503,55 @@ def activate(root: str | Path, revision: str) -> str:
             else:
                 raise GateError("Missing approval for this candidate, baseline and policy")
             _verify_approval(conn, root, record)
+            _, classification = _replacement(current, request, validated["artifact"])
+            comparison = record.get("comparison") or {}
+            if (classification == "major" or comparison.get("classification") == "major") and (
+                record.get("accepted_breaking") is not True
+            ):
+                raise GateError("Breaking change requires explicit owner acceptance")
             generation = {
                 "approval": record, "artifact": validated["artifact"], "graph": validated["graph"],
+                "request": json.loads(request.to_bytes()),
             }
             new_revision = digest(generation)
             atomic_write(location / f"generation-{new_revision}.json", canonical_json(generation))
         except _INVALID as exc:
             raise GateError(f"Cannot activate domain pack: {exc}") from exc
-        atomic_write(location / "active.json", canonical_json({"revision": new_revision}))
+        pointer = _pointer_record(location)
+        pointer["revision"] = new_revision
+        atomic_write(location / "active.json", canonical_json(pointer))
         return new_revision
 
 
-def rollback(root: str | Path, revision: str, reason: str) -> str:
+def rollback(root: str | Path, revision: str, reason: str, *, actor: int | None = None) -> str:
     """Restore a previously published generation using the same verification gate."""
+    from synlynk.domain_pack_creator import BuildRequest
+    from synlynk.domain_pack_updater import _composition
+
     _interactive_owner()
+    if actor is None:
+        actor = os.geteuid()
+    if type(actor) is not int or actor != os.geteuid():
+        raise GateError("Rollback actor must match the enrolled OS owner")
     if not reason.strip():
         raise GateError("A rollback reason is required")
     location = _location(root)
-    _secure_directory(location)
-    with _lock(location), closing(_database(location, root)) as conn:
-        current = _baseline(location)
-        target = _read_generation(location, revision)
-        _verify_approval(conn, root, target["approval"])
-        if current.revision != revision:
-            atomic_write(location / "active.json", canonical_json({
-                "revision": revision, "from": current.revision, "reason": reason,
-                "actor_uid": os.geteuid(),
-            }))
-        return revision
+    try:
+        _secure_directory(location)
+        with _lock(location), closing(_database(location, root)) as conn:
+            pointer = _pointer_record(location)
+            target = _read_generation(location, revision)
+            _verify_approval(conn, root, target["approval"])
+            if "request" in target:
+                request = BuildRequest.from_bytes(canonical_json(target["request"]))
+                if _composition(request).to_bytes() != canonical_json(target["artifact"]):
+                    raise GateError("Rollback target differs from its reviewed composition")
+            if pointer["revision"] != revision:
+                pointer.setdefault("rollback_history", []).append({
+                    "from": pointer["revision"], "to": revision, "reason": reason, "actor_uid": actor,
+                })
+                pointer["revision"] = revision
+                atomic_write(location / "active.json", canonical_json(pointer))
+            return revision
+    except _INVALID as exc:
+        raise GateError(f"Cannot roll back domain pack: {exc}") from exc
