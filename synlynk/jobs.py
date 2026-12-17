@@ -5704,7 +5704,7 @@ def _reap_zombie_worktree(job_id: str, log_path: Optional[str], conn=None) -> bo
     return reaped
 
 
-def _reconcile_daemon_jobs() -> None:
+def _reconcile_daemon_jobs_once(conn=None) -> None:
     """Reaps finished daemon_jobs; updates status/exit_code/completed_at in state.db.
 
     Epic A1 / #331: applies ground-truth verification (git worktree evidence)
@@ -5714,32 +5714,33 @@ def _reconcile_daemon_jobs() -> None:
     behind by a prior daemon crash are adopted (still-alive PID) or settled
     through this same path rather than a divergent startup-only rule.
     """
-    conn = _pkg("_get_db")()
-    ensure_worktree_columns = _pkg("_ensure_daemon_job_columns")
-    if ensure_worktree_columns is None:
-        from synlynk.dispatch import _ensure_daemon_job_columns as ensure_worktree_columns
-    ensure_worktree_columns(conn, {
-        "worktree_path": "TEXT",
-        "worktree_branch": "TEXT",
-        "pid_identity": "TEXT",
-        "gh_write_verification_attempts": "INTEGER NOT NULL DEFAULT 0",
-        "terminal_evidence_strength": "TEXT NOT NULL DEFAULT 'unknown'",
-        "base_sha": "TEXT",
-    })
-    # Repair the split-brain window before selecting running rows.  This is
-    # deliberately conditional/idempotent so a late daemon update cannot be
-    # clobbered by an older flat-file event.
-    _reconcile_terminal_jobs_json(conn)
-    rows = conn.execute(
-        "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
-        "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
-        "worktree_path, worktree_branch, pid_identity, termination_domain_json "
-        "FROM daemon_jobs WHERE status='running'"
-    ).fetchall()
-    now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    load_config_fn = _pkg("load_config")
-    config = load_config_fn() if load_config_fn else {}
+    owns_conn = conn is None
+    conn = conn if conn is not None else _pkg("_get_db")()
     try:
+        ensure_worktree_columns = _pkg("_ensure_daemon_job_columns")
+        if ensure_worktree_columns is None:
+            from synlynk.dispatch import _ensure_daemon_job_columns as ensure_worktree_columns
+        ensure_worktree_columns(conn, {
+            "worktree_path": "TEXT",
+            "worktree_branch": "TEXT",
+            "pid_identity": "TEXT",
+            "gh_write_verification_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "terminal_evidence_strength": "TEXT NOT NULL DEFAULT 'unknown'",
+            "base_sha": "TEXT",
+        })
+        # Repair the split-brain window before selecting running rows.  This is
+        # deliberately conditional/idempotent so a late daemon update cannot be
+        # clobbered by an older flat-file event.
+        _reconcile_terminal_jobs_json(conn)
+        rows = conn.execute(
+            "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
+            "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
+            "worktree_path, worktree_branch, pid_identity, termination_domain_json "
+            "FROM daemon_jobs WHERE status='running'"
+        ).fetchall()
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        load_config_fn = _pkg("load_config")
+        config = load_config_fn() if load_config_fn else {}
         for (job_id, agent, story_id, task, pid, started_at, completed_at, log_path,
              dispatch_context, requires_gh_write, gh_write_target, gh_write_author,
              gh_write_expect, persisted_worktree_path, persisted_worktree_branch, pid_identity_json,
@@ -6322,7 +6323,22 @@ def _reconcile_daemon_jobs() -> None:
 
         reconcile_attempts(conn)
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
+
+
+def _reconcile_daemon_jobs() -> None:
+    """Run one reconciliation pass and always release its SQLite handle."""
+    conn = None
+    original_get_db = _pkg("_get_db")
+    try:
+        conn = original_get_db()
+        # Keep the implementation above responsible for the pass itself while
+        # ensuring failures during setup or reconciliation cannot leak a fd.
+        _reconcile_daemon_jobs_once(conn)
+    finally:
+        if conn is not None:
+            conn.close()
 
 def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     """Launches queued daemon_jobs up to max_parallel concurrently. Returns count launched.
