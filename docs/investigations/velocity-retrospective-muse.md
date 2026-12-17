@@ -163,8 +163,9 @@ explicitly marking 0.41.0 unreleased-in-DB removes the ambiguity.
    from "denied"). Effort S. Risk L. Preserves gates; stops mistriage.
 4. **Bound Agy silent exits** (#5918: minimum-evidence contract — non-empty
    turn or explicit failure). Effort M. Risk L. Preserves routing neutrality.
-5. **Triage the four report tickets** (§3; #5887 first). Effort S. Risk L.
-   No invariant touched.
+5. **Promote the four drafted backlog entries for #5887–#5890 into linked
+   stories** (§3; #5887 first). All four already carry `triaged`; the
+   outstanding work is story promotion. Effort S. Risk L. No invariant touched.
 6. **Fix the #5856 drift-gate scope** (already scoped per `git log`
    `9d104718`; verify it covers the cited case, don't bypass the gate).
    Effort S. Risk M. Preserves the drift invariant.
