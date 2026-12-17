@@ -10,6 +10,7 @@ import shutil
 import socketserver
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback as _traceback
@@ -1580,6 +1581,7 @@ class SynlynkDaemon(WatchDaemon):
         target_pid = self._resolve_live_pid()
         lock_path = _daemon_lock_path(self.pidfile)
         start_file = self.pidfile.replace(".pid", ".start")
+        heartbeat = self.pidfile.replace(".pid", ".heartbeat")
 
         if not target_pid:
             cleaned = False
@@ -1623,6 +1625,8 @@ class SynlynkDaemon(WatchDaemon):
                     pass
             if os.path.exists(self.pidfile):
                 os.remove(self.pidfile)
+            if os.path.exists(heartbeat):
+                os.remove(heartbeat)
             if os.path.exists(start_file):
                 os.remove(start_file)
             if os.path.exists(lock_path):
@@ -1754,13 +1758,16 @@ class SynlynkDaemon(WatchDaemon):
 
     def _record_heartbeat(self) -> None:
         """Write current timestamp to heartbeat file for dead-man's switch."""
-        hb_path = self.pidfile.replace(".pid", ".heartbeat") if self.pidfile else None
-        if hb_path:
-            try:
-                with open(hb_path, "w", encoding="utf-8") as f:
-                    f.write(str(time.time()))
-            except Exception:
-                pass
+        hb_path = self.pidfile.replace(".pid", ".heartbeat")
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=os.path.dirname(hb_path) or ".", delete=False) as f:
+                tmp_path = f.name
+                f.write(str(time.time()))
+            os.replace(tmp_path, hb_path)
+        except OSError:
+            if tmp_path and os.path.exists(tmp_path):
+                os.remove(tmp_path)
 
     def _safe_autonomous_tick(self) -> bool:
         """Run autonomous tick inside robust exception boundary."""
@@ -1826,7 +1833,6 @@ class SynlynkDaemon(WatchDaemon):
         while True:
             try:
                 time.sleep(interval)
-                self._record_heartbeat()
                 current_mtimes = self._get_mtimes("project-docs")
                 changed = [f for f in current_mtimes
                            if current_mtimes[f] != last_mtimes.get(f)]
@@ -1851,6 +1857,7 @@ class SynlynkDaemon(WatchDaemon):
                     _traceback.print_exc()
                 try:
                     _reconcile_daemon_jobs()
+                    self._record_heartbeat()
                     launched = _dispatch_ready_jobs(max_parallel=max_parallel)
                 except OSError as exc:
                     if exc.errno == errno.EMFILE:
@@ -1926,6 +1933,7 @@ def _synlynk_daemon_child_main(*, blocking_lock: bool = True) -> None:
     start_file = d.pidfile.replace(".pid", ".start")
     with open(start_file, "w") as f:
         f.write(str(start_time))
+    d._record_heartbeat()
     # Crash-recovery pass: settle dead orphans / adopt still-alive ones before
     # the poll loop begins, so reconciliation is not stuck waiting for a
     # daemon that already died (#349).

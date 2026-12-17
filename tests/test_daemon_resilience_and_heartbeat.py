@@ -4,6 +4,7 @@ import os
 import time
 from unittest.mock import MagicMock, patch
 import pytest
+import synlynk.daemon as daemon_mod
 
 from synlynk.daemon import (
     SynlynkDaemon,
@@ -11,6 +12,59 @@ from synlynk.daemon import (
     _daemon_state_path,
 )
 from synlynk.tpm_sweep import post_proposal_interim_rollup
+
+
+def test_loop_records_heartbeat_after_reconcile(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    heartbeat = tmp_path / "daemon.heartbeat"
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: (lambda: {"watch_interval_seconds": 0}) if name == "load_config" else default)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+    monkeypatch.setattr(d, "_get_mtimes", lambda path: {})
+    monkeypatch.setattr(d, "_refresh_github_tokens", lambda: None)
+    monkeypatch.setattr(d, "_run_capability_watch_tick", lambda config: None)
+    monkeypatch.setattr(d, "_run_quota_calibration_tick", lambda config: None)
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", lambda: heartbeat.unlink(missing_ok=True))
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    class FakeServer:
+        def __init__(self, *args): pass
+        def serve_forever(self): pass
+
+    monkeypatch.setattr("http.server.HTTPServer", FakeServer)
+    before = time.time()
+    with pytest.raises(KeyboardInterrupt):
+        d._run_loop()
+    assert before <= float(heartbeat.read_text()) <= time.time()
+
+
+@pytest.mark.parametrize("age,wedged", [(0, False), (300, True)])
+def test_status_reports_heartbeat_age(tmp_path, monkeypatch, capsys, age, wedged):
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    (tmp_path / "daemon.pid").write_text(str(os.getpid()))
+    (tmp_path / "daemon.heartbeat").write_text(str(time.time() - age))
+    monkeypatch.setattr(d, "_is_running", lambda: True)
+    d.status()
+    assert ("[WEDGED]" in capsys.readouterr().out) is wedged
+
+
+def test_stop_removes_heartbeat_with_pidfile(tmp_path, monkeypatch):
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    (tmp_path / "daemon.pid").write_text("1234")
+    heartbeat = tmp_path / "daemon.heartbeat"
+    heartbeat.write_text(str(time.time()))
+    monkeypatch.setattr(d, "_resolve_live_pid", lambda: 1234)
+    monkeypatch.setattr(daemon_mod.os, "kill", lambda *args: None)
+    monkeypatch.setattr(daemon_mod, "_pid_is_alive", lambda pid: False)
+    d.stop()
+    assert not (tmp_path / "daemon.pid").exists()
+    assert not heartbeat.exists()
 
 
 def test_daemon_heartbeat_updated_on_tick(tmp_path, monkeypatch):

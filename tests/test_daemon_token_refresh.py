@@ -779,6 +779,7 @@ def test_synlynk_daemon_child_main_writes_pidfile_and_start_file_then_runs_loop(
     daemon_mod._synlynk_daemon_child_main()
     assert (tmp_path / ".synlynk" / "daemon.pid").read_text() == "54321"
     assert (tmp_path / ".synlynk" / "daemon.start").exists()
+    assert abs(float((tmp_path / ".synlynk" / "daemon.heartbeat").read_text()) - time.time()) < 5
     assert call_order == ["reconcile_orphans", "run_loop"]
     assert (tmp_path / ".synlynk" / "daemon.pid.lock").exists()
 
