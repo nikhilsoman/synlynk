@@ -59,4 +59,5 @@ synlynk = [
     "domain_packs/*.json",
     "packs/*.yaml",
     "packs/*.json",
+    "packs/reviews/*.json",
 ]
