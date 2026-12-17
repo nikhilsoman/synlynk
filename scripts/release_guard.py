@@ -47,6 +47,9 @@ def _approval_gate(flag: str, tag_name: str) -> int:
     ref = f"refs/tags/{tag_name}"
     if not tag_name.startswith("v") or _parse_semver(tag_name) is None or os.environ["GITHUB_REF"] != ref:
         raise ValueError("expected a version tag event")
+    if flag == "--require-approval":
+        # Checkout may create a lightweight local ref even for an annotated remote tag.
+        _run(["git", "fetch", "--no-tags", "--force", "origin", f"{ref}:{ref}"])
     sha = _run(["git", "rev-parse", f"{ref}^{{commit}}"])
     if sha != _run(["git", "rev-parse", "HEAD"]):
         raise ValueError("tag commit does not match the checkout")
