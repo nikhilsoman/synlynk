@@ -329,11 +329,45 @@ def test_reconcile_closes_database_when_setup_fails(monkeypatch):
     assert conn.closed is True
 
 
+def test_reconcile_once_closes_owned_connection_on_setup_failure(monkeypatch):
+    import synlynk.jobs as jobs_mod
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    def lookup(name, default=None):
+        if name == "_get_db":
+            return lambda: conn
+        if name == "_ensure_daemon_job_columns":
+            raise RuntimeError("setup failure")
+        return default
+    monkeypatch.setattr(jobs_mod, "_pkg", lookup)
+    with pytest.raises(RuntimeError, match="setup failure"):
+        jobs_mod._reconcile_daemon_jobs_once()
+    conn.close.assert_called_once()
+
+
+def test_reconcile_wrapper_closes_connection_once(monkeypatch):
+    import synlynk.jobs as jobs_mod
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = []
+    monkeypatch.setattr(jobs_mod, "_pkg", lambda name, default=None: {
+        "_get_db": lambda: conn,
+        "_ensure_daemon_job_columns": lambda *_args: None,
+    }.get(name, default))
+    monkeypatch.setattr(jobs_mod, "_reconcile_terminal_jobs_json", lambda _conn: None)
+    monkeypatch.setattr("synlynk.review_fallback.reconcile_attempts", lambda _conn: None)
+    jobs_mod._reconcile_daemon_jobs()
+    conn.close.assert_called_once()
+
+
 def test_daemon_status_reports_token_cache_age_and_expiry(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     apps_dir = tmp_path / ".synlynk" / "github_apps"
     apps_dir.mkdir(parents=True)
     (apps_dir / "dev.json").write_text(json.dumps({"installation_id": "1"}))
+    (apps_dir / "qa.json").write_text(json.dumps({"installation_id": "2"}))
     (apps_dir / "dev.token.json").write_text(json.dumps({
         "token": "expired", "expires_at": time.time() - 30,
     }))
@@ -355,6 +389,7 @@ def test_daemon_status_reports_token_cache_age_and_expiry(tmp_path, monkeypatch,
     output = capsys.readouterr().out
     assert "dev" in output
     assert "EXPIRED" in output
+    assert "no token cache qa: [MISSING]" in output
 
 
 def test_daemon_loop_exits_nonzero_on_emfile(tmp_path, monkeypatch, capsys):

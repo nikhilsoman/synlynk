@@ -1585,6 +1585,12 @@ class SynlynkDaemon(WatchDaemon):
 
         if not target_pid:
             cleaned = False
+            if os.path.exists(heartbeat):
+                try:
+                    os.remove(heartbeat)
+                    cleaned = True
+                except OSError:
+                    pass
             if os.path.exists(self.pidfile):
                 try:
                     os.remove(self.pidfile)
@@ -1639,6 +1645,11 @@ class SynlynkDaemon(WatchDaemon):
                         pass
             print("  ✓ synlynk daemon stopped.")
         except (ProcessLookupError, ValueError):
+            if os.path.exists(heartbeat):
+                try:
+                    os.remove(heartbeat)
+                except OSError:
+                    pass
             if os.path.exists(self.pidfile):
                 try:
                     os.remove(self.pidfile)
@@ -1731,6 +1742,18 @@ class SynlynkDaemon(WatchDaemon):
         print(f"    http: http://localhost:{self.HTTP_PORT}")
         apps_dir = str(resolve_github_apps_dir(self.workspace_root))
         now = time.time()
+        for config_path in sorted(glob.glob(os.path.join(apps_dir, "*.json"))):
+            if config_path.endswith(".token.json"):
+                continue
+            role = os.path.basename(config_path)[:-len(".json")]
+            try:
+                with open(config_path, encoding="utf-8") as f:
+                    app_config = json.load(f)
+                if (app_config.get("installation_id") and
+                        not os.path.exists(os.path.join(apps_dir, f"{role}.token.json"))):
+                    print(f"    no token cache {role}: [MISSING]")
+            except (OSError, ValueError, TypeError, AttributeError):
+                continue
         for cache_path in sorted(glob.glob(os.path.join(apps_dir, "*.token.json"))):
             role = os.path.basename(cache_path)[:-len(".token.json")]
             try:

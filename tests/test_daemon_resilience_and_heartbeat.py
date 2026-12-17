@@ -67,6 +67,21 @@ def test_stop_removes_heartbeat_with_pidfile(tmp_path, monkeypatch):
     assert not heartbeat.exists()
 
 
+@pytest.mark.parametrize("pid", [None, 1234])
+def test_stop_removes_heartbeat_when_process_missing(tmp_path, monkeypatch, pid):
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    heartbeat = tmp_path / "daemon.heartbeat"
+    heartbeat.write_text(str(time.time()))
+    monkeypatch.setattr(d, "_resolve_live_pid", lambda: pid)
+    def missing(*_args):
+        raise ProcessLookupError()
+    monkeypatch.setattr(daemon_mod.os, "kill", missing)
+    d.stop()
+    assert not heartbeat.exists()
+
+
 def test_daemon_heartbeat_updated_on_tick(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("synlynk.daemon._repo_common_dir", lambda strict=True: str(tmp_path))
