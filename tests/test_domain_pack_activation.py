@@ -36,13 +36,14 @@ def request(version="2.0.0"):
 
 def attested_job(db, job_id, binding, *, role, harness, model, status="completed",
                  result="pass", exit_code=0):
-    from synlynk.db_schema import _DB_SCHEMA
+    from synlynk.db_schema import _DB_SCHEMA, ensure_cost_entries_effective_view
 
     with sqlite3.connect(db) as conn:
         conn.executescript(_DB_SCHEMA)
         conn.execute("""CREATE TABLE IF NOT EXISTS cost_entries (
             id INTEGER PRIMARY KEY, job_id TEXT, harness TEXT, model TEXT, agent_role TEXT
         )""")
+        ensure_cost_entries_effective_view(conn)
         purpose, task_type = {
             "dev": ("implementation" if job_id.startswith("draft") else "review", "implement"),
             "qa": ("review", "review"),
@@ -82,6 +83,64 @@ def prepare(root, version="2.0.0", *, build=None, **review):
     identity = {"role": "qa", "harness": "claude", "model": "sonnet", **review}
     attested_job(db, reviewer, binding, **identity)
     return db, draft, reviewer
+
+
+def test_enroll_accepts_owner_owned_redirected_registry(workspace, tmp_path, monkeypatch):
+    from synlynk.domain_pack_activation import enroll
+
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"version": 1, "products": {}}')
+    registry.chmod(0o600)
+    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))
+    assert enroll(workspace).exists()
+
+
+@pytest.mark.parametrize("mode", [0o620, 0o602])
+def test_enroll_rejects_registry_writable_by_others(workspace, tmp_path, monkeypatch, mode):
+    from synlynk.domain_pack_activation import GateError, enroll
+
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"version": 1, "products": {}}')
+    registry.chmod(mode)
+    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))
+    with pytest.raises(GateError, match="Unsafe owner state path"):
+        enroll(workspace)
+
+
+def test_enroll_rejects_registry_owned_by_another_user(workspace, tmp_path, monkeypatch):
+    from synlynk import domain_pack_activation as gate
+
+    registry = tmp_path / "registry.json"
+    registry.write_text('{"version": 1, "products": {}}')
+    registry.chmod(0o600)
+    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))
+    real_lstat = Path.lstat
+
+    def other_owner(path, *args, **kwargs):
+        info = real_lstat(path, *args, **kwargs)
+        if path == registry:
+            values = list(info)
+            values[4] = os.geteuid() + 1
+            return os.stat_result(values)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", other_owner)
+    with pytest.raises(gate.GateError, match="Unsafe owner state path"):
+        gate.enroll(workspace)
+
+
+def test_review_identity_ignores_superseded_cost_entries():
+    from synlynk.domain_pack_activation import _identity
+    from synlynk.db_schema import ensure_cost_entries_effective_view
+
+    with sqlite3.connect(":memory:") as conn:
+        conn.execute("CREATE TABLE daemon_jobs (job_id, role, purpose, task, status, exit_code, task_type, task_type_explicit)")
+        conn.execute("INSERT INTO daemon_jobs VALUES ('review', 'qa', 'review', '', 'completed', 0, 'review', 1)")
+        conn.execute("CREATE TABLE cost_entries (job_id, harness, model, agent_role, estimate_basis)")
+        conn.execute("INSERT INTO cost_entries VALUES ('review', 'old', 'old', 'qa', 'superseded_by_transcript')")
+        conn.execute("INSERT INTO cost_entries VALUES ('review', 'claude', 'sonnet', 'qa', 'actual')")
+        ensure_cost_entries_effective_view(conn)
+        assert _identity(conn, 'review', 'qa', 'review') == ('claude', 'sonnet')
 
 
 def test_offline_staged_draft_is_invisible_until_activation(workspace, monkeypatch):

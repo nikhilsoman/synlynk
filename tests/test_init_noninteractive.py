@@ -53,7 +53,7 @@ def test_init_yes_subprocess_with_closed_stdin_exits_zero(tmp_path):
     env["PYTHONPATH"] = os.pathsep.join(
         [str(repo_root), env.get("PYTHONPATH", "")]
     ).rstrip(os.pathsep)
-    env["SYNLYNK_STATE_DB_PATH"] = str(tmp_path / "state.db")
+    env.pop("SYNLYNK_STATE_DB_PATH", None)
 
     result = subprocess.run(
         [sys.executable, "-m", "synlynk", "init", "--yes"],

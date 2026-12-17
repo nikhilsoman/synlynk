@@ -154,9 +154,7 @@ def enroll(root: str | Path) -> Path:
             if os.path.lexists(_marker(root)):
                 raise GateError("Managed workspace enrollment record is missing")
             slug = identity_slug_from_config(_workspace(root))
-            registry = Path.home() / ".synlynk" / "registry.json"
-            if registry_path() != registry:
-                raise GateError("Enrollment requires the owner workspace registry")
+            registry = registry_path()
             for path in (registry, registry.with_name(f".{registry.name}.lock")):
                 if os.path.lexists(path):
                     _owned(path)
@@ -262,7 +260,7 @@ def _job(conn, job_id, role, purpose):
 def _identity(conn, job_id, role, purpose) -> tuple[str, str]:
     job = _job(conn, job_id, role, purpose)
     rows = conn.execute(
-        "SELECT DISTINCT harness, model, agent_role FROM cost_entries WHERE job_id = ?", (job_id,)
+        "SELECT DISTINCT harness, model, agent_role FROM cost_entries_effective WHERE job_id = ?", (job_id,)
     ).fetchall()
     if ((purpose == "review" and job[3:5] != ("completed", 0))
             or len(rows) != 1 or rows[0][2] != role
