@@ -5704,7 +5704,7 @@ def _reap_zombie_worktree(job_id: str, log_path: Optional[str], conn=None) -> bo
     return reaped
 
 
-def _reconcile_daemon_jobs() -> None:
+def _reconcile_daemon_jobs_once(conn=None) -> None:
     """Reaps finished daemon_jobs; updates status/exit_code/completed_at in state.db.
 
     Epic A1 / #331: applies ground-truth verification (git worktree evidence)
@@ -5714,7 +5714,7 @@ def _reconcile_daemon_jobs() -> None:
     behind by a prior daemon crash are adopted (still-alive PID) or settled
     through this same path rather than a divergent startup-only rule.
     """
-    conn = _pkg("_get_db")()
+    conn = conn if conn is not None else _pkg("_get_db")()
     ensure_worktree_columns = _pkg("_ensure_daemon_job_columns")
     if ensure_worktree_columns is None:
         from synlynk.dispatch import _ensure_daemon_job_columns as ensure_worktree_columns
@@ -6323,6 +6323,20 @@ def _reconcile_daemon_jobs() -> None:
         reconcile_attempts(conn)
     finally:
         conn.close()
+
+
+def _reconcile_daemon_jobs() -> None:
+    """Run one reconciliation pass and always release its SQLite handle."""
+    conn = None
+    original_get_db = _pkg("_get_db")
+    try:
+        conn = original_get_db()
+        # Keep the implementation above responsible for the pass itself while
+        # ensuring failures during setup or reconciliation cannot leak a fd.
+        _reconcile_daemon_jobs_once(conn)
+    finally:
+        if conn is not None:
+            conn.close()
 
 def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     """Launches queued daemon_jobs up to max_parallel concurrently. Returns count launched.

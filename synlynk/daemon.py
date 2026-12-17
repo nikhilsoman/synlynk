@@ -3,6 +3,7 @@
 import fcntl
 import glob
 import http.server
+import errno
 import json
 import os
 import shutil
@@ -1724,6 +1725,30 @@ class SynlynkDaemon(WatchDaemon):
         print(f"    jobs: {counts['queued']} queued · {counts['running']} running "
               f"· {counts['done']} done · {counts['failed']} failed · {counts['permission_denied']} permission_denied")
         print(f"    http: http://localhost:{self.HTTP_PORT}")
+        apps_dir = str(resolve_github_apps_dir(self.workspace_root))
+        now = time.time()
+        for cache_path in sorted(glob.glob(os.path.join(apps_dir, "*.token.json"))):
+            role = os.path.basename(cache_path)[:-len(".token.json")]
+            try:
+                with open(cache_path, encoding="utf-8") as f:
+                    cache = json.load(f)
+                expires_at = float(cache["expires_at"])
+                age = max(0, int(now - os.path.getmtime(cache_path)))
+                expiry = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(expires_at))
+                expired = " [EXPIRED]" if expires_at <= now else ""
+                print(f"    token cache {role}: age {age}s · expires {expiry}{expired}")
+            except (OSError, ValueError, TypeError, KeyError, json.JSONDecodeError):
+                print(f"    token cache {role}: unavailable [EXPIRED]")
+        heartbeat = self.pidfile.replace(".pid", ".heartbeat")
+        try:
+            with open(heartbeat, encoding="utf-8") as f:
+                heartbeat_timestamp = float(f.read().strip())
+            heartbeat_age = max(0, int(now - heartbeat_timestamp))
+            print(f"    heartbeat: {heartbeat_age}s ago")
+            if heartbeat_age > 120:
+                print("    [WEDGED] heartbeat is stale")
+        except (OSError, ValueError):
+            print("    heartbeat: unavailable [WEDGED]")
         if degraded:
             print("    (pidfile missing — reporting degraded evidence)")
 
@@ -1827,6 +1852,15 @@ class SynlynkDaemon(WatchDaemon):
                 try:
                     _reconcile_daemon_jobs()
                     launched = _dispatch_ready_jobs(max_parallel=max_parallel)
+                except OSError as exc:
+                    if exc.errno == errno.EMFILE:
+                        print(
+                            f"  ✗ daemon loop stopping: too many open files (EMFILE): {exc}",
+                            file=sys.stderr,
+                        )
+                        raise SystemExit(1) from exc
+                    _traceback.print_exc()
+                    launched = 0
                 except Exception:
                     _traceback.print_exc()
                     launched = 0
@@ -1859,6 +1893,14 @@ class SynlynkDaemon(WatchDaemon):
                     except Exception:
                         _traceback.print_exc()
                     last_quota_poll = time.time()
+            except OSError as exc:
+                if exc.errno == errno.EMFILE:
+                    print(
+                        f"  ✗ daemon loop stopping: too many open files (EMFILE): {exc}",
+                        file=sys.stderr,
+                    )
+                    raise SystemExit(1) from exc
+                _traceback.print_exc()
             except Exception:
                 _traceback.print_exc()
 
