@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 
 from synlynk.policy import check_authority
 from synlynk.release_approval import Candidate, changelog_digest, short_digest
+from synlynk.release_approval_github import APPROVAL_TICKET_LABEL
 from synlynk.release_authority import validate_release_authority
 from synlynk.release_publish import _release_git
 from synlynk.release_readme import validate_readme_for_release
@@ -28,8 +29,30 @@ def _role_gh(root, role: str, *args: str) -> str:
             cwd=root, env=env, capture_output=True, text=True, timeout=30,
         )
     if result.returncode:
-        raise RuntimeError(f"Role GitHub command {args[0]} failed (exit {result.returncode})")
+        detail = (result.stderr or "").strip()
+        suffix = f": {detail}" if detail else ""
+        raise RuntimeError(f"Role GitHub command {args[0]} failed (exit {result.returncode}){suffix}")
     return result.stdout.strip()
+
+
+def _ensure_approval_label(root, role: str, repo: str) -> None:
+    try:
+        _role_gh(root, role, "api", f"repos/{repo}/labels/{APPROVAL_TICKET_LABEL}")
+        return
+    except RuntimeError:
+        pass
+    try:
+        _role_gh(
+            root, role, "api", "--method", "POST", f"repos/{repo}/labels",
+            "-f", f"name={APPROVAL_TICKET_LABEL}",
+            "-f", "color=0E8A16",
+            "-f", "description=Release approval requests",
+        )
+    except RuntimeError as exc:
+        message = str(exc).lower()
+        if "422" in message or "already exists" in message or "already_exists" in message:
+            return
+        raise
 
 
 def _ci_status(root, role: str, repo: str, sha: str) -> str:
@@ -106,7 +129,9 @@ def request_release_approval(root, version: str, role: str) -> str:
         raise ValueError("origin must point to a GitHub repository")
     repo = match[1]
     pages = json.loads(_role_gh(
-        root, role, "api", "--paginate", "--slurp", f"repos/{repo}/issues?state=open&per_page=100",
+        root, role, "api", "--paginate", "--slurp",
+        f"repos/{repo}/issues?state=open&labels={APPROVAL_TICKET_LABEL}"
+        f"&sort=created&direction=desc&per_page=100",
     ))
     tickets = [
         issue for page in pages for issue in page
@@ -132,6 +157,10 @@ def request_release_approval(root, version: str, role: str) -> str:
         f"```text\napprove v{version} {digest}\n```\n\n"
         f"```text\nrevoke v{version} {digest}\n```\n"
     )
-    url = _role_gh(root, role, "issue", "create", "--repo", repo, "--title", title, "--body", body)
+    _ensure_approval_label(root, role, repo)
+    url = _role_gh(
+        root, role, "issue", "create", "--repo", repo,
+        "--label", APPROVAL_TICKET_LABEL, "--title", title, "--body", body,
+    )
     _comment_supersession(root, role, repo, tickets, url, digest)
     return url

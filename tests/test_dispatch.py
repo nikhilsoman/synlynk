@@ -387,6 +387,24 @@ def test_format_job_summary_flags_cancelled_github_mcp_write():
     assert "status:   OK (exit 0) — GH WRITE CANCELLED" in summary
 
 
+@pytest.mark.parametrize("denials", [[], [{"tool_name": "Bash", "tool_use_id": "tool-1"}]])
+def test_claude_receipt_only_summary_records_structured_diagnostics(denials, tmp_path, monkeypatch):
+    import json
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    session_id = "12345678-1234-1234-1234-123456789abc"
+    transcript = tmp_path / ".claude" / "projects" / "project" / f"{session_id}.jsonl"
+    transcript.parent.mkdir(parents=True)
+    content = [{"type": "tool_use", "id": "tool-1"}] if denials else []
+    transcript.write_text(json.dumps({"type": "assistant", "message": {"id": "msg-1", "stop_reason": "end_turn", "content": content}}) + "\n")
+    log = json.dumps({"type": "result", "session_id": session_id, "result":
+                      "SYNLYNK_TASK_RECEIVED: abc", "permission_denials": denials})
+    summary = _format_job_summary("job-receipt", "claude", None, 0, 1.0, 0, 0, 0.0, log_text=log)
+    assert "stop_reason: end_turn" in summary
+    assert f"tool_call_count: {len(denials)}" in summary
+    assert f"permission_denials: {json.dumps(denials, sort_keys=True)}" in summary
+
+
 def test_format_job_summary_does_not_false_positive_on_success():
     summary = _format_job_summary(
         "job-success", "codex", None, 0, 1.0, 0, 0, 0.0,
@@ -965,6 +983,18 @@ def test_gh_write_review_prompt_caps_behind_update_branch_cycles():
     assert "at most 2" in prompt
     assert "gh pr update-branch" in prompt
     assert "stop retrying" in prompt
+
+
+def test_gh_write_review_prompt_requires_publication_when_ci_is_red():
+    from synlynk.dispatch import _format_prompt_for_agent
+
+    prompt = _format_prompt_for_agent(
+        "claude", "context", "story-1", "review PR 1038", "", "", requires_gh_write=True,
+    )
+    assert "gh pr review --comment" in prompt
+    assert "CI or the QA gate" in prompt
+    assert "exit status" in prompt
+    assert "approval" in prompt
 
 
 def test_gh_write_instruction_absent_when_not_required():

@@ -16,15 +16,20 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **10× Sparse-Worktree Optimization & Circuit Breaker:** Shared `.synlynk/` graph cache symlinks, targeted `--no-cone` scoping, and pre-dispatch disk/worktree circuit breaker (`synlynk/dispatch_circuit_breaker.py`, `synlynk/worktree_sparse.py`, `#5778` / `#5790`).
 - **Muse Par/Shadow Calibration:** Shadow-review schema and command, structural block on shadow approve/merge, dispatch permission profiles, model rates, and `--trust-workspace` dispatch (`#5828`, `#5830`–`#5832`, `#5849`, `#5857`–`#5858`, `#5865`, `#5882`).
 - **Skills Tree & Trigger Registry:** Salvaged 18-skill `skills/synlynk/` tree (`#5766`), trigger-registry pre-commit hook and tier-scoped phrases (`#5769`, `#5770`), and revised Native Skill Surface design (`#5841`).
+- **Governed Release Approval Gate (`gh:#5895`):** Release publication is routed through an owner-approved gate instead of a hand-edited hold. Pure approval evaluator (`#5897`), `release_approvals` audit-mirror migration (`#5898`), gate config with mode `off|dry_run|enforce` defaulting to `off` (`#5899`), read-only GitHub approval verifier (`#5901`), atomic release claim/done refs (`#5902`), `synlynk release request-approval` (`#5903`), publication routed through the gate (`#5904`), CI `approval-check` replacing the `publication-hold` job (`#5906`), and the operator runbook plus `synlynk doctor --version` check (`#5931`). Design: `#5896`. The gate ships in `dry_run`; moving it to `enforce` and publishing remain an owner-only step.
 
 ### Changed
 - Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
 - Defer `synlynk status` worktree inspection to `synlynk worktree audit` (`#5772`).
+- Enable the release approval gate in `dry_run` with the owner as the sole approver (`#5934`); README collected-test count updated for the release (`#5937`).
 
 ### Fixed
 - **Release-pipeline hardening (in progress — publication held closed by design):** Automated release publication remains held closed by design (`assert_release_publication_enabled()` in `synlynk/release_sop.py` and CI `publication-hold` guards, `#5713`, `#5714`), with PR `#5701` and `gh:#5706` coordinator controls still pending. Merged on `origin/main`: commit release metadata before tagging and gate publication on the release commit (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit `release-pypi` `guard-no-op` outcome (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
 - Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
 - Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
+- Release approval gate fixes: `release --dry-run` now runs the approval verifier read-only (`#5933`); the approval-ticket lookup is bounded by a `release-approval` label filter instead of scanning every repo issue, which previously always timed out, and `request-approval` creates the label if missing (`#5941`, `gh:#5939`).
+- Add the terminal-outbox migration and reconcile merged PR state (`#5605`); migrate the backlog `priority` column (`#5909`); record TPM sweep failure reasons (`#5910`) and restrict TPM drafts to attributable backlog intake (`#5911`); add swarm watchdogs, teardown and results harvesting (`#5495`) and vertical swarm-host worktree striping and sizing (`#5496`).
+- Docs: Muse shadow-review wiring spec and plan (`#5900`, `#5905`), task-type ownership registry design (`#5912`), archive of 139 unmerged worktrees before pruning (`#5915`).
 
 ## [v0.40.0] - 2026-11-30
 ### Added

@@ -463,7 +463,7 @@ def test_terminal_writer_manifest_enforces_shared_oracle_adapters(monkeypatch):
 
     broken = dict(job_truth.TERMINAL_WRITER_MANIFEST)
     broken["daemon_reconciliation"] = {
-        "entrypoint": "_reconcile_daemon_jobs",
+        "entrypoint": "_reconcile_daemon_jobs_once",
         "adapter": "_persist_daemon_job_terminal",
     }
     monkeypatch.setattr(job_truth, "TERMINAL_WRITER_MANIFEST", broken)

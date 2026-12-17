@@ -1,6 +1,7 @@
 """synlynk dispatch: preflight gates, agent dispatch, exec wrapper."""
 
 import hashlib
+import glob
 import hmac
 import json
 import logging
@@ -2914,6 +2915,31 @@ def _has_github_mcp_cancellation(log_text: Optional[str]) -> bool:
     return bool(log_text) and any(marker in log_text for marker in _GITHUB_MCP_CANCELLATION_MARKERS)
 
 
+def _claude_receipt_diagnostics(result: dict) -> tuple:
+    """Read native transcript evidence; absent transcripts must stay unknown."""
+    session_id = result.get("session_id", "")
+    if not isinstance(session_id, str) or not re.fullmatch(r"[0-9a-fA-F-]{36}", session_id):
+        return "unknown", "unknown"
+    paths = glob.glob(os.path.expanduser(f"~/.claude/projects/*/{session_id}.jsonl"))
+    if len(paths) != 1:
+        return "unknown", "unknown"
+    stop_reason, tool_ids = "unknown", set()
+    try:
+        with open(paths[0]) as transcript:
+            for line in transcript:
+                event = json.loads(line)
+                if event.get("type") != "assistant":
+                    continue
+                message = event.get("message") or {}
+                stop_reason = message.get("stop_reason") or stop_reason
+                for block in message.get("content") or []:
+                    if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("id"):
+                        tool_ids.add(block["id"])
+    except (OSError, ValueError, TypeError, AttributeError):
+        return "unknown", "unknown"
+    return stop_reason, len(tool_ids)
+
+
 def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
                         exit_code: Optional[int], duration_s: Optional[float],
                         in_tokens: int, out_tokens: int, cost_usd: float,
@@ -2956,6 +2982,25 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
     note_line = f"note:     {note}\n" if note else ""
     task_line = f"task:     {task_preview}\n" if task_preview else ""
     task_sha_line = f"task_sha256: {task_sha256}\n" if task_sha256 else ""
+    diagnostics_line = ""
+    if agent == "claude" and log_text:
+        try:
+            result = json.loads(log_text)
+            if (isinstance(result, dict) and result.get("type") == "result"
+                    and str(result.get("result", "")).strip().startswith("SYNLYNK_TASK_RECEIVED:")
+                    and len(str(result.get("result", "")).strip().splitlines()) <= 2):
+                denials = [
+                    {key: denial[key] for key in ("tool_name", "tool_use_id") if key in denial}
+                    for denial in result.get("permission_denials", []) if isinstance(denial, dict)
+                ]
+                stop_reason, tool_count = _claude_receipt_diagnostics(result)
+                diagnostics_line = (
+                    f"stop_reason: {stop_reason}\n"
+                    f"tool_call_count: {tool_count}\n"
+                    f"permission_denials: {json.dumps(denials, sort_keys=True)}\n"
+                )
+        except (ValueError, TypeError):
+            pass
     base_line = ""
     if base_branch:
         sha_label = f" @ {base_sha[:8]}" if base_sha else ""
@@ -2999,6 +3044,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
             f"agent:    {agent}   story: {story_label}\n"
             f"status:   {status_label}\n"
             f"{note_line}"
+            f"{diagnostics_line}"
             f"{base_line}"
             f"{suite_line}"
             f"duration: {duration_label}\n"
@@ -3015,6 +3061,7 @@ def _format_job_summary(job_id: str, agent: str, story_id: Optional[str],
         f"agent:    {agent}   story: {story_label}\n"
         f"status:   {status_label}\n"
         f"{note_line}"
+        f"{diagnostics_line}"
         f"{base_line}"
         f"{suite_line}"
         f"duration: {duration_label}\n"
@@ -3489,6 +3536,12 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
             and ("pr" in task_lower or "pull request" in task_lower)
         )
         if is_pr_review_or_merge:
+            gh_write_instruction += (
+                "For a PR review, approve only when required gates pass. When CI or the QA gate "
+                "blocks approval, publish findings with a formal `gh pr review --comment`. "
+                "Receipts are the first lines of the task; continue execution until the review "
+                "command has run and its exit status is recorded.\n\n"
+            )
             gh_write_instruction += _PR_REVIEW_RETRY_GUARD
     if agent == "codex":
         sentences = [s.strip() for s in re.split(r"[.!?]", task) if s.strip()]
