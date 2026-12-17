@@ -42,16 +42,24 @@ def test_decision_goal_placement_statuses(tmp_path, monkeypatch):
 
     conn = _fresh_db(tmp_path, monkeypatch)
     try:
-        for status in ("placed", "post_launch", "unplaced", "unresolved"):
+        for goal_status, placement in (
+            ("active", "placed"),
+            ("active", "post_launch"),
+            ("active", "unplaced"),
+            ("active", "unresolved"),
+            ("done", "unplaced"),
+            ("historical", "unplaced"),
+        ):
+            goal_id = f"goal-{goal_status}-{placement}"
             conn.execute(
-                "INSERT INTO goals (goal_id, outcome, criterion, placement_status) "
-                "VALUES (?, 'ship X', 'X ships', ?)",
-                (f"goal-{status}", status),
+                "INSERT INTO goals (goal_id, outcome, criterion, status, placement_status) "
+                "VALUES (?, 'ship X', 'X ships', ?, ?)",
+                (goal_id, goal_status, placement),
             )
             conn.execute(
                 "INSERT INTO decisions (decision_id, topic, date, panel, status, inputs, synthesis, decision_text, goal_id) "
                 "VALUES (?, 'topic', '2026-11-13', 'pm', 'approved', 'in', 'syn', 'text', ?)",
-                (f"dec-{status}", f"goal-{status}"),
+                (f"dec-{goal_status}-{placement}", goal_id),
             )
         conn.commit()
         findings = find_roadmap_drift(conn)
@@ -59,7 +67,7 @@ def test_decision_goal_placement_statuses(tmp_path, monkeypatch):
         conn.close()
 
     assert {f["goal_id"] for f in findings if f["kind"] == "DECISION_GOAL_UNPLACED"} == {
-        "goal-unplaced", "goal-unresolved"
+        "goal-active-unplaced", "goal-active-unresolved"
     }
 
 
