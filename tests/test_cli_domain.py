@@ -140,3 +140,13 @@ def test_domain_commands_are_registered_as_standard_taxonomy_entries():
         entry = get_entry(command)
         assert entry["maturity_tier"] == 1
         assert entry["governs_stage"] == "visualize"
+
+
+def test_domain_enrollment_hides_legacy_sidecar(tmp_path, monkeypatch):
+    monkeypatch.delenv("SYNLYNK_REGISTRY_PATH", raising=False)
+    _write_graph(tmp_path)
+    _write_workspace_pack(tmp_path, version="2.0.0")
+    result = _run_domain(tmp_path, "enroll")
+    assert result.returncode == 0, result.stderr + result.stdout
+    assert "not compiled" in _run_domain(tmp_path, "status").stdout
+    assert "Version: 1.0.0" in _run_domain(tmp_path, "inspect", "mobile_applications").stdout
