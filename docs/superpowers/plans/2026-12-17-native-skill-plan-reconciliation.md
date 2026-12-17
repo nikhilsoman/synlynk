@@ -8,6 +8,8 @@
 
 ---
 
+> **Evidence status (added after QA review):** (a) Decision `dec-d8475e8f` lives at `project-docs/decisions/2026-12-15-should-goal-483f99a3-gh-5371-native-skil.md` on branch `docs/native-skill-decision-5371` (PR #5956, not yet merged). Every citation of it below is conditional on that PR merging; it is not on `origin/main` yet and is distinct from the earlier decisions listed on gh:#5371. (b) Story counts, statuses and goal placement quoted from the ledger are an **external snapshot** of the workspace `state.db` (read-only `sqlite3` query on 2026-12-17), not reproducible from `origin/main`.
+
 ## 1. What `dec-d8475e8f` Changes
 
 1. **Primary Stage 0 Surface:** Resolves the 2026-12-11 architectural hold by designating **Python Runtime (CLI, hooks, gates) + Universal Skill Pack (`skills/synlynk/`)** as the primary Stage 0 user surface.
