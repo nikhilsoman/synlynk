@@ -182,9 +182,9 @@ def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any
     if not domain_id:
         return graph
     try:
-        from synlynk.domain_pack_loader import load_domain_pack
+        from synlynk.domain_pack_loader import _load_legacy_pack
 
-        pack = load_domain_pack(str(domain_id), workspace_root=repo_root)
+        pack = _load_legacy_pack(str(domain_id), repo_root)
     except Exception:
         return graph
     if pack is None:
@@ -560,13 +560,19 @@ def synthesize_sub3k_context_pack(
 
     # Domain guidance is an optional sidecar.  It is rendered before the
     # final envelope cut so the overall sub-3k ceiling remains authoritative.
-    domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
-    try:
-        domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        domain_graph = None
-    if isinstance(domain_graph, dict):
-        domain_graph = _enrich_domain_graph(domain_graph, repo_root)
+    from synlynk.domain_pack_activation import resolve
+
+    active = resolve(repo_root)
+    if active.managed:
+        domain_graph = active.generation["graph"] if active.generation else None
+    else:
+        domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
+        try:
+            domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            domain_graph = None
+        if isinstance(domain_graph, dict):
+            domain_graph = _enrich_domain_graph(domain_graph, repo_root)
     domain_slice = extract_domain_context_slice(
         domain_graph,
         task_id="",

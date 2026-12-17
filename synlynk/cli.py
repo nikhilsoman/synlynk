@@ -789,6 +789,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     domain_inspect_parser = domain_sub.add_parser("inspect", help="Inspect one domain pack")
     domain_inspect_parser.add_argument("domain_id")
     domain_sub.add_parser("status", help="Show the compiled workspace Domain-Graph status")
+    from synlynk.domain_cli import add_lifecycle_commands
+
+    add_lifecycle_commands(domain_sub)
 
     media_parser = subparsers.add_parser("media", help="Manage and generate media assets")
     media_sub = media_parser.add_subparsers(dest="media_action")
@@ -2852,6 +2855,19 @@ def _dispatch_command(argv=None) -> None:
         sys.exit(1)
 
     if args.command == "init":
+        fresh_domain_workspace = not getattr(args, "dry_run", False) and not any(
+            os.path.exists(path) for path in (".synlynk/config.json", ".synlynk/workspace.json")
+        )
+
+        def enroll_new_domain_workspace():
+            if fresh_domain_workspace:
+                from synlynk.domain_pack_activation import GateError, enroll
+
+                try:
+                    enroll(".")
+                except GateError as exc:
+                    parser.exit(1, f"Error: {exc}\n")
+
         if getattr(args, "brownfield", False):
             from synlynk.coldstart import run_brownfield_init
             res = run_brownfield_init(
@@ -2862,12 +2878,14 @@ def _dispatch_command(argv=None) -> None:
                 replace_generated_docs=getattr(args, "replace_generated_docs", False),
             )
             if res.get("success"):
+                enroll_new_domain_workspace()
                 print(f"\n✦ Brownfield Ingestion complete. Stack: {res.get('stack')}, Tests: {res.get('test_command')}, Hotspots: {len(res.get('hotspots', []))} files.")
             return
         elif getattr(args, "quickstart", False):
             from synlynk.coldstart import run_ftue_journey
             res = run_ftue_journey(dry_run=getattr(args, "dry_run", False))
             if res.get("first_win_task"):
+                enroll_new_domain_workspace()
                 print(f"\n✦ FTUE Onboarding complete. First win prepared on {res['first_win_task'].get('branch')}.")
             return
         elif getattr(args, "wizard", False):
@@ -2876,6 +2894,8 @@ def _dispatch_command(argv=None) -> None:
                 discover=getattr(args, "discover", False),
                 issue_tracking=getattr(args, "issue_tracking", None),
             )
+            if os.path.exists(".synlynk/workspace.json"):
+                enroll_new_domain_workspace()
         else:
             agents = [a.strip() for a in args.agents.split(",") if a.strip()]
             if getattr(args, "docs_dir", None):
@@ -2888,6 +2908,8 @@ def _dispatch_command(argv=None) -> None:
                  non_interactive=getattr(args, "non_interactive", False),
                  dry_run=getattr(args, "dry_run", False),
                  replace_generated_docs=getattr(args, "replace_generated_docs", False))
+            if any(os.path.exists(path) for path in (".synlynk/config.json", ".synlynk/workspace.json")):
+                enroll_new_domain_workspace()
     elif args.command == "onboard":
         if getattr(args, "onboard_action", None) == "repair":
             from synlynk.onboard_repair import cmd_onboard_repair
@@ -4335,6 +4357,7 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "domain":
         from synlynk.domain_cli import (
             cmd_domain_inspect,
+            cmd_domain_lifecycle,
             cmd_domain_list,
             cmd_domain_status,
         )
@@ -4346,6 +4369,8 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(cmd_domain_inspect(args.domain_id))
         elif action == "status":
             sys.exit(cmd_domain_status())
+        elif action in {"draft", "validate", "review", "approve", "activate", "enroll"}:
+            sys.exit(cmd_domain_lifecycle(args))
         else:
             help_parsers.get("domain", parser).print_help()
     elif args.command == "media":

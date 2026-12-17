@@ -11,6 +11,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
@@ -178,6 +179,23 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
 
 def compile_domain_graph(workspace_root: str, pack: DomainPackV2 | ComposedPack) -> dict:
     """Compile or load a fresh ``.synlynk/domaingraph.json`` sidecar."""
+    from synlynk.domain_pack_activation import resolve
+
+    active = resolve(workspace_root)
+    if active.managed:
+        return active.generation["graph"] if active.generation else {}
+    return _compile_domain_graph(workspace_root, pack)
+
+
+def compile_candidate_graph(workspace_root: str, pack: ComposedPack) -> dict:
+    """Compile a staged composition without reading or publishing active sidecars."""
+    with tempfile.TemporaryDirectory() as temp:
+        return _compile_domain_graph(workspace_root, pack, draft_docgraph=Path(temp) / "docgraph.json")
+
+
+def _compile_domain_graph(
+    workspace_root: str, pack: DomainPackV2 | ComposedPack, *, draft_docgraph: Path | None = None,
+) -> dict:
     root = Path(workspace_root).resolve()
     output = root / ".synlynk" / "domaingraph.json"
     composition = pack if isinstance(pack, ComposedPack) else None
@@ -193,7 +211,7 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2 | ComposedPack)
 
     pack = resolved
     code_index = _build_code_index(root, pack, active)
-    doc_graph = build_docgraph(str(root))
+    doc_graph = build_docgraph(str(root), output_path=draft_docgraph)
     task_index, task_tools = _task_metadata(pack)
     doc_index: Dict[str, dict] = {}
     domain_to_code: Dict[str, List[str]] = {}
@@ -253,6 +271,8 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2 | ComposedPack)
                 function=metadata["function"], workflow=metadata["workflow"],
                 tools=list(dict.fromkeys(tools)),
             )
+    if draft_docgraph is not None:
+        return graph
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
     from synlynk.graph_generation import graph_provenance
