@@ -136,8 +136,8 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
 
     Three finding kinds:
     - DECISION_GOAL_UNPLACED: an approved decision links a goal whose
-      placement_status is not 'placed' (the goal was never actually put
-      on the roadmap)
+      placement_status is neither 'placed' nor 'post_launch' (the goal
+      has not been placed on the roadmap)
     - ARC_NO_DECISION: a roadmap arc claims a goal_id with no backing
       approved decision (the arc's authority is unverifiable)
     - DECISION_GOAL_MISSING: a decision's goal_id does not resolve in
@@ -156,7 +156,7 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
     unplaced_rows = conn.execute(
         "SELECT d.decision_id, d.goal_id, g.placement_status "
         "FROM decisions d JOIN goals g ON g.goal_id = d.goal_id "
-        "WHERE d.goal_id IS NOT NULL AND g.placement_status != 'placed'"
+        "WHERE d.goal_id IS NOT NULL AND g.placement_status NOT IN ('placed','post_launch')"
     ).fetchall()
     for decision_id, goal_id, placement_status in unplaced_rows:
         findings.append(
@@ -166,7 +166,7 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
                 "goal_id": goal_id,
                 "detail": (
                     f"decision {decision_id} links goal {goal_id}, but that goal's "
-                    f"placement_status is {placement_status!r} (not 'placed')"
+                    f"placement_status is {placement_status!r} (neither 'placed' nor 'post_launch')"
                 ),
             }
         )
