@@ -1534,6 +1534,17 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     import synlynk.dispatch as dispatch_mod
     import synlynk.jobs as jobs_mod
 
+    if scenario == "pr_open":
+        # A managed create needs a local branch revision and a base ref for
+        # its path check. Fake GitHub below exposes the corresponding refs.
+        subprocess.run(["git", "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "--allow-empty", "-m", "initial"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+
     state_path = project_dir / "fake-github.json"
     state_path.write_text(json.dumps({"written": False, "state": "OPEN", "reviews": []}))
     fake_bin = project_dir / "fake-bin"
@@ -1541,20 +1552,33 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     fake_gh = fake_bin / "gh"
     fake_gh.write_text(
         "#!/usr/bin/env python3\n"
-        "import datetime, json, os, sys\n"
+        "import datetime, json, os, subprocess, sys\n"
         "path = os.environ['SYNLYNK_FAKE_GH_STATE']\n"
         "with open(path) as f: state = json.load(f)\n"
         "args = sys.argv[1:]\n"
+        "if args[:2] == ['repo', 'view']:\n"
+        "    print(json.dumps({'nameWithOwner': 'owner/repo', 'defaultBranchRef': {'name': 'main'}}))\n"
+        "    raise SystemExit(0)\n"
+        "if args[:1] == ['api'] and args[1].startswith('repos/owner/repo/branches/'):\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    print(json.dumps({'commit': {'sha': head}}))\n"
+        "    raise SystemExit(0)\n"
+        "if args[:2] == ['pr', 'list']:\n"
+        "    print(json.dumps([{'number': 1414}] if state.get('action') == 'create' else []))\n"
+        "    raise SystemExit(0)\n"
         "if len(args) >= 2 and args[1] in ('close', 'create', 'review'):\n"
         "    state['written'] = True\n"
         "    state['action'] = args[1]\n"
         "    if args[1] == 'close': state['state'] = 'CLOSED'\n"
-        "    elif args[1] == 'create': state['state'] = 'OPEN'\n"
+        "    elif args[1] == 'create':\n"
+        "        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "        state.update(number=1414, state='OPEN', headRefOid=head, files=[],\n"
+        "                     headRepository={'nameWithOwner': 'owner/repo'}, headRefName=args[args.index('--head') + 1])\n"
         "    else: state['reviews'] = [{'submittedAt': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).isoformat(), 'author': {'login': 'test-bot'}}]\n"
         "    with open(path, 'w') as f: json.dump(state, f)\n"
         "    raise SystemExit(0)\n"
         "if len(args) >= 4 and args[1] == 'view':\n"
-        "    fields = [f.strip() for f in args[4].split(',')]\n"
+        "    fields = [f.strip() for f in args[args.index('--json') + 1].split(',')]\n"
         "    out = {f: state[f] for f in fields if f in state}\n"
         "    if not out:\n"
         "        out = {fields[0]: state.get('state')}\n"
@@ -1631,6 +1655,9 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
         assert truth["reviews"] and truth["reviews"][0]["author"]["login"] == "test-bot"
 
     conn = sl._get_db()
+    if scenario == "pr_open":
+        effect = conn.execute("SELECT status FROM managed_effects WHERE kind='publish'").fetchone()
+        assert effect == ("confirmed",)
     if scenario == "killed_zombie":
         worktree = project_dir / "leaked-worktree"
         (worktree / ".git").mkdir(parents=True)
