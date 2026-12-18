@@ -1,0 +1,81 @@
+diff --git a/synlynk/state_registry.py b/synlynk/state_registry.py
+index baae91f5..f8bcc287 100644
+--- a/synlynk/state_registry.py
++++ b/synlynk/state_registry.py
+@@ -18,6 +18,7 @@ from typing import Iterator, Optional
+ 
+ REGISTRY_VERSION = 1
+ _PRODUCT_NAMESPACE = uuid.UUID("7e4d3f42-7a57-4d16-a8a0-2f4a0f8757c4")
++_CANONICAL_MODE = "canonical"
+ 
+ 
+ class StateRegistryError(RuntimeError):
+@@ -165,6 +166,10 @@ def canonical_path(
+         if not fallback.expanduser().resolve().exists():
+             return fallback
+         raise StateRegistryError(f"no canonical registry entry for product {slug!r}")
++    if entry.get("mode", _CANONICAL_MODE) != _CANONICAL_MODE:
++        raise StateRegistryError(
++            f"registry entry for {slug!r} is not canonical (mode={entry.get('mode')!r})"
++        )
+     registered = Path(str(entry["canonical_path"])).expanduser().resolve()
+     return registered
+ 
+@@ -213,8 +218,18 @@ def ensure_registered_product(
+                     products[slug] = entry
+                     _write_unlocked(registry, payload)
+             return entry
++        requested_product_id = product_id or _legacy_product_id(slug)
++        for other_slug, other_entry in products.items():
++            if (
++                other_slug != slug
++                and isinstance(other_entry, dict)
++                and other_entry.get("product_id") == requested_product_id
++            ):
++                raise StateRegistryError(
++                    f"product_id {requested_product_id!r} is already registered for {other_slug!r}"
++                )
+         entry = {
+-            "product_id": product_id or _legacy_product_id(slug),
++            "product_id": requested_product_id,
+             "slug": slug,
+             "canonical_path": str(path),
+             "mode": "canonical",
+diff --git a/tests/test_state_registry.py b/tests/test_state_registry.py
+index dbbe42b0..ad2c80c3 100644
+--- a/tests/test_state_registry.py
++++ b/tests/test_state_registry.py
+@@ -72,6 +72,33 @@ def test_registry_file_is_atomic_json(tmp_path, monkeypatch):
+     assert payload["products"]["demo"]["mode"] == "canonical"
+ 
+ 
++def test_noncanonical_registry_entry_cannot_resolve_as_active_ledger(tmp_path, monkeypatch):
++    registry = tmp_path / "registry.json"
++    registry.write_text(json.dumps({
++        "version": 1,
++        "products": {
++            "demo": {
++                "product_id": "product-demo",
++                "canonical_path": str(tmp_path / "backup.db"),
++                "mode": "backup",
++            }
++        },
++    }))
++    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))
++
++    with pytest.raises(StateRegistryError, match="not canonical"):
++        canonical_path("demo", tmp_path / "fallback.db")
++
++
++def test_registry_rejects_duplicate_product_identity(tmp_path, monkeypatch):
++    registry = tmp_path / "registry.json"
++    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))
++    ensure_registered_product("first", tmp_path / "first.db", "product-demo")
++
++    with pytest.raises(StateRegistryError, match="already registered"):
++        ensure_registered_product("second", tmp_path / "second.db", "product-demo")
++
++
+ def test_ensure_registered_product_persists_repo_path(tmp_path, monkeypatch):
+     registry = tmp_path / "registry.json"
+     monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(registry))

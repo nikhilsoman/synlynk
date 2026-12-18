@@ -1,0 +1,219 @@
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index 20abf21d..f65436f3 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -4493,53 +4493,38 @@ def _preflight_dispatch(
+         pr=pr,
+         task=_task_hint or "",
+     )
+-    from synlynk.policy_gates import gate_mode
+-
+-    governs_mode = gate_mode("governs_authority", "require_linked_goal_mode")
+-
+     # The FTUE launch supplies a synthetic story marker for the first win, which
+     # is deliberately not persisted or validated as a governed story.
+     if caller_story_id == _FTUE_FIRST_WIN_STORY_ID:
+         return {"passed": True, "sentinel": None, "reason": None}
+ 
+     if _task_hint and not linkage_resolvable:
+-        if governs_mode == "enforce":
+-            _reason = (
+-                "Dispatch rejected: task is not linked to a GOVERNS story, issue, or PR. "
+-                "Link with --story <id>, --issue <num>, or --pr <num>."
+-            )
+-            write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+-            write_alert(
+-                "ERROR",
+-                "GOVERNS_LINKAGE_MISSING",
+-                _reason,
+-                os.path.join(".synlynk", "sentinel.md"),
+-            )
+-            return {
+-                "passed": False,
+-                "sentinel": "GOVERNS_LINKAGE_MISSING",
+-                "reason": _reason,
+-            }
+-        _emit_missing_governs_linkage_warning()
++        _reason = (
++            "Dispatch rejected: task is not linked to a GOVERNS story, issue, or PR. "
++            "Link with --story <id>, --issue <num>, or --pr <num>."
++        )
++        write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
++        write_alert(
++            "ERROR",
++            "GOVERNS_LINKAGE_MISSING",
++            _reason,
++            os.path.join(".synlynk", "sentinel.md"),
++        )
++        return {
++            "passed": False,
++            "sentinel": "GOVERNS_LINKAGE_MISSING",
++            "reason": _reason,
++        }
+     elif story_id is not None or _task_hint or harness_name not in HARNESS_CAPABILITY_BASELINES:
+         from synlynk.governs_gate import dispatch_governs_linkage
+         from synlynk.policy_gates import gate_mode_default_observe
+ 
+         governs_gate = dispatch_governs_linkage(db_conn, story_id)
+         if not governs_gate["passed"]:
+-            # gh:#5647/§6 — placement blocking is its own opt-in gate,
+-            # independent of require_linked_goal_mode. A missing story or
+-            # goal (GOVERNS_LINKAGE_MISSING) still fails closed unconditionally.
++            # Every recognized dispatch must resolve both a GOVERNS goal and
++            # its placed roadmap phase before execution begins.
+             if governs_gate.get("sentinel") == "GOVERNS_PHASE_MISSING":
+-                placement_mode = gate_mode_default_observe(
+-                    "governs_authority", "require_roadmap_placement_mode"
+-                )
+-                if placement_mode == "enforce":
+-                    return governs_gate
+-                print(
+-                    "  ⚠ [OBSERVE MODE — not blocking] "
+-                    f"{governs_gate.get('reason')}"
+-                )
++                return governs_gate
+             else:
+                 return governs_gate
+ 
+diff --git a/tests/test_governs_linkage_warning.py b/tests/test_governs_linkage_warning.py
+index 54658697..b5778e3d 100644
+--- a/tests/test_governs_linkage_warning.py
++++ b/tests/test_governs_linkage_warning.py
+@@ -1,15 +1,10 @@
+-"""GOVERNS linkage preflight is a warning until #1990's hard-fail ships."""
++"""GOVERNS linkage preflight is mandatory for recognized work."""
+ 
+ import json
+ 
+ import synlynk as sl
+ import synlynk.dispatch as dispatch_mod
+ 
+-_WARNING = (
+-    "GOVERNS linkage missing — dispatch proceeding, but this will hard-fail once #1990 ships"
+-)
+-
+-
+ class _FakeProc:
+     pid = 4242
+ 
+@@ -31,28 +26,23 @@ def _set_governed_edition(project_dir):
+     config_path.write_text(json.dumps(config))
+ 
+ 
+-def test_dispatch_warns_and_proceeds_without_governs_linkage(project_dir, monkeypatch, capsys):
++def test_dispatch_hard_fails_without_governs_linkage_in_observe_mode(project_dir, monkeypatch):
++    import pytest
++
+     _quiet_unrelated_preflight(monkeypatch)
+     _set_governed_edition(project_dir)
+     import synlynk.policy_gates as pg
+     monkeypatch.setattr(pg, "gate_mode", lambda gate, key, repo_root=".": "observe")
+ 
+-    job = sl.dispatch_agent(
+-        "codex",
+-        "add a unit test for the helper",
+-        force_agent=True,
+-        context_mode="none",
+-    )
+-
+-    captured = capsys.readouterr()
+-    assert _WARNING in captured.out
++    with pytest.raises(RuntimeError, match="Dispatch rejected: task is not linked to a GOVERNS story"):
++        sl.dispatch_agent(
++            "codex",
++            "add a unit test for the helper",
++            force_agent=True,
++            context_mode="none",
++        )
+     sentinel = (project_dir / ".synlynk" / "sentinel.md").read_text()
+-    assert _WARNING in sentinel
+     assert "GOVERNS_LINKAGE_MISSING" in sentinel
+-    assert job["id"].startswith("job-")
+-    assert job["pid"] == 4242
+-    assert job["status"] == "running"
+-
+ 
+ def test_dispatch_hard_fails_without_governs_linkage_in_enforce_mode(project_dir, monkeypatch):
+     import pytest
+@@ -105,11 +95,9 @@ def test_dispatch_with_linked_governs_story_is_unchanged(project_dir, monkeypatc
+         context_mode="none",
+     )
+ 
+-    captured = capsys.readouterr()
+-    assert _WARNING not in captured.out
+     sentinel_path = project_dir / ".synlynk" / "sentinel.md"
+     if sentinel_path.exists():
+-        assert _WARNING not in sentinel_path.read_text()
++        assert "GOVERNS linkage missing" not in sentinel_path.read_text()
+     assert job["status"] == "running"
+     assert job["story_id"] == "story-linked"
+     assert job["pid"] == 4242
+@@ -137,6 +125,3 @@ def test_dispatch_explicit_unlinked_story_still_hard_fails(project_dir, monkeypa
+             force_agent=True,
+             context_mode="none",
+         )
+-
+-    captured = capsys.readouterr()
+-    assert _WARNING not in captured.out
+diff --git a/tests/test_universal_governs_enforcement.py b/tests/test_universal_governs_enforcement.py
+index 071d5114..bec78ae2 100644
+--- a/tests/test_universal_governs_enforcement.py
++++ b/tests/test_universal_governs_enforcement.py
+@@ -68,7 +68,7 @@ def test_preflight_blocks_when_unlinked_in_enforce_mode(monkeypatch):
+     assert "Dispatch rejected: task is not linked to a GOVERNS story" in result["reason"]
+ 
+ 
+-def test_preflight_warns_when_unlinked_in_observe_mode(monkeypatch):
++def test_preflight_rejects_unlinked_in_observe_mode(monkeypatch):
+     _quiet_unrelated_preflight(monkeypatch)
+     import synlynk.policy_gates as pg
+     monkeypatch.setattr(pg, "gate_mode", lambda gate, key, repo_root=".": "observe")
+@@ -80,8 +80,46 @@ def test_preflight_warns_when_unlinked_in_observe_mode(monkeypatch):
+         db_conn=db,
+         _task_hint="unlinked ad-hoc task with no issue reference",
+     )
+-    assert result["passed"] is True
+-    assert result["sentinel"] is None
++    assert result["passed"] is False
++    assert result["sentinel"] == "GOVERNS_LINKAGE_MISSING"
++
++
++def test_preflight_rejects_unlinked_recognized_work_in_observe_mode(monkeypatch):
++    _quiet_unrelated_preflight(monkeypatch)
++    import synlynk.policy_gates as pg
++    monkeypatch.setattr(pg, "gate_mode", lambda gate, key, repo_root=".": "observe")
++
++    result = _preflight_dispatch(
++        harness_name="codex",
++        dispatch_flags=[],
++        db_conn=_make_test_db(),
++        _task_hint="recognized implementation task with no GOVERNS reference",
++    )
++
++    assert result["passed"] is False
++    assert result["sentinel"] == "GOVERNS_LINKAGE_MISSING"
++
++
++def test_preflight_rejects_linked_work_without_placed_phase_in_observe_mode(monkeypatch):
++    _quiet_unrelated_preflight(monkeypatch)
++    import synlynk.policy_gates as pg
++    monkeypatch.setattr(pg, "gate_mode", lambda gate, key, repo_root=".": "observe")
++
++    db = _make_test_db()
++    db.execute("INSERT INTO goals (goal_id, outcome, criterion, phase_id, placement_status) VALUES ('goal-1', 'outcome', 'criterion', NULL, 'unplaced')")
++    db.execute("INSERT INTO stories (story_id, title, goal_id) VALUES ('story-1', 'story', 'goal-1')")
++    db.commit()
++
++    result = _preflight_dispatch(
++        harness_name="codex",
++        dispatch_flags=[],
++        db_conn=db,
++        story_id="story-1",
++        _task_hint="recognized implementation task for story-1",
++    )
++
++    assert result["passed"] is False
++    assert result["sentinel"] == "GOVERNS_PHASE_MISSING"
+ 
+ 
+ def test_preflight_passes_when_story_linked_to_placed_goal(monkeypatch):

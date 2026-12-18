@@ -2,6 +2,9 @@ import os
 import subprocess
 from unittest.mock import patch, MagicMock
 from synlynk.scan import _run_graphify_extract
+from tests.graphify_fixture import make_fixture_repo
+
+_REAL_SUBPROCESS_RUN = subprocess.run
 
 
 def test_run_graphify_extract_skips_subprocess_when_opted_out(tmp_path, monkeypatch):
@@ -15,53 +18,128 @@ def test_run_graphify_extract_skips_subprocess_when_opted_out(tmp_path, monkeypa
     mock_available.assert_not_called()
     mock_install.assert_not_called()
     mock_run.assert_not_called()
+    assert (tmp_path / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_for_greenfield(tmp_path):
+    from synlynk.scan import ensure_graph_for_head
+
+    assert ensure_graph_for_head(str(tmp_path)) is True
+    assert (tmp_path / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_for_skip_in_production_flow(tmp_path, monkeypatch):
+    from synlynk.scan import ensure_graph_for_head
+
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.setenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", "1")
+
+    assert ensure_graph_for_head(str(repo)) is True
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_when_graphify_is_missing(tmp_path, monkeypatch):
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan.is_tool_available", return_value=False), \
+         patch("synlynk.scan.install_tool", return_value=False):
+        assert _run_graphify_extract(str(repo)) is False
+
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_failure_warns_and_remains_non_fatal(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", "1")
+
+    def fail_build(*args, **kwargs):
+        raise RuntimeError("sidecar exploded")
+
+    monkeypatch.setattr("synlynk.docgraph.build_docgraph", fail_build)
+    assert _run_graphify_extract(str(tmp_path)) is True
+
+    assert not (tmp_path / ".synlynk" / "docgraph.json").exists()
+    warning = capsys.readouterr().err
+    assert "RuntimeError" in warning
+    assert "sidecar exploded" in warning
+
+
+def test_run_graphify_extract_logs_programming_error_type(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan.is_tool_available", return_value=True), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("synlynk.scan._extract_and_publish_locked", side_effect=RuntimeError("broken invariant")):
+        assert _run_graphify_extract(str(repo)) is False
+
+    warning = capsys.readouterr().err
+    assert "RuntimeError" in warning
+    assert "broken invariant" in warning
 
 
 def _fake_extract(cmd, **kwargs):
-    if "extract" in cmd:
+    if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
         out = cmd[cmd.index("--out") + 1]
         os.makedirs(os.path.join(out, "graphify-out"), exist_ok=True)
         with open(os.path.join(out, "graphify-out", "graph.json"), "w") as fh:
             fh.write('{"nodes": [], "links": []}')
-    return MagicMock(returncode=0, stdout="", stderr="")
+        return MagicMock(returncode=0, stdout="", stderr="")
+    return _REAL_SUBPROCESS_RUN(cmd, **kwargs)
 
 
 def test_run_graphify_extract_when_installed(tmp_path, monkeypatch):
     monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    repo = make_fixture_repo(tmp_path)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
          patch("subprocess.run", side_effect=_fake_extract) as mock_run:
-        ok = _run_graphify_extract(str(tmp_path))
+        ok = _run_graphify_extract(str(repo))
         assert ok is True
-        mock_run.assert_called_once_with(
-            ["graphify", "extract", str(tmp_path), "--code-only", "--out", os.path.join(str(tmp_path), ".synlynk")],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
+        extract_calls = [
+            c for c in mock_run.call_args_list
+            if isinstance(c.args[0], list) and c.args[0][:2] == ["graphify", "extract"]
+        ]
+        assert len(extract_calls) == 1
+        assert extract_calls[0].args[0] == [
+            "graphify", "extract", str(repo), "--code-only", "--out", os.path.join(str(repo), ".synlynk")
+        ]
+        assert extract_calls[0].kwargs == {"capture_output": True, "text": True, "timeout": 120}
 
 
 def test_run_graphify_extract_auto_installs_if_missing(tmp_path):
+    repo = make_fixture_repo(tmp_path)
     with patch("synlynk.scan.is_tool_available", side_effect=[False, True]), \
          patch("synlynk.scan.install_tool", return_value=True) as mock_install, \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
          patch("subprocess.run", side_effect=_fake_extract):
-        ok = _run_graphify_extract(str(tmp_path))
+        ok = _run_graphify_extract(str(repo))
         assert ok is True
         mock_install.assert_called_once_with("graphify")
 
 
 def test_run_graphify_extract_install_fails(tmp_path):
+    repo = make_fixture_repo(tmp_path)
     with patch("synlynk.scan.is_tool_available", return_value=False), \
          patch("synlynk.scan.install_tool", return_value=False) as mock_install:
-        ok = _run_graphify_extract(str(tmp_path))
+        ok = _run_graphify_extract(str(repo))
         assert ok is False
         mock_install.assert_called_once_with("graphify")
 
 
 def test_run_graphify_extract_subprocess_error(tmp_path):
+    repo = make_fixture_repo(tmp_path)
+
+    def _timeout_extract(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            raise subprocess.TimeoutExpired("cmd", 120)
+        return _REAL_SUBPROCESS_RUN(cmd, **kwargs)
+
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", side_effect=subprocess.TimeoutExpired("cmd", 120)):
-        ok = _run_graphify_extract(str(tmp_path))
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=_timeout_extract):
+        ok = _run_graphify_extract(str(repo))
         assert ok is False
 
 
@@ -165,11 +243,19 @@ def test_ensure_graph_for_head_writes_skeleton_for_greenfield(tmp_path):
 
 def test_failed_extract_emits_graphify_sentinel(tmp_path, monkeypatch):
     monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    repo = make_fixture_repo(tmp_path)
+
+    def _fail_extract(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            return MagicMock(returncode=1, stderr="extract blew up", stdout="")
+        return _REAL_SUBPROCESS_RUN(cmd, **kwargs)
+
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", return_value=MagicMock(returncode=1, stderr="extract blew up", stdout="")):
-        ok = _run_graphify_extract(str(tmp_path))
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=_fail_extract):
+        ok = _run_graphify_extract(str(repo))
     assert ok is False
-    sentinel = (tmp_path / ".synlynk" / "sentinel.md").read_text()
+    sentinel = (repo / ".synlynk" / "sentinel.md").read_text()
     assert "GRAPHIFY_EXTRACT_FAILED" in sentinel
     assert "extract blew up" in sentinel
 

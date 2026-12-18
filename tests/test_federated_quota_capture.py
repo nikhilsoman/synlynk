@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 import threading
 import time
@@ -768,3 +769,223 @@ def test_effective_age_seconds_handles_tuple_row_safely():
     tuple_row_none = ("claude", "sliding_5h", 25.0, None, "2026-10-17T12:00:00Z", "daemon", None, None)
     assert effective_age_seconds(tuple_row_none, now) == 1800.0
 
+
+CLAUDE_USAGE_SINGLE_LINE = """\
+Current session: 47% used · resets Dec 6 at 9:20am (Asia/Calcutta)
+Current week (all models): 54% used · resets Dec 7 at 3:30pm (Asia/Calcutta)
+"""
+
+AGY_USAGE_TSV = (
+    "Gemini Models\tWeekly Limit Remaining\t100%\t2026-12-13T02:47:05Z\n"
+    "Gemini Models\tFive Hour Limit Remaining\t100%\t2026-12-06T07:47:05Z\n"
+)
+
+
+def test_parse_claude_usage_text_single_line_converts_tz_to_utc():
+    from synlynk.quota_capture import parse_claude_usage_text
+
+    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    readings = {item.window: item for item in parse_claude_usage_text(CLAUDE_USAGE_SINGLE_LINE, now=now)}
+    assert set(readings) == {"5h", "weekly"}
+    assert readings["5h"].used_percent == 47.0
+    assert readings["5h"].resets_at == "2026-12-06T03:50:00Z"
+    assert readings["weekly"].used_percent == 54.0
+    assert readings["weekly"].resets_at == "2026-12-07T10:00:00Z"
+
+
+def test_parse_claude_usage_text_rolls_past_reset_and_ignores_sonnet_only():
+    from synlynk.quota_capture import parse_claude_usage_text
+
+    now = datetime(2026, 12, 29, 23, 0, tzinfo=timezone.utc)
+    text = (
+        "Current session: 15% used · resets Jan 2 at 9:20am (Asia/Calcutta)\n"
+        "Current week (all models): 50% used · resets Dec 6 at 3:30pm (Asia/Calcutta)\n"
+        "Current week (Sonnet only): 99% used · resets Dec 8 at 3:30pm (Asia/Calcutta)\n"
+    )
+    readings = {item.window: item for item in parse_claude_usage_text(text, now=now)}
+    assert set(readings) == {"5h", "weekly"}
+    assert readings["5h"].used_percent == 15.0
+    assert readings["5h"].resets_at == "2027-01-02T03:50:00Z"
+    assert readings["weekly"].used_percent == 50.0
+    assert readings["weekly"].resets_at == "2027-12-06T10:00:00Z"
+
+
+def test_parse_agy_usage_text_tsv_parses_remaining_and_resets_at():
+    from synlynk.quota_capture import parse_agy_usage_text
+
+    readings = {item.window: item for item in parse_agy_usage_text(AGY_USAGE_TSV)}
+    assert set(readings) == {"5h", "weekly"}
+    assert readings["5h"].used_percent == 0.0
+    assert readings["5h"].resets_at == "2026-12-06T07:47:05Z"
+    assert readings["weekly"].used_percent == 0.0
+    assert readings["weekly"].resets_at == "2026-12-13T02:47:05Z"
+
+
+def test_parse_agy_usage_text_tsv_collapses_multiple_families_to_max_used():
+    from synlynk.quota_capture import parse_agy_usage_text
+
+    text = (
+        "Gemini Models\tWeekly Limit Remaining\t85%\t2026-12-13T02:47:05Z\n"
+        "Gemini Models\tFive Hour Limit Remaining\t92%\t2026-12-06T07:47:05Z\n"
+        "Claude Models\tWeekly Limit Remaining\t78%\t2026-12-14T01:00:00Z\n"
+        "Claude Models\tFive Hour Limit Remaining\t97%\t2026-12-06T09:00:00Z\n"
+    )
+    readings = {item.window: item for item in parse_agy_usage_text(text)}
+    assert set(readings) == {"5h", "weekly"}
+    assert readings["5h"].used_percent == 8.0
+    assert readings["5h"].resets_at == "2026-12-06T07:47:05Z"
+    assert readings["weekly"].used_percent == 22.0
+    assert readings["weekly"].resets_at == "2026-12-14T01:00:00Z"
+
+
+def test_usage_parsers_warn_on_unrecognised_nonempty_output(caplog):
+    from synlynk.quota_capture import parse_agy_usage_text, parse_claude_usage_text
+
+    with caplog.at_level(logging.WARNING, logger="synlynk.quota_capture"):
+        assert parse_claude_usage_text("   \n") == []
+        assert parse_agy_usage_text("") == []
+    assert caplog.records == []
+
+    with caplog.at_level(logging.WARNING, logger="synlynk.quota_capture"):
+        assert parse_claude_usage_text("Error: claude CLI returned unexpected banner") == []
+        assert parse_agy_usage_text("Error: agy CLI returned unexpected table") == []
+
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "claude" in warnings[0].lower()
+    assert "unexpected banner" in warnings[0]
+    assert "agy" in warnings[1].lower()
+    assert "unexpected table" in warnings[1]
+
+
+def test_capture_harness_writes_new_claude_and_agy_formats_to_federated_rows():
+    from synlynk.quota_capture import capture_harness, federated_rows
+
+    conn = _snapshots_db()
+    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    registry = {
+        "claude": {
+            "cli_usage_cmd": 'claude -p "/usage" --output-format text',
+            "log_scrape": None,
+            "has_5h_window": True,
+            "interactive_pane_id": None,
+        },
+        "agy": {
+            "cli_usage_cmd": 'agy -p "/usage" --output-format text',
+            "log_scrape": None,
+            "has_5h_window": True,
+            "interactive_pane_id": None,
+        },
+    }
+
+    def runner(argv, timeout):
+        if argv[0] == "claude":
+            return CLAUDE_USAGE_SINGLE_LINE
+        return AGY_USAGE_TSV
+
+    assert capture_harness("claude", source="poller", job_id=None, conn=conn, registry=registry, now=now, runner=runner) == 2
+    assert capture_harness("agy", source="poller", job_id=None, conn=conn, registry=registry, now=now, runner=runner) == 2
+    rows = {(row["harness"], row["window"]): row for row in federated_rows(conn, now=now, registry=registry)}
+    assert rows[("claude", "5h")]["state"] == "known"
+    assert rows[("claude", "5h")]["used_percent"] == 47.0
+    assert rows[("claude", "5h")]["resets_at"] == "2026-12-06T03:50:00Z"
+    assert rows[("claude", "weekly")]["state"] == "known"
+    assert rows[("claude", "weekly")]["used_percent"] == 54.0
+    assert rows[("claude", "weekly")]["resets_at"] == "2026-12-07T10:00:00Z"
+    assert rows[("agy", "5h")]["state"] == "known"
+    assert rows[("agy", "5h")]["used_percent"] == 0.0
+    assert rows[("agy", "5h")]["resets_at"] == "2026-12-06T07:47:05Z"
+    assert rows[("agy", "weekly")]["state"] == "known"
+    assert rows[("agy", "weekly")]["used_percent"] == 0.0
+    assert rows[("agy", "weekly")]["resets_at"] == "2026-12-13T02:47:05Z"
+
+
+def test_parse_claude_usage_text_resolves_pinned_timezones_when_zoneinfo_missing(monkeypatch):
+    from zoneinfo import ZoneInfoNotFoundError
+    import synlynk.quota_capture as quota_capture
+
+    def _missing_zoneinfo(key):
+        raise ZoneInfoNotFoundError(f"missing tzdb: {key}")
+
+    monkeypatch.setattr(quota_capture, "ZoneInfo", _missing_zoneinfo)
+
+    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    readings = {item.window: item for item in quota_capture.parse_claude_usage_text(CLAUDE_USAGE_SINGLE_LINE, now=now)}
+    assert readings["5h"].resets_at == "2026-12-06T03:50:00Z"
+    assert readings["weekly"].resets_at == "2026-12-07T10:00:00Z"
+
+    text = (
+        "Current session: 20% used · resets Dec 6 at 10:00am (UTC)\n"
+        "Current week (all models): 30% used · resets Dec 7 at 9:00am (Asia/Tokyo)\n"
+    )
+    readings_more = {item.window: item for item in quota_capture.parse_claude_usage_text(text, now=now)}
+    assert readings_more["5h"].resets_at == "2026-12-06T10:00:00Z"
+    assert readings_more["weekly"].resets_at == "2026-12-07T00:00:00Z"
+
+
+def test_parse_usage_text_dst_zone_on_july_date_yields_none_when_zoneinfo_missing(monkeypatch, caplog):
+    from zoneinfo import ZoneInfoNotFoundError
+    import synlynk.quota_capture as quota_capture
+
+    def _missing_zoneinfo(key):
+        raise ZoneInfoNotFoundError(f"missing tzdb: {key}")
+
+    monkeypatch.setattr(quota_capture, "ZoneInfo", _missing_zoneinfo)
+
+    now = datetime(2026, 7, 5, 12, 0, tzinfo=timezone.utc)
+    claude_text = "Current session: 47% used · resets Jul 6 at 9:20am (America/New_York)\n"
+    agy_text = "Current session\n47% used\nResets Jul 6 at 9:20am (Europe/London)\n"
+
+    with caplog.at_level(logging.WARNING, logger="synlynk.quota_capture"):
+        claude_readings = {
+            item.window: item for item in quota_capture.parse_claude_usage_text(claude_text, now=now)
+        }
+        agy_readings = {
+            item.window: item for item in quota_capture.parse_agy_usage_text(agy_text, now=now)
+        }
+
+    assert claude_readings["5h"].used_percent == 47.0
+    assert claude_readings["5h"].resets_at is None
+    assert agy_readings["5h"].used_percent == 47.0
+    assert agy_readings["5h"].resets_at is None
+
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "claude" in warnings[0].lower()
+    assert "America/New_York" in warnings[0]
+    assert "agy" in warnings[1].lower()
+    assert "Europe/London" in warnings[1]
+
+
+def test_parse_usage_text_unresolvable_tz_logs_harness_and_yields_none_resets_at(monkeypatch, caplog):
+    from zoneinfo import ZoneInfoNotFoundError
+    import synlynk.quota_capture as quota_capture
+
+    def _missing_zoneinfo(key):
+        raise ZoneInfoNotFoundError(f"missing tzdb: {key}")
+
+    monkeypatch.setattr(quota_capture, "ZoneInfo", _missing_zoneinfo)
+
+    now = datetime(2026, 12, 6, 3, 0, tzinfo=timezone.utc)
+    claude_text = "Current session: 47% used · resets Dec 6 at 9:20am (Mars/Olympus_Mons)\n"
+    agy_text = "Current session\n47% used\nResets Dec 6 at 9:20am (Mars/Olympus_Mons)\n"
+
+    with caplog.at_level(logging.WARNING, logger="synlynk.quota_capture"):
+        claude_readings = {
+            item.window: item for item in quota_capture.parse_claude_usage_text(claude_text, now=now)
+        }
+        agy_readings = {
+            item.window: item for item in quota_capture.parse_agy_usage_text(agy_text, now=now)
+        }
+
+    assert claude_readings["5h"].used_percent == 47.0
+    assert claude_readings["5h"].resets_at is None
+    assert agy_readings["5h"].used_percent == 47.0
+    assert agy_readings["5h"].resets_at is None
+
+    warnings = [rec.getMessage() for rec in caplog.records if rec.levelno == logging.WARNING]
+    assert len(warnings) == 2
+    assert "claude" in warnings[0].lower()
+    assert "Mars/Olympus_Mons" in warnings[0]
+    assert "agy" in warnings[1].lower()
+    assert "Mars/Olympus_Mons" in warnings[1]

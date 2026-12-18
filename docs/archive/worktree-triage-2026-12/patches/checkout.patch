@@ -1,0 +1,168 @@
+diff --git a/synlynk/policy.py b/synlynk/policy.py
+index 17f99854..0ea7edf9 100644
+--- a/synlynk/policy.py
++++ b/synlynk/policy.py
+@@ -64,7 +64,13 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
+         },
+         "sub_floor_exploration_mode": "observe",
+         "conductor_authority": ["claude", "agy", "codex", "grok"],
+-        "release_authority": {"can_cut_release": ["pm"], "requires_human_approval": True},
++        "release_authority": {
++            "can_cut_release": ["pm"],
++            "requires_human_approval": True,
++            "approval_gate_mode": "off",
++            "approvers": [],
++            "approval_ttl_hours": 72,
++        },
+         "release_packaging": {
+             "goal_story_ceiling": 30,
+             "goal_token_ceiling": 1_500_000,
+diff --git a/synlynk/release_gate_config.py b/synlynk/release_gate_config.py
+new file mode 100644
+index 00000000..fc94d7bc
+--- /dev/null
++++ b/synlynk/release_gate_config.py
+@@ -0,0 +1,60 @@
++"""Release approval gate configuration (gh:#5895). Invalid config raises; callers treat that as closed."""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Any
++
++MODES = ("off", "dry_run", "enforce")
++DEFAULT_TTL_HOURS = 72
++TTL_HARD_CAP_HOURS = 168
++
++
++@dataclass(frozen=True)
++class GateConfig:
++    mode: str
++    approvers: list[str]
++    ttl_hours: int
++
++
++def load_gate_config(policy: dict[str, Any] | None) -> GateConfig:
++    """Parse and validate release_authority gate settings from a loaded policy dict.
++
++    Raises ValueError (or TypeError for non-convertible TTL values) on any invalid
++    or malformed configuration so callers fail closed.
++    """
++    if policy is None:
++        policy = {}
++    if not isinstance(policy, dict):
++        raise ValueError("policy must be a mapping")
++
++    ra = policy.get("release_authority", {})
++    if ra is None:
++        ra = {}
++    if not isinstance(ra, dict):
++        raise ValueError("release_authority must be a mapping")
++
++    mode = ra.get("approval_gate_mode", "off")
++    if not isinstance(mode, str) or mode not in MODES:
++        raise ValueError(f"approval_gate_mode must be one of {MODES}, got {mode!r}")
++
++    raw_approvers = ra.get("approvers", [])
++    if not isinstance(raw_approvers, list):
++        raise ValueError("approvers must be a list of GitHub logins")
++    if any(not isinstance(a, str) or not a.strip() for a in raw_approvers):
++        raise ValueError("approvers must contain non-empty string logins")
++    if any(a.endswith("[bot]") for a in raw_approvers):
++        raise ValueError("approvers must be human logins, not bot identities")
++    approvers = list(raw_approvers)
++
++    if mode == "enforce" and not approvers:
++        raise ValueError("enforce mode requires a non-empty approvers list")
++
++    raw_ttl = ra.get("approval_ttl_hours", DEFAULT_TTL_HOURS)
++    if isinstance(raw_ttl, bool) or raw_ttl is None:
++        raise ValueError(f"approval_ttl_hours must be a positive integer, got {raw_ttl!r}")
++    ttl = int(raw_ttl)
++    if ttl <= 0:
++        raise ValueError(f"approval_ttl_hours must be positive, got {ttl!r}")
++    ttl = min(ttl, TTL_HARD_CAP_HOURS)
++
++    return GateConfig(mode=mode, approvers=approvers, ttl_hours=ttl)
+diff --git a/tests/test_release_gate_config.py b/tests/test_release_gate_config.py
+new file mode 100644
+index 00000000..1e834006
+--- /dev/null
++++ b/tests/test_release_gate_config.py
+@@ -0,0 +1,77 @@
++import pytest
++
++from synlynk.policy import DEFAULT_WORKSPACE_POLICY, load_policy
++from synlynk.release_gate_config import GateConfig, load_gate_config
++
++
++def test_defaults_are_off_and_closed():
++    cfg = load_gate_config({"release_authority": {"can_cut_release": ["pm"]}})
++    assert cfg == GateConfig(mode="off", approvers=[], ttl_hours=72)
++
++
++def test_enforce_requires_approvers():
++    with pytest.raises(ValueError):
++        load_gate_config({"release_authority": {"approval_gate_mode": "enforce", "approvers": []}})
++
++
++def test_unknown_mode_rejected():
++    with pytest.raises(ValueError):
++        load_gate_config({"release_authority": {"approval_gate_mode": "yes"}})
++
++
++def test_ttl_capped_at_168():
++    cfg = load_gate_config({"release_authority": {"approval_ttl_hours": 9999}})
++    assert cfg.ttl_hours == 168
++
++
++def test_approver_must_not_be_bot_login():
++    with pytest.raises(ValueError):
++        load_gate_config({"release_authority": {"approval_gate_mode": "dry_run", "approvers": ["x[bot]"]}})
++
++
++def test_enforce_with_valid_approvers_succeeds():
++    cfg = load_gate_config({
++        "release_authority": {
++            "approval_gate_mode": "enforce",
++            "approvers": ["nikhil"],
++            "approval_ttl_hours": 48,
++        }
++    })
++    assert cfg == GateConfig(mode="enforce", approvers=["nikhil"], ttl_hours=48)
++
++
++@pytest.mark.parametrize("bad_approvers", ["nikhil", None, 123, [""], ["  "], [123]])
++def test_invalid_approvers_rejected(bad_approvers):
++    with pytest.raises(ValueError):
++        load_gate_config({"release_authority": {"approval_gate_mode": "dry_run", "approvers": bad_approvers}})
++
++
++@pytest.mark.parametrize("bad_ttl", [0, -1, True, False, "abc", None])
++def test_invalid_ttl_rejected(bad_ttl):
++    with pytest.raises((ValueError, TypeError)):
++        load_gate_config({"release_authority": {"approval_ttl_hours": bad_ttl}})
++
++
++@pytest.mark.parametrize("bad_policy", ["not-a-dict", [], {"release_authority": "bad"}, {"release_authority": []}])
++def test_malformed_policy_structure_rejected(bad_policy):
++    with pytest.raises(ValueError):
++        load_gate_config(bad_policy)
++
++
++def test_policy_defaults_produce_closed_gate_config(tmp_path, monkeypatch):
++    monkeypatch.setenv("HOME", str(tmp_path))
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    default_ra = DEFAULT_WORKSPACE_POLICY["defaults"]["release_authority"]
++    assert default_ra["approval_gate_mode"] == "off"
++    assert default_ra["approvers"] == []
++    assert default_ra["approval_ttl_hours"] == 72
++
++    policy = load_policy(repo_path=str(repo), workspace_name="default")
++    cfg = load_gate_config(policy)
++    assert cfg == GateConfig(mode="off", approvers=[], ttl_hours=72)
++
++
++def test_dry_run_is_a_valid_mode():
++    cfg = load_gate_config({"release_authority": {"approval_gate_mode": "dry_run"}})
++    assert cfg.mode == "dry_run"

@@ -1,0 +1,25 @@
+diff --git a/tests/test_remote_node_workflow.py b/tests/test_remote_node_workflow.py
+index 831a132a..17e7cb82 100644
+--- a/tests/test_remote_node_workflow.py
++++ b/tests/test_remote_node_workflow.py
+@@ -60,6 +60,20 @@ def test_remote_node_inputs_are_explicit_and_bounded():
+     assert inputs["timeout_minutes"]["default"] <= 30
+ 
+ 
++def test_remote_node_destroy_runs_when_ttl_window_ends():
++    text = WORKFLOW.read_text(encoding="utf-8")
++    doc, _ = _load_workflow()
++    steps = {s["name"]: s for s in doc["jobs"]["remote-node"]["steps"]}
++
++    assert steps["Wait until TTL window ends"]["id"] == "ttl"
++    destroy = steps["Destroy node and its per-run resources"]
++    verify = steps["Verify tagged resources are gone"]
++    assert "steps.ttl.outcome == 'success'" in destroy["if"]
++    assert "steps.ttl.outcome == 'success'" in verify["if"]
++    assert "terminate-instances" in destroy["run"]
++    assert "sleep $((TIMEOUT_MINUTES * 60))" in steps["Wait until TTL window ends"]["run"]
++
++
+ def test_remote_node_destroy_paths_are_fail_closed():
+     text = WORKFLOW.read_text(encoding="utf-8")
+ 

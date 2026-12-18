@@ -243,9 +243,13 @@ def _stash_paths(untracked_paths: list) -> list:
         if not os.path.exists(path) and status == "??":
             continue
         entries = [path]
+        workspace_lock = os.path.normpath(os.path.join(
+            ".synlynk", "workspaces", "sentinel.md.lock"
+        ))
         if os.path.isdir(path) and (
             _dir_contains_owned(path, outputs)
             or _dir_contains_harness_temp_path(path)
+            or workspace_lock.startswith(path + os.sep)
         ):
             entries = _expand_owned_directory(path, outputs)
         for entry in entries:
@@ -255,7 +259,22 @@ def _stash_paths(untracked_paths: list) -> list:
 
 
 def _stash_dirty_paths(stash_ref: str, untracked_paths: list) -> None:
-    """Stash dirty paths, retrying once if a path vanished during the race."""
+    """Stash dirty paths while coordinating with workspace sentinel writers."""
+    workspace_sentinel = os.path.join(".synlynk", "workspaces", "sentinel.md")
+    if os.path.isdir(os.path.dirname(workspace_sentinel)):
+        # The sentinel writer atomically replaces this file under the same
+        # advisory lock. Hold it across status and stash so git cannot observe
+        # one version and remove another while saving untracked files.
+        from synlynk.sentinel import _sentinel_file_lock
+
+        with _sentinel_file_lock(workspace_sentinel):
+            _stash_dirty_paths_locked(stash_ref, untracked_paths)
+    else:
+        _stash_dirty_paths_locked(stash_ref, untracked_paths)
+
+
+def _stash_dirty_paths_locked(stash_ref: str, untracked_paths: list) -> None:
+    """Retry once if an unrelated path vanishes during the stash."""
     stash_paths = _stash_paths(untracked_paths)
     if not stash_paths:
         return

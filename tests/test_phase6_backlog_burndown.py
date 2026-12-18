@@ -1,11 +1,9 @@
 """Verification tests for Phase 6 of #5272: Backlog Burndown Arc, Spec/Decision Mining, and Decide Panels."""
 
 import sqlite3
-import json
 from unittest.mock import patch
-import pytest
 
-from synlynk.backlog import mine_specs_and_decisions, ingest_backlog
+from synlynk import _get_db
 from synlynk.maintainer import (
     is_issue_remediated,
     cluster_open_issues,
@@ -14,79 +12,54 @@ from synlynk.maintainer import (
 from synlynk.tpm_sweep import resolve_ambiguity_via_decide, run_tpm_wake_cycle
 
 
-def test_mine_specs_and_decisions(tmp_path):
-    """Verify committed specs, plans, and decisions are accurately mined into backlog_items."""
-    specs_dir = tmp_path / "docs" / "superpowers" / "specs"
-    specs_dir.mkdir(parents=True)
-    spec_file = specs_dir / "2026-11-15-example-feature-design.md"
-    spec_file.write_text(
-        "# Example Feature Design\n\n"
-        "## Tasks\n"
-        "- [ ] Build the autonomous caching layer for telemetry\n"
-        "- [ ] Implement cross-node synchronization protocol\n"
-        "- [x] Completed task that should not be mined\n"
-    )
+def test_tpm_wake_drafts_only_issue_backed_or_authored_intake(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    for directory in ("specs", "plans"):
+        docs = tmp_path / "docs" / "superpowers" / directory
+        docs.mkdir(parents=True)
+        (docs / "example.md").write_text(
+            "## Checklist\n- [ ] Step 1: Add a failing test\n"
+            "### Task 2: Build the pipeline\n- [ ] Update fixture data\n"
+        )
 
-    db_path = tmp_path / "state.db"
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        """CREATE TABLE backlog_items (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            item_id TEXT UNIQUE,
-            title TEXT,
-            body TEXT,
-            fingerprint TEXT,
-            role TEXT,
-            stage TEXT,
-            governs_stage TEXT,
-            complexity_tier INTEGER,
-            goal_id TEXT,
-            acceptance_criteria TEXT,
-            status TEXT
-        )"""
-    )
-    conn.execute(
-        """CREATE TABLE stories (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            story_id TEXT UNIQUE,
-            title TEXT,
-            fingerprint TEXT
-        )"""
-    )
-    conn.execute(
-        """CREATE TABLE decisions (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            decision_id TEXT UNIQUE,
-            decision_text TEXT,
-            rationale TEXT,
-            status TEXT,
-            goal_id TEXT,
-            recorded_at TEXT DEFAULT CURRENT_TIMESTAMP
-        )"""
-    )
-    conn.execute(
-        "INSERT INTO decisions (decision_id, decision_text, rationale, status, goal_id) "
-        "VALUES ('dec-test01', 'Adopt decentralized consensus for worker agents', 'Lower latency', 'approved', 'goal-005ea87d')"
-    )
-    conn.commit()
+    db_path = str(tmp_path / "state.db")
+    with _get_db(db_path=db_path) as conn:
+        conn.executemany(
+            "INSERT INTO backlog_items (item_id, title, body, author, gh_issue, status) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            [
+                ("old-staged", "Old plan step", "Mined from docs/superpowers/plans/old.md:\n\nStep 1", None, None, "staged"),
+                ("old-draft", "Old draft", "Mined from docs/superpowers/specs/old.md:\n\nStep 2", None, None, "tpm_drafted"),
+                ("blank-author", "Anonymous intake", "", "   ", None, "staged"),
+                ("authored", "Explicit operator request", "", "operator", None, "staged"),
+                ("legacy-issue", "Imported GitHub ticket", "", None, "#777", "staged"),
+            ],
+        )
 
-    mined = mine_specs_and_decisions(repo_root=str(tmp_path), db_conn=conn)
-    assert len(mined) >= 3
+    monkeypatch.setattr("synlynk.db._get_db", lambda: _get_db(db_path=db_path))
+    monkeypatch.setattr("synlynk.backlog.fetch_open_github_issues", lambda **_: [
+        {"number": 778, "title": "New GitHub ticket"},
+    ])
+    monkeypatch.setattr("synlynk.backlog.is_duplicate_issue", lambda *_, **__: (False, ""))
+    for name in (
+        "archive_superseded_stories", "poll_and_process_proposal_comments",
+        "poll_and_capture_github_intents", "check_and_trigger_post_release",
+        "run_sweep_pass",
+    ):
+        monkeypatch.setattr(f"synlynk.tpm_sweep.{name}", lambda **_: None)
+    monkeypatch.setattr("synlynk.maintainer.run_backlog_burndown_sweep", lambda **_: None)
 
-    spec_items = [m for m in mined if m["source_type"] == "spec"]
-    assert len(spec_items) == 2
-    assert any("autonomous caching layer" in m["title"] for m in spec_items)
-
-    dec_items = [m for m in mined if m["source_type"] == "decision"]
-    assert len(dec_items) == 1
-    assert "Adopt decentralized consensus" in dec_items[0]["title"]
-
-    # Verify rows in backlog_items table
-    rows = conn.execute("SELECT item_id, title, status FROM backlog_items").fetchall()
-    assert len(rows) >= 3
-    assert all(r[2] == "staged" for r in rows)
-
-    conn.close()
+    result = run_tpm_wake_cycle()
+    assert result["routed"]["tpm_drafted"] == 3
+    with sqlite3.connect(db_path) as conn:
+        assert dict(conn.execute("SELECT item_id, status FROM backlog_items")) == {
+            "old-staged": "staged",
+            "old-draft": "tpm_drafted",
+            "blank-author": "staged",
+            "authored": "tpm_drafted",
+            "legacy-issue": "tpm_drafted",
+            "backlog-issue-778": "tpm_drafted",
+        }
 
 
 def test_resolve_ambiguity_via_decide(tmp_path):
@@ -207,24 +180,3 @@ def test_run_backlog_burndown_sweep(tmp_path):
             assert res["sprint_staged"] is not None
             assert res["sprint_staged"]["domain"] == "backend"
             assert res["sprint_staged"]["count"] == 3
-
-
-def test_mine_specs_and_decisions_does_not_truncate_at_ten(tmp_path):
-    """Verify plans with >10 tasks (e.g. 24 tasks) are not truncated at 10 (dec-fcec4295)."""
-    plans_dir = tmp_path / "docs" / "superpowers" / "plans"
-    plans_dir.mkdir(parents=True)
-    plan_file = plans_dir / "2026-11-18-large-24-task-plan.md"
-
-    tasks_content = ["# Large Plan with 24 Tasks\n\n"]
-    for i in range(1, 25):
-        tasks_content.append(f"### Task {i}: Implement feature component {i}\n\n- [ ] **Step 1: Write test**\n- [ ] **Step 2: Implement**\n\n")
-    plan_file.write_text("".join(tasks_content))
-
-    mined = mine_specs_and_decisions(repo_root=str(tmp_path), db_conn=None, limit=100)
-    spec_items = [m for m in mined if m["source_type"] == "spec"]
-
-    # Must mine all 24 tasks without 10-item truncation
-    assert len(spec_items) == 24
-    for i in range(1, 25):
-        assert any(f"Implement feature component {i}" in m["title"] for m in spec_items)
-
