@@ -4585,7 +4585,7 @@ def test_dispatch_agent_claude_uses_scoped_permissions_by_default(project_dir, m
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
 
     sl.dispatch_agent("claude", "implement auth fix", story_id="14")
-    shell_cmd = captured["cmd"][2]
+    shell_cmd = captured["cmd"][-1]
     assert "--allowedTools" in shell_cmd
     assert "--dangerously-skip-permissions" not in shell_cmd
 
@@ -4609,7 +4609,7 @@ def test_dispatch_agent_claude_skip_permissions_is_explicit_opt_in(project_dir, 
     sl.dispatch_agent(
         "claude", "implement auth fix", story_id="14", skip_permissions=True
     )
-    assert "--dangerously-skip-permissions" in captured["cmd"][2]
+    assert "--dangerously-skip-permissions" in captured["cmd"][-1]
 
 
 def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
@@ -4631,8 +4631,8 @@ def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4670,8 +4670,8 @@ def test_grok_fallback_permission_mode(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4709,8 +4709,8 @@ def test_grok_dispatch_single_flag_placed_before_prompt(project_dir, monkeypatch
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4775,8 +4775,8 @@ def test_agy_dispatch_prompt_flag_after_other_flags(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -7506,10 +7506,10 @@ def test_dispatch_ready_jobs_launches_queued_job(project_dir, monkeypatch):
 
     monkeypatch.setattr(synlynk.subprocess, "Popen", fake_popen)
     synlynk._dispatch_ready_jobs(max_parallel=4)
-    # Only the agent shell spawn counts; dispatch_agent may also Popen via
-    # subprocess.run for probe/git helpers on the same code path.
-    shell_launches = [c for c in launched if c and c[0] == "sh"]
-    assert len(shell_launches) == 1
+    worker_launches = [cmd for cmd in launched if len(cmd) > 1 and
+                       cmd[1].endswith("/coordinator_worker.py")]
+    assert len(worker_launches) == 1
+    assert worker_launches[0][2:4] == ["sh", "-c"]
 
     conn2 = synlynk._get_db()
     row = conn2.execute(

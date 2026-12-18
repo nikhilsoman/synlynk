@@ -11,6 +11,7 @@ import os
 import re
 from datetime import datetime, timezone
 from synlynk.team import HARNESS_CAPABILITY_BASELINES
+import synlynk.planning_overlap as planning_overlap
 
 CONFIG_PATH = "docs/strategy/competitive-config.json"
 DOC_PATH = "docs/strategy/competitive-landscape.md"
@@ -254,8 +255,10 @@ def cmd_pm_wake() -> dict:
     resolves a missing goal link.
     """
     from synlynk.db import _get_db
+    from synlynk.coordinator import enforce_deadlines
 
     conn = _get_db()
+    enforce_deadlines(conn)
     rows = conn.execute(
         "SELECT id, complexity_tier FROM backlog_items "
         "WHERE status IN ('tpm_drafted', 'needs_pm_priority_input')"

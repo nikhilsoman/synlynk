@@ -12,7 +12,9 @@ from synlynk.dispatch import (
     _isolated_gh_config_dir,
     _resolve_dispatch_gh_token,
 )
-from synlynk.gh_shim import instruction_receipt_merge_refusal, record_host_auth_gh_call
+from synlynk.gh_shim import (
+    coordination_write_refusal, instruction_receipt_merge_refusal, record_host_auth_gh_call,
+)
 
 
 def get_role_gh_env(role: str) -> dict[str, str]:
@@ -37,6 +39,11 @@ def run_gh_as_role(
     cwd: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a gh CLI command under the specified role's GitHub App token."""
+    refusal = coordination_write_refusal(args, os.environ)
+    if refusal:
+        stderr = refusal + "\n"
+        return subprocess.CompletedProcess(["gh", *args], 1, "" if text else b"",
+                                           stderr if text else stderr.encode())
     env = get_role_gh_env(role)
     return subprocess.run(
         ["gh"] + list(args),
@@ -67,7 +74,8 @@ def cmd_gh(role: str, gh_args: list) -> int:
         print("  usage: synlynk gh --role <role> -- <gh-args>", file=sys.stderr)
         raise SystemExit(1)
 
-    refusal = instruction_receipt_merge_refusal(args, env=os.environ)
+    refusal = (instruction_receipt_merge_refusal(args, env=os.environ)
+               or coordination_write_refusal(args, os.environ))
     if refusal:
         print(refusal, file=sys.stderr)
         return 1

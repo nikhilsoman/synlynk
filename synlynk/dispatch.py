@@ -6318,11 +6318,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     prompt_file_flag = baselines.get("prompt_file_flag")
     prompt_via_arg = baselines.get("prompt_via_arg", False)
     prompt_flag = baselines.get("prompt_flag")
+    exit_marker = "" if coordination_token else f"; echo $? > {_shlex.quote(log_file)}.exit"
     if prompt_file_flag:
         cmd_str = " ".join(
             _shlex.quote(c) for c in [cli] + flags + [prompt_file_flag, prompt_file]
         )
-        shell_cmd = f"{cmd_str} > {_shlex.quote(log_file)} 2>&1; echo $? > {_shlex.quote(log_file)}.exit"
+        shell_cmd = f"{cmd_str} > {_shlex.quote(log_file)} 2>&1{exit_marker}"
     elif prompt_via_arg:
         if prompt_flag:
             cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags + [prompt_flag])
@@ -6330,12 +6331,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags)
         shell_cmd = (
             f"synlynk_prompt=$(cat {_shlex.quote(prompt_file)}); "
-            f"{cmd_str} \"$synlynk_prompt\" > {_shlex.quote(log_file)} 2>&1; "
-            f"echo $? > {_shlex.quote(log_file)}.exit"
+            f"{cmd_str} \"$synlynk_prompt\" > {_shlex.quote(log_file)} 2>&1{exit_marker}"
         )
     else:
         cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags)
-        shell_cmd = f"{cmd_str} < {_shlex.quote(prompt_file)} > {_shlex.quote(log_file)} 2>&1; echo $? > {_shlex.quote(log_file)}.exit"
+        shell_cmd = f"{cmd_str} < {_shlex.quote(prompt_file)} > {_shlex.quote(log_file)} 2>&1{exit_marker}"
 
     proc_env, pytest_shim_dir = _build_subprocess_env(
         agent,
@@ -6388,6 +6388,32 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     local_slot_claimed = False
     local_pilot_control = None
+    coordination_env = {}
+    if coordination_token:
+        coordination_db = dconn.execute("PRAGMA database_list").fetchone()[2]
+        attempt_id, request_key = admission["attempt_id"], admission["request_key"]
+        # Commit before any subprocess or Local capacity transaction. The child
+        # uses the exact database selected by admission, independent of cwd.
+        if not coordination_db or not coordinator.record_launch_intent(
+            dconn, attempt_id, coordination_token, request_key, branch=worktree_branch,
+        ):
+            coordinator.abandon_dispatch(dconn, coordination_token)
+            if capacity_reservation_id is not None:
+                from synlynk.quota import _release_reservation
+
+                _release_reservation(dconn, capacity_reservation_id)
+            if pytest_shim_dir is not None:
+                pytest_shim_dir.cleanup()
+            if owns_dconn:
+                dconn.close()
+            return {"status": "blocked", "passed": False, "reason": "launch intent refused"}
+        coordination_env = dict(
+            SYNLYNK_COORDINATION_DB=coordination_db,
+            SYNLYNK_ATTEMPT_ID=attempt_id,
+            SYNLYNK_ATTEMPT_TOKEN=coordination_token,
+            SYNLYNK_ATTEMPT_REQUEST=request_key,
+            SYNLYNK_COORDINATION_EXIT_FILE=log_file + ".exit",
+        )
     if agent == "local" and dconn is not None:
         if local_pilot_receipt:
             from synlynk.local_pilot_ledger import local_pilot_control_lock
@@ -6511,7 +6537,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 worktree=worktree_path,
                 prompt_file=prompt_file,
                 log_file=log_file,
-                exit_file=log_file + ".exit",
+                exit_file=log_file + (".worker-exit" if coordination_token else ".exit"),
                 job_id=job_id,
                 aider_args=flags,
                 pilot_class=local_pilot_receipt["pilot_class"],
@@ -6567,7 +6593,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             container_cidfile = log_file + ".cid"
             spawn_cmd, spawn_env, spawn_cwd = wrap_container(
                 spawn_cmd,
-                proc_env,
+                {**proc_env, **({"SYNLYNK_ATTEMPT_ID": attempt_id} if coordination_token else {})},
                 worktree_path,
                 container_image,
                 docker_bin=docker_bin,
@@ -6619,6 +6645,14 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     }
                 if review_dispatch_head:
                     review_started_at = datetime.now(timezone.utc).isoformat(timespec="seconds")
+            if coordination_token:
+                from synlynk import coordinator_worker
+
+                spawn_cmd = [sys.executable, coordinator_worker.__file__, *spawn_cmd]
+                spawn_env = {**spawn_env, **coordination_env}
+                if stderr_handle is None:
+                    stderr_handle = open(log_file, "a", encoding="utf-8")
+                    stderr_target = stderr_handle
             proc = subprocess.Popen(
                 spawn_cmd,
                 stdout=subprocess.DEVNULL,
