@@ -31,11 +31,11 @@ Decide: (1) which release arc and phase should the goal be placed in (v0.41.3, v
 - A hard gate would let a prose artifact block code-enforced work. That inverts the priority dec-1f08e66b sets.
 
 **(3) Before any dispatch.**
-- Take all 24 stale stories out of the ready queue. Update or verify those that still match, retire only the obsolete ones, and don't retitle any in place, because their titles describe the superseded inventory. dec-2f677663 controls story handling.
-- Generate new GOVERNS-linked stories from the revised plan only for tasks no existing story covers. The plan is committed, so creating them doesn't need a separate approval. Dispatching them does, and dispatch stays held until post-launch eligibility and plan/story agreement are both confirmed.
+- Close or supersede all 24 stale stories. Don't retitle them in place, because their titles describe the superseded inventory.
+- Generate new GOVERNS-linked stories from the revised plan, one per task. The plan is committed, so creating them doesn't need a separate approval. Dispatching them does.
 - Make the partial `skills/synlynk/` tree on main an explicit baseline. Record what it covers (13 ceremonies, using-synlynk, 4 unique skills) and which of the nine Stage 0 unique skills remain.
 - Create the parent tracking issue and link it, since memory notes show GOVERNS linkage gaps recurring.
-- Leave the goal unphased in post_launch / arc-27 for now; assign a release phase when placement is revisited after the permission registry and ledger land.
+- Place the goal under a phase. The missing phase is why it currently floats.
 
 **(4) dec-db39a676.** Supersede it with this decision. Its v0.39.0 slot and inventory are both stale. Amending would keep a dead inventory alive, and parking would leave it in conflict with the placement made here. Record the supersession link in both directions, and set `goal_id` explicitly, because `decide --record` leaves it NULL (gh:#5792).
 
@@ -83,11 +83,11 @@ I take one thing from Claude's objection. A `post_launch` goal that nothing ever
 **(2) Gating.** There are no hard gates in either direction. Stage 0 blocks none of sweep roles, the permission registry, the ledger or domain pack v4, because none of those depend on prose. Stage 0 is not hard-gated by them either. Codex's version is the one I follow: a specific story may depend on a runtime change only if its acceptance criteria require it. As a soft ordering, ceremonies and skills that reference roles, permissions or ledger handoffs should be written after those interfaces ship. Domain pack v4 is independent, so Stage 0 should not claim its territory.
 
 **(3) Before any dispatch.**
-- Close or supersede the 24 stale stories, with links to their replacements. Do not retitle them in place, since their titles describe the superseded inventory.
-- Create GOVERNS-linked stories for every task in the revised plan, including the new revision tasks that have none. Codex numbered these 25–30, which I haven't verified. The plan is committed, so creating these doesn't need approval. Dispatching them does.
+- Take all 24 stale stories out of the ready queue. Update or verify those that still match, verify and record work already satisfied, and close or supersede only the obsolete ones with links to their replacements. Do not retitle any in place, since their titles describe the superseded inventory.
+- Create GOVERNS-linked stories only for revised-plan tasks that no existing story covers. Codex numbered these 25–30, which I haven't verified. The plan is committed, so creating these doesn't need approval. Dispatching them does.
 - Record the partial `skills/synlynk/` tree on main as an explicit baseline. It covers 13 ceremonies, `using-synlynk` and 4 unique skills, and it predates the surface spec, so it is not Stage 0. List the nine unique skills that are still missing.
 - Create or confirm the parent tracking issue and the GOVERNS goal link.
-- Keep the whole reconciled queue out of dispatch until a placement decision authorizes it.
+- Keep the whole reconciled queue out of dispatch until post-launch eligibility and plan/story agreement are both confirmed. dec-2f677663 controls story handling.
 
 **(4) dec-db39a676.** Supersede it with this decision, and keep it as history. Its v0.39.0 slot and its inventory are both obsolete. Parking would leave a stale slot record in place, and amending would keep a dead inventory alive. Record the supersession link in both directions. Set `goal_id` explicitly, since `decide --record` leaves it NULL (gh:#5792).
 
