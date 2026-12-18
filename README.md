@@ -13,9 +13,9 @@
 
 Synlynk is a neutral control plane for multi-agent development. It keeps project context, dispatches scoped work to Claude, Codex, Agy, Grok, or local models, tracks cost and lifecycle state, and verifies what actually changed.
 
-**v0.41.0:** Autonomous-pipeline release: pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
+**v0.41.1:** Hardening release: resumable, scoped and read-only-dry-run release publishing, daemon status and progress-heartbeat fixes, roadmap drift accuracy, domain pack taxonomy, locked composition and updater/rollback, and marketplace, capability-crawler and enterprise workspace-sync groundwork.
 
-7409 tests collected.
+7582 tests collected.
 
 ## Install
 
