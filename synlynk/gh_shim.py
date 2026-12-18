@@ -364,6 +364,8 @@ def instruction_receipt_merge_refusal(args: list, env: Optional[Mapping[str, str
 
 def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
     child_env = dict(env if env is not None else os.environ)
+    # Register or heartbeat the session for multi-harness coordination tracking
+    register_or_heartbeat_session(child_env)
     refusal = instruction_receipt_merge_refusal(args, env=child_env)
     if refusal:
         print(refusal, file=sys.stderr)
@@ -458,6 +460,62 @@ def run_gh(args: list, *, env: Optional[Mapping[str, str]] = None, **kwargs):
 def main(args: Optional[list] = None, shim_dir: Optional[str] = None) -> int:
     return run_shim(list(sys.argv[1:] if args is None else args), shim_dir=shim_dir)
 
+
+
+
+def _get_harness_name(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Extract the harness name from environment markers."""
+    values = env if env is not None else os.environ
+    harness_map = {
+        "SYNLYNK_HARNESS": "synlynk",
+        "CLAUDECODE": "claude",
+        "CURSOR_AGENT": "cursor",
+        "CODEX_SANDBOX": "codex",
+        "GROK_BUILD": "grok",
+        "ANTIGRAVITY": "agy",
+        "GEMINI_CLI": "gemini",
+    }
+    for env_key, harness_name in harness_map.items():
+        if values.get(env_key):
+            return harness_name
+    return None
+
+
+def register_or_heartbeat_session(env: Optional[Mapping[str, str]] = None) -> Optional[str]:
+    """Register or heartbeat the current gh_shim session.
+    
+    Returns the session_id if registration/heartbeat succeeded, None otherwise.
+    """
+    values = env if env is not None else os.environ
+    
+    if not _is_harness_session(values):
+        return None
+    
+    harness = _get_harness_name(values)
+    if not harness:
+        return None
+    
+    session_id = values.get("SYNLYNK_SESSION_ID")
+    
+    try:
+        from synlynk.session import register_session, heartbeat_session
+        
+        if session_id:
+            # Try to heartbeat first
+            if heartbeat_session(session_id):
+                return session_id
+        
+        # Register or renew session
+        result = register_session(
+            harness,
+            role=values.get("SYNLYNK_GH_ROLE"),
+            session_id=session_id,
+            duration_seconds=900,
+        )
+        return result.get("session_id")
+    except Exception:
+        # Session registration failures must never block gh operations
+        return None
 
 __all__ = [
     "_is_harness_session",
