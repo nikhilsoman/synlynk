@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from itertools import product
 from typing import Any, Iterable
 
 
@@ -29,8 +30,8 @@ def build_crawl_plan(
     agents = tuple(dict.fromkeys(str(value) for value in harnesses if str(value)))
     if not repos or not agents:
         raise ValueError("repositories and harnesses must not be empty")
-    if estimated_cost_per_task < 0 or budget_usd < 0:
-        raise ValueError("costs and budget must be non-negative")
+    if estimated_cost_per_task < 0 or budget_usd <= 0:
+        raise ValueError("cost must be non-negative and budget must be positive")
     if tasks_per_pair < 1:
         raise ValueError("tasks_per_pair must be positive")
 
@@ -45,9 +46,9 @@ def build_crawl_plan(
         requested = affordable
 
     tasks = []
-    pairs = [(repos[index % len(repos)], agents[index % len(agents)]) for index in range(pair_count)]
+    pairs = list(product(repos, agents)) * tasks_per_pair
     for index in range(requested):
-        repo, agent = pairs[index % len(pairs)]
+        repo, agent = pairs[index]
         tasks.append({"task_id": f"task-{index + 1:04d}", "repository": repo, "harness": agent})
 
     payload = {"tasks": tasks, "estimated_cost_usd": round(requested * estimated_cost_per_task, 4)}
@@ -67,6 +68,7 @@ def make_crawl_receipt(*, plan_id: str, task: dict[str, Any], result: dict[str, 
     exit_code = result.get("exit_code")
     return {
         "plan_id": plan_id,
+        "task_id": task["task_id"],
         "repository": task["repository"],
         "harness": task["harness"],
         "status": status,
