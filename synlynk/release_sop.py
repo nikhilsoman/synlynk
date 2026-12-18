@@ -329,11 +329,7 @@ def publish_github_release(
 
     ok, message = _publish_github_release(tag_name, notes, repo_root, repo)
     if ok:
-        if candidate:
-            try:
-                approval_github.create_done(approval_github._run_api, repo, candidate)
-            except Exception as exc:
-                raise ReleasePublicationBlocked(f"Release completion failed: {exc}") from exc
+        # CI marks the approval complete after the release workflows succeed.
         reconcile_latest_release(repo_root=repo_root)
     return ok, message
 
