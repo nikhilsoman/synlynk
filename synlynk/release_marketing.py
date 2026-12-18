@@ -38,6 +38,7 @@ class ReleaseCeremonyResult:
     docs_updated: List[str] = field(default_factory=list)
     pdfs_compiled: List[str] = field(default_factory=list)
     epub_compiled: Optional[str] = None
+    mirrored_files: List[str] = field(default_factory=list)
     website_updated: bool = False
     website_build_ok: bool = False
     dry_run: bool = False
@@ -425,9 +426,10 @@ def execute_release_ceremony(
             errors.append(f"EPUB compilation failed: {exc}")
 
     # 5. Mirror PDF and EPUB assets to website
+    mirrored_files = []
     if not skip_build:
         try:
-            mirror_docs_pdfs_to_website(root=root, dry_run=dry_run)
+            mirrored_files = mirror_docs_pdfs_to_website(root=root, dry_run=dry_run)
         except Exception as exc:
             errors.append(f"PDF/EPUB mirroring failed: {exc}")
 
@@ -453,6 +455,7 @@ def execute_release_ceremony(
         docs_updated=docs_updated,
         pdfs_compiled=pdfs_compiled,
         epub_compiled=epub_compiled,
+        mirrored_files=mirrored_files,
         website_updated=website_updated,
         website_build_ok=website_build_ok,
         dry_run=dry_run,

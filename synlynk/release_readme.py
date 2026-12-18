@@ -264,6 +264,7 @@ def validate_readme_for_release(
     verified_passing_count: Optional[int] = None,
     pr_mode: bool = False,
     check_docs: bool = False,
+    readme_text: Optional[str] = None,
 ) -> List[ReadmeFinding]:
     """Return unwaived README findings for a named-release version."""
     expected = expected_version.strip().lstrip("v")
@@ -278,7 +279,7 @@ def validate_readme_for_release(
         )
         return _apply_waivers(findings, waivers)
 
-    text = open(readme_path, encoding="utf-8").read()
+    text = readme_text if readme_text is not None else open(readme_path, encoding="utf-8").read()
 
     badge_versions = _VERSION_BADGE_RE.findall(text)
     if not badge_versions:
@@ -596,7 +597,8 @@ def sync_readme_for_release(
     version: str,
     collected_count: Optional[int] = None,
     hero_summary: Optional[str] = None,
-) -> bool:
+    dry_run: bool = False,
+) -> bool | str:
     """Automatically synchronizes README.md for a named release.
 
     Updates:
@@ -636,6 +638,8 @@ def sync_readme_for_release(
         )
         content = pattern.sub(_generated_command_section().strip(), content)
 
+    if dry_run:
+        return content
     with open(readme_path, "w", encoding="utf-8") as f:
         f.write(content)
     return True

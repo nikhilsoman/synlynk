@@ -70,9 +70,9 @@ def _closeout_release_arc(version: str, *, update: bool) -> bool:
 _RELEASE_PATHS = ("VERSION", "CHANGELOG.md", "README.md", "docs", "website")
 
 
-def _commit_release_files(root: str, version: str) -> tuple[bool, str]:
+def _commit_release_files(root: str, version: str, written_paths=()) -> tuple[bool, str]:
     """Commit release metadata and generated collateral before tagging."""
-    paths = [path for path in _RELEASE_PATHS if os.path.exists(os.path.join(root, path))]
+    paths = [path for path in ("VERSION", "CHANGELOG.md", "README.md", *written_paths) if os.path.isfile(os.path.join(root, path))]
     try:
         add_res = subprocess.run(
             ["git", "add", "--", *paths], cwd=root, capture_output=True, text=True
@@ -83,7 +83,12 @@ def _commit_release_files(root: str, version: str) -> tuple[bool, str]:
             ["git", "diff", "--cached", "--quiet"], cwd=root, capture_output=True, text=True
         )
         if staged.returncode == 0:
+            head_version = subprocess.run(["git", "show", "HEAD:VERSION"], cwd=root, capture_output=True, text=True)
+            if head_version.returncode == 0 and head_version.stdout.strip() == version.lstrip("v"):
+                return True, "release files already committed"
             return False, "no release files changed to commit"
+        if staged.returncode != 1:
+            return False, f"git diff failed: {staged.stderr.strip()}"
         commit_res = subprocess.run(
             [
                 "git", "commit", "-m", f"chore(release): prepare v{version.lstrip('v')}",
@@ -182,8 +187,8 @@ def _publish_release_from_worktree(
         # be resumed even if the process exits immediately after git commit.
         pending.write_text(f"{base}\n{version}\n", encoding="utf-8")
         try:
-            _prepare_release(root, version, version, waivers, pr_mode=pr_mode, publishing=True)
-            commit_ok, commit_msg = _commit_release_files(root, version)
+            written_paths = _prepare_release(root, version, version, waivers, pr_mode=pr_mode, publishing=True)
+            commit_ok, commit_msg = _commit_release_files(root, version, written_paths)
             if not commit_ok:
                 raise RuntimeError(commit_msg)
             print(f"[x] release commit v{version}: {commit_msg}")
@@ -199,7 +204,6 @@ def _publish_release_from_worktree(
                      f"{candidate.commit_sha if candidate else 'HEAD'}:refs/heads/main")
     except RuntimeError as exc:
         raise RuntimeError(f"release branch push failed: {exc}") from exc
-
     tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True, candidate=candidate)
     if not tag_ok:
         raise RuntimeError(tag_msg)
@@ -330,13 +334,14 @@ def _prepare_release(
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
         from synlynk.release_readme import collect_pytest_test_count, sync_readme_for_release
         collected = collect_pytest_test_count(root)
-        sync_readme_for_release(root, expected_readme_version, collected_count=collected)
+        preview = sync_readme_for_release(root, expected_readme_version, collected_count=collected, **({"dry_run": True} if dry_run else {}))
         findings = validate_readme_for_release(
             root,
             expected_readme_version,
             waivers=waivers,
             pr_mode=pr_mode,
             check_docs=check_docs,
+            **({"readme_text": preview} if dry_run and isinstance(preview, str) else {}),
         )
 
     report = format_readme_check_report(
@@ -560,3 +565,12 @@ merged: YYYY-MM-DD (or status: open)
     print("    - [x] GitHub README synchronized")
     print(f"    - [{'x' if ceremony_res.website_updated else ' '}] Synlynk.com website (website/) updated for release")
     print(f"    - [{'x' if ceremony_res.docs_updated else ' '}] Synlynk Docs bundles synchronized: Quick Start, Official Reference, Command Ref (HTML & PDF)")
+    paths = [os.path.join("docs", name) for name in ceremony_res.docs_updated]
+    paths += [os.path.join("docs", name) for name in getattr(ceremony_res, "pdfs_compiled", [])]
+    if getattr(ceremony_res, "epub_compiled", None):
+        paths.append(os.path.join("docs", "book", ceremony_res.epub_compiled))
+    paths += [os.path.join("website", "src", "assets", "docs", os.path.basename(name)) for name in getattr(ceremony_res, "mirrored_files", [])]
+    if ceremony_res.website_updated:
+        paths.append("website/src/_data/release.json")
+    paths.append(os.path.relpath(blog_path, root))
+    return paths
