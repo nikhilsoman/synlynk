@@ -55,6 +55,17 @@ def test_vscode_publish_installs_without_a_lockfile_and_reads_the_local_manifest
     assert "Object.keys(pkg.dependencies || {}).length" in workflow
 
 
+def test_vscode_marketplace_publishing_is_required_and_fail_fast():
+    """Marketplace distribution must not silently skip or mask either registry publish."""
+    workflow = WORKFLOW.read_text(encoding="utf-8")
+
+    assert "if: env.VSCE_PAT != ''" not in workflow
+    assert "if: env.OVSX_PAT != ''" not in workflow
+    assert "continue-on-error: true" not in workflow
+    assert "VSCE_PAT: ${{ secrets.VSCE_PAT }}" in workflow
+    assert "OVSX_PAT: ${{ secrets.OVSX_PAT }}" in workflow
+
+
 def test_release_vscode_workflow_covers_all_configured_release_events():
     _doc, trigger = _load_workflow()
 
@@ -105,10 +116,14 @@ def test_release_vscode_workflow_requires_approval_and_marks_completion():
     ("vsce_outcome", "ovsx_outcome", "can_complete"),
     [
         ("skipped", "skipped", False),
+        ("skipped", "success", False),
+        ("success", "skipped", False),
+        ("failure", "failure", False),
         ("failure", "skipped", False),
         ("skipped", "failure", False),
-        ("success", "skipped", True),
-        ("skipped", "success", True),
+        ("success", "success", True),
+        ("success", "failure", False),
+        ("failure", "success", False),
     ],
 )
 def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, can_complete):
@@ -124,7 +139,7 @@ def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, 
         step = publishers[name]
         assert not step.get("continue-on-error")
         assert publish["env"][secret] == f"${{{{ secrets.{secret} }}}}"
-        assert step["if"] == f"env.{secret} != ''"
+        assert "if" not in step
 
     gate = next(step for step in steps if step.get("name") == "Require successful publication")
     assert steps.index(gate) > max(steps.index(step) for step in publishers.values())
@@ -133,7 +148,7 @@ def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, 
     for name, outcome in (("vsce", vsce_outcome), ("ovsx", ovsx_outcome)):
         script = script.replace(f"${{{{ steps.{publishers[name]['id']}.outcome }}}}", outcome)
     result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
-    publish_succeeded = result.returncode == 0 and "failure" not in (vsce_outcome, ovsx_outcome)
+    publish_succeeded = result.returncode == 0
     assert "publish" in _needs_list(jobs["mark-complete"])
     assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(jobs["mark-complete"].get("if") or ""))
     assert publish_succeeded is can_complete
