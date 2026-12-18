@@ -532,10 +532,18 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     tool_install_parser.add_argument("tool_name", help="Name of tool to install (e.g. graphify)")
 
     pack_parser = subparsers.add_parser(
-        "pack", help="Synthesize a concise AST context pack from the knowledge graph"
+        "pack", help="Synthesize a context pack or query/explain Domain Pack v4 grounding graphs"
     )
-    pack_parser.add_argument("target", help="Task description or story ID (e.g. story-1234)")
-    pack_parser.add_argument("--budget", type=int, default=3000, help="Token budget ceiling (default: 3000)")
+    pack_parser.add_argument(
+        "target", nargs="?", default="", help="Task description, story ID (e.g. story-1234), 'query', or 'explain'"
+    )
+    pack_parser.add_argument("node_id", nargs="?", default=None, help="Node ID for `synlynk pack explain <node>`")
+    pack_parser.add_argument("--domain", default=None, help="Domain pack ID for `pack query` / `pack explain`")
+    pack_parser.add_argument("--stage", default="", help="Workflow stage for `pack query`")
+    pack_parser.add_argument("--task", default="", help="Task text for `pack query`")
+    pack_parser.add_argument("--stack", default=None, help="Target stack ID for `pack query`")
+    pack_parser.add_argument("--repo-root", default=".", help="Workspace root for manifest/pack resolution")
+    pack_parser.add_argument("--budget", type=int, default=None, help="Token budget ceiling (default: 3000, 1500 for query)")
     pack_parser.add_argument("--inspect", action="store_true", help="Display token estimate breakdown by section")
 
     spec_parser = subparsers.add_parser(
