@@ -299,7 +299,7 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
         if args[:2] == ["git", "tag"] and "-a" in args:
             tag_create_calls.append(args)
             return subprocess_mod.CompletedProcess(args, 0, stdout="", stderr="")
-        if args[:2] == ["git", "push"]:
+        if args[:2] == ["git", "push"] or args[:4] == ["git", "-c", "push.default=upstream", "push"]:
             return subprocess_mod.CompletedProcess(args, 0, stdout="", stderr="")
         raise AssertionError(f"unexpected subprocess call: {args}")
 

@@ -272,6 +272,12 @@ def create_and_push_git_tag(
             logger.info("Created local git tag %s", tag_name)
 
         if push:
+            branch_push = subprocess.run(
+                ["git", "-c", "push.default=upstream", "push", "--no-follow-tags"], cwd=repo_root,
+                capture_output=True, text=True, timeout=30,
+            )
+            if branch_push.returncode:
+                return False, f"release branch push failed: {branch_push.stderr.strip()}"
             push_res = subprocess.run(
                 ["git", "push", "--no-follow-tags", "origin", f"refs/tags/{tag_name}:refs/tags/{tag_name}"],
                 cwd=repo_root,

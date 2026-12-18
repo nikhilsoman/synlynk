@@ -694,6 +694,67 @@ def test_commit_release_files_does_not_add_hard_coded_codex_trailer(tmp_path):
     assert "Co-Authored-By: Codex <noreply@openai.com>" not in message
 
 
+def test_commit_release_files_accepts_existing_version_commit(tmp_path):
+    import synlynk.release_publish as release
+    repo = _init_release_repo(tmp_path)
+    assert release._commit_release_files(str(repo), "1.2.3")[0]
+
+
+def test_commit_release_files_only_stages_reported_collateral(tmp_path):
+    import synlynk.release_publish as release
+    repo = _init_release_repo(tmp_path)
+    (repo / "docs" / "unrelated.txt").write_text("private work")
+    (repo / "docs" / "release.html").write_text("release")
+    (repo / "VERSION").write_text("1.2.4\n")
+    ok, message = release._commit_release_files(str(repo), "1.2.4", ["docs/release.html"])
+    assert ok, message
+    files = subprocess.check_output(["git", "show", "--format=", "--name-only", "HEAD"], cwd=repo, text=True)
+    assert "docs/release.html" in files
+    assert "docs/unrelated.txt" not in files
+
+
+def test_release_dry_run_does_not_rewrite_stale_readme(tmp_path, monkeypatch):
+    repo = _init_release_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    readme = repo / "README.md"
+    readme.write_text(readme.read_text().replace("badge/version-1.2.4", "badge/version-1.2.3"))
+    before = readme.read_bytes()
+    cmd_release(version="1.2.4", dry_run=True, role="pm")
+    assert readme.read_bytes() == before
+
+
+def test_tag_push_requires_branch_push_first(tmp_path, monkeypatch):
+    import synlynk.release_sop as sop
+    repo = _init_release_repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=repo, check=True)
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=repo, check=True, capture_output=True)
+    (repo / "VERSION").write_text("1.2.4\n")
+    subprocess.run(["git", "commit", "-am", "release"], cwd=repo, check=True, capture_output=True)
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **kw: None)
+    monkeypatch.setattr(sop, "_publication_candidate", lambda *a: None)
+    ok, message = sop.create_and_push_git_tag("1.2.4", repo_root=str(repo))
+    assert ok, message
+    branch = subprocess.check_output(["git", "--git-dir", str(remote), "rev-parse", "refs/heads/main"], text=True).strip()
+    tag = subprocess.check_output(["git", "--git-dir", str(remote), "rev-parse", "refs/tags/v1.2.4^{}"], text=True).strip()
+    assert branch == tag
+
+
+def test_tag_push_stops_when_upstream_push_fails(tmp_path, monkeypatch):
+    import synlynk.release_sop as sop
+    repo = _init_release_repo(tmp_path)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "--bare", str(remote)], check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=repo, check=True)
+    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **kw: None)
+    monkeypatch.setattr(sop, "_publication_candidate", lambda *a: None)
+    ok, message = sop.create_and_push_git_tag("1.2.4", repo_root=str(repo))
+    assert not ok, message
+    tags = subprocess.check_output(["git", "--git-dir", str(remote), "tag"], text=True)
+    assert not tags
+
+
 def test_auto_publish_rolls_back_staged_release_when_commit_fails(tmp_path, monkeypatch):
     import synlynk.release_publish as synlynk
 
@@ -703,7 +764,7 @@ def test_auto_publish_rolls_back_staged_release_when_commit_fails(tmp_path, monk
     _stub_release_dependencies(monkeypatch, events)
     real_commit = synlynk._commit_release_files
 
-    def reject_commit(root, version):
+    def reject_commit(root, version, written_paths=()):
         subprocess.run(["git", "add", "."], cwd=root, check=True)
         return False, "commit rejected"
 
