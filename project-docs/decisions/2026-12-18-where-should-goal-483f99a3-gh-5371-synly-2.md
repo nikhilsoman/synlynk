@@ -68,7 +68,7 @@ Before any dispatch, take all 24 stale stories out of the ready queue and reconc
 **My vote is `post_launch` / `arc-27`, no phase, with Stage 0 implementation dispatch held until post-launch eligibility and story reconciliation are both satisfied. Supersede the v0.39.0 placement in `dec-db39a676` with this decision and cross-link the records so the expired slot cannot drive release packaging.**
 
 ## Synthesis
-The three inputs split 1–1–1 on placement, so I weighed each against the constraints.
+The three inputs split two to one on placement (two for post_launch, one for v0.42.x), so I weighed each against the constraints.
 
 **Placement.** Claude would put it in v0.42.x. Agy and Codex both vote to stay `post_launch`/`arc-27`. Claude's v0.42.x argument is that Stage 0 is a content migration that needs no new runtime machinery. But that doesn't show a launch dependency, and the strict `post_launch` rule needs one before a goal can be promoted. Agy's 2026-12-15 vote to promote was also a non-gating parallel track, with no launch justification either. Two of the three current votes keep it post_launch. They also agree with the reliable-execution principle in dec-1f08e66b: skills are the prose layer, and code-enforced policy comes first. Promoting now would add churn on top of v0.41.3, the permission registry and coordination ledger #5821, whose contracts the skills would have to encode. The cost of staying put is low. The partial `skills/synlynk/` tree already exists on main, and reconciliation work can proceed without a release slot.
 
