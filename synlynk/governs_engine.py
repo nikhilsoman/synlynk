@@ -10,6 +10,18 @@ from datetime import datetime, timezone
 from typing import Any, Optional
 
 
+_TERMINAL_GOAL_STATUSES = frozenset({"done", "shipped", "archived", "cancelled"})
+_DERIVED_KEYWORD_STOPWORDS = frozenset(
+    {
+        "a", "an", "and", "are", "as", "at", "be", "by", "for", "from",
+        "in", "into", "is", "it", "of", "on", "or", "over", "that", "the",
+        "this", "to", "with", "every", "synlynk", "workspace", "governs",
+        "goal", "story", "stories", "task", "issue", "agent", "agents",
+        "dispatch", "pr", "fix", "feat",
+    }
+)
+
+
 @dataclass(frozen=True)
 class GoalResolution:
     goal_id: Optional[str]
@@ -64,25 +76,31 @@ def _config_aliases(repo_root: Optional[str] = None) -> dict[str, list[str]]:
     return result
 
 
-def scoped_goals(conn, status: str = "active", repo_root: Optional[str] = None) -> list[dict[str, Any]]:
+def scoped_goals(conn, status: Optional[str] = "active", repo_root: Optional[str] = None) -> list[dict[str, Any]]:
     """Return only goals belonging to this workspace, plus their aliases."""
     product_id = workspace_product_id(conn)
     if product_id is None:
         # Pre-registry ledgers have no state_identity row. Their NULL product
         # goals are local legacy data and must remain resolvable in place.
-        rows = conn.execute(
+        query = (
             "SELECT goal_id, product_id, outcome, criterion, deadline, status, kind "
-            "FROM goals WHERE status=? AND product_id IS NULL "
-            "ORDER BY created_at, goal_id",
-            (status,),
-        ).fetchall()
+            "FROM goals WHERE product_id IS NULL"
+        )
+        params = ()
+        if status is not None:
+            query += " AND status=?"
+            params = (status,)
+        rows = conn.execute(query + " ORDER BY created_at, goal_id", params).fetchall()
     else:
-        rows = conn.execute(
+        query = (
             "SELECT goal_id, product_id, outcome, criterion, deadline, status, kind "
-            "FROM goals WHERE status=? AND (product_id=? OR product_id IS NULL) "
-            "ORDER BY created_at, goal_id",
-            (status, product_id),
-        ).fetchall()
+            "FROM goals WHERE (product_id=? OR product_id IS NULL)"
+        )
+        params = (product_id,)
+        if status is not None:
+            query += " AND status=?"
+            params += (status,)
+        rows = conn.execute(query + " ORDER BY created_at, goal_id", params).fetchall()
     aliases: dict[str, list[str]] = {}
     try:
         if product_id:
@@ -117,7 +135,11 @@ def _ensure_resolution_columns(conn) -> None:
 
 
 def _words(text: str) -> set[str]:
-    return {word.lower() for word in re.findall(r"[a-z0-9][a-z0-9_-]+", text or "", re.I)}
+    return {
+        word.lower()
+        for word in re.findall(r"[a-z0-9][a-z0-9_-]+", text or "", re.I)
+        if word.lower() not in _DERIVED_KEYWORD_STOPWORDS
+    }
 
 
 def _alias_match(text: str, goal: dict[str, Any]) -> Optional[int]:
@@ -142,11 +164,16 @@ def resolve_goal_for_story(
     text_content: Optional[str] = None,
     repo_root: Optional[str] = None,
 ) -> GoalResolution:
-    goals = scoped_goals(conn, repo_root=repo_root)
+    all_goals = scoped_goals(conn, status=None, repo_root=repo_root)
+    goals = [
+        goal for goal in all_goals
+        if str(goal.get("status") or "").lower() not in _TERMINAL_GOAL_STATUSES
+    ]
+    all_by_id = {goal["goal_id"]: goal for goal in all_goals}
     by_id = {goal["goal_id"]: goal for goal in goals}
     if explicit_goal:
         goal_id = str(explicit_goal).strip()
-        if goal_id not in by_id:
+        if goal_id not in all_by_id:
             raise RuntimeError(f"goal {goal_id!r} is outside the current workspace")
         return GoalResolution(goal_id, "explicit_argument", "explicit")
 
@@ -155,7 +182,7 @@ def resolve_goal_for_story(
 
     header_goal = extract_in_band_goal(corpus)
     if header_goal:
-        if header_goal not in by_id:
+        if header_goal not in all_by_id:
             raise RuntimeError(f"goal {header_goal!r} is outside the current workspace")
         return GoalResolution(header_goal, "in_band_header", "explicit")
 
@@ -184,7 +211,7 @@ def resolve_goal_for_story(
     keyword_hits = []
     for goal in goals:
         hits = corpus_words & (_words(goal.get("outcome", "")) | _words(goal.get("criterion", "")))
-        if len(hits) >= 2 or (len(hits) >= 1 and len(goals) == 1):
+        if len(hits) >= 3 and len(hits) / max(len(corpus_words), 1) >= 0.20:
             keyword_hits.append((len(hits), goal["goal_id"]))
     if keyword_hits:
         _, goal_id = max(keyword_hits, key=lambda item: (item[0], item[1]))
@@ -198,7 +225,8 @@ def resolve_goal_for_story(
 
 def associate_story(conn, story_id: str, *, title: str = "", explicit_goal: Optional[str] = None,
                     issue_number: Optional[int | str] = None, text_content: Optional[str] = None,
-                    repo_root: Optional[str] = None, emit: bool = True) -> GoalResolution:
+                    repo_root: Optional[str] = None, emit: bool = True,
+                    allow_terminal: bool = False) -> GoalResolution:
     """Resolve and associate a story without committing the caller's transaction."""
     previous_row = conn.execute(
         "SELECT goal_id, link_status FROM goal_contributions WHERE story_id=? "
@@ -210,6 +238,14 @@ def associate_story(conn, story_id: str, *, title: str = "", explicit_goal: Opti
         conn, title=title, explicit_goal=explicit_goal, story_id=story_id,
         issue_number=issue_number, text_content=text_content, repo_root=repo_root,
     )
+    if resolution.goal_id and not allow_terminal:
+        row = conn.execute(
+            "SELECT status FROM goals WHERE goal_id=?", (resolution.goal_id,)
+        ).fetchone()
+        if row and str(row[0]).lower() in _TERMINAL_GOAL_STATUSES:
+            raise RuntimeError(
+                f"cannot attach story {story_id!r} to terminal goal {resolution.goal_id!r}"
+            )
     _ensure_resolution_columns(conn)
     timestamp = datetime.now(timezone.utc).isoformat()
     if resolution.goal_id:

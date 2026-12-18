@@ -6,8 +6,19 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from synlynk import scan
+from tests.graphify_fixture import make_fixture_repo
 
 pytestmark = pytest.mark.usefixtures("no_stub_graphify_extract")
+
+_REAL_SUBPROCESS_RUN = subprocess.run
+
+
+def _delegate_git(on_extract):
+    def _runner(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            return on_extract(cmd, **kwargs)
+        return _REAL_SUBPROCESS_RUN(cmd, **kwargs)
+    return _runner
 
 
 def _git_repo(path):
@@ -29,44 +40,50 @@ def test_read_git_head_commit_direct_returns_real_sha(tmp_path):
 
 
 def test_extract_passes_store_dir_not_graphify_out_as_out(tmp_path):
-    out_dir = tmp_path / ".synlynk" / "graphify-out"
+    repo = make_fixture_repo(tmp_path)
+    out_dir = repo / ".synlynk" / "graphify-out"
     out_dir.mkdir(parents=True)
     (out_dir / "graph.json").write_text('{"nodes": [], "links": []}')
     captured = {}
 
-    def fake_run(cmd, **kwargs):
+    def fake_extract(cmd, **kwargs):
         captured["cmd"] = cmd
         return MagicMock(returncode=0, stdout="", stderr="")
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", side_effect=fake_run), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=_delegate_git(fake_extract)), \
          patch("synlynk.graph_cache.write_traversal_cache"):
-        assert scan._run_graphify_extract(str(tmp_path)) is True
+        assert scan._run_graphify_extract(str(repo)) is True
 
     cmd = captured["cmd"]
-    assert cmd[cmd.index("--out") + 1] == str(tmp_path / ".synlynk")
+    assert cmd[cmd.index("--out") + 1] == str(repo / ".synlynk")
 
 
 def test_extract_removes_nested_graphify_out_from_old_layout(tmp_path):
-    nested = tmp_path / ".synlynk" / "graphify-out" / "graphify-out"
+    repo = make_fixture_repo(tmp_path)
+    nested = repo / ".synlynk" / "graphify-out" / "graphify-out"
     nested.mkdir(parents=True)
     (nested / "graph.json").write_text("{}")
-    outer = tmp_path / ".synlynk" / "graphify-out"
+    outer = repo / ".synlynk" / "graphify-out"
     (outer / "graph.json").write_text('{"nodes": [], "links": []}')
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=_delegate_git(lambda cmd, **kw: MagicMock(returncode=0, stdout="", stderr=""))), \
          patch("synlynk.graph_cache.write_traversal_cache"):
-        scan._run_graphify_extract(str(tmp_path))
+        assert scan._run_graphify_extract(str(repo)) is True
 
     assert not nested.exists()
 
 
 def test_extract_fails_loudly_when_artifact_missing(tmp_path):
+    repo = make_fixture_repo(tmp_path)
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", return_value=MagicMock(returncode=0, stdout="", stderr="")), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=_delegate_git(lambda cmd, **kw: MagicMock(returncode=0, stdout="", stderr=""))), \
          patch("synlynk.scan._emit_graphify_extract_failed") as emitted:
-        assert scan._run_graphify_extract(str(tmp_path)) is False
+        assert scan._run_graphify_extract(str(repo)) is False
     assert "no graph" in emitted.call_args.args[1]
 
 

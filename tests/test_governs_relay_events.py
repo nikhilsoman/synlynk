@@ -15,9 +15,9 @@ def _db(tmp_path, product_id="prod-a"):
     conn.execute("INSERT INTO state_identity(product_id) VALUES (?)", (product_id,))
     conn.execute(
         "INSERT INTO goals (goal_id, outcome, criterion, product_id, status) VALUES (?, ?, ?, ?, 'active')",
-        ("goal-a", "Payments reliability", "payments reliability", product_id),
+        ("goal-a", "Payments reliability webhook retries", "payments reliability webhook retries", product_id),
     )
-    conn.execute("INSERT INTO stories (story_id, title) VALUES ('story-1', 'Payments reliability')")
+    conn.execute("INSERT INTO stories (story_id, title) VALUES ('story-1', 'Payments reliability webhook retries')")
     conn.commit()
     return conn
 
@@ -43,8 +43,8 @@ def test_association_emits_on_change_only(tmp_path, monkeypatch):
     monkeypatch.setattr("synlynk.events.emit_event", lambda *args, **kwargs: emitted.append((args, kwargs)))
     conn = _db(tmp_path)
 
-    associate_story(conn, "story-1", title="Payments reliability")
-    associate_story(conn, "story-1", title="Payments reliability")
+    associate_story(conn, "story-1", title="Payments reliability webhook retries")
+    associate_story(conn, "story-1", title="Payments reliability webhook retries")
 
     assert len(emitted) == 1
     event_type, payload = emitted[0][0][:2]
@@ -59,7 +59,7 @@ def test_emit_false_suppresses(tmp_path, monkeypatch):
     monkeypatch.setattr("synlynk.events.emit_event", lambda *args, **kwargs: emitted.append(args))
     conn = _db(tmp_path)
 
-    associate_story(conn, "story-1", title="Payments reliability", emit=False)
+    associate_story(conn, "story-1", title="Payments reliability webhook retries", emit=False)
 
     assert emitted == []
 

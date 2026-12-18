@@ -1,0 +1,482 @@
+diff --git a/synlynk/graph_schema.py b/synlynk/graph_schema.py
+index 3520b96d..c0db27c4 100644
+--- a/synlynk/graph_schema.py
++++ b/synlynk/graph_schema.py
+@@ -164,7 +164,16 @@ repo_graph_path = resolve_graph_path  # T3 name kept until all callers move
+ def load_repo_graph(repo_root: str) -> Graph | None:
+     """Consumer entry point: the repo's graph, or None when missing/corrupt."""
+     try:
+-        return load_graph(repo_graph_path(repo_root))
++        graph = load_graph(repo_graph_path(repo_root))
++        if not graph.built_at_commit:
++            manifest = Path(repo_root, ".synlynk", "graphify-out", "manifest.json")
++            try:
++                data = json.loads(manifest.read_text(encoding="utf-8"))
++                if isinstance(data, dict):
++                    graph.built_at_commit = str(data.get("built_at_commit") or "")
++            except (OSError, json.JSONDecodeError):
++                pass
++        return graph
+     except GraphSchemaError:
+         return None
+ 
+diff --git a/synlynk/heal_cycles.py b/synlynk/heal_cycles.py
+index 96fb420d..2b7886b2 100644
+--- a/synlynk/heal_cycles.py
++++ b/synlynk/heal_cycles.py
+@@ -1,9 +1,9 @@
+ """Cycle detection and automated refactoring story generator using Graphify AST graph."""
+ 
+-import json
+-from pathlib import Path
+ from typing import Dict, Any, List, Optional, Set, Tuple
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ 
+ def _normalize_cycle(cycle: List[str]) -> Tuple[str, ...]:
+     """Rotate cycle so the lexicographically smallest element is first."""
+@@ -16,17 +16,10 @@ def _normalize_cycle(cycle: List[str]) -> Tuple[str, ...]:
+ 
+ def detect_import_cycles(repo_root: str = ".") -> List[List[str]]:
+     """Detect elementary cycles in the dependency/import graph."""
+-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
+-    if not graph_path.is_file():
+-        return []
+-
+-    try:
+-        data = json.loads(graph_path.read_text(errors="ignore"))
+-    except Exception:
++    graph = load_repo_graph(repo_root)
++    if graph is None:
+         return []
+-
+-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
++    nodes, edges = graph.nodes, graph.edges
+ 
+     if not nodes or not edges:
+         return []
+diff --git a/synlynk/heal_orphans.py b/synlynk/heal_orphans.py
+index 9ae32301..9012aa85 100644
+--- a/synlynk/heal_orphans.py
++++ b/synlynk/heal_orphans.py
+@@ -2,12 +2,13 @@
+ 
+ from __future__ import annotations
+ 
+-import json
+ import os
++import json
+ import uuid
+ from typing import Any
+ 
+ from synlynk.graph_cache import write_traversal_cache
++from synlynk.graph_schema import load_repo_graph
+ 
+ _SYMBOL_KINDS = {"function", "class", "method"}
+ 
+@@ -19,16 +20,10 @@ def _get_db():
+ 
+ def find_orphan_symbols(repo_root: str) -> list[dict[str, Any]]:
+     """Functions and classes with in-degree 0, outside entrypoints, tests, and dunders."""
+-    graph_path = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+-    if not os.path.isfile(graph_path):
+-        return []
+-    try:
+-        with open(graph_path, encoding="utf-8") as handle:
+-            graph = json.load(handle)
+-    except (OSError, json.JSONDecodeError):
++    graph = load_repo_graph(repo_root)
++    if graph is None:
+         return []
+-    nodes = [node for node in (graph.get("nodes") or []) if isinstance(node, dict)]
+-    edges = [edge for edge in (graph.get("edges") or []) if isinstance(edge, dict)]
++    nodes, edges = graph.nodes, graph.edges
+     if not nodes:
+         return []
+ 
+diff --git a/synlynk/intent.py b/synlynk/intent.py
+index 1831d47a..0858dc4a 100644
+--- a/synlynk/intent.py
++++ b/synlynk/intent.py
+@@ -9,6 +9,8 @@ import uuid
+ from pathlib import Path
+ from typing import Any, Iterable
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ _COMMAND = re.compile(r"^/(?:approve|revise|drop|prioritize|hold)(?:\s|$)", re.I)
+ _WORDS = re.compile(r"[a-z0-9]+")
+ 
+@@ -75,11 +77,8 @@ def _graph_candidates(root: Path) -> Iterable[dict[str, str]]:
+     except (OSError, ValueError, TypeError):
+         pass
+ 
+-    graph_path = root / ".synlynk" / "graphify-out" / "graph.json"
+-    try:
+-        nodes = json.loads(graph_path.read_text()).get("nodes", [])
+-    except (OSError, ValueError, TypeError):
+-        nodes = []
++    graph = load_repo_graph(str(root))
++    nodes = graph.nodes if graph is not None else []
+     for node in nodes:
+         if isinstance(node, dict) and node.get("id"):
+             yield {
+diff --git a/synlynk/maintainer.py b/synlynk/maintainer.py
+index 86f78dec..0a650f51 100644
+--- a/synlynk/maintainer.py
++++ b/synlynk/maintainer.py
+@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
+ 
+ from synlynk.maintainer_taxonomy import cluster_keywords, remediation_topics
+ from synlynk.sentinel import _iter_sentinel_alerts, _normalize_sentinel_severity
++from synlynk.graph_schema import load_repo_graph
+ 
+ SEVERITY_RANKS = {
+     "CRITICAL": 4,
+@@ -440,22 +441,14 @@ def _code_graph_distance(file_a: str, file_b: str, repo_root: str = ".") -> Opti
+     DECIDE panel re-review 2026-11-24 (Codex): reads .synlynk/graphify-out/graph.json
+     directly and derives file-to-file adjacency from its node/edge lists on the fly.
+     """
+-    import json
+-    import os
+-
+     if file_a == file_b:
+         return 0
+-    graph_path = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+-    if not os.path.exists(graph_path):
+-        return None
+-    try:
+-        with open(graph_path, "r", encoding="utf-8") as f:
+-            graph = json.load(f)
+-    except (json.JSONDecodeError, OSError):
++    graph = load_repo_graph(repo_root)
++    if graph is None:
+         return None
+ 
+-    nodes = [n for n in (graph.get("nodes") or []) if isinstance(n, dict) and n.get("id")]
+-    edges = [e for e in (graph.get("edges") or graph.get("links") or []) if isinstance(e, dict)]
++    nodes = [n for n in graph.nodes if n.get("id")]
++    edges = graph.edges
+     node_file = {str(n["id"]): n.get("file") for n in nodes}
+ 
+     file_adjacency: dict = {}
+diff --git a/synlynk/mesh.py b/synlynk/mesh.py
+index 04f2f388..0b6e3e85 100644
+--- a/synlynk/mesh.py
++++ b/synlynk/mesh.py
+@@ -9,6 +9,8 @@ from dataclasses import dataclass, field
+ from pathlib import Path
+ from typing import Dict, Any, List, Optional, Set, Tuple
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ 
+ # ============================================================================
+ # 1. Multi-Repo Knowledge Mesh Aggregation
+@@ -22,17 +24,10 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+ 
+     for path_str in repo_paths:
+         repo_dir = Path(path_str).resolve()
+-        graph_file = repo_dir / ".synlynk" / "graphify-out" / "graph.json"
+-        if not graph_file.is_file():
+-            continue
+-
+-        try:
+-            data = json.loads(graph_file.read_text(errors="ignore"))
+-        except Exception:
++        graph = load_repo_graph(str(repo_dir))
++        if graph is None:
+             continue
+-
+-        nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+-        edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
++        nodes, edges = graph.nodes, graph.edges
+ 
+         repo_name = repo_dir.name
+ 
+@@ -159,20 +154,16 @@ def build_federated_mesh(repo_paths: List[str], output_path: str) -> Dict[str, A
+     edges: List[Dict[str, Any]] = []
+     for rpath in repo_paths:
+         rname = Path(rpath).name
+-        gfile = Path(rpath) / ".synlynk" / "graphify-out" / "graph.json"
+-        if not gfile.is_file():
+-            continue
+-        try:
+-            data = json.loads(gfile.read_text(errors="ignore"))
+-        except Exception:
++        graph = load_repo_graph(rpath)
++        if graph is None:
+             continue
+-        for n in data.get("nodes", []):
++        for n in graph.nodes:
+             node_copy = dict(n)
+             node_copy["repo"] = rname
+             node_copy["original_id"] = n.get("id")
+             node_copy["id"] = f"{rname}::{n.get('id')}"
+             nodes.append(node_copy)
+-        for e in data.get("edges", []):
++        for e in graph.edges:
+             edge_copy = dict(e)
+             edge_copy["repo"] = rname
+             edge_copy["source"] = f"{rname}::{e.get('source')}"
+diff --git a/synlynk/multirepo_graph.py b/synlynk/multirepo_graph.py
+index 4f9aadbc..5471d608 100644
+--- a/synlynk/multirepo_graph.py
++++ b/synlynk/multirepo_graph.py
+@@ -1,11 +1,13 @@
+ """Multi-repo knowledge mesh aggregator and cross-repository edge inference."""
+ 
+-import json
+ import os
++import json
+ import re
+ from pathlib import Path
+ from typing import Dict, Any, List, Optional, Set, Tuple
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ 
+ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+     """Merge knowledge graphs from multiple repositories into a unified mesh."""
+@@ -15,17 +17,10 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+ 
+     for path_str in repo_paths:
+         repo_dir = Path(path_str).resolve()
+-        graph_file = repo_dir / ".synlynk" / "graphify-out" / "graph.json"
+-        if not graph_file.is_file():
++        graph = load_repo_graph(str(repo_dir))
++        if graph is None:
+             continue
+-
+-        try:
+-            data = json.loads(graph_file.read_text(errors="ignore"))
+-        except Exception:
+-            continue
+-
+-        nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+-        edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
++        nodes, edges = graph.nodes, graph.edges
+ 
+         repo_name = repo_dir.name
+ 
+diff --git a/synlynk/viz/cache.py b/synlynk/viz/cache.py
+index 212fd3fb..455e1460 100644
+--- a/synlynk/viz/cache.py
++++ b/synlynk/viz/cache.py
+@@ -18,6 +18,7 @@ from synlynk.viz.overview import generate_overview_html
+ from synlynk.viz.roles import generate_roles_html
+ from synlynk.viz.organogram import generate_organogram_html
+ from synlynk.viz.graphify import _enrich_graphify_html
++from synlynk.graph_schema import load_repo_graph
+ def _pkg():
+     """Package namespace tests and the Vizor daemon rebind."""
+     import synlynk.viz as viz
+@@ -64,15 +65,14 @@ def _write_cache(data: dict, port: int) -> None:
+         repo_root = repos[0]["path"]
+ 
+     graphify_src = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.html")
+-    graphify_json_src = os.path.join(repo_root, ".synlynk", "graphify-out", "graph.json")
+     if os.path.isfile(graphify_src):
+         try:
+             with open(graphify_src, "r", encoding="utf-8") as gf:
+                 html_str = gf.read()
+             graph_data = {}
+-            if os.path.isfile(graphify_json_src):
+-                with open(graphify_json_src, "r", encoding="utf-8") as jf:
+-                    graph_data = json.load(jf)
++            graph = load_repo_graph(repo_root)
++            if graph is not None:
++                graph_data = {"nodes": graph.nodes, "edges": graph.edges}
+             elif (data.get("workspace_views") or {}).get("logical"):
+                 graph_data = {"nodes": (data.get("workspace_views") or {}).get("logical", {}).get("nodes", [])}
+             enriched_html = _enrich_graphify_html(html_str, graph_data)
+diff --git a/synlynk/viz/logical_expand.py b/synlynk/viz/logical_expand.py
+index 506681a6..9e05c1fa 100644
+--- a/synlynk/viz/logical_expand.py
++++ b/synlynk/viz/logical_expand.py
+@@ -4,10 +4,12 @@ First paint stays a projection. This module is the detail-on-expand read:
+ ids, labels, kinds, source files, and integer edge indexes. It never returns
+ attrs_json or the rest of the graph row.
+ """
+-import json
+ import os
++import json
+ import sqlite3
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ NODE_CAP = 500
+ EDGE_CAP = 1000
+ 
+@@ -131,23 +133,10 @@ def _edge_ends(edge: dict):
+ 
+ 
+ def _load_graph_json(repo_path):
+-    path = os.path.join(str(repo_path), ".synlynk", "graphify-out", "graph.json")
+-    if not os.path.isfile(path):
++    graph = load_repo_graph(str(repo_path))
++    if graph is None:
+         return [], []
+-    try:
+-        with open(path, "r", encoding="utf-8") as handle:
+-            loaded = json.load(handle)
+-    except (OSError, json.JSONDecodeError):
+-        return [], []
+-    if not isinstance(loaded, dict):
+-        return [], []
+-    raw_nodes = loaded.get("nodes")
+-    nodes = [node for node in raw_nodes if isinstance(node, dict)] if isinstance(raw_nodes, list) else []
+-    raw_edges = loaded.get("edges")
+-    if not isinstance(raw_edges, list):
+-        raw_edges = loaded.get("links")
+-    edges = [edge for edge in raw_edges if isinstance(edge, dict)] if isinstance(raw_edges, list) else []
+-    return nodes, edges
++    return graph.nodes, graph.edges
+ 
+ 
+ def _load_sqlite(db_path):
+diff --git a/synlynk/viz_views.py b/synlynk/viz_views.py
+index ca414441..0377d87c 100644
+--- a/synlynk/viz_views.py
++++ b/synlynk/viz_views.py
+@@ -14,6 +14,8 @@ import subprocess
+ import time
+ from typing import Any, Dict, List, Tuple
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ 
+ _VIEWS = ("product", "logical", "infra", "world")
+ 
+@@ -415,39 +417,20 @@ def extract_logical_nodes(conn: sqlite3.Connection, repo_path: str) -> Tuple[Lis
+     nodes, edges = [], []
+ 
+     # Check if Graphify AST knowledge graph is present
+-    graph_path = os.path.join(repo_path, ".synlynk", "graphify-out", "graph.json")
+-    manifest_path = os.path.join(repo_path, ".synlynk", "graphify-out", "manifest.json")
+-
+-    graph_data = None
+-    if os.path.isfile(graph_path):
+-        try:
+-            with open(graph_path, "r", encoding="utf-8") as f:
+-                loaded = json.load(f)
+-                if isinstance(loaded, dict) and isinstance(loaded.get("nodes"), list):
+-                    graph_data = loaded
+-        except Exception:
+-            graph_data = None
++    graph = load_repo_graph(repo_path)
++    graph_data = {"nodes": graph.nodes, "edges": graph.edges} if graph is not None else None
+ 
+     if graph_data is not None:
+         try:
+             # Read manifest for commit staleness anchor
+             built_at_commit = ""
+-            if os.path.isfile(manifest_path):
+-                try:
+-                    with open(manifest_path, "r", encoding="utf-8") as f:
+-                        manifest_data = json.load(f)
+-                        if isinstance(manifest_data, dict):
+-                            built_at_commit = str(manifest_data.get("built_at_commit") or "")
+-                except Exception:
+-                    built_at_commit = ""
+-            if not built_at_commit:
+-                built_at_commit = str(graph_data.get("built_at_commit") or "")
++            built_at_commit = str(graph.built_at_commit if graph is not None else "")
+ 
+             is_stale = bool(sha and built_at_commit and sha != built_at_commit)
+             stale_val = 1 if is_stale else 0
+ 
+-            raw_nodes = [n for n in (graph_data.get("nodes") or []) if isinstance(n, dict)]
+-            raw_edges = [e for e in (graph_data.get("edges") or graph_data.get("links") or []) if isinstance(e, dict)]
++            raw_nodes = graph.nodes
++            raw_edges = graph.edges
+ 
+             degrees: Dict[str, int] = {}
+             for e in raw_edges:
+diff --git a/synlynk/worktree_sparse.py b/synlynk/worktree_sparse.py
+index d8ed6b72..54ff0820 100644
+--- a/synlynk/worktree_sparse.py
++++ b/synlynk/worktree_sparse.py
+@@ -7,13 +7,14 @@ mandatory configuration and task-scoped paths.
+ 
+ from __future__ import annotations
+ 
+-import json
+ import os
+ import re
+ import subprocess
+ from pathlib import Path
+ from typing import List, Optional, Sequence, Set
+ 
++from synlynk.graph_schema import load_repo_graph
++
+ MANDATORY_SPARSE_CONE_DIRS = (
+     ".synlynk",
+     "project-docs",
+@@ -51,18 +52,10 @@ def derive_sparse_cone_paths_from_graph(
+ ) -> List[str]:
+     """Derive minimal required directory cones from the AST knowledge graph."""
+     cone_set: Set[str] = set(MANDATORY_SPARSE_CONE_DIRS)
+-    graph_path = Path(repo_root) / ".synlynk" / "graphify-out" / "graph.json"
+-
+-    if not graph_path.is_file():
+-        return sorted(cone_set)
+-
+-    try:
+-        data = json.loads(graph_path.read_text(errors="ignore"))
+-    except Exception:
++    graph = load_repo_graph(repo_root)
++    if graph is None:
+         return sorted(cone_set)
+-
+-    nodes = [n for n in (data.get("nodes") or []) if isinstance(n, dict)]
+-    edges = [e for e in (data.get("edges") or data.get("links") or []) if isinstance(e, dict)]
++    nodes, edges = graph.nodes, graph.edges
+ 
+     if not nodes:
+         return sorted(cone_set)
+diff --git a/tests/test_graph_reader_migration.py b/tests/test_graph_reader_migration.py
+new file mode 100644
+index 00000000..a97fe441
+--- /dev/null
++++ b/tests/test_graph_reader_migration.py
+@@ -0,0 +1,37 @@
++from __future__ import annotations
++
++from types import SimpleNamespace
++
++from synlynk.graph_schema import Graph
++
++
++GRAPH = Graph(
++    nodes=[
++        {"id": "a", "kind": "function", "label": "a", "file": "a.py"},
++        {"id": "b", "kind": "function", "label": "b", "file": "b.py"},
++    ],
++    edges=[{"source": "a", "target": "b", "relation": "imports"}],
++)
++
++
++def test_legacy_graph_readers_use_canonical_loader(monkeypatch, tmp_path):
++    """Readers consume a published graph even when graphify-out is absent."""
++    monkeypatch.setattr("synlynk.heal_cycles.load_repo_graph", lambda root: GRAPH)
++    monkeypatch.setattr("synlynk.heal_orphans.load_repo_graph", lambda root: GRAPH)
++    monkeypatch.setattr("synlynk.intent.load_repo_graph", lambda root: GRAPH)
++    monkeypatch.setattr("synlynk.maintainer.load_repo_graph", lambda root: GRAPH)
++    monkeypatch.setattr("synlynk.viz.logical_expand.load_repo_graph", lambda root: GRAPH)
++
++    from synlynk.heal_cycles import detect_import_cycles
++    from synlynk.heal_orphans import find_orphan_symbols
++    from synlynk.intent import _graph_candidates
++    from synlynk.maintainer import _code_graph_distance
++    from synlynk.viz.logical_expand import load_logical_graph
++
++    assert detect_import_cycles(str(tmp_path)) == []
++    assert find_orphan_symbols(str(tmp_path))
++    assert any(item["id"] == "a" for item in _graph_candidates(tmp_path))
++    assert _code_graph_distance("a.py", "b.py", str(tmp_path)) == 1
++    nodes, edges = load_logical_graph(str(tmp_path), None)
++    assert nodes == GRAPH.nodes
++    assert edges == GRAPH.edges

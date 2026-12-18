@@ -28,7 +28,17 @@
     },
     "blocking_dependency": "Single-workspace routing (this repo's own task_allocation) queries only this workspace's canonical state.db and does not require #1926. Fleet-wide synlynk capability report aggregation (#1993) across workspaces remains blocked on #1926/#1831's shard consolidation.",
     "not_yet_calibrated": [
-      "grok",
+      "grok"
+    ],
+    "calibration_overrides": {
+      "muse": {
+        "date": "2026-12-12",
+        "evidence": "P4 hand-run ladder, gh:#5821, PR #5852; seven jobs below the five merged jobs per task type bar",
+        "scope": ["implement", "test", "gh_write"],
+        "review_excluded": true
+      }
+    },
+    "shadow_only_harnesses": [
       "muse"
     ],
     "generator_status": "manual \u2014 synlynk capability report / policy regen not yet shipped (gh:#1993)",
@@ -47,7 +57,7 @@
         "can_gh_write": true
       },
       "muse": {
-        "can_gh_write": false
+        "can_gh_write": true
       },
       "openrouter": {
         "can_gh_write": false
@@ -70,7 +80,8 @@
         "js",
         "infra",
         "refactor",
-        "cli-plumbing"
+        "cli-plumbing",
+        "calibration"
       ],
       "qa": [
         "review",
@@ -88,6 +99,10 @@
     },
     "dev_authority": {
       "task_allocation": {
+        "calibration": {
+          "harness": "codex",
+          "fallback": ["claude", "grok", "agy", "muse"]
+        },
         "implement": {
           "harness": "codex",
           "fallback": [
@@ -96,7 +111,7 @@
             "agy",
             "muse"
           ],
-          "note": "Muse implement/test fallback enabled by the 2026-10-23 Muse capability-readiness plan (gh:#2554), pending empirical calibration."
+          "note": "Reviewed override 2026-12-12 on P4 ladder evidence (gh:#5821, PR #5852), below the five merged jobs per task type bar; routing unchanged, Muse fallback only and codex primary. Re-measure once five merged jobs exist per task type."
         },
         "test": {
           "harness": "codex",
@@ -105,7 +120,8 @@
             "grok",
             "agy",
             "muse"
-          ]
+          ],
+          "note": "Reviewed override 2026-12-12: P4 ladder (gh:#5821, PR #5852), below five merged jobs per task type; routing unchanged, Muse fallback only, codex primary; re-measure at five merged jobs."
         },
         "css": {
           "harness": "agy",
@@ -192,8 +208,10 @@
           "fallback": [
             "grok",
             "claude",
-            "agy"
-          ]
+            "agy",
+            "muse"
+          ],
+          "note": "Reviewed override 2026-12-12: P4 ladder (gh:#5821, PR #5852), below five merged jobs per task type; routing unchanged, Muse fallback only, codex primary; re-measure at five merged jobs."
         },
         "pm": {
           "harness": "claude",
@@ -259,7 +277,11 @@
       "can_split_releases": [
         "pm"
       ],
-      "requires_human_approval": true
+      "requires_human_approval": true,
+      "approval_gate_mode": "enforce",
+      "approvers": [
+        "nikhilsoman"
+      ]
     },
     "release_packaging": {
       "goal_story_ceiling": 30,

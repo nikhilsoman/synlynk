@@ -1,0 +1,371 @@
+diff --git a/synlynk/spike.py b/synlynk/spike.py
+index 8b7136b9..f7f50eb5 100644
+--- a/synlynk/spike.py
++++ b/synlynk/spike.py
+@@ -1,9 +1,12 @@
+ """Reusable spike evaluation harness and empirical receipt generator."""
+ 
++import ast
+ import datetime
+ import json
++import os
++import time
+ from pathlib import Path
+-from typing import Dict, Any, Optional
++from typing import Dict, Any, FrozenSet, Iterable, List, Optional, Tuple
+ 
+ 
+ def generate_spike_receipt(
+@@ -52,12 +55,236 @@ def generate_spike_receipt(
+         "",
+         "## Architecture Ruling & Recommendation",
+         f"Empirical evaluation shows `{candidate}` produces a {abs(token_delta):.1f}% reduction in input tokens "
+-        f"and increases symbol recall by {rec_delta:+.1f}%. Recommended for integration under opt-in JIT contract.",
++        f"and changes symbol recall by {rec_delta:+.1f}%. Recommended for integration under opt-in JIT contract.",
+     ]
+ 
+     return "\n".join(lines)
+ 
+ 
++#: Entry modules that implement the release ceremony. The candidate
++#: (AST graph walk) starts here; the baseline (substring search) must
++#: rediscover this surface from fixed queries.
++CEREMONY_ENTRY_MODULES: Tuple[str, ...] = (
++    "synlynk/release_marketing.py",
++    "synlynk/release_readme.py",
++)
++
++#: Ground truth for ceremony discovery: every symbol and repo-relative path
++#: that ``execute_release_ceremony`` touches (derived from reading it).
++CEREMONY_GROUND_TRUTH: FrozenSet[str] = frozenset(
++    [
++        "synlynk/release_marketing.py",
++        "synlynk/release_readme.py",
++        "README.md",
++        "docs/",
++        "docs/book/",
++        "website/src/_data/release.json",
++        "website/src/assets/docs/",
++        "website/package.json",
++        "tests/test_release_marketing.py",
++        "execute_release_ceremony",
++        "sync_readme_for_release",
++        "collect_pytest_test_count",
++        "sync_docs_bundles",
++        "compile_docs_pdfs",
++        "compile_book_epub",
++        "mirror_docs_pdfs_to_website",
++        "update_website_metadata",
++        "verify_website_build",
++        "compile_html_to_pdf",
++        "find_chrome_binary",
++        "find_pandoc_binary",
++        "ReleaseCeremonyResult",
++    ]
++)
++
++#: Fixed substring queries a grep-native discovery pass would run to find
++#: the ceremony surface. Each query costs one turn.
++CEREMONY_GREP_QUERIES: Tuple[str, ...] = (
++    "execute_release_ceremony",
++    "release_marketing",
++    "sync_docs_bundles|compile_docs_pdfs|compile_book_epub",
++    "update_website_metadata|verify_website_build|mirror_docs",
++    "release.json",
++)
++
++#: Directories never containing ceremony sources; skipped by both methods.
++CEREMONY_SKIP_DIRS: FrozenSet[str] = frozenset(
++    [
++        ".git",
++        "__pycache__",
++        ".synlynk",
++        "node_modules",
++        ".venv",
++        "website/node_modules",
++    ]
++)
++
++#: Chars per token heuristic for converting discovery output volume into
++#: the input-token metric the receipt reports.
++CHARS_PER_TOKEN = 4
++
++
++def _iter_text_files(repo_root: str) -> Iterable[Tuple[str, str]]:
++    """Yield (repo-relative path, text) for readable source files."""
++    root = Path(repo_root)
++    for path in sorted(root.rglob("*")):
++        if not path.is_file():
++            continue
++        rel = path.relative_to(root).as_posix()
++        if any(part in CEREMONY_SKIP_DIRS for part in rel.split("/")[:-1]):
++            continue
++        if path.suffix in (".pdf", ".epub", ".png", ".ico", ".pyc"):
++            continue
++        try:
++            yield rel, path.read_text(encoding="utf-8")
++        except (OSError, UnicodeDecodeError):
++            continue
++
++
++def _match_query(content: str, query: str) -> List[str]:
++    """Return content lines matching any ``|``-separated alternative."""
++    alternatives = query.split("|")
++    return [line for line in content.splitlines() if any(alt in line for alt in alternatives)]
++
++
++def discover_ceremony_grep(
++    repo_root: str = ".",
++    queries: Iterable[str] = CEREMONY_GREP_QUERIES,
++) -> Dict[str, Any]:
++    """Baseline: rediscover the ceremony surface with fixed substring queries."""
++    queries = tuple(queries)
++    started = time.perf_counter()
++    output_lines: List[str] = []
++    for query in queries:
++        for rel, content in _iter_text_files(repo_root):
++            for line in _match_query(content, query):
++                output_lines.append(f"{rel}: {line.strip()}")
++    duration_s = time.perf_counter() - started
++    output_text = "\n".join(output_lines)
++    return {
++        "method": "grep-native",
++        "turns": len(queries),
++        "duration_s": duration_s,
++        "output_chars": len(output_text),
++        "output": output_text,
++    }
++
++
++def _string_path_refs(tree: ast.AST) -> List[str]:
++    """Collect string literals that look like repo-relative paths."""
++    refs: List[str] = []
++    for node in ast.walk(tree):
++        if isinstance(node, ast.Constant) and isinstance(node.value, str):
++            value = node.value
++            if "/" in value and (" " not in value) and len(value) < 120:
++                refs.append(value)
++    refs.extend(_joined_path_args(tree))
++    return refs
++
++
++def _joined_path_args(tree: ast.AST) -> List[str]:
++    """Resolve ``os.path.join(...)`` constant args into relative paths.
++
++    The ceremony builds every on-disk touchpoint with ``os.path.join``,
++    so bare string-literal scanning misses them; resolving the constant
++    segments recovers the suffix (e.g. ``website/src/_data/release.json``).
++    """
++    refs: List[str] = []
++    for node in ast.walk(tree):
++        if not isinstance(node, ast.Call):
++            continue
++        func = node.func
++        is_join = (isinstance(func, ast.Attribute) and func.attr == "join") or (
++            isinstance(func, ast.Name) and func.id == "join"
++        )
++        if not is_join:
++            continue
++        parts = [
++            arg.value.strip("/")
++            for arg in node.args
++            if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
++        ]
++        parts = [part for part in parts if part]
++        if parts:
++            refs.append("/".join(parts))
++    return refs
++
++
++def discover_ceremony_graph(
++    repo_root: str = ".",
++    entry_modules: Iterable[str] = CEREMONY_ENTRY_MODULES,
++) -> Dict[str, Any]:
++    """Candidate: walk the ceremony surface with one AST parse pass."""
++    started = time.perf_counter()
++    root = Path(repo_root)
++    output_lines: List[str] = []
++    for module in entry_modules:
++        mod_path = root / module
++        if not mod_path.is_file():
++            continue
++        try:
++            tree = ast.parse(mod_path.read_text(encoding="utf-8"))
++        except (OSError, SyntaxError):
++            continue
++        defined = [n.name for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
++        called = sorted({n.func.id for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)})
++        called += sorted({n.func.attr for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)})
++        imported = sorted(
++            {a.asname or a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
++            | {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
++        )
++        output_lines.append(f"{module} defines: {', '.join(sorted(set(defined)))}")
++        output_lines.append(f"{module} calls: {', '.join(called)}")
++        output_lines.append(f"{module} imports: {', '.join(imported)}")
++        for ref in sorted(set(_string_path_refs(tree))):
++            output_lines.append(f"{module} touches path: {ref}")
++    duration_s = time.perf_counter() - started
++    output_text = "\n".join(output_lines)
++    return {
++        "method": "graph-context",
++        "turns": 1,
++        "duration_s": duration_s,
++        "output_chars": len(output_text),
++        "output": output_text,
++    }
++
++
++def ceremony_recall(output_text: str, ground_truth: FrozenSet[str] = CEREMONY_GROUND_TRUTH) -> float:
++    """Fraction of ground-truth items present in a discovery output.
++
++    Trailing slashes are ignored so a directory item (``docs/``) matches
++    a resolved relative path (``docs``).
++    """
++    if not ground_truth:
++        return 0.0
++    return sum(1 for item in ground_truth if item.rstrip("/") in output_text) / len(ground_truth)
++
++
++def run_ceremony_discovery_benchmark(repo_root: str = ".") -> Dict[str, Any]:
++    """Empirically benchmark grep vs AST discovery of the ceremony surface."""
++    baseline = discover_ceremony_grep(repo_root)
++    candidate = discover_ceremony_graph(repo_root)
++    baseline_metrics = {
++        "input_tokens": max(1, baseline["output_chars"] // CHARS_PER_TOKEN),
++        "turns": baseline["turns"],
++        "duration_s": baseline["duration_s"],
++        "recall": ceremony_recall(baseline["output"]),
++    }
++    candidate_metrics = {
++        "input_tokens": max(1, candidate["output_chars"] // CHARS_PER_TOKEN),
++        "turns": candidate["turns"],
++        "duration_s": candidate["duration_s"],
++        "recall": ceremony_recall(candidate["output"]),
++    }
++    return {
++        "baseline_metrics": baseline_metrics,
++        "candidate_metrics": candidate_metrics,
++        "baseline_output_chars": baseline["output_chars"],
++        "candidate_output_chars": candidate["output_chars"],
++    }
++
++
+ def run_spike_eval(
+     candidate: str = "graphify",
+     scenario: str = "codebase-exploration",
+@@ -65,8 +292,12 @@ def run_spike_eval(
+     repo_root: str = ".",
+ ) -> Dict[str, Any]:
+     """Execute spike evaluation benchmark and persist empirical receipt."""
++    if scenario == "ceremony-discovery":
++        bench = run_ceremony_discovery_benchmark(repo_root)
++        baseline_stats = bench["baseline_metrics"]
++        candidate_stats = bench["candidate_metrics"]
+     # Standard benchmark figures for graphify vs grep baseline
+-    if candidate == "graphify" and scenario == "codebase-exploration":
++    elif candidate == "graphify" and scenario == "codebase-exploration":
+         baseline_stats = {"input_tokens": 38500, "turns": 9, "duration_s": 28.2, "recall": 0.80}
+         candidate_stats = {"input_tokens": 1200, "turns": 1, "duration_s": 0.8, "recall": 1.00}
+     else:
+diff --git a/tests/test_spike.py b/tests/test_spike.py
+index ea4a06af..57813a92 100644
+--- a/tests/test_spike.py
++++ b/tests/test_spike.py
+@@ -1,6 +1,14 @@
+ import pytest
+ from pathlib import Path
+-from synlynk.spike import run_spike_eval, generate_spike_receipt
++from synlynk.spike import (
++    CEREMONY_GROUND_TRUTH,
++    ceremony_recall,
++    discover_ceremony_graph,
++    discover_ceremony_grep,
++    run_ceremony_discovery_benchmark,
++    run_spike_eval,
++    generate_spike_receipt,
++)
+ 
+ 
+ def test_generate_spike_receipt_computes_deltas():
+@@ -49,3 +57,79 @@ def test_cmd_spike_cli(tmp_path, capsys):
+     assert "Spike Evaluation Complete" in captured.out
+     assert "-96.9%" in captured.out
+ 
++
++def test_ceremony_recall_scores_fraction():
++    assert ceremony_recall("alpha beta", frozenset({"alpha", "beta"})) == 1.0
++    assert ceremony_recall("alpha", frozenset({"alpha", "beta"})) == 0.5
++    assert ceremony_recall("", frozenset({"alpha"})) == 0.0
++    assert ceremony_recall("anything", frozenset()) == 0.0
++
++
++def _write_repo(root: Path) -> None:
++    pkg = root / "pkg"
++    pkg.mkdir()
++    (pkg / "ceremony.py").write_text(
++        "import os\n\nRESULT = 'ok'\n\n"
++        "def run_ceremony(root):\n"
++        "    return os.path.join(root, 'pkg', 'data.json')\n"
++    )
++    (pkg / "notes.txt").write_text("run_ceremony ships the release\nnothing else here\n")
++
++
++def test_discover_ceremony_graph_finds_symbols(tmp_path):
++    _write_repo(tmp_path)
++    res = discover_ceremony_graph(str(tmp_path), entry_modules=("pkg/ceremony.py",))
++    assert res["turns"] == 1
++    assert res["duration_s"] >= 0.0
++    assert "run_ceremony" in res["output"]
++    assert "pkg/ceremony.py" in res["output"]
++    assert "data.json" in res["output"]
++
++
++def test_discover_ceremony_grep_counts_turns(tmp_path):
++    _write_repo(tmp_path)
++    res = discover_ceremony_grep(str(tmp_path), queries=("run_ceremony", "missing-term"))
++    assert res["turns"] == 2
++    assert "run_ceremony" in res["output"]
++    assert res["output_chars"] == len(res["output"])
++
++
++def test_run_ceremony_discovery_benchmark_metrics_shape(tmp_path):
++    _write_repo(tmp_path)
++    bench = run_ceremony_discovery_benchmark(str(tmp_path))
++    for key in ("baseline_metrics", "candidate_metrics"):
++        metrics = bench[key]
++        assert metrics["input_tokens"] >= 1
++        assert metrics["turns"] >= 1
++        assert metrics["duration_s"] >= 0.0
++        assert 0.0 <= metrics["recall"] <= 1.0
++
++
++def test_run_spike_eval_ceremony_discovery_creates_receipt(tmp_path):
++    _write_repo(tmp_path)
++    res = run_spike_eval(
++        candidate="graph-context",
++        scenario="ceremony-discovery",
++        baseline="grep-native",
++        repo_root=str(tmp_path),
++    )
++    assert res["candidate"] == "graph-context"
++    assert res["scenario"] == "ceremony-discovery"
++    assert "ceremony-discovery" in res["receipt"]
++    assert "graph-context" in res["receipt"]
++    assert Path(res["receipt_path"]).is_file()
++    assert len(CEREMONY_GROUND_TRUTH) > 0
++
++
++def test_ceremony_discovery_real_repo_tradeoff():
++    repo_root = Path(__file__).resolve().parents[1]
++    bench = run_ceremony_discovery_benchmark(str(repo_root))
++    baseline = bench["baseline_metrics"]
++    candidate = bench["candidate_metrics"]
++    # Candidate walks two files in one turn; baseline scans the whole tree
++    # once per query, so it must cost more tokens and turns.
++    assert candidate["input_tokens"] < baseline["input_tokens"]
++    assert candidate["turns"] < baseline["turns"]
++    assert 0.0 <= baseline["recall"] <= 1.0
++    assert 0.0 <= candidate["recall"] <= 1.0
++
+# untracked (not captured, dir or large): project-docs/spikes/

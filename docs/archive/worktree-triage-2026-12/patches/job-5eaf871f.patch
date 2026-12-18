@@ -1,0 +1,54 @@
+diff --git a/synlynk/platform_status.py b/synlynk/platform_status.py
+index 5e360c92..12a6fbb1 100644
+--- a/synlynk/platform_status.py
++++ b/synlynk/platform_status.py
+@@ -34,10 +34,15 @@ def _load_cost_entry_events() -> list | None:
+     except Exception:
+         return None
+     try:
++        cutoff = (
++            _dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(days=7)
++        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+         rows = conn.execute(
+             "SELECT COALESCE(actual_usd, total_cost_usd), recorded_at "
+             "FROM cost_entries_effective "
+-            "WHERE COALESCE(actual_usd, total_cost_usd) IS NOT NULL"
++            "WHERE COALESCE(actual_usd, total_cost_usd) IS NOT NULL "
++            "AND recorded_at >= ?",
++            (cutoff,),
+         ).fetchall()
+     except Exception:
+         return None
+diff --git a/tests/test_status.py b/tests/test_status.py
+index ac4bdaab..4b765cfa 100644
+--- a/tests/test_status.py
++++ b/tests/test_status.py
+@@ -132,6 +132,28 @@ def test_cmd_status_platform_budget_pulse_reads_cost_entries(project_dir, capsys
+     assert "week: $7.50" in out
+ 
+ 
++def test_platform_cost_loader_ignores_entries_older_than_budget_window(project_dir):
++    import synlynk.platform_status as platform_status
++
++    conn = platform_status._pkg("_get_db")()
++    conn.executemany(
++        "INSERT INTO cost_entries "
++        "(session_date, total_cost_usd, actual_usd, cost_source, recorded_at) "
++        "VALUES (?, ?, ?, ?, ?)",
++        [
++            (_utc_iso(8 * 24), 99.0, 99.0, "actual", _utc_iso(8 * 24)),
++            (_utc_iso(1), 1.25, 1.25, "actual", _utc_iso(1)),
++        ],
++    )
++    conn.commit()
++    conn.close()
++
++    events = platform_status._load_cost_entry_events()
++
++    assert len(events) == 1
++    assert events[0]["cost_usd"] == 1.25
++
++
+ def test_cmd_status_platform_flag_wired(project_dir, monkeypatch):
+     import synlynk
+ 
