@@ -66,39 +66,48 @@ def enqueue_change(conn, *, tenant_id: str, table_name: str, action: str,
     return change_id
 
 
-def apply_change(conn, change: dict[str, Any]) -> bool:
+def apply_change(conn, change: dict[str, Any], *, expected_tenant: str) -> bool:
     """Apply one remote change; return False when it was already applied."""
     ensure_sync_schema(conn)
-    required = ("change_id", "table_name", "action", "record_id", "payload")
+    required = ("change_id", "tenant_id", "table_name", "action", "record_id", "payload")
     if any(key not in change for key in required):
         raise ValueError("incomplete change envelope")
+    if not isinstance(expected_tenant, str) or not expected_tenant or change["tenant_id"] != expected_tenant:
+        raise ValueError("tenant mismatch")
+    table_name = _identifier(change["table_name"])
+    if table_name.lower().startswith("_sync_"):
+        raise ValueError("internal sync tables cannot be remote targets")
     if conn.execute("SELECT 1 FROM _sync_applied WHERE change_id=?", (change["change_id"],)).fetchone():
         return False
-    table = _identifier(change["table_name"])
+    table = f'"{table_name}"'
     payload = change["payload"]
     if not isinstance(payload, dict):
         raise ValueError("change payload must be an object")
     primary_key = next((row[1] for row in conn.execute(f"PRAGMA table_info({table})") if row[5]), None)
-    key_column = primary_key or "rowid"
+    key_column = f'"{_identifier(primary_key or "rowid")}"'
     if change["action"] == "DELETE":
-        conn.execute(f"DELETE FROM {table} WHERE {key_column} = ?", (change["record_id"],))
+        cursor = conn.execute(f"DELETE FROM {table} WHERE {key_column} = ?", (change["record_id"],))
     elif change["action"] in {"INSERT", "UPDATE"}:
-        columns = [_identifier(key) for key in payload]
+        columns = [f'"{_identifier(key)}"' for key in payload]
         values = [payload[key] for key in payload]
         placeholders = ", ".join("?" for _ in columns)
         if change["action"] == "INSERT":
-            conn.execute(f"INSERT OR IGNORE INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values)
+            cursor = conn.execute(f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({placeholders})", values)
         else:
             assignments = ", ".join(f"{column}=?" for column in columns)
-            conn.execute(f"UPDATE {table} SET {assignments} WHERE {key_column} = ?", [*values, change["record_id"]])
+            cursor = conn.execute(f"UPDATE {table} SET {assignments} WHERE {key_column} = ?", [*values, change["record_id"]])
     else:
         raise ValueError("unsupported change action")
+    if cursor.rowcount == 0:
+        raise ValueError("change affected no rows")
     conn.execute("INSERT INTO _sync_applied (change_id) VALUES (?)", (change["change_id"],))
     conn.commit()
     return True
 
 
 def finops_rollup(conn, tenant_id: str) -> dict[str, Any]:
+    if conn.execute("SELECT 1 FROM _sync_costs WHERE tenant_id=? AND amount_usd < 0 LIMIT 1", (tenant_id,)).fetchone():
+        raise ValueError("negative cost amount")
     rows = conn.execute(
         "SELECT workspace_id, SUM(amount_usd) FROM _sync_costs WHERE tenant_id=? GROUP BY workspace_id ORDER BY workspace_id",
         (tenant_id,),
