@@ -31,11 +31,11 @@ Decide: (1) which release arc and phase should the goal be placed in (v0.41.3, v
 - A hard gate would let a prose artifact block code-enforced work. That inverts the priority dec-1f08e66b sets.
 
 **(3) Before any dispatch.**
-- Close or supersede all 24 stale stories. Don't retitle them in place, because their titles describe the superseded inventory.
-- Generate new GOVERNS-linked stories from the revised plan, one per task. The plan is committed, so creating them doesn't need a separate approval. Dispatching them does.
+- Take all 24 stale stories out of the ready queue. Update or verify those that still match, retire only the obsolete ones, and don't retitle any in place, because their titles describe the superseded inventory. dec-2f677663 controls story handling.
+- Generate new GOVERNS-linked stories from the revised plan only for tasks no existing story covers. The plan is committed, so creating them doesn't need a separate approval. Dispatching them does, and dispatch stays held until post-launch eligibility and plan/story agreement are both confirmed.
 - Make the partial `skills/synlynk/` tree on main an explicit baseline. Record what it covers (13 ceremonies, using-synlynk, 4 unique skills) and which of the nine Stage 0 unique skills remain.
 - Create the parent tracking issue and link it, since memory notes show GOVERNS linkage gaps recurring.
-- Place the goal under a phase. The missing phase is why it currently floats.
+- Leave the goal unphased in post_launch / arc-27 for now; assign a release phase when placement is revisited after the permission registry and ledger land.
 
 **(4) dec-db39a676.** Supersede it with this decision. Its v0.39.0 slot and inventory are both stale. Amending would keep a dead inventory alive, and parking would leave it in conflict with the placement made here. Record the supersession link in both directions, and set `goal_id` explicitly, because `decide --record` leaves it NULL (gh:#5792).
 
@@ -61,7 +61,7 @@ Before any dispatch occurs, freeze the queue and **close or supersede all 24 rea
 ### codex
 [model=default; version=codex-cli 0.174.0]
 
-Keep Stage 0 **post-launch in `arc-27`, with no phase assigned**. The v0.43.0 proposal is the clearest case for a dedicated release, but assigning that slot now would conflict with the strict `post_launch` rule. The partial tree on `main` gives the eventual implementation a head start. Stage 0 still requires the full inventory of 13 forked ceremonies, `using-synlynk`, and nine unique skills, plus the installation and host-compliance work. The prior panel settled scope, including Runtime + Skill Pack as the primary surface and the exclusion of `operating-node-health`. That scope stands. [Native skill initiative](docs/strategy/2026-12-11-native-skill-initiative.md) · [Proposed release sequence](docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md)
+Keep Stage 0 **post-launch in `arc-27`, with no phase assigned**. The v0.43.0 proposal is the clearest case for a dedicated release, but assigning that slot now would conflict with the strict `post_launch` rule. The partial tree on `main` gives the eventual implementation a head start. Stage 0 still requires the full inventory of 13 forked ceremonies, `using-synlynk`, and nine unique skills, plus the installation and host-compliance work. The prior panel settled scope, including Runtime + Skill Pack as the primary surface and the exclusion of `operating-node-health`. That scope stands. [Native skill initiative](../../docs/strategy/2026-12-11-native-skill-initiative.md) · [Proposed release sequence](../../docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md)
 
 Stage 0 has **no release gate in either direction** with sweep roles, the permission registry, the coordination ledger, or domain pack v4. Individual skills should reflect the shipped interfaces they invoke. A specific story can depend on a runtime change if its acceptance criteria require that change. Consistent with `dec-1f08e66b`, the runtime owns policy enforcement and the skills describe the procedures for using it.
 
