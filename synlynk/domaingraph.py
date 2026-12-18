@@ -38,6 +38,13 @@ def _workspace_files(root: Path) -> Iterable[Path]:
             yield Path(directory) / filename
 
 
+def _workspace_dirs(root: Path) -> Iterable[Path]:
+    for directory, dirs, _files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        for dirname in dirs:
+            yield Path(directory) / dirname
+
+
 def _matches(path: str, pattern: str) -> bool:
     path = _normalise(path)
     pattern = _normalise(pattern)
@@ -46,33 +53,38 @@ def _matches(path: str, pattern: str) -> bool:
 
 def _active_stacks(root: Path, pack: DomainPackV2) -> Dict[str, List[str]]:
     """Return stack ids and the manifest markers that activated each stack."""
-    files = [_normalise(str(path.relative_to(root))) for path in _workspace_files(root)]
+    entries = [
+        _normalise(str(path.relative_to(root)))
+        for path in (*_workspace_files(root), *_workspace_dirs(root))
+    ]
     active: Dict[str, List[str]] = {}
     for stack_id, stack in pack.stacks.items():
-        matches = sorted(
-            path for path in files
+        matches = sorted({
+            path for path in entries
             if any(_matches(path, pattern) for pattern in stack.manifest_patterns)
-        )
+        })
         if matches:
             active[stack_id] = matches
     return active
 
 
 def _code_extensions(stack: StackDefinition) -> Set[str]:
-    ecosystem = stack.ecosystem.lower()
+    target = f"{stack.ecosystem} {stack.name}".lower()
     extensions: Set[str] = set()
     mapping = {
         "python": {".py"},
         "typescript": {".ts", ".tsx"},
         "javascript": {".js", ".jsx"},
         "kotlin": {".kt", ".kts"},
+        "jvm": {".kt", ".kts"},
         "swift": {".swift"},
+        "apple": {".swift"},
         "rust": {".rs"},
         "go": {".go"},
         "terraform": {".tf"},
     }
     for key, values in mapping.items():
-        if key in ecosystem:
+        if key in target:
             extensions.update(values)
     return extensions
 
@@ -148,10 +160,13 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
     for stack_id, manifest_paths in active.items():
         stack = pack.stacks[stack_id]
         extensions = _code_extensions(stack)
-        candidates = [
-            path for path in all_files
-            if path.suffix.lower() in extensions or any(_matches(str(path.relative_to(root)), p) for p in stack.manifest_patterns)
-        ]
+        candidates = list(dict.fromkeys([
+            *[
+                path for path in all_files
+                if path.suffix.lower() in extensions or any(_matches(str(path.relative_to(root)), p) for p in stack.manifest_patterns)
+            ],
+            *[root / manifest_path for manifest_path in manifest_paths],
+        ]))
         matched_by = "manifest:" + ",".join(manifest_paths)
         function_id = _first_function(pack, stack_id)
         for path in candidates:
