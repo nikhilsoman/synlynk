@@ -4,11 +4,11 @@ import os
 import sqlite3
 import subprocess
 import sys
-import tomllib
 from contextlib import closing
 from pathlib import Path
 
 from synlynk import domain_pack_activation as gate
+from synlynk.db_schema import _DB_SCHEMA, ensure_cost_entries_effective_view
 from synlynk.domain_pack_creator import BuildRequest, digest
 
 
@@ -22,6 +22,7 @@ def test_mobile_reference_cli_lifecycle(tmp_path, monkeypatch):
     home.mkdir(mode=0o700)
     workspace.mkdir()
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
     monkeypatch.setenv("XDG_DATA_HOME", str(home / ".local" / "share"))
     monkeypatch.setenv("XDG_CACHE_HOME", str(home / ".cache"))
@@ -38,8 +39,19 @@ def test_mobile_reference_cli_lifecycle(tmp_path, monkeypatch):
         "owner_signoff": None,
         "status": "pending_owner_signoff",
     }
-    metadata = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    assert "packs/reviews/*.json" in metadata["tool"]["setuptools"]["package-data"]["synlynk"]
+    try:
+        import tomllib
+    except ModuleNotFoundError:
+        try:
+            import tomli as tomllib
+        except ModuleNotFoundError:
+            tomllib = None
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    if tomllib is None:
+        assert '"packs/reviews/*.json"' in pyproject or "'packs/reviews/*.json'" in pyproject
+    else:
+        metadata = tomllib.loads(pyproject)
+        assert "packs/reviews/*.json" in metadata["tool"]["setuptools"]["package-data"]["synlynk"]
 
     def cli(*args, job=None, confirmation=None, error=None):
         env = {**os.environ, "PYTHONPATH": str(ROOT)}
@@ -65,8 +77,11 @@ def test_mobile_reference_cli_lifecycle(tmp_path, monkeypatch):
     cli("enroll")
     state = gate._location(workspace)
     db = gate._database_path(state)
+    assert db.resolve().is_relative_to(tmp_path.resolve())
     assert db.is_relative_to(home / ".synlynk" / "workspaces")
     with closing(sqlite3.connect(db)) as conn:
+        conn.executescript(_DB_SCHEMA)
+        ensure_cost_entries_effective_view(conn)
         assert conn.execute("SELECT owner_uid FROM domain_pack_enrollment").fetchall() == [
             (os.geteuid(),),
         ]
