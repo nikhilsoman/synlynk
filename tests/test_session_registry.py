@@ -6,6 +6,24 @@ import pytest
 from datetime import datetime
 
 
+def test_registry_paths_initialize_missing_schema():
+    from synlynk.session import heartbeat_session, get_active_sessions
+
+    conn = sqlite3.connect(":memory:")
+    assert heartbeat_session("missing", conn=conn) is False
+    assert get_active_sessions(conn=conn) == []
+
+
+def test_default_heartbeat_preserves_fifteen_minute_lease(monkeypatch):
+    from synlynk.session import register_session, heartbeat_session
+
+    conn = sqlite3.connect(":memory:")
+    monkeypatch.setattr(time, "time", lambda: 1800000000)
+    original = register_session("claude", session_id="lease", conn=conn)["expires_at"]
+    assert heartbeat_session("lease", conn=conn)
+    assert conn.execute("SELECT expires_at FROM session_registry").fetchone()[0] >= original
+
+
 def test_session_registry_init():
     """Test that session registry schema is created correctly."""
     from synlynk.session import init_session_registry_schema

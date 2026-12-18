@@ -668,6 +668,8 @@ def _get_db(
                 ensure_wal_pragmas(conn)
                 if migrate:
                     _migrate_db_with_schema_retry(conn)
+                    from synlynk.session import init_session_registry_schema
+                    init_session_registry_schema(conn)
             if migrate and not _IS_TESTING and os.path.abspath(path) == os.path.abspath(DB_PATH):
                 from synlynk.product_store import identity_slug_from_config
                 from synlynk.state_registry import ensure_registered_product, identity_metadata, product_identity

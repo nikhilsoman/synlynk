@@ -10,6 +10,7 @@ using their real or test ``gh`` binary.
 from __future__ import annotations
 
 import os
+import hashlib
 import re
 import shlex
 import shutil
@@ -496,6 +497,12 @@ def register_or_heartbeat_session(env: Optional[Mapping[str, str]] = None) -> Op
         return None
     
     session_id = values.get("SYNLYNK_SESSION_ID")
+    job_id = values.get("SYNLYNK_JOB_ID")
+    if not session_id and job_id and values.get("SYNLYNK_HARNESS_NAME"):
+        session_id = f"dispatch:{values['SYNLYNK_HARNESS_NAME']}:{job_id}"
+    if not session_id:
+        identity = f"{os.getppid()}:{harness}:{values.get('SYNLYNK_GH_ROLE', '')}"
+        session_id = f"sess-{hashlib.sha256(identity.encode()).hexdigest()[:12]}"
     
     try:
         from synlynk.session import register_session, heartbeat_session
@@ -510,7 +517,6 @@ def register_or_heartbeat_session(env: Optional[Mapping[str, str]] = None) -> Op
             harness,
             role=values.get("SYNLYNK_GH_ROLE"),
             session_id=session_id,
-            duration_seconds=900,
         )
         return result.get("session_id")
     except Exception:

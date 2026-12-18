@@ -115,6 +115,7 @@ from typing import Optional, Dict, Any
 from synlynk.wal_ledger import write_transaction
 
 HEARTBEAT_INTERVAL_SECONDS = 60
+SESSION_LEASE_SECONDS = 900
 
 
 def init_session_registry_schema(conn: sqlite3.Connection) -> None:
@@ -143,7 +144,7 @@ def register_session(
     harness: str,
     role: Optional[str] = None,
     session_id: Optional[str] = None,
-    duration_seconds: int = 900,
+    duration_seconds: int = SESSION_LEASE_SECONDS,
     conn: Optional[sqlite3.Connection] = None,
 ) -> Dict[str, Any]:
     """Register an active session in state.db with heartbeat tracking."""
@@ -203,7 +204,7 @@ def register_session(
 
 def heartbeat_session(
     session_id: str,
-    extend_seconds: int = HEARTBEAT_INTERVAL_SECONDS,
+    extend_seconds: int = SESSION_LEASE_SECONDS,
     conn: Optional[sqlite3.Connection] = None,
 ) -> bool:
     """Send a heartbeat to renew an active session."""
@@ -214,13 +215,14 @@ def heartbeat_session(
         owns_conn = True
 
     try:
+        init_session_registry_schema(conn)
         now = time.time()
         now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + extend_seconds))
         
         with write_transaction(conn):
             res = conn.execute(
-                "UPDATE session_registry SET heartbeat_at=?, expires_at=? WHERE session_id=? AND status='active'",
+                "UPDATE session_registry SET heartbeat_at=?, expires_at=MAX(expires_at, ?) WHERE session_id=? AND status='active'",
                 (now_str, expires_at, session_id),
             )
             return res.rowcount > 0
@@ -238,6 +240,7 @@ def get_active_sessions(conn: Optional[sqlite3.Connection] = None) -> list:
         owns_conn = True
 
     try:
+        init_session_registry_schema(conn)
         now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()))
         rows = conn.execute(
             """SELECT session_id, harness, role, pid, heartbeat_at, expires_at
