@@ -68,7 +68,6 @@ jobs:
 
       - name: Publish to Visual Studio Marketplace
         id: publish_vsce
-        if: env.VSCE_PAT != ''
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Visual Studio Marketplace..."
@@ -77,7 +76,6 @@ jobs:
 
       - name: Publish to Open VSX Registry
         id: publish_ovsx
-        if: env.OVSX_PAT != ''
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Open VSX Registry..."
@@ -86,8 +84,8 @@ jobs:
 
       - name: Require successful publication
         run: |
-          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] && [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
-            echo "No registry publication succeeded" >&2
+          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] || [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
+            echo "Both registry publications must succeed" >&2
             exit 1
           fi
 
