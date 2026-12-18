@@ -123,6 +123,7 @@ def test_tpm_reports_publication_denial(release_repo, monkeypatch, mode):
 @pytest.mark.parametrize("failure", ["claim", "collision", "release", "done", None])
 def test_auto_publish_claim_and_completion_order(release_repo, monkeypatch, failure):
     root, remote = release_repo
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=root, check=True, capture_output=True)
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": {
         "approval_gate_mode": "enforce", "approvers": ["owner"],
     }})

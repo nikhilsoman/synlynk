@@ -147,6 +147,7 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [v0.18.0]\n- Old\n")
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr("synlynk.policy.check_authority", lambda *args, **kwargs: type("Auth", (), {"allowed": True})())
+    monkeypatch.setattr("synlynk.release_readme.collect_pytest_test_count", lambda root: 2000)
 
     waives = ["hero=test", "install=test", "links=test", "commands=test"]
     # A plain release cut must reach the ceremony even though release.json
@@ -158,7 +159,7 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     (tmp_path / "VERSION").write_text("0.19.0\n")
     (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [v0.19.0]\n- Test release\n")
     readme = tmp_path / "README.md"
-    readme.write_text(readme.read_text().replace("**v0.18.0:**", "**v0.19.0:**"))
+    readme.write_text(readme.read_text().replace("0.18.0", "0.19.0"))
     (tmp_path / "website" / "src" / "_data" / "release.json").write_text(
         json.dumps({"version": "0.19.0"})
     )
