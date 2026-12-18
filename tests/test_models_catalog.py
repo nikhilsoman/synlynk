@@ -79,7 +79,7 @@ def test_load_model_catalog_fallback_on_missing(tmp_path):
     (
         ("fast", "gpt-5.6-luna"),
         ("pro", "gpt-6.1-terra"),
-        ("reasoning", "gpt-5.6-sol"),
+        ("reasoning", "gpt-6.2-sol"),
     ),
 )
 def test_project_catalog_resolves_codex_and_local_tiers(monkeypatch, tier, codex_model):
