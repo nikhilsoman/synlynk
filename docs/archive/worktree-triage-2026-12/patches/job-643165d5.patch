@@ -1,0 +1,60 @@
+diff --git a/synlynk/tpm_sweep.py b/synlynk/tpm_sweep.py
+index bbc270d1..f71c57ff 100644
+--- a/synlynk/tpm_sweep.py
++++ b/synlynk/tpm_sweep.py
+@@ -558,6 +558,17 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
+             return None
+ 
+         ticket_id, release_ver, constituent_json, ticket_status = row[0], row[1], row[2], row[3]
++        from synlynk.release_sop import get_current_repo_version
++
++        current_ver = get_current_repo_version(repo_root)
++        version_file_exists = os.path.isfile(os.path.join(repo_root, "VERSION"))
++        if version_file_exists and release_ver.lstrip("v") != current_ver.lstrip("v"):
++            logger.info(
++                "Ignoring stale release proposal %s; repository VERSION is %s",
++                release_ver,
++                current_ver,
++            )
++            return None
+         if not constituent_json:
+             return None
+ 
+diff --git a/tests/test_release_sop.py b/tests/test_release_sop.py
+index c061cea5..751ac278 100644
+--- a/tests/test_release_sop.py
++++ b/tests/test_release_sop.py
+@@ -278,6 +278,33 @@ def test_check_and_trigger_post_release_pending_stories(tmp_path):
+     conn.close()
+ 
+ 
++def test_check_and_trigger_post_release_ignores_stale_approval_ticket(tmp_path, monkeypatch):
++    (tmp_path / "VERSION").write_text("0.34.0\n", encoding="utf-8")
++    conn = sqlite3.connect(tmp_path / "test.db")
++    conn.execute(
++        "CREATE TABLE approval_tickets (id INTEGER PRIMARY KEY, story_id TEXT, action TEXT, status TEXT, constituent_story_ids TEXT)"
++    )
++    conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, status TEXT)")
++    conn.execute(
++        "INSERT INTO approval_tickets (story_id, action, status, constituent_story_ids) "
++        "VALUES ('v0.33.0', 'release_proposal', 'approved', ?)",
++        (json.dumps(["story-1"]),),
++    )
++    conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
++    conn.commit()
++
++    called = []
++    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(
++        "synlynk.release_sop.execute_post_release_sop",
++        lambda **kwargs: called.append(kwargs) or {"success": True},
++    )
++
++    assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is None
++    assert called == []
++    conn.close()
++
++
+ def test_assert_release_publication_enabled_raises_without_side_effects(monkeypatch):
+     import builtins
+     import socket

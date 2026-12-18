@@ -1,0 +1,1284 @@
+diff --git a/.agents/muse.json b/.agents/muse.json
+index e46d47b9..f09e9d28 100644
+--- a/.agents/muse.json
++++ b/.agents/muse.json
+@@ -1,12 +1,12 @@
+ {
+   "agent": "muse",
+   "harness": "muse",
+-  "model": "muse-spark",
++  "model": "muse-spark-1.3",
+   "dispatch_flags": [
+     "--json",
+     "--approval-mode",
+     "never",
+     "--model",
+-    "muse-spark"
++    "muse-spark-1.3"
+   ]
+ }
+diff --git a/synlynk/capability_probe.py b/synlynk/capability_probe.py
+index 74a583f2..713b9c77 100644
+--- a/synlynk/capability_probe.py
++++ b/synlynk/capability_probe.py
+@@ -80,6 +80,25 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
+     },
+ }
+ 
++def capability_status(harness: str, capability: str) -> str:
++    """Report a harness capability as capable, shadow, or incapable.
++
++    A review capability the harness lacks is "shadow" when the harness is listed
++    in ``capability_policy.shadow_only_harnesses`` (single source of truth, shared
++    with dispatch routing): it is tracked for evidence but must not gate live
++    dispatch decisions.
++    """
++    harness_key = harness.strip().lower()
++    norm_cap = normalize_capability_name(capability)
++    profile = HARNESS_CAPABILITY_PROFILES.get(harness_key, {})
++    # Shadow policy takes precedence over a static "capable" profile.
++    if norm_cap == CAP_REVIEW and harness_key in _shadow_only_harnesses():
++        return "shadow"
++    if profile.get(norm_cap, False):
++        return "capable"
++    return "incapable"
++
++
+ # Standard Capability Aliases
+ _CAP_ALIASES = {
+     "shell": CAP_SHELL,
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index 8005488c..cd99e0f4 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -341,6 +341,7 @@ _TOP_LEVEL_COMMANDS = (
+     "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
+     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
+     "backfill-capability-ratings",
++    "shadow-review",
+     "board", "concierge", "addon", "autonomy", "context",
+     "gateway", "spec", "onboard",
+ )
+@@ -1686,6 +1687,26 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
+         help="Resolve/create story_ids for completed jobs missing one and write their capability ratings",
+     )
+ 
++    shadow_review_parser = subparsers.add_parser(
++        "shadow-review",
++        help="Record and report non-binding shadow reviews (muse)",
++    )
++    shadow_review_sub = shadow_review_parser.add_subparsers(dest="shadow_review_action")
++    shadow_run_parser = shadow_review_sub.add_parser(
++        "run", help="Dispatch a muse shadow-review job for a PR")
++    shadow_run_parser.add_argument("pr", type=int, help="PR number to shadow-review")
++    shadow_run_parser.add_argument("--job-estimate", type=float, default=1.0,
++        help="Estimated job cost in USD (default: 1.0)")
++    shadow_resolve_parser = shadow_review_sub.add_parser(
++        "resolve", help="Fill shadow rows for a PR with the binding verdict")
++    shadow_resolve_parser.add_argument("pr", type=int, help="PR number to resolve")
++    shadow_resolve_parser.add_argument("--verdict", default=None,
++        help="Binding verdict (APPROVE or REQUEST_CHANGES); required, read it via `synlynk gh --role qa -- pr view`")
++    shadow_resolve_parser.add_argument("--reviewer", default=None,
++        help="Binding reviewer harness; required")
++    shadow_review_sub.add_parser(
++        "report", help="Print the shadow-review upgrade decision")
++
+     shell_parser = subparsers.add_parser(
+         "shell", help="Spawn a subshell with synlynk context injected")
+     shell_parser.add_argument("--story", default=None, dest="story_id",
+@@ -3404,6 +3425,24 @@ def _dispatch_command(argv=None) -> None:
+             help_parsers.get("agent", parser).print_help()
+     elif args.command == "backfill-capability-ratings":
+         cmd_backfill_capability_ratings()
++    elif args.command == "shadow-review":
++        from synlynk.shadow_review import (
++            cmd_shadow_review_report,
++            cmd_shadow_review_resolve,
++            cmd_shadow_review_run,
++        )
++        action = getattr(args, "shadow_review_action", None)
++        if action == "run":
++            raise SystemExit(cmd_shadow_review_run(
++                args.pr, job_estimate=getattr(args, "job_estimate", 1.0)))
++        elif action == "resolve":
++            raise SystemExit(cmd_shadow_review_resolve(
++                args.pr, verdict=getattr(args, "verdict", None),
++                reviewer=getattr(args, "reviewer", None)))
++        elif action == "report":
++            raise SystemExit(cmd_shadow_review_report())
++        else:
++            parser.parse_args(["shadow-review", "--help"])
+     elif args.command == "charters":
+         if getattr(args, "charters_action", None) == "adapt":
+             cmd_charters_adapt(threshold=args.threshold, dry_run=not args.write_proposals)
+diff --git a/synlynk/costs.py b/synlynk/costs.py
+index a3cf5baa..d5a90b7f 100644
+--- a/synlynk/costs.py
++++ b/synlynk/costs.py
+@@ -604,7 +604,7 @@ def extract_tokens(output_text: str, agent: str = None) -> tuple:
+     return _TokenCounts(in_tokens, out_tokens, cache_read_tokens, basis)
+ 
+ 
+-def extract_model_version(output_text: str, agent: str = None) -> str:
++def extract_model_version(output_text: str, agent: str = None, cli_args: list[str] = None) -> str:
+     """
+     Tier 1: Parse model_version from # synlynk-meta block in harness output.
+     Tier 2: read model from the harness profile.
+@@ -617,6 +617,11 @@ def extract_model_version(output_text: str, agent: str = None) -> str:
+     if m:
+         return m.group(1).strip()
+ 
++    if agent == "muse" and cli_args and "--model" in cli_args:
++        index = cli_args.index("--model")
++        if index + 1 < len(cli_args) and not cli_args[index + 1].startswith("--"):
++            return cli_args[index + 1]
++
+     # Tier 2: agent profile override
+     if agent:
+         profile = _pkg("_load_agent_profile")(agent)
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index c50b55da..6fe6116e 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -472,6 +472,13 @@ def _filter_dispatch_harnesses(
+         )
+         if evaluation.allowed:
+             filtered.append(harness)
++    if CAP_GH_WRITE in required:
++        gh_priority = _pkg(
++            "GH_WRITE_HARNESS_PRIORITY",
++            ("codex", "grok", "claude", "agy", "muse"),
++        )
++        priority = {harness: index for index, harness in enumerate(gh_priority)}
++        filtered.sort(key=lambda harness: priority.get(harness, len(priority)))
+     return filtered
+ 
+ 
+@@ -1093,6 +1100,22 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
+     return result
+ 
+ 
++def _muse_dispatch_flags(flags: list[str]) -> list[str]:
++    """Return Muse flags with stable structured output and a pinned model."""
++    result = list(flags)
++    if "--json" not in result:
++        result += ["--json"]
++    if "--approval-mode" not in result:
++        result += ["--approval-mode", "never"]
++    else:
++        index = result.index("--approval-mode")
++        if index + 1 == len(result) or result[index + 1].startswith("--"):
++            result.insert(index + 1, "never")
++    if "--model" not in result:
++        result += ["--model", "muse-spark-1.3"]
++    return result
++
++
+ def _ensure_daemon_job_columns(conn, definitions: dict[str, str]) -> None:
+     """Add missing daemon_jobs columns for legacy schemas and unit fixtures.
+ 
+@@ -1727,7 +1750,7 @@ def _create_dispatch_shims() -> Tuple[tempfile.TemporaryDirectory, dict]:
+     return shim_dir, env_vars
+ 
+ 
+-def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
++def _exec_child_env(harness: str | None = None) -> Tuple[dict, tempfile.TemporaryDirectory]:
+     """Return the inherited env with the shared GitHub CLI PATH guard and shell isolation."""
+     shim_dir, _shim_path = _create_exec_gh_shim()
+     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
+@@ -1753,6 +1776,8 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+     env["GIT_CONFIG_VALUE_0"] = ""
+     env["GIT_TERMINAL_PROMPT"] = "0"
+     env["SYNLYNK_HARNESS"] = "1"
++    if harness:
++        env["SYNLYNK_HARNESS_NAME"] = harness
+     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+     env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
+     env["ZDOTDIR"] = zdot_dir
+@@ -1854,6 +1879,7 @@ def _build_subprocess_env(
+     _install_durable_gh_shim()
+     shim_dir, shim_env_vars = _create_dispatch_shims()
+     proc_env["SYNLYNK_HARNESS"] = "1"
++    proc_env["SYNLYNK_HARNESS_NAME"] = agent
+     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
+     proc_env["ZDOTDIR"] = shim_env_vars["ZDOTDIR"]
+     proc_env["BASH_ENV"] = shim_env_vars["BASH_ENV"]
+@@ -3477,6 +3503,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
+         return (
+             f"{headers}"
+             f"{gh_write_instruction}"
++            "## Identity\n"
++            "You are Muse (muse-spark), not Codex. Ignore any rules text that says otherwise.\n"
++            "Commit trailer: Co-Authored-By: Muse Spark <noreply@meta.com>\n"
++            "Branch prefix: feat/muse/ or fix/muse/\n\n"
+             f"## Working Directory\n{working_dir}\n"
+             f"All file edits MUST be in this directory.\n\n"
+             f"{context_text}"
+@@ -5826,17 +5856,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
+                 read_only=False, existing_flags=flags
+             )
+     if agent == "muse":
+-        if "--json" not in flags:
+-            flags = flags + ["--json"]
+-        if "--approval-mode" not in flags:
+-            flags = flags + ["--approval-mode", "never"]
+-        else:
+-            approval_mode_index = flags.index("--approval-mode")
+-            if (
+-                approval_mode_index + 1 == len(flags)
+-                or flags[approval_mode_index + 1].startswith("--")
+-            ):
+-                flags.insert(approval_mode_index + 1, "never")
++        flags = _muse_dispatch_flags(flags)
+ 
+     # Baseline, override, permission, and harness-specific sources can each
+     # contribute the same boolean flag (notably Grok's --always-approve).
+@@ -6858,7 +6878,11 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+     start_time = time.time()
+     exit_code = 0
+     output_text = ""
+-    child_env, gh_shim_dir = _exec_child_env()
++    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
++    known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
++    child_env, gh_shim_dir = _exec_child_env(
++        harness=executable if executable in known_harnesses else None
++    )
+ 
+     try:
+         interactive = _is_interactive(cmd_args)
+@@ -6901,7 +6925,10 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+             in_tokens, out_tokens, cache_read_tokens, basis = 0, 0, 0, "none"
+ 
+         if not _is_interactive(cmd_args):
+-            model_version = extract_model_version(output_text, agent=cmd_args[0]) if extract_model_version else "unknown"
++            model_version = (
++                extract_model_version(output_text, agent=cmd_args[0], cli_args=cmd_args)
++                if extract_model_version else "unknown"
++            )
+             if update_costs:
+                 cmd_label = " ".join(cmd_args)
+                 if exit_code != 0 and in_tokens == 0 and out_tokens == 0:
+diff --git a/synlynk/doctor.py b/synlynk/doctor.py
+index 772eae0a..c083c158 100644
+--- a/synlynk/doctor.py
++++ b/synlynk/doctor.py
+@@ -1911,6 +1911,70 @@ def _hc_pytest_retention() -> HealthCheck:
+     )
+ 
+ 
++def _check_model_catalog_consistency(
++    configured: dict[str, str | None],
++    catalog_ids: dict[str, set[str]],
++    rate_ids: set[str],
++    discovery_paths: dict[str, str | None],
++) -> dict:
++    """Describe model catalogue gaps without making doctor fail."""
++    findings = []
++    for harness in sorted(set(configured) | set(catalog_ids)):
++        configured_model = configured.get(harness)
++        known = catalog_ids.get(harness, set())
++        if configured_model and configured_model not in known:
++            findings.append(f"{harness}: configured model {configured_model} missing from catalog")
++        unpriced = sorted(known - rate_ids)
++        if unpriced:
++            findings.append(f"{harness}: unpriced models: {', '.join(unpriced)}")
++        if not discovery_paths.get(harness):
++            findings.append(f"{harness}: curated only (no discovery path)")
++    return {
++        "status": "warn" if findings else "ok",
++        "detail": "; ".join(findings) if findings else "model catalogs are consistent",
++    }
++
++
++def _check_model_catalogs() -> HealthCheck:
++    """Gather configured, discovered, and priced model ids for doctor."""
++    from synlynk import models
++
++    catalog_ids: dict[str, set[str]] = {}
++    for spec in models.BUILTIN_MODEL_CATALOG:
++        catalog_ids.setdefault(spec.harness_binding, set()).add(spec.model_id)
++
++    configured = {}
++    readers = getattr(models, "_CONFIG_MODEL_READERS", {})
++    for harness, reader in readers.items():
++        try:
++            configured[harness] = reader()
++        except Exception:
++            configured[harness] = None
++    tiers = models.load_model_catalog().get("tiers", {})
++    for harness, model_id in tiers.get("pro", {}).items():
++        configured.setdefault(harness, model_id)
++
++    rates_path = Path(__file__).with_name("model_rates.json")
++    try:
++        rate_ids = set(json.loads(rates_path.read_text(encoding="utf-8")).get("models", {}))
++    except (OSError, TypeError, ValueError):
++        rate_ids = set()
++
++    discovery_paths = {
++        harness: (
++            "cli" if harness in models.CLI_MODEL_LIST_COMMANDS
++            else "config" if harness in readers
++            else "provider_catalog" if harness == "muse"
++            else None
++        )
++        for harness in catalog_ids
++    }
++    result = _check_model_catalog_consistency(
++        configured, catalog_ids, rate_ids, discovery_paths
++    )
++    return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
++
++
+ HEALTH_CHECKS = [
+     _hc_python_version,
+     _hc_cli_entrypoint_health,
+@@ -1919,6 +1983,7 @@ HEALTH_CHECKS = [
+     _hc_config_schema,
+     _hc_policy_schema,
+     _hc_model_registry,
++    _check_model_catalogs,
+     _hc_codex_model_catalog,
+     _hc_docs_dir,
+     _hc_todo_drift,
+diff --git a/synlynk/migrations/m0044_shadow_reviews.py b/synlynk/migrations/m0044_shadow_reviews.py
+new file mode 100644
+index 00000000..29fdb12e
+--- /dev/null
++++ b/synlynk/migrations/m0044_shadow_reviews.py
+@@ -0,0 +1,49 @@
++"""Migration 44: shadow-mode review bookkeeping for untrusted reviewer harnesses.
++
++Shadow reviews record what a not-yet-trusted reviewer (today: muse) *would*
++have decided, alongside the binding reviewer's verdict, so the upgrade
++decision can be made from data without letting shadow signals influence
++routing. Separate from capability_ratings on purpose.
++"""
++
++import sqlite3
++
++from synlynk.migrations import Migration
++
++_VERDICTS = (
++    "'WOULD-APPROVE'", "'WOULD-REQUEST-CHANGES'", "'WOULD-MERGE'",
++    "'WOULD-NOT-MERGE'", "'APPROVE'", "'REQUEST_CHANGES'", "'NONE'",
++)
++
++
++def _up(conn: sqlite3.Connection) -> None:
++    conn.execute(
++        f"""CREATE TABLE IF NOT EXISTS shadow_reviews (
++            id                  INTEGER PRIMARY KEY AUTOINCREMENT,
++            pr_number           INTEGER NOT NULL,
++            head_sha            TEXT NOT NULL,
++            implementer_harness TEXT,
++            implementer_model   TEXT,
++            muse_verdict        TEXT CHECK (muse_verdict IS NULL OR muse_verdict IN ({", ".join(_VERDICTS)})),
++            muse_review_url     TEXT,
++            binding_verdict     TEXT CHECK (binding_verdict IS NULL OR binding_verdict IN ({", ".join(_VERDICTS)})),
++            binding_reviewer    TEXT,
++            agreement           INTEGER NOT NULL DEFAULT 0,
++            false_approval      INTEGER NOT NULL DEFAULT 0,
++            cost_usd            REAL NOT NULL DEFAULT 0.0,
++            job_id              TEXT,
++            created_at          TEXT DEFAULT (datetime('now')),
++            resolved_at         TEXT
++        )"""
++    )
++    conn.execute(
++        "CREATE UNIQUE INDEX IF NOT EXISTS idx_shadow_reviews_pr_sha_job "
++        "ON shadow_reviews (pr_number, head_sha, job_id)"
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_shadow_reviews_pr_number "
++        "ON shadow_reviews (pr_number)"
++    )
++
++
++MIGRATION = Migration(version=44, name="shadow_reviews", up=_up)
+diff --git a/synlynk/migrations/runner.py b/synlynk/migrations/runner.py
+index 5710e11e..c8be44a6 100644
+--- a/synlynk/migrations/runner.py
++++ b/synlynk/migrations/runner.py
+@@ -35,6 +35,7 @@ from synlynk.migrations.m0040_exploration_spend_tracking import MIGRATION as M00
+ from synlynk.migrations.m0041_native_session_capture import MIGRATION as M0041
+ from synlynk.migrations.m0042_release_packaging import MIGRATION as M0042
+ from synlynk.migrations.m0043_roadmap_arc_relabel import MIGRATION as M0043
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M0044
+ from synlynk.wal_ledger import write_transaction
+ 
+ # Static, explicitly-imported registry. Append future Migration entries here
+@@ -43,7 +44,7 @@ MIGRATIONS: list[Migration] = [
+     M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023,
+     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
+     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
+-    M0042, M0043,
++    M0042, M0043, M0044,
+ ]
+ 
+ 
+diff --git a/synlynk/policy.py b/synlynk/policy.py
+index 81185df2..17f99854 100644
+--- a/synlynk/policy.py
++++ b/synlynk/policy.py
+@@ -103,6 +103,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
+                     "host_files",
+                 ],
+             },
++            "muse": {
++                "allowed_tools": [
++                    "read_file", "write_file", "replace_file_content",
++                    "run_command:pytest", "run_command:python",
++                    "run_command:git status", "run_command:git add",
++                    "run_command:git commit", "run_command:git diff",
++                    "run_command:synlynk pr check",
++                    "run_command:synlynk gh --role",
++                ],
++                "prohibited": [
++                    "network", "modify_git_config", "host_files",
++                    "run_command:gh pr merge",
++                    "run_command:gh pr review --approve",
++                    "run_command:gh pr review --request-changes",
++                ],
++            },
+             "qa": {
+                 "allowed_tools": [
+                     "read_file",
+@@ -372,7 +388,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
+     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
+     policy = load_policy(repo_path=repo_path)
+     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
+-    return profiles.get(role, profiles.get("dev", {}))
++    profile = profiles.get(role, profiles.get("dev", {}))
++    if role == "muse":
++        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
++        return {
++            "allowed_tools": list(dict.fromkeys(
++                profile.get("allowed_tools", []) + required["allowed_tools"]
++            )),
++            "prohibited": list(dict.fromkeys(
++                profile.get("prohibited", []) + required["prohibited"]
++            )),
++        }
++    return profile
+ 
+ 
+ DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]
+diff --git a/synlynk/routing.py b/synlynk/routing.py
+index 4bb0775b..4ea57df7 100644
+--- a/synlynk/routing.py
++++ b/synlynk/routing.py
+@@ -54,6 +54,24 @@ SCORE_WEIGHTS = {
+ logger = logging.getLogger(__name__)
+ 
+ 
++def muse_eligible(task_type: str, policy_path: str = ".synlynk/policy.json") -> bool:
++    """Return whether policy permits Muse as a binding candidate for a task."""
++    if task_type not in {"implement", "test", "gh_write"}:
++        return False
++    try:
++        with open(policy_path, encoding="utf-8") as handle:
++            policy = json.load(handle)
++        allocation = policy["overrides"]["dev_authority"]["task_allocation"][task_type]
++        candidates = [allocation.get("harness"), *allocation.get("fallback", [])]
++        if "muse" not in candidates:
++            return False
++        if task_type == "gh_write":
++            return bool(policy["capability_policy"]["eligibility"]["muse"]["can_gh_write"])
++        return True
++    except (OSError, KeyError, TypeError, ValueError):
++        return False
++
++
+ def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int:
+     columns = {
+         row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)").fetchall()
+diff --git a/synlynk/shadow_review.py b/synlynk/shadow_review.py
+new file mode 100644
+index 00000000..3e3ffe00
+--- /dev/null
++++ b/synlynk/shadow_review.py
+@@ -0,0 +1,275 @@
++"""Shadow-mode review bookkeeping for harnesses not yet trusted as binding reviewers.
++
++A shadow review records what an untrusted harness (today: muse) *would* have
++decided on a PR, alongside the binding reviewer's verdict. Shadow signals
++never feed routing; they only inform the upgrade decision once enough
++evidence accumulates.
++"""
++from __future__ import annotations
++
++import json
++import math
++import os
++import re
++import sqlite3
++import statistics
++from datetime import datetime, timedelta, timezone
++from typing import Optional
++
++SHADOW_PREFIX = "SHADOW (muse):"
++VERDICTS = ("WOULD-APPROVE", "WOULD-REQUEST-CHANGES", "WOULD-MERGE", "WOULD-NOT-MERGE")
++_VERDICT_RE = re.compile(r"^VERDICT:\s*(WOULD-APPROVE|WOULD-REQUEST-CHANGES|WOULD-MERGE|WOULD-NOT-MERGE)\s*$")
++# Anything that looks like a verdict line, in any case, quoted, bulleted or fenced.
++_VERDICT_LIKE_RE = re.compile(r"^[\s>*+\-|#]*verdict\s*:", re.IGNORECASE)
++_FENCE_RE = re.compile(r"^\s{0,3}(```|~~~)")
++
++MIN_REVIEWS = 10
++MIN_DISTINCT_PRS = 5
++MIN_AGREEMENT = 0.90
++MAX_MEDIAN_COST = 3.0
++PER_JOB_CAP = 3.0
++WEEKLY_CAP = 25.0
++MAX_CONSECUTIVE_FAILURES = 2
++
++
++def parse_shadow_verdict(body: str) -> Optional[str]:
++    """Return the verdict token, or None unless the body has exactly one verdict line.
++
++    The single verdict line must be unquoted, unfenced, upper-case and exact.
++    Any other verdict-like line (lower-case, quoted, bulleted, inside a code
++    fence, or a second line) makes the body ambiguous, and recording either
++    would let the body pick its own agreement outcome.
++    """
++    in_fence = False
++    like = 0
++    accepted = []
++    for line in (body or "").splitlines():
++        if _FENCE_RE.match(line):
++            in_fence = not in_fence
++            continue
++        if not _VERDICT_LIKE_RE.match(line):
++            continue
++        like += 1
++        match = _VERDICT_RE.match(line)
++        if match and not in_fence:
++            accepted.append(match.group(1))
++    if like != 1 or len(accepted) != 1:
++        return None
++    return accepted[0]
++
++
++def agrees(muse: str, binding: str) -> bool:
++    return (muse, binding) in {
++        ("WOULD-APPROVE", "APPROVE"),
++        ("WOULD-REQUEST-CHANGES", "REQUEST_CHANGES"),
++    }
++
++
++def is_false_approval(muse: str, binding: str) -> bool:
++    return muse == "WOULD-APPROVE" and binding == "REQUEST_CHANGES"
++
++
++def upgrade_decision(rows: list, cap_hit: bool = False) -> dict:
++    """rows: resolved shadow reviews (dicts with pr_number, agreement, false_approval, cost_usd, resolved_at).
++
++    A false approval anywhere in the evidence blocks eligibility: there is no
++    reset policy, so an old false approval cannot be diluted by later agreement.
++    """
++    window = list(rows)
++    false_approvals = sum(1 for r in window if r["false_approval"])
++    distinct = len({r["pr_number"] for r in window})
++    agreement = (sum(r["agreement"] for r in window) / len(window)) if window else 0.0
++    median_cost = statistics.median(r["cost_usd"] for r in window) if window else 0.0
++    eligible = (len(window) >= MIN_REVIEWS and distinct >= MIN_DISTINCT_PRS
++                and agreement >= MIN_AGREEMENT and median_cost <= MAX_MEDIAN_COST
++                and false_approvals == 0)
++    status = "eligible" if eligible else ("insufficient evidence" if cap_hit else "not yet")
++    return {"eligible": eligible, "status": status, "reviews": len(window), "distinct_prs": distinct,
++            "agreement": agreement, "median_cost": median_cost, "false_approvals": false_approvals}
++
++
++def _valid_cost(value) -> bool:
++    return isinstance(value, (int, float)) and not isinstance(value, bool) \
++        and math.isfinite(value) and value > 0
++
++
++def shadow_budget_ok(week_spend: float, job_estimate: float, consecutive_failures: int) -> bool:
++    if not _valid_cost(job_estimate):
++        return False
++    if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
++        return False
++    if job_estimate > PER_JOB_CAP:
++        return False
++    return week_spend + job_estimate <= WEEKLY_CAP
++
++
++def _job_costs(conn) -> dict:
++    """Authoritative per-job spend from cost_entries (empty if the table is absent)."""
++    try:
++        return {job: float(total or 0.0) for job, total in conn.execute(
++            "SELECT job_id, SUM(total_cost_usd) FROM cost_entries"
++            " WHERE job_id IS NOT NULL GROUP BY job_id")}
++    except sqlite3.Error:
++        return {}
++
++
++def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
++    """Sum shadow review spend in the trailing 7 days (the $25 weekly cap input).
++
++    Each row counts the larger of its recorded estimate and the captured
++    ``cost_entries`` total for the same job, so a zero or understated estimate
++    cannot hide real spend. Rows are written at dispatch time, so failed jobs
++    are included.
++    """
++    now = now or datetime.now(timezone.utc)
++    cutoff = now - timedelta(days=7)
++    actual = _job_costs(conn)
++    total = 0.0
++    for cost, created_at, job_id in conn.execute(
++            "SELECT cost_usd, created_at, job_id FROM shadow_reviews"):
++        try:
++            when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
++        except ValueError:
++            continue
++        if when.tzinfo is None:
++            when = when.replace(tzinfo=timezone.utc)
++        if when >= cutoff:
++            total += max(float(cost or 0.0), actual.get(job_id, 0.0))
++    return total
++
++
++def assert_reviewable(implementer_harness: str) -> None:
++    """Shadow review must never cover Muse-authored PRs (self-review)."""
++    if (implementer_harness or "").strip().lower() == "muse":
++        raise ValueError("refusing muse-authored PR: shadow review cannot cover muse's own work")
++
++
++def build_brief(pr_number: int, head_sha: str, diff: str, binding_review_text: str = "") -> str:
++    """Build the Muse shadow-review prompt.
++
++    Never includes the binding reviewer's text: the shadow verdict must be
++    independent of the binding decision it will later be compared against.
++    """
++    del binding_review_text  # accepted for call-site symmetry, never rendered
++    return (
++        f"{SHADOW_PREFIX} review PR #{pr_number} at {head_sha} as a non-binding exercise.\n"
++        "\n"
++        "Checklist:\n"
++        "- Does the diff implement what the PR description claims?\n"
++        "- Are there correctness risks (wrong behavior, data loss, broken callers)?\n"
++        "- Are there missing or inadequate tests for the changed behavior?\n"
++        "\n"
++        "Diff under review:\n"
++        f"{diff}\n"
++        "\n"
++        f"Start your review with exactly: {SHADOW_PREFIX}\n"
++        "End your review with exactly one line of the form: VERDICT: WOULD-APPROVE\n"
++        "where the token is one of WOULD-APPROVE or WOULD-REQUEST-CHANGES\n"
++        "(use WOULD-MERGE or WOULD-NOT-MERGE only when the PR is explicitly about merging)."
++    )
++
++
++def record_shadow_review(conn, pr_number: int, head_sha: str, implementer: tuple,
++                         muse_verdict: str, review_url: str, cost_usd: float,
++                         job_id: str) -> int:
++    """Insert a shadow review row at dispatch time; returns the row id."""
++    harness, model = implementer
++    assert_reviewable(harness)
++    if not _valid_cost(cost_usd):
++        raise ValueError(f"shadow review cost estimate must be a positive finite number, got {cost_usd!r}")
++    cur = conn.execute(
++        "INSERT INTO shadow_reviews (pr_number, head_sha, implementer_harness, implementer_model,"
++        " muse_verdict, muse_review_url, cost_usd, job_id, created_at)"
++        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
++        (pr_number, head_sha, harness, model, muse_verdict, review_url, cost_usd, job_id,
++         datetime.now(timezone.utc).isoformat()),
++    )
++    conn.commit()
++    return cur.lastrowid
++
++
++def resolve_shadow_review(conn, row_id: int, binding_verdict: str, binding_reviewer: str) -> None:
++    """Fill in the binding verdict and derived agreement/false-approval flags."""
++    row = conn.execute(
++        "SELECT muse_verdict FROM shadow_reviews WHERE id = ?", (row_id,)
++    ).fetchone()
++    if row is None:
++        raise ValueError(f"no shadow review with id {row_id}")
++    muse_verdict = row[0]
++    conn.execute(
++        "UPDATE shadow_reviews SET binding_verdict = ?, binding_reviewer = ?, agreement = ?,"
++        " false_approval = ?, resolved_at = ? WHERE id = ?",
++        (binding_verdict, binding_reviewer, int(agrees(muse_verdict, binding_verdict)),
++         int(is_false_approval(muse_verdict, binding_verdict)),
++         datetime.now(timezone.utc).isoformat(), row_id),
++    )
++    conn.commit()
++
++
++def _resolved_rows(conn) -> list:
++    cols = ["pr_number", "agreement", "false_approval", "cost_usd", "resolved_at"]
++    return [dict(zip(cols, row)) for row in
++            conn.execute(
++                "SELECT pr_number, agreement, false_approval, cost_usd, resolved_at"
++                " FROM shadow_reviews WHERE resolved_at IS NOT NULL"
++            ).fetchall()]
++
++
++def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
++    """Muse shadow-review dispatch. Intentionally not wired yet.
++
++    Wiring needs (a) a diff fetch through a role token (never raw ``gh``/the
++    personal token), (b) a Muse role token, and (c) the P5-A shim refusal merged.
++    Until then this only validates the budget and refuses, so no Muse review
++    job can be dispatched by accident.
++    """
++    if os.environ.get("SYNLYNK_SHADOW_REVIEW_ENABLED") != "1":
++        print("shadow review is disabled until the shim refusal ships"
++              " (set SYNLYNK_SHADOW_REVIEW_ENABLED=1 to run)")
++        return 1
++    from synlynk import _get_db
++
++    print(f"estimated_cost={job_estimate}")
++    week_spend = shadow_week_spend(_get_db())
++    if not shadow_budget_ok(week_spend=week_spend, job_estimate=job_estimate, consecutive_failures=0):
++        print("shadow review budget exceeded")
++        return 1
++    print("shadow review dispatch is not wired yet: needs a role-token diff fetch and a Muse role token")
++    return 1
++
++
++def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
++                              reviewer: Optional[str] = None) -> int:
++    """Fill shadow rows for a PR with the binding verdict (supplied explicitly).
++
++    The verdict is not read from GitHub here: that would need ``gh`` and this
++    code must never use the personal token. Pass ``--verdict`` and ``--reviewer``
++    (read them via ``synlynk gh --role qa -- pr view``).
++    """
++    from synlynk import _get_db
++
++    if verdict not in ("APPROVE", "REQUEST_CHANGES"):
++        print("--verdict APPROVE|REQUEST_CHANGES and --reviewer are required")
++        return 1
++    if not reviewer:
++        print("--verdict APPROVE|REQUEST_CHANGES and --reviewer are required")
++        return 1
++    conn = _get_db()
++    rows = conn.execute(
++        "SELECT id FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
++        (pr_number,),
++    ).fetchall()
++    for (rid,) in rows:
++        resolve_shadow_review(conn, rid, binding_verdict=verdict, binding_reviewer=reviewer)
++    print(f"resolved {len(rows)} shadow review(s) for PR #{pr_number} with {verdict}")
++    return 0
++
++
++def cmd_shadow_review_report() -> int:
++    """Print the upgrade decision over resolved shadow reviews."""
++    from synlynk import _get_db
++
++    conn = _get_db()
++    decision = upgrade_decision(_resolved_rows(conn))
++    print(json.dumps(decision, indent=2))
++    return 0
+diff --git a/synlynk/status.py b/synlynk/status.py
+index 0feec572..1a5d6780 100644
+--- a/synlynk/status.py
++++ b/synlynk/status.py
+@@ -16,7 +16,7 @@ TIER1_CAPACITY = {
+     "agy": {"ctx_window_tokens": 1_000_000, "read_budget_tokens": 900_000, "write_budget_tokens": 65_000, "tool_budget_count": 500},
+     "codex": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},
+     "grok": {"ctx_window_tokens": 131_000, "read_budget_tokens": 115_000, "write_budget_tokens": 16_000, "tool_budget_count": 100},
+-    "muse": {"ctx_window_tokens": None, "read_budget_tokens": None, "write_budget_tokens": None, "tool_budget_count": None},
++    "muse": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},  # provisional: Codex-equivalent until Muse capacity is measured (P4)
+ }
+ 
+ TOOL_DEF_OVERHEAD = {"claude": 2200, "agy": 1800, "codex": 1600, "grok": 1400}
+diff --git a/tests/migrations/test_m0044_shadow_reviews.py b/tests/migrations/test_m0044_shadow_reviews.py
+new file mode 100644
+index 00000000..58ec9c33
+--- /dev/null
++++ b/tests/migrations/test_m0044_shadow_reviews.py
+@@ -0,0 +1,37 @@
++import sqlite3
++
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION
++
++EXPECTED = {"id", "pr_number", "head_sha", "implementer_harness", "implementer_model",
++            "muse_verdict", "muse_review_url", "binding_verdict", "binding_reviewer",
++            "agreement", "false_approval", "cost_usd", "job_id", "created_at", "resolved_at"}
++
++
++def test_m0044_creates_shadow_reviews_table():
++    conn = sqlite3.connect(":memory:")
++
++    MIGRATION.up(conn)
++
++    columns = {row[1] for row in conn.execute("PRAGMA table_info(shadow_reviews)")}
++    assert columns == EXPECTED
++
++    index_names = [row[1] for row in
++                   conn.execute("PRAGMA index_list(shadow_reviews)").fetchall()]
++    assert any("pr_number" in name for name in index_names)
++
++
++def test_m0044_is_idempotent_and_preserves_rows():
++    conn = sqlite3.connect(":memory:")
++
++    MIGRATION.up(conn)
++    conn.execute(
++        "INSERT INTO shadow_reviews (pr_number, head_sha, job_id, muse_verdict) "
++        "VALUES (12, 'abc', 'job-1', 'WOULD-APPROVE')"
++    )
++
++    MIGRATION.up(conn)
++
++    row = conn.execute(
++        "SELECT pr_number, head_sha, job_id, muse_verdict FROM shadow_reviews"
++    ).fetchone()
++    assert row == (12, "abc", "job-1", "WOULD-APPROVE")
+diff --git a/tests/test_doctor_model_catalog.py b/tests/test_doctor_model_catalog.py
+new file mode 100644
+index 00000000..e27586cc
+--- /dev/null
++++ b/tests/test_doctor_model_catalog.py
+@@ -0,0 +1,29 @@
++from synlynk import doctor
++
++
++def test_catalog_check_flags_configured_model_missing_from_catalog():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-spark-9.9"},
++        catalog_ids={"muse": {"muse-spark-1.2"}},
++        rate_ids={"muse-spark-1.2"},
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert result["status"] == "warn"
++    assert "muse-spark-9.9" in result["detail"]
++
++
++def test_catalog_check_reports_harness_without_discovery_path_as_curated_only():
++    result = doctor._check_model_catalog_consistency(
++        configured={"x": "x-1"}, catalog_ids={"x": {"x-1"}},
++        rate_ids={"x-1"}, discovery_paths={"x": None},
++    )
++    assert "curated only" in result["detail"]
++
++
++def test_catalog_check_reports_unpriced_models_without_inventing_a_rate():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-wonder-1.0"},
++        catalog_ids={"muse": {"muse-wonder-1.0"}}, rate_ids=set(),
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert "unpriced" in result["detail"]
+diff --git a/tests/test_harness_identity.py b/tests/test_harness_identity.py
+new file mode 100644
+index 00000000..9c911969
+--- /dev/null
++++ b/tests/test_harness_identity.py
+@@ -0,0 +1,29 @@
++from synlynk import dispatch
++
++
++def test_dispatch_env_sets_harness_name_for_muse():
++    env, tmp = dispatch._build_subprocess_env("muse", {}, False, "story-x")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        tmp.cleanup()
++
++
++def test_exec_env_sets_harness_name():
++    env, shim = dispatch._exec_child_env(harness="muse")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        shim.cleanup()
++
++
++def test_muse_job_header_states_identity_trailer_and_branch_prefix(monkeypatch, tmp_path):
++    monkeypatch.setattr(dispatch, "_graph_needs_refresh", lambda *_: False)
++    monkeypatch.setattr("synlynk.pack.synthesize_sub3k_context_pack", lambda *a, **k: "")
++    monkeypatch.setattr("synlynk.pack.synthesize_context_pack", lambda *a, **k: "")
++    text = dispatch._format_prompt_for_agent(
++        "muse", "", "story-x", "do the thing", "", "", cwd_hint=str(tmp_path)
++    )
++    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in text
++    assert "feat/muse/" in text
++    assert "You are Muse" in text
+diff --git a/tests/test_muse_dispatch_contract.py b/tests/test_muse_dispatch_contract.py
+new file mode 100644
+index 00000000..7b3b208f
+--- /dev/null
++++ b/tests/test_muse_dispatch_contract.py
+@@ -0,0 +1,52 @@
++import json
++import pathlib
++
++from synlynk import dispatch, policy
++from synlynk import costs
++
++
++ROOT = pathlib.Path(__file__).resolve().parent.parent
++
++
++def test_muse_dispatch_flags_pin_default_model_when_none_given():
++    flags = dispatch._muse_dispatch_flags([])
++    assert "--model" in flags
++    assert flags[flags.index("--model") + 1] == "muse-spark-1.3"
++    assert "--json" in flags and "--approval-mode" in flags
++
++
++def test_muse_dispatch_flags_respect_explicit_model():
++    flags = dispatch._muse_dispatch_flags(["--model", "muse-wonder-1.0"])
++    assert flags.count("--model") == 1
++    assert flags[flags.index("--model") + 1] == "muse-wonder-1.0"
++
++
++def test_muse_cost_model_uses_model_flag_when_stream_has_no_model():
++    assert costs.extract_model_version(
++        '{"type":"model.completed","usage":{"input_tokens":1,"output_tokens":1}}',
++        agent="muse",
++        cli_args=["muse", "exec", "--model", "muse-wonder-1.0"],
++    ) == "muse-wonder-1.0"
++
++
++def test_muse_permission_profile_denies_merge_and_binding_reviews():
++    profile = policy.get_role_permission_profile("muse")
++    denied = " ".join(profile.get("prohibited", []))
++    assert "gh pr merge" in denied
++    assert "gh pr review --approve" in denied
++    assert "gh pr review --request-changes" in denied
++    allowed = " ".join(profile.get("allowed_tools", []))
++    assert "synlynk pr check" in allowed and "synlynk gh --role" in allowed
++
++
++def test_agents_muse_json_model_matches_pinned_default():
++    data = json.loads((ROOT / ".agents" / "muse.json").read_text())
++    assert data["model"] == "muse-spark-1.3"
++
++
++def test_muse_has_nonzero_dispatch_capacity():
++    from synlynk.status import TIER1_CAPACITY
++
++    cap = TIER1_CAPACITY["muse"]
++    assert all(isinstance(cap[k], int) and cap[k] > 0 for k in (
++        "ctx_window_tokens", "read_budget_tokens", "write_budget_tokens", "tool_budget_count"))
+diff --git a/tests/test_muse_routing.py b/tests/test_muse_routing.py
+new file mode 100644
+index 00000000..f9df4043
+--- /dev/null
++++ b/tests/test_muse_routing.py
+@@ -0,0 +1,17 @@
++from synlynk import routing
++from tests.test_routing import _make_db
++
++
++def test_muse_is_routable_for_implement_test_gh_write_only():
++    for task in ("implement", "test", "gh_write"):
++        assert routing.muse_eligible(task) is True
++    for task in ("pm", "architecture-review", "brainstorm", "deploy", "review"):
++        assert routing.muse_eligible(task) is False
++
++
++def test_muse_round_robins_below_sample_floor_and_is_never_primary_by_decree():
++    conn = _make_db()
++    router = routing.LiveQueryRouter()
++    picks = [router.select(["codex", "muse"], "implement", conn) for _ in range(6)]
++    assert set(picks) == {"codex", "muse"}
++    assert picks.count("muse") == picks.count("codex")
+diff --git a/tests/test_shadow_review.py b/tests/test_shadow_review.py
+new file mode 100644
+index 00000000..4f842741
+--- /dev/null
++++ b/tests/test_shadow_review.py
+@@ -0,0 +1,295 @@
++import datetime as dt
++import sqlite3
++
++import pytest
++
++from synlynk import capability_probe
++from synlynk import shadow_review as sr
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION
++
++
++@pytest.fixture
++def conn():
++    c = sqlite3.connect(":memory:")
++    MIGRATION.up(c)
++    return c
++
++
++def test_parse_verdict_line_requires_exact_token():
++    body = "SHADOW (muse): looks fine\nVERDICT: WOULD-APPROVE\n"
++    assert sr.parse_shadow_verdict(body) == "WOULD-APPROVE"
++    assert sr.parse_shadow_verdict("no verdict here") is None
++    assert sr.parse_shadow_verdict("VERDICT: LGTM") is None
++
++
++def test_agreement_maps_would_approve_to_approve_only():
++    assert sr.agrees("WOULD-APPROVE", "APPROVE") is True
++    assert sr.agrees("WOULD-APPROVE", "REQUEST_CHANGES") is False
++    assert sr.agrees("WOULD-REQUEST-CHANGES", "REQUEST_CHANGES") is True
++
++
++def test_false_approval_is_would_approve_when_binding_requested_changes():
++    assert sr.is_false_approval("WOULD-APPROVE", "REQUEST_CHANGES") is True
++    assert sr.is_false_approval("WOULD-APPROVE", "APPROVE") is False
++
++
++def _rows(n_prs, per_pr, agree, false_approvals=0, cost=2.0):
++    rows = []
++    for i in range(n_prs):
++        for j in range(per_pr):
++            rows.append({"pr_number": 100 + i, "agreement": 1 if agree else 0,
++                         "false_approval": 0, "cost_usd": cost,
++                         "resolved_at": f"2026-12-{10 + (i % 5):02d}T00:00:00"})
++    for k in range(false_approvals):
++        rows[k]["false_approval"] = 1
++    return rows
++
++
++def test_upgrade_requires_ten_reviews_over_five_prs():
++    assert sr.upgrade_decision(_rows(4, 3, True))["eligible"] is False          # 12 reviews, 4 PRs
++    assert sr.upgrade_decision(_rows(5, 2, True))["eligible"] is True           # 10 reviews, 5 PRs
++
++
++def test_upgrade_requires_90_percent_agreement():
++    rows = _rows(5, 2, True)
++    for r in rows[:2]:
++        r["agreement"] = 0                                                       # 8/10 = 80%
++    assert sr.upgrade_decision(rows)["eligible"] is False
++
++
++def test_false_approval_is_never_diluted_by_later_agreement():
++    rows = _rows(5, 20, True, false_approvals=1)         # 100 reviews, one false approval
++    rows[0]["resolved_at"] = "2026-12-01T00:00:00"        # the oldest row
++    result = sr.upgrade_decision(rows)
++    assert result["eligible"] is False
++    assert result["false_approvals"] == 1
++
++
++def test_median_cost_over_three_dollars_blocks_upgrade():
++    assert sr.upgrade_decision(_rows(5, 2, True, cost=3.5))["eligible"] is False
++
++
++def test_spend_caps():
++    now = dt.datetime(2026, 12, 14)
++    assert sr.shadow_budget_ok(week_spend=24.0, job_estimate=0.9, consecutive_failures=0) is True
++    assert sr.shadow_budget_ok(week_spend=24.5, job_estimate=0.9, consecutive_failures=0) is False  # over $25
++    assert sr.shadow_budget_ok(week_spend=1.0, job_estimate=3.01, consecutive_failures=0) is False  # over $3/job
++    assert sr.shadow_budget_ok(week_spend=1.0, job_estimate=1.0, consecutive_failures=2) is False   # stop after 2 failures
++
++
++def test_cap_hit_before_evidence_is_reported_insufficient_not_pass_or_fail():
++    result = sr.upgrade_decision(_rows(2, 2, True), cap_hit=True)
++    assert result["status"] == "insufficient evidence"
++
++
++def test_brief_excludes_binding_review_text():
++    brief = sr.build_brief(pr_number=12, head_sha="abc123", diff="...", binding_review_text="LGTM, approve")
++    assert "LGTM, approve" not in brief
++    assert "VERDICT: WOULD-APPROVE" in brief          # the instruction shows the required format
++    assert sr.SHADOW_PREFIX in brief
++
++
++def test_record_and_resolve_round_trip(conn):
++    rid = sr.record_shadow_review(conn, pr_number=12, head_sha="abc", implementer=("codex", "gpt-6.1-terra"),
++                                  muse_verdict="WOULD-APPROVE", review_url="u", cost_usd=1.5, job_id="job-1")
++    sr.resolve_shadow_review(conn, rid, binding_verdict="REQUEST_CHANGES", binding_reviewer="claude")
++    row = conn.execute("SELECT agreement, false_approval FROM shadow_reviews WHERE id=?", (rid,)).fetchone()
++    assert tuple(row) == (0, 1)
++
++
++def test_shadow_review_refuses_muse_authored_pr(conn):
++    with pytest.raises(ValueError, match="muse-authored"):
++        sr.assert_reviewable(implementer_harness="muse")
++
++
++def test_capability_probe_records_muse_review_as_shadow():
++    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
++
++
++def test_resolve_requires_explicit_verdict_and_never_shells_out_to_gh(monkeypatch, capsys):
++    import subprocess
++
++    from synlynk import shadow_review
++
++    def boom(*a, **k):
++        raise AssertionError("shadow_review must not call a subprocess/gh")
++
++    monkeypatch.setattr(subprocess, "run", boom)
++    assert shadow_review.cmd_shadow_review_resolve(1) == 1
++    assert "required" in capsys.readouterr().out
++
++
++def test_run_never_dispatches_even_when_enabled(monkeypatch, capsys, conn):
++    from synlynk import shadow_review
++
++    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
++    monkeypatch.setattr("synlynk._get_db", lambda: conn)
++    assert shadow_review.cmd_shadow_review_run(1) == 1
++    assert "not wired" in capsys.readouterr().out
++
++
++# ---- boundaries and review fixes --------------------------------------------------
++
++def test_verdict_with_two_lines_is_rejected():
++    assert sr.parse_shadow_verdict("VERDICT: WOULD-APPROVE\nVERDICT: WOULD-REQUEST-CHANGES\n") is None
++    assert sr.parse_shadow_verdict("VERDICT: WOULD-APPROVE\nVERDICT: WOULD-APPROVE\n") is None
++    assert sr.parse_shadow_verdict("VERDICT: LGTM\nVERDICT: WOULD-APPROVE\n") is None
++    assert sr.parse_shadow_verdict("x\nVERDICT: WOULD-NOT-MERGE\n") == "WOULD-NOT-MERGE"
++
++
++def test_review_count_boundary_nine_vs_ten():
++    # 9 reviews over 5 PRs is short; 10 is enough
++    nine = _rows(5, 2, True)[:9]
++    assert sr.upgrade_decision(nine)["eligible"] is False
++    assert sr.upgrade_decision(_rows(5, 2, True))["eligible"] is True
++
++
++def test_distinct_pr_boundary_four_vs_five():
++    assert sr.upgrade_decision(_rows(4, 3, True))["distinct_prs"] == 4
++    assert sr.upgrade_decision(_rows(4, 3, True))["eligible"] is False
++    assert sr.upgrade_decision(_rows(5, 2, True))["distinct_prs"] == 5
++
++
++def test_agreement_boundary_89_vs_90_percent():
++    def with_disagreements(total_prs, per_pr, n_disagree):
++        rows = _rows(total_prs, per_pr, True)
++        for r in rows[:n_disagree]:
++            r["agreement"] = 0
++        return rows
++
++    assert sr.upgrade_decision(with_disagreements(5, 2, 1))["eligible"] is True     # 9/10 = 90%
++    assert sr.upgrade_decision(with_disagreements(5, 2, 2))["eligible"] is False    # 8/10 = 80%
++    # 9 agree of 10 is exactly the threshold; 89/100 is below it
++    assert sr.upgrade_decision(with_disagreements(10, 10, 11))["eligible"] is False
++    assert sr.upgrade_decision(with_disagreements(10, 10, 10))["eligible"] is True
++
++
++def test_false_approval_blocks_even_with_perfect_agreement_elsewhere():
++    rows = _rows(6, 3, True, false_approvals=1)
++    rows[0]["resolved_at"] = "2026-12-14T00:00:00"                     # the false approval is the newest
++    result = sr.upgrade_decision(rows)
++    assert result["eligible"] is False and result["reviews"] == 18
++
++
++def test_median_cost_tie_at_threshold_is_allowed_and_above_is_not():
++    assert sr.upgrade_decision(_rows(5, 2, True, cost=3.0))["eligible"] is True
++    assert sr.upgrade_decision(_rows(5, 2, True, cost=3.01))["eligible"] is False
++
++
++def test_median_cost_even_count_averages_the_middle_pair():
++    rows = _rows(5, 2, True)
++    for r, c in zip(rows, [1, 1, 1, 1, 2.9, 3.1, 9, 9, 9, 9]):
++        r["cost_usd"] = c                                              # median = (2.9+3.1)/2 = 3.0
++    assert sr.upgrade_decision(rows)["eligible"] is True
++
++
++def test_no_data_is_not_eligible():
++    result = sr.upgrade_decision([])
++    assert result["eligible"] is False and result["reviews"] == 0
++
++
++def test_week_spend_counts_only_trailing_seven_days(conn):
++    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
++
++    def insert(days_ago, cost, job):
++        when = (now - dt.timedelta(days=days_ago)).isoformat()
++        conn.execute(
++            "INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
++            " VALUES (1, 'a', ?, ?, ?)", (cost, job, when))
++
++    insert(1, 4.0, "j1")
++    insert(6, 6.0, "j2")
++    insert(8, 50.0, "j3")                                              # outside the window
++    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(10.0)
++
++
++def test_week_spend_accepts_sqlite_default_timestamp_format(conn):
++    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
++                 " VALUES (1, 'a', 2.5, 'j', '2026-12-13 10:00:00')")
++    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.5)
++
++
++def test_run_enforces_the_weekly_cap_from_recorded_spend(monkeypatch, capsys, conn):
++    from synlynk import shadow_review
++
++    now = dt.datetime.now(dt.timezone.utc).isoformat()
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
++                 " VALUES (1, 'a', 24.5, 'j', ?)", (now,))
++    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_ENABLED", "1")
++    monkeypatch.setattr("synlynk._get_db", lambda: conn)
++    assert shadow_review.cmd_shadow_review_run(2, job_estimate=1.0) == 1
++    assert "budget exceeded" in capsys.readouterr().out
++
++
++def test_shadow_status_follows_the_policy_key_not_a_second_constant(tmp_path, monkeypatch):
++    (tmp_path / ".synlynk").mkdir()
++    policy = tmp_path / ".synlynk" / "policy.json"
++    monkeypatch.chdir(tmp_path)
++    policy.write_text('{"capability_policy": {"shadow_only_harnesses": []}}')
++    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "incapable"
++    policy.write_text('{"capability_policy": {"shadow_only_harnesses": ["muse"]}}')
++    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
++    assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "capable"
++    assert not hasattr(capability_probe, "SHADOW_CAPABILITIES")
++
++
++# ---- #5831 re-review fixes ---------------------------------------------------------
++
++@pytest.mark.parametrize("body", [
++    "```\nVERDICT: WOULD-APPROVE\n```\n",                                   # sole verdict in a fence
++    "~~~\nVERDICT: WOULD-APPROVE\n~~~",
++    "> VERDICT: WOULD-APPROVE\n",                                            # quoted
++    "- VERDICT: WOULD-APPROVE\n",                                            # bulleted
++    "VERDICT: WOULD-APPROVE\nverdict: WOULD-REQUEST-CHANGES\n",             # lower-case competitor
++    "Verdict: WOULD-APPROVE\n",                                              # wrong case
++    "VERDICT: WOULD-APPROVE\n```\nVERDICT: WOULD-REQUEST-CHANGES\n```\n",  # fenced competitor
++    "VERDICT: WOULD-APPROVE\n> VERDICT: WOULD-REQUEST-CHANGES\n",           # quoted competitor
++])
++def test_adversarial_verdict_bodies_are_rejected(body):
++    assert sr.parse_shadow_verdict(body) is None
++
++
++def test_clean_verdict_after_an_unrelated_fence_is_accepted():
++    body = "```python\nx = 1\n```\nlooks fine\nVERDICT: WOULD-REQUEST-CHANGES\n"
++    assert sr.parse_shadow_verdict(body) == "WOULD-REQUEST-CHANGES"
++
++
++@pytest.mark.parametrize("estimate", [0, 0.0, -1.0, float("nan"), float("inf"), None, True])
++def test_budget_rejects_invalid_estimates(estimate):
++    assert sr.shadow_budget_ok(week_spend=0.0, job_estimate=estimate, consecutive_failures=0) is False
++
++
++def test_record_rejects_a_non_positive_cost_estimate(conn):
++    with pytest.raises(ValueError, match="positive"):
++        sr.record_shadow_review(conn, pr_number=1, head_sha="a", implementer=("codex", "m"),
++                                muse_verdict="WOULD-APPROVE", review_url="u", cost_usd=0, job_id="j")
++
++
++def test_week_spend_uses_authoritative_job_cost_over_an_understated_estimate(conn):
++    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
++    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
++    when = (now - dt.timedelta(days=1)).isoformat()
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
++                 " VALUES (1, 'a', 0.0, 'job-x', ?)", (when,))             # failed job, zero estimate
++    conn.execute("INSERT INTO cost_entries VALUES ('job-x', 2.5)")
++    conn.execute("INSERT INTO cost_entries VALUES ('job-x', 1.0)")
++    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(3.5)
++
++
++def test_week_spend_keeps_a_larger_estimate_over_a_smaller_captured_cost(conn):
++    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
++    now = dt.datetime(2026, 12, 14, tzinfo=dt.timezone.utc)
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, cost_usd, job_id, created_at)"
++                 " VALUES (1, 'a', 2.0, 'job-y', ?)", ((now - dt.timedelta(days=1)).isoformat(),))
++    conn.execute("INSERT INTO cost_entries VALUES ('job-y', 0.5)")
++    assert sr.shadow_week_spend(conn, now=now) == pytest.approx(2.0)
++
++
++def test_shadow_policy_takes_precedence_over_a_static_capable_profile(tmp_path, monkeypatch):
++    (tmp_path / ".synlynk").mkdir()
++    monkeypatch.chdir(tmp_path)
++    (tmp_path / ".synlynk" / "policy.json").write_text(
++        '{"capability_policy": {"shadow_only_harnesses": ["claude"]}}')
++    assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "shadow"
++    assert capability_probe.capability_status("codex", capability_probe.CAP_REVIEW) == "capable"

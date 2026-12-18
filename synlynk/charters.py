@@ -92,7 +92,15 @@ DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
         "role": "maintainer",
         "harness_bindings": ["claude"],
         "mandate": "Maintain repository and workspace substrate hygiene: prune merged worktrees, reconcile policy drift, triage sentinel alerts, and monitor database integrity.",
-        "autonomous_authorities": ["worktree_cleanup", "policy_sync", "sentinel_triage", "release_cut"],
+        "autonomous_authorities": [
+            "worktree_cleanup",
+            "policy_sync",
+            "sentinel_triage",
+            "release_cut",
+            "nightly_worktree_hygiene",
+            "cycle_sla_enforcement",
+            "node_disk_health",
+        ],
         "escalation_triggers": ["invariant_violation_detected", "budget_exceeded", "irreversible_action_required", "database_corruption_detected"],
         "behavioral_weights": {"verbosity": "concise", "risk_tolerance": "conservative"},
         "durability": "durable",
@@ -100,7 +108,10 @@ DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
             "1. Worktree Cleanup: Execute synlynk worktree clean --apply to remove merged/stale worktrees and prune stale tracking branches.",
             "2. Sentinel Triage: Parse .synlynk/sentinel.md via synlynk maintainer triage, archive stale alerts (>7d) to .synlynk/archive/, and clear resolved faults.",
             "3. State Integrity: Verify canonical state.db WAL checkpointing, foreign key integrity, and connection health.",
-            "4. Policy Sync: Check .synlynk/policy.json and agent role charters for schema drift and notify PM if discrepancies exist."
+            "4. Policy Sync: Check .synlynk/policy.json and agent role charters for schema drift and notify PM if discrepancies exist.",
+            "5. Nightly Worktree Hygiene: Run L1/L2/L3 tiered worktree cleanup under AutonomyLevel governance, emitting a needs-review digest (L1), discarding bookkeeping-only noise on merged worktrees (L2), and creating recoverable quarantine bundles before pruning stale unmerged worktrees (L3).",
+            "6. Cycle SLA Enforcement: Evaluate per-stage cycle SLAs (goal, spec, plan, implement, review, merge) with quota-exhaustion pause intervals and emit CYCLE_SLA_BREACHED alerts or L2/L3 nudges and reroutes.",
+            "7. Node Disk Health: Check pytest tmp_path retention policy, enforce disk-free thresholds (<20% warn, <15% L2/L3 log/backup/pytest-tmp cleanup, <10% L3 cache cleanup), and never prune active pytest temp directories.",
         ],
     },
     "marketing": {

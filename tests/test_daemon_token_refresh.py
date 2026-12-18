@@ -306,6 +306,123 @@ def test_refresh_github_tokens_skips_token_cache_files(tmp_path, monkeypatch):
     assert refreshed == ["dev"]
 
 
+def test_reconcile_closes_database_when_setup_fails(monkeypatch):
+    import synlynk.jobs as jobs_mod
+
+    class FakeConn:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+    conn = FakeConn()
+    monkeypatch.setattr(jobs_mod, "_pkg", lambda name, default=None: {
+        "_get_db": lambda: conn,
+        "_ensure_daemon_job_columns": lambda *_args: (_ for _ in ()).throw(
+            RuntimeError("schema failure")
+        ),
+    }.get(name, default))
+
+    with pytest.raises(RuntimeError, match="schema failure"):
+        jobs_mod._reconcile_daemon_jobs()
+
+    assert conn.closed is True
+
+
+def test_reconcile_once_closes_owned_connection_on_setup_failure(monkeypatch):
+    import synlynk.jobs as jobs_mod
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    def lookup(name, default=None):
+        if name == "_get_db":
+            return lambda: conn
+        if name == "_ensure_daemon_job_columns":
+            raise RuntimeError("setup failure")
+        return default
+    monkeypatch.setattr(jobs_mod, "_pkg", lookup)
+    with pytest.raises(RuntimeError, match="setup failure"):
+        jobs_mod._reconcile_daemon_jobs_once()
+    conn.close.assert_called_once()
+
+
+def test_reconcile_wrapper_closes_connection_once(monkeypatch):
+    import synlynk.jobs as jobs_mod
+    from unittest.mock import MagicMock
+
+    conn = MagicMock()
+    conn.execute.return_value.fetchall.return_value = []
+    monkeypatch.setattr(jobs_mod, "_pkg", lambda name, default=None: {
+        "_get_db": lambda: conn,
+        "_ensure_daemon_job_columns": lambda *_args: None,
+    }.get(name, default))
+    monkeypatch.setattr(jobs_mod, "_reconcile_terminal_jobs_json", lambda _conn: None)
+    monkeypatch.setattr("synlynk.review_fallback.reconcile_attempts", lambda _conn: None)
+    jobs_mod._reconcile_daemon_jobs()
+    conn.close.assert_called_once()
+
+
+def test_daemon_status_reports_token_cache_age_and_expiry(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    apps_dir = tmp_path / ".synlynk" / "github_apps"
+    apps_dir.mkdir(parents=True)
+    (apps_dir / "dev.json").write_text(json.dumps({"installation_id": "1"}))
+    (apps_dir / "qa.json").write_text(json.dumps({"installation_id": "2"}))
+    (apps_dir / "dev.token.json").write_text(json.dumps({
+        "token": "expired", "expires_at": time.time() - 30,
+    }))
+    daemon = SynlynkDaemon()
+    daemon.pidfile = str(tmp_path / ".synlynk" / "daemon.pid")
+    (tmp_path / ".synlynk" / "daemon.pid").write_text(str(os.getpid()))
+    monkeypatch.setattr(daemon, "_resolve_live_pid", lambda: os.getpid())
+    monkeypatch.setattr(daemon, "_is_running", lambda: True)
+    monkeypatch.setattr(daemon_mod, "resolve_github_apps_dir", lambda _root: apps_dir)
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name: (
+        lambda: type("Conn", (), {
+            "execute": lambda self, *_args: type("Rows", (), {"fetchone": lambda self: (0,)})(),
+            "close": lambda self: None,
+        })()
+    ) if name == "_get_db" else None)
+
+    daemon.status()
+
+    output = capsys.readouterr().out
+    assert "dev" in output
+    assert "EXPIRED" in output
+    assert "no token cache qa: [MISSING]" in output
+
+
+def test_daemon_loop_exits_nonzero_on_emfile(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: {
+        "load_config": lambda: {"watch_interval_seconds": 0},
+    }.get(name, default))
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", lambda: (_ for _ in ()).throw(
+        OSError(24, "Too many open files")
+    ))
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **_kwargs: 0)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+
+    class FakeServer:
+        allow_reuse_address = True
+
+        def __init__(self, *_args):
+            pass
+
+        def serve_forever(self):
+            pass
+
+    monkeypatch.setattr(__import__("http.server").server, "HTTPServer", FakeServer)
+    daemon = SynlynkDaemon()
+    daemon._get_mtimes = lambda _path: {}
+
+    with pytest.raises(SystemExit) as exc_info:
+        daemon._run_loop()
+
+    assert exc_info.value.code == 1
+    assert "Too many open files" in capsys.readouterr().err
+
+
 def test_synlynk_daemon_run_loop_refreshes_tokens_on_interval(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     apps_dir = tmp_path / ".synlynk" / "github_apps"
@@ -697,6 +814,7 @@ def test_synlynk_daemon_child_main_writes_pidfile_and_start_file_then_runs_loop(
     daemon_mod._synlynk_daemon_child_main()
     assert (tmp_path / ".synlynk" / "daemon.pid").read_text() == "54321"
     assert (tmp_path / ".synlynk" / "daemon.start").exists()
+    assert abs(float((tmp_path / ".synlynk" / "daemon.heartbeat").read_text()) - time.time()) < 5
     assert call_order == ["reconcile_orphans", "run_loop"]
     assert (tmp_path / ".synlynk" / "daemon.pid.lock").exists()
 

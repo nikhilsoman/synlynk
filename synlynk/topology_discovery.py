@@ -117,13 +117,17 @@ def compute_affinity(repo_a: Path, repo_b: Path) -> float:
     if len(parts_a) > 1 and len(parts_b) > 1 and parts_a[0] == parts_b[0]:
         score += 0.4  # Medium signal
 
-    # Check for cross-repo relative path references
+    # Check for cross-repo relative path references. A reference in either
+    # repository is evidence of coupling; scoring must not depend on the
+    # order in which the pair was supplied.
     try:
-        for p in (repo_a / "package.json", repo_a / "go.mod", repo_a / "requirements.txt"):
-            if p.is_file():
-                text = p.read_text(encoding="utf-8", errors="ignore")
-                if f"../{repo_b.name}" in text:
-                    score += 1.2
+        for source, target in ((repo_a, repo_b), (repo_b, repo_a)):
+            for p in (source / "package.json", source / "go.mod", source / "requirements.txt"):
+                if p.is_file():
+                    text = p.read_text(encoding="utf-8", errors="ignore")
+                    if f"../{target.name}" in text:
+                        score += 1.2
+                        break
     except Exception:
         pass
 
@@ -157,21 +161,33 @@ def classify_archetype(target_path: Path, git_roots: List[Path]) -> Tuple[str, L
             "greenfield": False,
         }]
 
-    # Multiple git roots found. Check for polyrepo application clustering.
-    clusters: List[List[Path]] = []
-    unclustered = list(git_roots)
+    # Multiple git roots found. Build connected components rather than
+    # greedily comparing every repo only with the first seed. Affinity is an
+    # edge in the application graph, so A--B and B--C must keep A, B, and C
+    # together even when A and C have no direct signal.
+    adjacency: Dict[Path, List[Path]] = {root: [] for root in git_roots}
+    for index, repo in enumerate(git_roots):
+        for other in git_roots[index + 1:]:
+            if compute_affinity(repo, other) >= 1.0:
+                adjacency[repo].append(other)
+                adjacency[other].append(repo)
 
-    while unclustered:
-        seed = unclustered.pop(0)
-        cluster = [seed]
-        to_remove = []
-        for other in unclustered:
-            if compute_affinity(seed, other) >= 1.0:
-                cluster.append(other)
-                to_remove.append(other)
-        for r in to_remove:
-            unclustered.remove(r)
-        clusters.append(cluster)
+    clusters: List[List[Path]] = []
+    visited = set()
+    for root in git_roots:
+        if root in visited:
+            continue
+        cluster: List[Path] = []
+        stack = [root]
+        visited.add(root)
+        while stack:
+            current = stack.pop()
+            cluster.append(current)
+            for neighbor in adjacency[current]:
+                if neighbor not in visited:
+                    visited.add(neighbor)
+                    stack.append(neighbor)
+        clusters.append(sorted(cluster, key=lambda p: str(p)))
 
     workspaces = []
     if len(clusters) == 1 and len(clusters[0]) > 1:
