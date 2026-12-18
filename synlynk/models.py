@@ -117,6 +117,7 @@ BUILTIN_MODEL_CATALOG = (
     _remote("claude-sonnet-4-6", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("claude-opus-4-6-thinking", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
     _remote("gpt-oss-120b-medium", "gpt-5.6", "agy", EntitlementTier.INCLUDED_IN_BASE),
+    _remote("gpt-6.2-sol", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-6.1-terra", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-5.6-luna", "gpt-5.6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     # Live `grok models` roster as of 2026-10-21 (gh:#2457).
@@ -175,8 +176,8 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
             },
             "reasoning": {
                 "claude": "claude-opus-5-5",
-                "agy": "claude-opus-4-6-thinking",
-                "codex": "gpt-5.6-luna",
+                "agy": "gemini-4-hydrogen-high",
+                "codex": "gpt-6.2-sol",
                 "grok": "grok-4.7",
                 "local": "Ornith-1.0-9B-4bit",
             },
@@ -211,7 +212,7 @@ _GROK_TIER_DISCOVERY_PREFERENCE = {
 _CODEX_TIER_DISCOVERY_PREFERENCE = {
     "fast": ("gpt-5.6-luna", "gpt-5.5", "gpt-5.4-mini", "gpt-6-luna"),
     "pro": ("gpt-6.1-terra", "gpt-5.6-terra"),
-    "reasoning": ("gpt-5.6-sol", "gpt-6.1-sol"),
+    "reasoning": ("gpt-6.2-sol", "gpt-5.6-sol", "gpt-6.1-sol"),
 }
 
 _DISCOVERY_CACHE: dict[str, tuple[float, tuple[str, ...]]] = {}
