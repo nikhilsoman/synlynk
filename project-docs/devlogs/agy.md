@@ -1,5 +1,31 @@
 # Agy Devlog
 
+## 2026-11-30 — v0.40.0 Release Cut & TPM Sweep Unblocked
+
+### Shipped & Verified
+- **TPM Sweep Bugfix #1** (`run_sweep_pass` role task_type mismatch, [#5572](https://github.com/nikhilsoman/synlynk/issues/5572)):
+  - Added `_resolve_task_type_for_role()` to map `qa→test`, `architect→review`, `pm→pm`, `dev→implement` (was hardcoded `implement` for all).
+  - New test: `test_run_sweep_pass_maps_qa_and_architect_task_types`.
+- **TPM Sweep Bugfix #2** (`_ready_stories()` leak, [#5593](https://github.com/nikhilsoman/synlynk/issues/5593)):
+  - Added `AND status NOT IN ('done', 'merged', 'shipped', 'archived')` to SQL — 1,053 stale completed stories no longer cause permanent `has_approved_ready=True`.
+  - New test: `test_ready_stories_excludes_done_and_shipped_statuses`.
+  - 61 tests passing in `tests/test_tpm_sweep.py` + `tests/test_tpm_l1_advisory.py`.
+  - **[PR #5594](https://github.com/nikhilsoman/synlynk/pull/5594) merged** ✅
+- **v0.40.0 DB Closeout:**
+  - `story-17e556b7` and `story-d23c7542` updated: `status='done'`, `readiness='done'` in `state.db`.
+  - `approval_tickets` ticket id=40: `status='shipped'`, `consumed_at` set.
+  - `roadmap_arcs` v0.40.0: `status='shipped'` confirmed.
+- **[Release v0.40.0](https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0): Domain Pack Framework v2.0 & Tri-Graph Architecture:**
+  - `VERSION` bumped to `0.40.0`; `CHANGELOG.md` and `README.md` updated.
+  - **[PR #5595](https://github.com/nikhilsoman/synlynk/pull/5595) merged** ✅ (all 7 CI checks green)
+  - Git tag `v0.40.0` created and pushed.
+  - GitHub Release published: https://github.com/nikhilsoman/synlynk/releases/tag/v0.40.0
+- **TPM Sweep Unblocked:**
+  - `dispatch_tpm_advisory_proposal()` successfully generated [#5596](https://github.com/nikhilsoman/synlynk/issues/5596): *[Proposal] v0.40.2: Local harness + zero-risk distribution* — 8 stories, awaiting `/approve`.
+
+[@agy, @nikhilsoman]
+
+
 ## 2026-11-24 — Hetzner Cloud Swarm Runner Driver & Vertical Host Orchestration (Sequence C / v0.39.1)
 
 ### Shipped & Verified Across Fleet
@@ -1793,3 +1819,13 @@
   - Synced canonical `state.db` stories to `done` and re-rendered `project-docs/todo.md`.
   - Logged orchestration and verification telemetry in SQLite ledger and regenerated `project-docs/costs.md`.
 [@agy, @nikhilsoman]
+## 2026-10-25: v0.25.5 Home Conductor — Task 1 Merged & Task 2 Kickoff
+
+### Context & Progress
+- Acting as Home Conductor for release \`v0.25.5 — CI and release-integrity stabilization\` under empirical capability assessment.
+- Task 1 (#2527 / #2526 selftest workspace isolation) implemented by Codex (\`gpt-5.6-sol\`, \`job-3985b444\`), reviewed and squash-merged by Claude QA (\`claude-opus-5\`, \`job-74d3da99\`) in PR #2605 (\`6af67949\`).
+- Verified cross-harness and cross-model PR review requirements on both axes.
+- Worktree hygiene executed immediately post-merge; manual cost telemetry logged for review job (\`job-74d3da99\`); parent tracking issue #2458 and release epic #2467 updated with status rollups.
+- Local \`main\` fast-forwarded to \`6af67949\`.
+- Context compaction discipline applied at task boundary before initiating Task 2 (#2522 release-docs \`--pr-mode\`).
+[@agy]

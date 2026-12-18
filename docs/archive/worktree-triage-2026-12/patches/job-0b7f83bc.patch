@@ -1,0 +1,103 @@
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index f52ad3dd..9191b4e4 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -2444,6 +2444,12 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
+     concierge_synth_parser.add_argument("--criteria", default="")
+     concierge_synth_parser.add_argument("--out", default=None, help="Write output to this file instead of stdout")
+ 
++    companion_parser = subparsers.add_parser(
++        "companion", help="Run the local Companion sounding board"
++    )
++    companion_sub = companion_parser.add_subparsers(dest="companion_action")
++    companion_sub.add_parser("chat", help="Start an opt-in, local-only chat REPL")
++
+     hook_parser = subparsers.add_parser("hook", help="Session hook dispatcher for external agents")
+     hook_parser.add_argument("agent", help="Agent name (e.g. claude)")
+     hook_parser.add_argument("event", help="Hook event name (e.g. Stop, SessionEnd)")
+@@ -4627,6 +4633,11 @@ def _dispatch_command(argv=None) -> None:
+                 print(body)
+         else:
+             help_parsers.get("concierge", parser).print_help()
++    elif args.command == "companion":
++        from synlynk.companion import chat_repl
++        if getattr(args, "companion_action", None) == "chat":
++            return chat_repl()
++        help_parsers.get("companion", parser).print_help()
+     elif args.command == "addon":
+         from synlynk.addon import install_addon_bundle, list_available_addons
+         action = getattr(args, "addon_action", None)
+diff --git a/synlynk/companion.py b/synlynk/companion.py
+index 35963a31..029ad334 100644
+--- a/synlynk/companion.py
++++ b/synlynk/companion.py
+@@ -33,6 +33,8 @@ _PINNED_STAGE: Optional[str] = None
+ _PINNED_SEGMENT: Optional[str] = None
+ _ENABLED: bool = False
+ 
++_CHAT_EXIT_COMMANDS = frozenset({"/quit", "/exit", "quit", "exit"})
++
+ 
+ def is_companion_enabled() -> bool:
+     """Check whether Companion engine is enabled via env var or runtime setting."""
+@@ -106,6 +108,29 @@ def apply_domain_vocab(text: str, vocab: Dict[str, str]) -> str:
+     return pattern.sub(_replace, text)
+ 
+ 
++def chat_repl() -> int:
++    """Run the local Companion sounding-board REPL.
++
++    The REPL deliberately has no tool or dispatch integration: it reflects
++    what the operator typed and exits on an explicit command or EOF.
++    """
++    print("Companion sounding board (local only). Type /quit to leave.")
++    try:
++        while True:
++            try:
++                text = input("companion> ")
++            except EOFError:
++                break
++            if text.strip().lower() in _CHAT_EXIT_COMMANDS:
++                break
++            if text.strip():
++                print(f"[Context]    You said: {text}")
++                print("[Nudge]      Keep the next step small and verifiable.")
++    finally:
++        print("No commands were executed by Companion.")
++    return 0
++
++
+ def infer_stage_and_segment() -> Tuple[str, str]:
+     """Infer or retrieve pinned stage and segment for current command invocation."""
+     global _PINNED_STAGE, _PINNED_SEGMENT
+diff --git a/tests/test_companion_v21.py b/tests/test_companion_v21.py
+index cc47bde9..0fb197f0 100644
+--- a/tests/test_companion_v21.py
++++ b/tests/test_companion_v21.py
+@@ -63,3 +63,26 @@ def test_domain_vocab_substitution_template():
+     vocab = {"an agent": "a digital teammate", "dispatch": "orchestrate"}
+     subbed = companion.apply_domain_vocab(text, vocab)
+     assert "orchestrate a digital teammate" in subbed
++
++
++def test_companion_chat_repl_is_local_and_stops_on_quit(monkeypatch, capsys):
++    inputs = iter(["I want to ship this", "quit"])
++    monkeypatch.setattr("builtins.input", lambda _prompt: next(inputs))
++
++    result = companion.chat_repl()
++
++    assert result == 0
++    output = capsys.readouterr().out
++    assert "Companion" in output
++    assert "I want to ship this" in output
++    assert "No commands were executed" in output
++
++
++def test_companion_chat_repl_handles_eof(monkeypatch, capsys):
++    def raise_eof(_prompt):
++        raise EOFError
++
++    monkeypatch.setattr("builtins.input", raise_eof)
++
++    assert companion.chat_repl() == 0
++    assert "No commands were executed" in capsys.readouterr().out

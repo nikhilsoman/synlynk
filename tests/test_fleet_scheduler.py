@@ -659,6 +659,30 @@ def test_autonomy_pass_supervised_mode_runs_scheduling(scheduler_db, monkeypatch
     assert calls["schedule"] == 1
 
 
+def test_autonomy_pass_ingests_proposal_comments(scheduler_db, monkeypatch):
+    import json
+    from synlynk import scheduler as scheduler_mod
+
+    with open(".synlynk/config.json", "w") as f:
+        json.dump({"autonomy_mode": "autonomous"}, f)
+
+    monkeypatch.setattr(scheduler_mod, "ingest_backlog", lambda *a, **kw: None)
+    monkeypatch.setattr(scheduler_mod, "triage_backlog", lambda *a, **kw: None)
+    monkeypatch.setattr(scheduler_mod, "auto_promote_backlog", lambda *a, **kw: [])
+    monkeypatch.setattr(scheduler_mod, "_run_maintainer_triage_pass", lambda: None)
+    calls = {"comments": 0}
+
+    monkeypatch.setattr(
+        "synlynk.tpm_sweep.poll_and_process_proposal_comments",
+        lambda conn=None: calls.__setitem__("comments", calls["comments"] + 1),
+    )
+    monkeypatch.setattr(scheduler_mod, "cmd_schedule", lambda *a, **kw: None)
+
+    scheduler_mod._autonomy_pass()
+
+    assert calls["comments"] == 1
+
+
 def test_autonomy_pass_stage_failure_does_not_abort_remaining_stages(scheduler_db, monkeypatch, capsys):
     import json
     from synlynk import scheduler as scheduler_mod

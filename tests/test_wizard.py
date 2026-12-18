@@ -249,6 +249,24 @@ def test_wizard_single_repo_full_flow(tmp_path, monkeypatch, capsys):
     assert data["home_harness"] == "claude"
 
 
+def test_wizard_init_forwards_issue_tracking_to_persistence(tmp_path, monkeypatch):
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(synlynk, "cmd_launch_ftue", lambda **kw: None)
+    persisted = []
+    monkeypatch.setattr(synlynk, "persist_issue_tracking", persisted.append)
+    monkeypatch.setattr("sys.stdin", io.StringIO("\r\r1\r\r\r\r"))
+    scan = {"workspace_name": "wizard-mode", "topology": "single", "repos": [],
+            "harnesses": [], "agents": [], "skills": [], "home_harness": None,
+            "scanned_at": ""}
+
+    synlynk.wizard_init(scan=scan, dry_run=False, issue_tracking="both")
+
+    assert persisted == ["both"]
+
+
 def test_wizard_ctrl_c_leaves_no_state(tmp_path, monkeypatch):
     """If wizard_init raises KeyboardInterrupt, no workspace config is written."""
     (tmp_path / ".git").mkdir()
@@ -340,5 +358,6 @@ def test_synlynk_init_wizard_dry_run_subprocess(tmp_path, monkeypatch):
         state_db,
         state_db.with_name(f'{state_db.name}-wal'),
         state_db.with_name(f'{state_db.name}-shm'),
+        state_db.with_name(f'{state_db.name}.bootstrap.lock'),
     }
     assert not (tmp_path / '.synlynk' / 'state.db').exists()

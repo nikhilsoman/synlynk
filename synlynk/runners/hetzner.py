@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import shlex
 import threading
+from datetime import datetime, timezone
 import urllib.request
 import urllib.error
 import uuid
@@ -34,17 +36,27 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
         "large": "cpx51",
         "arm_large": "cax41",
     }
+    HOURLY_RATES_EUR = {
+        "cpx21": 0.010,
+        "cpx31": 0.019,
+        "cpx51": 0.045,
+        "cax41": 0.038,
+    }
 
     def __init__(self, config: Optional[dict] = None, opener: Any = None):
         self.config = config or {}
         self.base_url = self.config.get("base_url", "https://api.hetzner.cloud/v1").rstrip("/")
-        self.token = self.config.get("token") or os.environ.get("HCLOUD_TOKEN") or os.environ.get("HETZNER_API_TOKEN")
+        token = self.config.get("token")
+        if isinstance(token, str) and token.startswith("env:"):
+            token = os.environ.get(token[4:])
+        self.token = token or os.environ.get("HCLOUD_TOKEN") or os.environ.get("HETZNER_API_TOKEN")
         self.location = self.config.get("location", "nbg1")
         self.image = self.config.get("image", "ubuntu-24.04")
         self.ssh_key = self.config.get("ssh_key")
         self.timeout_seconds = int(self.config.get("timeout_seconds", 3600))
         self.opener = opener or urllib.request.urlopen
         self._watchdogs: Dict[str, threading.Timer] = {}
+        self._provisioned_at: Dict[str, datetime] = {}
 
     def _request(self, method: str, path: str, payload: Optional[dict] = None) -> dict:
         """Execute authenticated JSON request against Hetzner Cloud REST API."""
@@ -67,12 +79,18 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
             err_body = e.read().decode("utf-8", errors="replace")
             raise RuntimeError(f"Hetzner API error ({e.code}) on {method} {path}: {err_body}") from e
 
-    def build_cloud_init(self, job_spec: dict) -> str:
-        """Build cloud-init user-data script enforcing Layer 1 hardware shutdown watchdog."""
-        ttl_minutes = max(1, self.timeout_seconds // 60)
-        command = job_spec.get("command", ["echo", "synlynk-worker-ready"])
-        cmd_str = " ".join(command) if isinstance(command, list) else str(command)
-
+    def _build_user_data(
+        self,
+        runner_id: str,
+        ttl_seconds: int,
+        env: Optional[dict] = None,
+        command: Any = None,
+    ) -> str:
+        """Build self-contained cloud-init user-data for an ephemeral runner."""
+        ttl_minutes = max(1, int(ttl_seconds) // 60)
+        command = command or ["echo", "synlynk-worker-ready"]
+        cmd_str = shlex.join(command) if isinstance(command, list) else str(command)
+        env = env or {}
         lines = [
             "#cloud-config",
             "package_update: true",
@@ -82,16 +100,80 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
             "  - python3-pip",
             "runcmd:",
             f"  - shutdown -h +{ttl_minutes}",  # Layer 1 OS watchdog
-            f"  - {cmd_str}",
-            "  - poweroff",  # Layer 2 process completion shutdown
+            "  - mkdir -p /opt/synlynk/worktrees",
+            f"  - echo 'runner_id={shlex.quote(str(runner_id))}' > /opt/synlynk/runner.env",
         ]
+        lines.extend(
+            f"  - export {key}={shlex.quote(str(value))}"
+            for key, value in sorted(env.items())
+        )
+        lines.extend(
+            [
+                f"  - {cmd_str}",
+                "  - poweroff",  # Layer 2 process completion shutdown
+            ]
+        )
         return "\n".join(lines)
+
+    def build_cloud_init(self, job_spec: dict) -> str:
+        """Build cloud-init user-data script enforcing Layer 1 hardware shutdown watchdog."""
+        # Validate SSM availability vs operator_cidr
+        ssm_available = self.config.get("ssm_available", True)
+        operator_cidr = self.config.get("operator_cidr")
+        
+        if not ssm_available and not operator_cidr:
+            raise ValueError("operator_cidr is required when ssm_available=False")
+        
+        # Get repo URL and git ref
+        repo_url = self.config.get("repo_url", "https://github.com/nikhilsoman/synlynk.git")
+        git_ref = job_spec.get("git_ref", "main")
+        
+        # Build initialization commands
+        init_commands = [
+            # Clone or fetch synlynk repository
+            f"git clone --depth 1 --branch {shlex.quote(git_ref)} {shlex.quote(repo_url)} /opt/synlynk || true",
+            f"git -C /opt/synlynk fetch --depth 1 origin {shlex.quote(git_ref)}",
+            
+            # Create virtual environment and install synlynk
+            "python3 -m venv /opt/synlynk-venv",
+            "/opt/synlynk-venv/bin/pip install --upgrade pip setuptools wheel",
+            "/opt/synlynk-venv/bin/pip install --no-deps /opt/synlynk",
+            
+            # Verify installation
+            "/opt/synlynk-venv/bin/synlynk --version",
+            "test -f /opt/synlynk/VERSION",
+        ]
+        
+        # Add SSM agent if available
+        if ssm_available:
+            init_commands.append("apt-get install -y amazon-ssm-agent")
+            init_commands.append("ufw --force enable")
+            init_commands.append("ufw --force deny 22/tcp")
+        else:
+            # Use operator CIDR for SSH access
+            init_commands.append("ufw --force enable")
+            init_commands.append(f"ufw allow from {operator_cidr} to any port 22 proto tcp")
+        
+        # Build the full user data with all initialization steps
+        combined_command = " && ".join(init_commands)
+        
+        return self._build_user_data(
+            runner_id=str(job_spec.get("runner_id", "synlynk-runner")),
+            ttl_seconds=self.timeout_seconds,
+            env=job_spec.get("env"),
+            command=combined_command,
+        )
 
     def provision(self, job_spec: dict) -> str:
         """Create a dedicated single-tenant KVM VM on Hetzner Cloud."""
         runner_id = job_spec.get("runner_id") or f"synlynk-{uuid.uuid4().hex[:12]}"
         task_count = job_spec.get("task_count", 1)
-        server_type = job_spec.get("server_type") or calculate_vertical_host_size(task_count)
+        requested_size = job_spec.get("size")
+        server_type = (
+            job_spec.get("server_type")
+            or self.SERVER_TYPES.get(requested_size)
+            or calculate_vertical_host_size(task_count)
+        )
 
         payload = {
             "name": runner_id,
@@ -118,6 +200,7 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
         timer.daemon = True
         timer.start()
         self._watchdogs[server_id] = timer
+        self._provisioned_at[server_id] = datetime.now(timezone.utc)
 
         return server_id
 
@@ -125,15 +208,61 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
         """Poll server status and emit telemetry records to callback."""
         try:
             status = self.collect_results(runner_id)
-            server = status.get("server", {})
-            state = server.get("status", "unknown")
+            state = status.get("status", "unknown")
             callback({"runner_id": runner_id, "stream": "status", "message": f"Server status: {state}"})
         except Exception as e:
             callback({"runner_id": runner_id, "stream": "error", "message": str(e)})
 
     def collect_results(self, runner_id: str) -> dict:
-        """Query server status and metrics from Hetzner Cloud."""
-        return self._request("GET", f"/servers/{runner_id}")
+        """Return a normalized lease receipt with runtime and compute telemetry."""
+        response = self._request("GET", f"/servers/{runner_id}")
+        server = response.get("server", response)
+        server_type = server.get("server_type", {})
+        if isinstance(server_type, dict):
+            server_type_name = server_type.get("name", "unknown")
+            vcpus = server_type.get("cores", server_type.get("vcpus"))
+            ram_gb = server_type.get("memory", server_type.get("memory_gb"))
+        else:
+            server_type_name = str(server_type)
+            vcpus = None
+            ram_gb = None
+
+        provisioned_at = self._parse_timestamp(server.get("created"))
+        if provisioned_at is None:
+            provisioned_at = self._provisioned_at.get(runner_id, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        active_seconds = max(0, int((now - provisioned_at).total_seconds()))
+        rate = float(self.config.get("rate_eur_per_hour", self.HOURLY_RATES_EUR.get(server_type_name, 0.0)))
+        labels = server.get("labels") or {}
+        return {
+            "event": "milestone_lease_completed",
+            "lease_id": labels.get("lease_id", server.get("name", runner_id)),
+            "workspace_id": labels.get("workspace_id"),
+            "epic_id": labels.get("epic_id"),
+            "provider": "hetzner",
+            "server_id": server.get("id", runner_id),
+            "server_type": server_type_name,
+            "vcpus": vcpus,
+            "ram_gb": ram_gb,
+            "location": self.location,
+            "provisioned_at": provisioned_at.isoformat(),
+            "destroyed_at": None,
+            "active_seconds": active_seconds,
+            "raw_compute_cost_eur": round(active_seconds * rate / 3600, 6),
+            "status": server.get("status", "unknown"),
+            "exit_code": server.get("exit_code"),
+            "tasks_completed": labels.get("tasks_completed", 0),
+        }
+
+    @staticmethod
+    def _parse_timestamp(value: Any) -> Optional[datetime]:
+        if not value:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
     def destroy(self, runner_id: str) -> bool:
         """Unconditionally terminate server and zero underlying NVMe storage."""
@@ -143,5 +272,13 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
         try:
             self._request("DELETE", f"/servers/{runner_id}")
             return True
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                return True
+            return False
+        except RuntimeError as exc:
+            if "(404)" in str(exc):
+                return True
+            return False
         except Exception:
             return False

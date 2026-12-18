@@ -16,7 +16,9 @@ _KNOWN_MANIFESTS = {
 
 _CODE_EXTENSIONS = {
     ".py", ".ts", ".js", ".tsx", ".jsx", ".rs", ".go", ".c", ".cpp",
-    ".h", ".hpp", ".java", ".rb", ".php", ".swift", ".kt", ".sh"
+    ".h", ".hpp", ".cc", ".cxx", ".java", ".kt", ".kts", ".cs", ".rb",
+    ".php", ".swift", ".dart", ".ex", ".exs", ".hs", ".scala", ".lua",
+    ".sh", ".bash", ".zsh", ".mjs", ".cjs"
 }
 
 _EXCLUDED_DIRS = {

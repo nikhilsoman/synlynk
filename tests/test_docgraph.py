@@ -126,18 +126,15 @@ def test_docgraph_persistence_roundtrip(tmp_path):
     assert loaded_data["schema_version"] == "1.0"
 
 
-def test_ensure_docgraph_creates_sidecar(tmp_path):
+def test_ensure_docgraph_is_false_without_a_published_generation(tmp_path):
     from synlynk.scan import ensure_docgraph
 
     docs_dir = tmp_path / "docs"
     docs_dir.mkdir(parents=True, exist_ok=True)
     (docs_dir / "index.md").write_text("# Documentation Index\nContents.", encoding="utf-8")
 
-    assert ensure_docgraph(str(tmp_path)) is True
-    docgraph_path = tmp_path / ".synlynk" / "docgraph.json"
-    assert docgraph_path.exists()
-    data = json.loads(docgraph_path.read_text(encoding="utf-8"))
-    assert "docs/index.md" in data["nodes"]
+    assert ensure_docgraph(str(tmp_path)) is False
+    assert not (tmp_path / ".synlynk" / "docgraph.json").exists()
 
 
 def test_docgraph_skips_transient_dirs(tmp_path):
@@ -161,3 +158,20 @@ def test_docgraph_skips_transient_dirs(tmp_path):
     assert not any(".claude/" in p for p in paths)
 
 
+
+from synlynk.docgraph import classify_doc_type
+
+
+def test_classify_doc_type_checks_extensions_before_general_doc_fallback():
+    extensions = {"compliance_doc": ["hipaa", "compliance/"]}
+    assert classify_doc_type("docs/hipaa-checklist.md", extensions=extensions) == "compliance_doc"
+    assert classify_doc_type("compliance/annual-review.md", extensions=extensions) == "compliance_doc"
+
+
+def test_classify_doc_type_builtin_buckets_take_priority_over_extensions():
+    extensions = {"compliance_doc": ["readme"]}
+    assert classify_doc_type("README.md", extensions=extensions) == "readme"
+
+
+def test_classify_doc_type_without_extensions_unchanged():
+    assert classify_doc_type("docs/notes.md") == "general_doc"

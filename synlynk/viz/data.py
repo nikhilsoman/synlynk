@@ -556,6 +556,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
             "costs": {"total_usd": 0.0, "total_usd_estimated": 0.0, "by_agent": {}, "by_stage": {}},
             "agents": {},
             "workspace_agents": _load_workspace_agents(),
+            "maintainer_ops": _load_role_ops_data("maintainer"),
             "archetypes": _load_archetypes(),
             "workflow_edges": _load_workflow_edges(),
             "capability_registry": _load_capability_registry(),
@@ -639,6 +640,18 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
         except Exception:
             return []
 
+    def _load_role_ops_data(role_slug: str) -> Optional[dict]:
+        """Build Role Operations Panel data if role_slug has registered actions."""
+        try:
+            import synlynk.maintainer  # noqa: F401 - ensures maintainer actions are registered
+            from synlynk.maintainer_registry import build_maintainer_ops_data, registered_actions
+
+            if not registered_actions(role_slug=role_slug):
+                return None
+            return build_maintainer_ops_data(role_slug, repo_root=".")
+        except Exception:
+            return None
+
     def _load_workspace_agents() -> list:
         """Project the durable agent registry into the Vizor data shape."""
         from synlynk import agent_store, charter_schema
@@ -663,6 +676,12 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 charter, revision = agent_store.read_charter(entry.get("agent_id", ""))
             except Exception:
                 charter, revision = "", 0
+            if not charter:
+                try:
+                    from synlynk import agent_cli
+                    charter = agent_cli.SEED_CHARTERS.get(role, "")
+                except Exception:
+                    charter = ""
             metadata = {}
             body = charter
             if charter.startswith("---\n"):
@@ -688,6 +707,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 "charter_revision": revision,
                 "disabled": bool(entry.get("disabled")),
                 "created_at": entry.get("created_at", ""),
+                "ops_data": _load_role_ops_data(role),
             })
         return projected
 
@@ -830,7 +850,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _story_cost_actual(conn, story_id: str) -> float:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries WHERE notes LIKE ?",
+                "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective WHERE notes LIKE ?",
                 (f"%{story_id}%",),
             ).fetchone()
         except Exception:
@@ -840,7 +860,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     def _dream_cost_breakdown(conn, dream_id: str) -> tuple:
         try:
             rows = conn.execute(
-                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries "
+                "SELECT COALESCE(SUM(total_cost_usd), 0), cost_source FROM cost_entries_effective "
                 "WHERE notes LIKE ? GROUP BY cost_source",
                 (f"%{dream_id}%",),
             ).fetchall()

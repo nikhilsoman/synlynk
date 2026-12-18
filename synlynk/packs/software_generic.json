@@ -1,0 +1,91 @@
+{
+  "schema_version": "2.0",
+  "industry": "software_technology",
+  "domain": "software_generic",
+  "version": "1.0.0",
+  "display_name": "Generic Software Engineering",
+  "description": "Portable software lifecycle defaults and tool bindings for SWE repositories.",
+  "stacks": {
+    "python_runtime": {
+      "name": "Python Runtime",
+      "ecosystem": "python",
+      "manifest_patterns": ["pyproject.toml", "requirements.txt", "setup.py"],
+      "tools": ["python-runtime"],
+      "competencies": [
+        {
+          "name": "maintainable_python",
+          "description": "Keep Python changes small, typed, and covered by focused tests.",
+          "rules": ["Prefer the repository's existing standard-library and test patterns."],
+          "anti_patterns": ["Do not add a dependency when the existing runtime is sufficient."]
+        }
+      ]
+    },
+    "sqlite_storage": {
+      "name": "SQLite Storage",
+      "ecosystem": "database",
+      "manifest_patterns": ["*.db", "*.sqlite"],
+      "tools": ["sqlite-cli"],
+      "competencies": []
+    },
+    "pytest": {
+      "name": "Pytest",
+      "ecosystem": "python",
+      "manifest_patterns": ["pytest.ini", "pyproject.toml"],
+      "tools": ["pytest-runner"],
+      "competencies": [
+        {
+          "name": "regression_testing",
+          "description": "Use focused tests as executable behavior contracts.",
+          "rules": ["Run the smallest meaningful pytest target before the full suite."],
+          "anti_patterns": ["Do not use verbose pytest output for routine verification."]
+        }
+      ]
+    }
+  },
+  "functions": {
+    "software_engineering": {
+      "name": "Software Engineering",
+      "description": "Repository changes across implementation, refactoring, CLI plumbing, and tests.",
+      "workflows": {
+        "repository_change": {
+          "name": "Repository Change",
+          "description": "The default SWE workflow for a scoped repository task.",
+          "tasks": {
+            "cli-plumbing": {
+              "name": "CLI Plumbing",
+              "description": "Implement or repair command-line and dispatch integration.",
+              "default_role": "dev",
+              "required_stacks": ["python_runtime", "sqlite_storage"],
+              "verification_command": "pytest -q",
+              "tools": ["python-runtime"]
+            },
+            "refactor": {
+              "name": "Refactor",
+              "description": "Restructure software behavior while preserving its contracts.",
+              "default_role": "dev",
+              "required_stacks": ["python_runtime", "sqlite_storage"],
+              "verification_command": "pytest -q",
+              "tools": ["python-runtime"]
+            },
+            "test": {
+              "name": "Test",
+              "description": "Add or update executable regression coverage.",
+              "default_role": "qa",
+              "required_stacks": ["pytest"],
+              "verification_command": "pytest -q",
+              "tools": ["pytest-runner"]
+            },
+            "implement": {
+              "name": "Implement",
+              "description": "Deliver a scoped software change with verification.",
+              "default_role": "dev",
+              "required_stacks": ["python_runtime", "sqlite_storage"],
+              "verification_command": "pytest -q",
+              "tools": ["python-runtime"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

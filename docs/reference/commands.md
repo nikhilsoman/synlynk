@@ -43,6 +43,18 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 1 — Goal
 
+- `domain list` (secondary) — visualize
+- `domain inspect` (secondary) — visualize
+- `domain status` (secondary) — visualize
+- `domain activate` (secondary) — execute
+- `domain approve` (secondary) — execute
+- `domain draft` (secondary) — execute
+- `domain drift` (secondary) — sustain
+- `domain enroll` (secondary) — execute
+- `domain review` (secondary) — execute
+- `domain rollback` (secondary) — sustain
+- `domain upgrade` (secondary) — execute
+- `domain validate` (secondary) — execute
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
@@ -70,6 +82,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `goal link` (primary) — goal
 - `goal status` (primary) — goal
 - `goal update` (primary) — goal
+- `goal packaging` (secondary) — goal
 - `story create` (primary) — goal
 - `story list` (primary) — goal
 - `story ready` (secondary) — goal
@@ -78,6 +91,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `story reclaim` (secondary) — goal
 - `story claim` (secondary) — goal
 - `story update` (secondary) — goal
+- `story depend` (secondary) — goal
 - `story sync` (secondary) — goal
 - `backlog capture` (secondary) — open
 - `backlog list` (secondary) — open
@@ -142,12 +156,15 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `governs sweep` (primary) — sustain
 - `spec lint` (primary) — goal
 - `release` (primary) — release
+- `release request-approval` (secondary) — release
+- `release-split approve` (secondary) — release
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
 - `pr check` (primary) — release
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release
+- `pr stale` (secondary) — sustain
 - `policy check-merge` (secondary) — release
 - `policy show` (secondary) — sustain
 - `policy sync-branch-protection` (secondary) — sustain
@@ -168,6 +185,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `maintainer probe` (secondary) — sustain
 - `maintainer sweep` (secondary) — sustain
 - `maintainer burndown` (secondary) — sustain
+- `maintainer wake` (secondary) — sustain
 - `cost log` (secondary) — sustain
 - `cost true-up` (secondary) — sustain
 - `cost billing` (secondary) — sustain
@@ -175,6 +193,13 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost audit repair-muse` (secondary) — sustain
+- `cost capture-session` (secondary) — sustain
+- `cost reprice` (secondary) — sustain
+- `cost session` (secondary) — sustain
+- `cost link-session` (secondary) — sustain
+- `cost backfill-native` (secondary) — sustain
+- `hook` (secondary) — sustain
 - `context checkpoint` (secondary) — sustain
 - `context pack` (secondary) — sustain
 - `credit grant` (secondary) — sustain
@@ -187,6 +212,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability report` (secondary) — sustain
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
+- `capability regen` (secondary) — sustain
+- `shadow-review run` (secondary) — sustain
+- `shadow-review resolve` (secondary) — sustain
+- `shadow-review report` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain

@@ -11,8 +11,9 @@ import subprocess
 import threading
 import time
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone, tzinfo
 from pathlib import Path
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 logger = logging.getLogger("synlynk.quota_capture")
 
@@ -54,7 +55,71 @@ DEFAULT_REGISTRY: dict[str, dict] = {
 }
 
 _PERCENT_USED = re.compile(r"^\s*(\d+(?:\.\d+)?)%\s*used\s*$", re.IGNORECASE)
+_INLINE_PERCENT_USED = re.compile(r"(\d+(?:\.\d+)?)%\s*used", re.IGNORECASE)
+_PCT_ONLY = re.compile(r"^\s*(\d+(?:\.\d+)?)%\s*$")
 _ISO_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
+_NAMED_RESET = re.compile(
+    r"\b([A-Za-z]{3,4})\s+(\d{1,2})\s+at\s+(\d{1,2})(?::(\d{2}))?\s*(am|pm)\s*\(([^)]+)\)",
+    re.IGNORECASE,
+)
+_MONTH_MAP = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "sept": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+# Canonical replacements for legacy IANA links omitted when tzdata-legacy is absent.
+_IANA_TZ_ALIASES = {
+    "asia/calcutta": "Asia/Kolkata",
+    "asia/katmandu": "Asia/Kathmandu",
+    "asia/rangoon": "Asia/Yangon",
+    "asia/saigon": "Asia/Ho_Chi_Minh",
+    "europe/kiev": "Europe/Kyiv",
+    "us/eastern": "America/New_York",
+    "us/central": "America/Chicago",
+    "us/mountain": "America/Denver",
+    "us/pacific": "America/Los_Angeles",
+    "etc/utc": "UTC",
+    "etc/gmt": "UTC",
+    "gmt": "UTC",
+    "z": "UTC",
+}
+# Deterministic stdlib-only fallback offsets for non-DST zones when system tzdata is missing or incomplete.
+_FALLBACK_TZ_OFFSETS: dict[str, timedelta] = {
+    "UTC": timedelta(0),
+    "Etc/UTC": timedelta(0),
+    "GMT": timedelta(0),
+    "Etc/GMT": timedelta(0),
+    "Z": timedelta(0),
+    "Asia/Calcutta": timedelta(hours=5, minutes=30),
+    "Asia/Kolkata": timedelta(hours=5, minutes=30),
+    "Asia/Kathmandu": timedelta(hours=5, minutes=45),
+    "Asia/Katmandu": timedelta(hours=5, minutes=45),
+    "Asia/Colombo": timedelta(hours=5, minutes=30),
+    "Asia/Dhaka": timedelta(hours=6),
+    "Asia/Yangon": timedelta(hours=6, minutes=30),
+    "Asia/Rangoon": timedelta(hours=6, minutes=30),
+    "Asia/Karachi": timedelta(hours=5),
+    "Asia/Dubai": timedelta(hours=4),
+    "Asia/Riyadh": timedelta(hours=3),
+    "Asia/Bangkok": timedelta(hours=7),
+    "Asia/Jakarta": timedelta(hours=7),
+    "Asia/Ho_Chi_Minh": timedelta(hours=7),
+    "Asia/Saigon": timedelta(hours=7),
+    "Asia/Singapore": timedelta(hours=8),
+    "Asia/Shanghai": timedelta(hours=8),
+    "Asia/Hong_Kong": timedelta(hours=8),
+    "Asia/Taipei": timedelta(hours=8),
+    "Asia/Tokyo": timedelta(hours=9),
+    "Asia/Seoul": timedelta(hours=9),
+    "America/Phoenix": timedelta(hours=-7),
+    "Pacific/Honolulu": timedelta(hours=-10),
+    "America/Argentina/Buenos_Aires": timedelta(hours=-3),
+    "Europe/Istanbul": timedelta(hours=3),
+    "Europe/Moscow": timedelta(hours=3),
+    "Australia/Perth": timedelta(hours=8),
+}
+_FALLBACK_TZ_OFFSETS_LOWER: dict[str, tuple[str, timedelta]] = {
+    name.lower(): (name, offset) for name, offset in _FALLBACK_TZ_OFFSETS.items()
+}
 
 
 def load_registry(repo_path: str | None = None) -> dict[str, dict]:
@@ -86,12 +151,115 @@ class WindowReading:
     observed_at: str
 
 
-def _resets_from_line(line: str) -> str | None:
+def _resolve_timezone(tz_name: str, *, harness: str = "unknown") -> tzinfo | None:
+    """Resolve an IANA timezone name with canonical-alias and non-DST fixed-offset fallbacks."""
+    candidates = [tz_name]
+    alias = _IANA_TZ_ALIASES.get(tz_name.lower())
+    if alias and alias not in candidates:
+        candidates.append(alias)
+    for candidate in candidates:
+        try:
+            return ZoneInfo(candidate)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            continue
+    fallback = _FALLBACK_TZ_OFFSETS_LOWER.get(tz_name.lower())
+    if fallback is not None:
+        canonical_name, offset = fallback
+        return timezone(offset, canonical_name)
+    logger.warning("unknown timezone %r in %s reset stamp", tz_name, harness or "unknown")
+    return None
+
+
+def _parse_named_reset(
+    line: str, *, now: datetime | None = None, harness: str = "unknown",
+) -> str | None:
+    match = _NAMED_RESET.search(line)
+    if not match:
+        return None
+    month = _MONTH_MAP.get(match.group(1).lower())
+    if month is None:
+        return None
+    day = int(match.group(2))
+    hour = int(match.group(3))
+    minute = int(match.group(4) or 0)
+    ampm = match.group(5).lower()
+    tz_name = match.group(6).strip()
+    if not (1 <= hour <= 12 and 0 <= minute <= 59):
+        return None
+    hour = (0 if hour == 12 else hour) if ampm == "am" else (12 if hour == 12 else hour + 12)
+    tz = _resolve_timezone(tz_name, harness=harness)
+    if tz is None:
+        return None
+    if now is None:
+        now_utc = datetime.now(timezone.utc)
+    elif now.tzinfo is None:
+        now_utc = now.replace(tzinfo=timezone.utc)
+    else:
+        now_utc = now.astimezone(timezone.utc)
+    base_year = now_utc.astimezone(tz).year
+    for offset in range(0, 9):
+        try:
+            candidate_local = datetime(base_year + offset, month, day, hour, minute, tzinfo=tz)
+        except ValueError:
+            continue
+        candidate_utc = candidate_local.astimezone(timezone.utc)
+        if candidate_utc >= now_utc:
+            return candidate_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
+
+
+def _resets_from_line(
+    line: str, *, now: datetime | None = None, harness: str = "unknown",
+) -> str | None:
     match = _ISO_STAMP.search(line)
-    return match.group(0) if match else None
+    if match:
+        return match.group(0)
+    return _parse_named_reset(line, now=now, harness=harness)
 
 
-def _parse_headed_usage(text: str, *, collapse_max: bool, weekly_requires_all_models: bool) -> list[WindowReading]:
+def _record_reading(
+    found: dict[str, WindowReading],
+    window: str,
+    used: float,
+    resets_at: str | None,
+    *,
+    collapse_max: bool,
+) -> None:
+    previous = found.get(window)
+    if previous is None:
+        found[window] = WindowReading(window, used, resets_at, "")
+        return
+    if not collapse_max:
+        found[window] = WindowReading(
+            window, used, resets_at if resets_at is not None else previous.resets_at, "",
+        )
+        return
+    if used > previous.used_percent or (
+        used == previous.used_percent and resets_at is not None and previous.resets_at is None
+    ):
+        found[window] = WindowReading(
+            window, used, resets_at if resets_at is not None else previous.resets_at, "",
+        )
+
+
+def _warn_unrecognised(harness: str, text: str) -> None:
+    stripped = (text or "").strip()
+    if not stripped:
+        return
+    compact = " ".join(stripped.split())
+    if len(compact) > 120:
+        compact = compact[:117] + "..."
+    logger.warning("unrecognised %s /usage output: %s", harness, compact)
+
+
+def _parse_headed_usage(
+    text: str,
+    *,
+    collapse_max: bool,
+    weekly_requires_all_models: bool,
+    now: datetime | None = None,
+    harness: str = "unknown",
+) -> list[WindowReading]:
     current: str | None = None
     found: dict[str, WindowReading] = {}
     for raw in text.splitlines():
@@ -99,36 +267,91 @@ def _parse_headed_usage(text: str, *, collapse_max: bool, weekly_requires_all_mo
         lowered = line.lower()
         if lowered.startswith("current session"):
             current = "5h"
-            continue
-        if lowered.startswith("current week"):
+        elif lowered.startswith("current week"):
             if weekly_requires_all_models and "all models" not in lowered:
                 current = None
-            else:
-                current = "weekly"
+                continue
+            current = "weekly"
+        else:
+            if current is None:
+                continue
+            percent = _PERCENT_USED.match(line)
+            if percent:
+                used = float(percent.group(1))
+                previous = found.get(current)
+                _record_reading(
+                    found,
+                    current,
+                    used,
+                    previous.resets_at if previous and not collapse_max else None,
+                    collapse_max=collapse_max,
+                )
+                continue
+            if lowered.startswith("resets"):
+                stamp = _resets_from_line(line, now=now, harness=harness)
+                if current in found and stamp:
+                    prev = found[current]
+                    found[current] = WindowReading(prev.window, prev.used_percent, stamp, prev.observed_at)
             continue
-        if current is None:
-            continue
-        percent = _PERCENT_USED.match(line)
-        if percent:
-            used = float(percent.group(1))
-            previous = found.get(current)
-            if previous is None or (collapse_max and used >= previous.used_percent) or not collapse_max:
-                found[current] = WindowReading(current, used, previous.resets_at if previous else None, "")
-            continue
-        if lowered.startswith("resets"):
-            stamp = _resets_from_line(line)
-            if current in found and stamp:
-                prev = found[current]
-                found[current] = WindowReading(prev.window, prev.used_percent, stamp, prev.observed_at)
+
+        inline = _INLINE_PERCENT_USED.search(line)
+        if inline:
+            used = float(inline.group(1))
+            stamp = _resets_from_line(line, now=now, harness=harness)
+            _record_reading(found, current, used, stamp, collapse_max=collapse_max)
     return list(found.values())
 
 
-def parse_claude_usage_text(text: str) -> list[WindowReading]:
-    return _parse_headed_usage(text, collapse_max=False, weekly_requires_all_models=True)
+def _agy_tsv_window(label: str) -> str | None:
+    lowered = label.strip().lower()
+    if "weekly" in lowered:
+        return "weekly"
+    if "five hour" in lowered or "5 hour" in lowered or "5h" in lowered:
+        return "5h"
+    return None
 
 
-def parse_agy_usage_text(text: str) -> list[WindowReading]:
-    return _parse_headed_usage(text, collapse_max=True, weekly_requires_all_models=False)
+def _parse_agy_tsv(
+    text: str, *, now: datetime | None = None, harness: str = "agy",
+) -> list[WindowReading]:
+    found: dict[str, WindowReading] = {}
+    for raw in text.splitlines():
+        if "\t" not in raw:
+            continue
+        parts = [part.strip() for part in raw.split("\t")]
+        if len(parts) < 3:
+            continue
+        window = _agy_tsv_window(parts[1])
+        if window is None:
+            continue
+        pct_match = _PCT_ONLY.match(parts[2])
+        if not pct_match:
+            continue
+        pct = float(pct_match.group(1))
+        used = round(100.0 - pct, 6) if "remaining" in parts[1].lower() else pct
+        stamp = _resets_from_line(parts[3], now=now, harness=harness) if len(parts) >= 4 else None
+        _record_reading(found, window, used, stamp, collapse_max=True)
+    return list(found.values())
+
+
+def parse_claude_usage_text(text: str, *, now: datetime | None = None) -> list[WindowReading]:
+    readings = _parse_headed_usage(
+        text, collapse_max=False, weekly_requires_all_models=True, now=now, harness="claude",
+    )
+    if not readings:
+        _warn_unrecognised("claude", text)
+    return readings
+
+
+def parse_agy_usage_text(text: str, *, now: datetime | None = None) -> list[WindowReading]:
+    readings = _parse_agy_tsv(text, now=now, harness="agy")
+    if not readings:
+        readings = _parse_headed_usage(
+            text, collapse_max=True, weekly_requires_all_models=False, now=now, harness="agy",
+        )
+    if not readings:
+        _warn_unrecognised("agy", text)
+    return readings
 
 
 def _unix_to_iso(value: object) -> str | None:
@@ -305,7 +528,7 @@ def weekly_cost_usd(conn, harness: str, *, now: datetime) -> float:
     try:
         row = conn.execute(
             """SELECT COALESCE(SUM(total_cost_usd), 0)
-                 FROM cost_entries
+                 FROM cost_entries_effective
                 WHERE session_date >= ?
                   AND (lower(COALESCE(harness, agent)) = lower(?))""",
             (cutoff, harness),
@@ -468,9 +691,9 @@ def capture_harness(
         if entry.get("cli_usage_cmd"):
             text = capture_cli_text(entry["cli_usage_cmd"], runner=runner)
             if name == "agy":
-                readings = parse_agy_usage_text(text)
+                readings = parse_agy_usage_text(text, now=current)
             else:
-                readings = parse_claude_usage_text(text)
+                readings = parse_claude_usage_text(text, now=current)
             staleness = {item.window: 0 for item in readings}
         elif name == "codex":
             found = _newest_codex_rate_limits(_codex_sessions_root(entry))

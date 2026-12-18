@@ -33,3 +33,15 @@ def test_welcome_fork_non_interactive_defaults_to_accelerate(tmp_path: Path):
     res = classify_repository(str(tmp_path))
     choice = prompt_welcome_fork(res, interactive=False)
     assert choice == "accelerate_existing"
+
+
+def test_classify_repository_counts_common_stack_extensions(tmp_path: Path):
+    (tmp_path / "main.cs").write_text("class Main {}\n")
+    (tmp_path / "app.kts").write_text("fun main() {}\n")
+    (tmp_path / "frontend.jsx").write_text("export default App\n")
+
+    res = classify_repository(str(tmp_path))
+
+    assert res.repo_type == RepoType.BROWNFIELD
+    assert res.code_file_count == 3
+    assert res.languages == {".cs": 1, ".kts": 1, ".jsx": 1}

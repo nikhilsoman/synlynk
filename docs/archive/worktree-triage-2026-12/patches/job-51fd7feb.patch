@@ -1,0 +1,13 @@
+diff --git a/README.md b/README.md
+index d0f8caeb..4080668b 100644
+--- a/README.md
++++ b/README.md
+@@ -15,7 +15,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
+ 
+ **v0.40.0:** Harness Parity Phase 3 brings live routing, manifest validation, CLI-version preflight checks, fail-closed local harness gates, and dual-ledger attribution to the dispatch workflow.
+ 
+-6351 tests collected.
++6634 tests collected.
+ 
+ ## Install
+ 

@@ -255,7 +255,7 @@ CREATE TABLE IF NOT EXISTS daemon_jobs (
     resolved_model TEXT,
     task_type TEXT,
     task_type_explicit INTEGER,
-    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other')),
+    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other', 'shadow_review')),
     requested_harness TEXT,
     actual_harness TEXT,
     fallback_reason TEXT,
@@ -518,7 +518,13 @@ CREATE TABLE IF NOT EXISTS approval_tickets (
     opened_at     TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     resolved_at   TIMESTAMP,
     consumed_at   TIMESTAMP,
-    constituent_story_ids TEXT
+    constituent_story_ids TEXT,
+    theme         TEXT,
+    goal_id       TEXT,
+    part_index    INTEGER DEFAULT 1,
+    total_parts   INTEGER DEFAULT 1,
+    continuation_ticket_url TEXT,
+    split_reason  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_approval_tickets_story_action ON approval_tickets(story_id, action, status);
 
@@ -684,6 +690,7 @@ SELECT
     ELSE 'planned'
   END AS computed_status,
   MIN(deadline) AS target_date,
+  MAX(arc_release_anchor) AS release_anchor,
   COALESCE(
     (SELECT goal_id FROM goals g WHERE g.arc_version = goals.arc_version AND g.phase_title IS NULL ORDER BY g.id LIMIT 1),
     MIN(goal_id)
@@ -742,17 +749,19 @@ _ROADMAP_TRIGGERS = """
 CREATE TRIGGER IF NOT EXISTS trg_roadmap_arcs_insert
 INSTEAD OF INSERT ON roadmap_arcs
 BEGIN
-  INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status)
+  INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, arc_release_anchor, placement_status)
   VALUES (
     COALESCE(NEW.goal_id, 'arc-goal-' || hex(randomblob(4))),
     COALESCE(NEW.title, NEW.version),
     'Outcome for ' || NEW.version,
     CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE COALESCE(NEW.status, 'active') END,
     NEW.version,
+    NEW.release_anchor,
     'placed'
   )
   ON CONFLICT(goal_id) DO UPDATE SET
     arc_version = excluded.arc_version,
+    arc_release_anchor = excluded.arc_release_anchor,
     placement_status = 'placed',
     status = excluded.status,
     outcome = CASE WHEN excluded.outcome != excluded.arc_version THEN excluded.outcome ELSE goals.outcome END;
@@ -762,7 +771,8 @@ CREATE TRIGGER IF NOT EXISTS trg_roadmap_arcs_update
 INSTEAD OF UPDATE ON roadmap_arcs
 BEGIN
   UPDATE goals
-  SET status = CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE NEW.status END
+  SET status = CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE NEW.status END,
+      arc_release_anchor = COALESCE(NEW.release_anchor, arc_release_anchor)
   WHERE arc_version = OLD.version;
 END;
 
@@ -921,6 +931,29 @@ def _execute_script_statements(conn, script: str) -> None:
         raise sqlite3.OperationalError("incomplete SQL statement in trigger script")
 
 
+def ensure_cost_entries_effective_view(conn) -> None:
+    """Ensure cost_entries_effective view exists whenever cost_entries table exists."""
+    import sqlite3
+    has_table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cost_entries'"
+    ).fetchone()
+    if has_table:
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(cost_entries)")}
+        condition = "WHERE COALESCE(estimate_basis, '') != 'superseded_by_transcript'" if "estimate_basis" in cols else ""
+        view_sql = f"SELECT * FROM cost_entries {condition}".strip()
+        try:
+            conn.execute(f"CREATE VIEW IF NOT EXISTS cost_entries_effective AS {view_sql}")
+        except sqlite3.OperationalError as exc:
+            if "already exists" in str(exc).lower():
+                return
+            # If the database is opened in read-only mode, persistent CREATE VIEW fails.
+            # Create a TEMP VIEW in the in-memory temp schema instead.
+            try:
+                conn.execute(f"CREATE TEMP VIEW IF NOT EXISTS cost_entries_effective AS {view_sql}")
+            except sqlite3.OperationalError:
+                pass
+
+
 def ensure_derived_roadmap_views(conn) -> None:
     """Ensure goals table has placement columns and instantiate derived roadmap views."""
     import sqlite3
@@ -936,6 +969,7 @@ def ensure_derived_roadmap_views(conn) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(goals)")}
     for col, defn in (
         ("arc_version", "TEXT"),
+        ("arc_release_anchor", "TEXT"),
         ("phase_title", "TEXT"),
         ("placement_status", "TEXT"),
         ("arc_uid", "TEXT"),

@@ -168,6 +168,7 @@ def _ready_stories() -> list:
     try:
         rows = conn.execute(
             "SELECT story_id, title, role FROM stories WHERE readiness='ready' "
+            "AND status NOT IN ('done', 'merged', 'shipped', 'archived') "
             "AND NOT EXISTS (SELECT 1 FROM daemon_jobs dj "
             "WHERE dj.story_id=stories.story_id "
             "AND dj.status IN ('queued','running','done'))"
@@ -178,6 +179,18 @@ def _ready_stories() -> list:
         ]
     finally:
         conn.close()
+
+
+def _resolve_task_type_for_role(role: Optional[str]) -> str:
+    """Resolve task_type respecting role_task_type_compat (gh:#5572)."""
+    clean_role = (role or "dev").strip().lower()
+    if clean_role == "qa":
+        return "test"
+    elif clean_role == "architect":
+        return "review"
+    elif clean_role == "pm":
+        return "pm"
+    return "implement"
 
 
 def _resolve_harness(role: str, repo_path: str) -> str:
@@ -194,10 +207,15 @@ def _resolve_harness(role: str, repo_path: str) -> str:
     return _FALLBACK_HARNESS
 
 
-def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
+def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
-    summary = {"advanced": 0, "parked": 0, "failed": 0}
+    summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
     repo_path = os.getcwd()
+
+    def record_failure(story_id: str, reason: str) -> None:
+        reason = reason[:500]
+        summary["failure_reasons"].append({"story_id": story_id, "reason": reason})
+        logger.warning("TPM sweep failed story %s: %s", story_id, reason)
 
     try:
         from synlynk.backlog import auto_promote_backlog
@@ -206,33 +224,38 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
         pass
 
     for story in _ready_stories():
+        story_role = story.get("role") or "dev"
+        task_type = _resolve_task_type_for_role(story_role)
+        action = f"task_dispatch:{task_type}"
         try:
             authority = check_authority(
-                "task_dispatch:implement",
-                role=story["role"],
+                action,
+                role=story_role,
                 repo_path=repo_path,
             )
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
             continue
         if not authority.allowed:
             summary["failed"] += 1
+            record_failure(story["story_id"], authority.reason or "authority denied")
             continue
 
         # Evaluate Asimov's Laws & Synlynk Invariants before dispatch
         asimov_ok, asimov_reason = evaluate_asimov_invariants(story, repo_path=repo_path)
         if not asimov_ok:
             summary["failed"] += 1
+            record_failure(story["story_id"], asimov_reason or "Asimov invariant denied")
             continue
 
         if authority.requires_approval:
-            action = "task_dispatch:implement"
             resolved_ticket = _find_ticket(story["story_id"], action, "resolved")
             if not resolved_ticket:
                 resolved_ticket = _find_proposal_approval_for_story(story["story_id"])
 
             if resolved_ticket:
-                if resolved_ticket.get("action") == "task_dispatch:implement":
+                if resolved_ticket.get("action") == action:
                     _mark_ticket_consumed(resolved_ticket["id"])
                 # Fall through to dispatch below, same as an allowed authority.
             else:
@@ -255,18 +278,19 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 continue
 
         try:
-            harness = _resolve_harness(story["role"], repo_path)
+            harness = _resolve_harness(story_role, repo_path)
             dispatch_agent(
                 harness,
                 story["title"],
                 story_id=story["story_id"],
-                task_type="implement",
+                task_type=task_type,
                 context_mode="full",
-                role=story["role"],
+                role=story_role,
             )
             summary["advanced"] += 1
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
 
     return summary
 
@@ -324,12 +348,16 @@ def _fetch_github_intent_events(conn=None) -> list[dict]:
                     "text": f"{issue.get('title', '')}\n\n{issue.get('body', '')}".strip(),
                     "url": issue.get("url", ""),
                 })
-            comments_response = run_gh_as_role(
-                "tpm", ["issue", "view", str(number), "--json", "comments"], timeout=15,
-            )
-            if comments_response.returncode != 0:
+            try:
+                comments_response = run_gh_as_role(
+                    "tpm", ["issue", "view", str(number), "--json", "comments"], timeout=15,
+                )
+                if comments_response.returncode != 0:
+                    continue
+                comments_data = json.loads(comments_response.stdout or "{}").get("comments", [])
+            except Exception:
                 continue
-            for comment in json.loads(comments_response.stdout or "{}").get("comments", []):
+            for comment in comments_data:
                 events.append({
                     "id": f"comment:{comment.get('id') or comment.get('url')}",
                     "kind": "comment", "text": comment.get("body", ""),
@@ -363,8 +391,8 @@ def run_tpm_wake_cycle() -> dict:
     conn = _get_db()
     try:
         archive_superseded_stories(conn=conn)
-        ingest_backlog(db_conn=conn, mine_specs=True)
-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
+        ingest_backlog(db_conn=conn)
+        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
 
         decide_resolved = 0
         for item in triaged_items:
@@ -539,7 +567,25 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
             return None
 
         ticket_id, release_ver, constituent_json, ticket_status = row[0], row[1], row[2], row[3]
-        if not constituent_json:
+
+        if not isinstance(release_ver, str) or not release_ver.strip() or not _is_release_version(release_ver) or not constituent_json:
+            return None
+
+        from synlynk.release_sop import get_current_repo_version
+
+        current_ver = get_current_repo_version(repo_root)
+        if _is_version_stale(release_ver, current_ver):
+            logger.info(
+                "Superseding release ticket %s for %s; repository VERSION is %s",
+                ticket_id,
+                release_ver,
+                current_ver,
+            )
+            conn.execute(
+                "UPDATE approval_tickets SET status='superseded' WHERE id=?",
+                (ticket_id,),
+            )
+            conn.commit()
             return None
 
         try:
@@ -559,11 +605,40 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
         pending = pending_count_row[0] if pending_count_row else 0
 
         if pending == 0:
-            logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
-            from synlynk.release_sop import execute_post_release_sop
+            from synlynk.release_sop import (
+                ReleasePublicationBlocked,
+                _publication_candidate,
+                assert_release_publication_enabled,
+                execute_post_release_sop,
+            )
 
-            res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
-            return {"release_version": release_ver, "sop_result": res}
+            try:
+                candidate = _publication_candidate(repo_root, release_ver)
+                assert_release_publication_enabled(candidate, repo_root=repo_root)
+                if candidate is None and _release_commit_exists(release_ver, repo_root):
+                    logger.info(
+                        "Release commit already exists for %s; skipping post-release SOP",
+                        release_ver,
+                    )
+                    conn.execute(
+                        "UPDATE approval_tickets SET status='shipped' WHERE id=?",
+                        (ticket_id,),
+                    )
+                    conn.commit()
+                    return None
+                logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
+                res = execute_post_release_sop(
+                    version=release_ver, repo_root=repo_root, dry_run=False, candidate=candidate,
+                )
+                return {"release_version": release_ver, "sop_result": res}
+            except ReleasePublicationBlocked as exc:
+                logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)
+                return {
+                    "release_version": release_ver,
+                    "blocked": True,
+                    "status": "blocked",
+                    "reason": str(exc),
+                }
         return None
     except Exception as exc:
         logger.warning("check_and_trigger_post_release failed: %s", exc)
@@ -571,6 +646,47 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
     finally:
         if own_conn:
             conn.close()
+
+
+def _release_commit_exists(version: str, repo_root: str) -> bool:
+    """Return whether git history contains the exact release commit for version."""
+    import re
+    import subprocess
+
+    clean_ver = version.lstrip("v").strip()
+    try:
+        result = subprocess.run(
+            [
+                "git", "-C", repo_root, "log", "--format=%s",
+                "--grep=^chore(release):", "--regexp-ignore-case",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+    release_subject = re.compile(
+        rf"(?<![\w.-])v?{re.escape(clean_ver)}(?![\w.-])",
+        re.IGNORECASE,
+    )
+    return any(
+        subject.lower().startswith("chore(release):")
+        and release_subject.search(subject.split(" (", 1)[0]) is not None
+        for subject in result.stdout.splitlines()
+    )
+
+
+def _is_release_version(version: str) -> bool:
+    """Return whether a release ticket identifier is a valid PEP 440 version."""
+    try:
+        from packaging.version import parse as parse_version
+
+        return not parse_version(version.lstrip("v")).__class__.__name__ == "LegacyVersion"
+    except (ImportError, TypeError, ValueError):
+        parts = version.lstrip("v").split(".")
+        return bool(parts) and all(part.isdigit() for part in parts)
 
 
 def poll_and_process_proposal_comments(conn=None) -> Optional[dict]:
@@ -740,6 +856,53 @@ def format_release_proposal_markdown(proposal: dict) -> str:
     else:
         lines.append("* **dev:** Core feature implementation and test suites.")
 
+    plan = proposal.get("packaging_plan")
+    if plan:
+        lines.append("\n---\n")
+        lines.append("## 📦 Packaging\n")
+        total_st = plan.total_stories
+        total_tok = plan.total_tokens
+        st_ceil = plan.limits.get("goal_story_ceiling", 30)
+        tok_ceil = plan.limits.get("goal_token_ceiling", 1500000)
+        ceilings_str = f"ceilings: {st_ceil} stories, {tok_ceil:,} tokens"
+        stats_str = f"{total_st} packageable stories, {total_tok:,} tokens ({ceilings_str})"
+
+        part_idx = proposal.get("part_index") or 1
+        total_p = proposal.get("total_parts") or (len(plan.parts) if plan.parts else 1)
+        independent_phase = proposal.get("independent_phase")
+        cont_ticket = proposal.get("continuation_ticket")
+
+        if independent_phase:
+            lines.append(f"* **Status:** independent phase {independent_phase} ({stats_str})")
+        elif total_p > 1:
+            split_reason = proposal.get("split_reason")
+            if not split_reason and plan.split_reasons:
+                split_reason = plan.split_reasons[0]
+            reason_str = f", {split_reason}" if split_reason else ""
+            remainder_str = f", remainder tracked in {cont_ticket}" if cont_ticket else ""
+            lines.append(f"* **Status:** part {part_idx} of {total_p}{reason_str}{remainder_str} ({stats_str})")
+        else:
+            lines.append(f"* **Status:** complete goal ({stats_str})")
+
+        if plan.context:
+            context_list = proposal.get("context_stories", [])
+            lines.append("\n### Context Stories (Underway / Umbrella / Open PR)")
+            if context_list:
+                for cs in context_list:
+                    cs_id = cs.get("story_id", "")
+                    cs_title = cs.get("title", "")
+                    cs_status = cs.get("status", "")
+                    lines.append(f"* `{cs_id}`: {cs_title} ({cs_status})")
+            else:
+                for cid in plan.context:
+                    lines.append(f"* `{cid}`")
+
+        cross_deps = proposal.get("cross_goal_dependencies", [])
+        if cross_deps:
+            lines.append("\n### Cross-Goal Dependencies (External)")
+            for cd in cross_deps:
+                lines.append(f"* `{cd[0]}` depends on `{cd[1]}` (outside this goal)")
+
     lines.append("\n---\n")
     lines.append("## 🔭 Roadmap Horizon (Book-End 2)")
     lines.append(f"* {proposal.get('bookend_horizon', 'Next scheduled milestone in roadmap.')}\n")
@@ -891,6 +1054,35 @@ def _derive_dynamic_bookends(rel_ver: str, conn, repo_root: str = ".") -> dict:
     }
 
 
+def _get_open_pr_story_ids(repo_root: str = ".") -> set[str]:
+    """Return story IDs referenced by currently open pull requests or branch names."""
+    import re
+    import subprocess
+    try:
+        res = subprocess.run(
+            ["gh", "pr", "list", "--state", "open", "--json", "headRefName,title,body"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            return set()
+        data = json.loads(res.stdout)
+        story_pattern = re.compile(r"\b(story-[A-Za-z0-9_-]+)\b")
+        found = set()
+        for item in data:
+            for field in ("headRefName", "title", "body"):
+                val = item.get(field) or ""
+                for m in story_pattern.findall(val):
+                    found.add(m)
+        return found
+    except Exception as exc:
+        logger.warning("Failed to query open PR story IDs: %s", exc)
+        return set()
+
+
 def _cluster_candidate_stories(stories_list: list[dict], target_count: int = 12) -> list[dict]:
     """Cluster candidate stories by thematic goal and subsystem proximity."""
     if len(stories_list) <= target_count:
@@ -958,14 +1150,24 @@ def _resolve_packaging_target(
     arc_cols = {row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()} if has_arcs else set()
     goal_cols = {row[1] for row in conn.execute("PRAGMA table_info(goals)").fetchall()} if has_goals else set()
 
+    # The third return value is version-bearing (the caller renders it as the
+    # proposal's release_version), so it must always be the arc's semver release
+    # anchor -- never the sequential arc-N display label that m0043 introduced.
+    arc_gid_sel = "goal_id" if "goal_id" in arc_cols else "NULL"
+    arc_anchor_sel = "release_anchor" if "release_anchor" in arc_cols else "NULL"
+    goal_anchor_sel = (
+        "arc_release_anchor" if "arc_release_anchor" in goal_cols else "NULL"
+    )
+
     # 1. Check if rel_ver is explicitly bound in roadmap_arcs with active stories
     if rel_ver and has_arcs:
         arc_row = conn.execute(
-            "SELECT version, title, goal_id FROM roadmap_arcs WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1" if "goal_id" in arc_cols else "SELECT version, title, NULL FROM roadmap_arcs WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1",
+            f"SELECT version, title, {arc_gid_sel}, {arc_anchor_sel} FROM roadmap_arcs "
+            "WHERE (version=? OR version=?) AND title IS NOT NULL LIMIT 1",
             (rel_ver, clean_ver),
         ).fetchone()
         if arc_row:
-            aver, title, arc_gid = arc_row[0], arc_row[1], arc_row[2]
+            aver, title, arc_gid, anchor = arc_row[0], arc_row[1], arc_row[2], arc_row[3]
             # Match either via goals.arc_version (when present) or directly via arc_row.goal_id
             has_stories = None
             if "arc_version" in goal_cols:
@@ -982,20 +1184,22 @@ def _resolve_packaging_target(
                     (arc_gid, arc_gid),
                 ).fetchone()
             if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
+                return has_stories[0], has_stories[1] or title, anchor or aver
 
-    # 2. Find next active arc with uncompleted stories (filtered to >= cur_base_ver so legacy arcs are excluded)
+    # 2. Find next active arc with uncompleted stories, filtering by the real
+    # release anchor rather than parsing the sequential display label.
     if has_arcs:
         active_arcs = conn.execute(
-            "SELECT version, title, goal_id FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL" if "goal_id" in arc_cols else "SELECT version, title, NULL FROM roadmap_arcs WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
+            f"SELECT version, title, {arc_gid_sel}, {arc_anchor_sel} FROM roadmap_arcs "
+            "WHERE status NOT IN ('shipped', 'done') AND version IS NOT NULL"
         ).fetchall()
         valid_arcs = []
-        for aver, title, arc_gid in active_arcs:
-            s_ver = _parse_semver(aver)
+        for aver, title, arc_gid, anchor in active_arcs:
+            s_ver = _parse_semver(anchor or aver)
             if s_ver and s_ver >= cur_base_ver:
-                valid_arcs.append((s_ver, aver, title, arc_gid))
+                valid_arcs.append((s_ver, aver, title, arc_gid, anchor))
         valid_arcs.sort(key=lambda x: x[0])
-        for _, aver, title, arc_gid in valid_arcs:
+        for _, aver, title, arc_gid, anchor in valid_arcs:
             has_stories = None
             if "arc_version" in goal_cols:
                 has_stories = conn.execute(
@@ -1011,9 +1215,7 @@ def _resolve_packaging_target(
                     (arc_gid, arc_gid),
                 ).fetchone()
             if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
-            if has_stories:
-                return has_stories[0], has_stories[1] or title, aver
+                return has_stories[0], has_stories[1] or title, anchor or aver
 
     # 3. Find active uncompleted goal in goals table with uncompleted stories
     if has_goals:
@@ -1022,16 +1224,20 @@ def _resolve_packaging_target(
         arc_v = "arc_version" if "arc_version" in goal_cols else "NULL"
         r_pri_order = "COALESCE(roadmap_priority, 'P9') ASC," if "roadmap_priority" in goal_cols else ""
         active_goals = conn.execute(
-            f"SELECT goal_id, id, {outcome}, {p_title}, {arc_v} FROM goals "
+            f"SELECT goal_id, id, {outcome}, {p_title}, {arc_v}, {goal_anchor_sel} FROM goals "
             f"WHERE status NOT IN ('done', 'shipped', 'archived') "
             f"ORDER BY {r_pri_order} id ASC"
         ).fetchall()
         valid_goals = []
-        for gid, num_id, outc, ptitle, aver in active_goals:
-            s_ver = _parse_semver(aver)
+        for gid, num_id, outc, ptitle, aver, ganchor in active_goals:
+            # Parse the semver anchor, not the display label: post-m0043 labels are
+            # arc-N, which _parse_semver cannot order and which would silently
+            # disable the legacy "< cur_base_ver" filter below.
+            resolved = ganchor or aver
+            s_ver = _parse_semver(resolved)
             if s_ver and s_ver < cur_base_ver:
                 continue
-            valid_goals.append((s_ver or (999,), gid or str(num_id), outc, ptitle, aver))
+            valid_goals.append((s_ver or (999,), gid or str(num_id), outc, ptitle, resolved))
         valid_goals.sort(key=lambda x: x[0])
         for _, target_gid, outc, ptitle, aver in valid_goals:
             has_stories = conn.execute(
@@ -1053,7 +1259,8 @@ def _resolve_packaging_target(
         aver = None
         if has_goals and "arc_version" in goal_cols:
             grow = conn.execute(
-                "SELECT arc_version FROM goals WHERE goal_id=? OR id=? LIMIT 1",
+                f"SELECT COALESCE({goal_anchor_sel}, arc_version) FROM goals "
+                "WHERE goal_id=? OR id=? LIMIT 1",
                 (target_gid, target_gid),
             ).fetchone()
             if grow and grow[0]:
@@ -1147,8 +1354,14 @@ def package_next_release_proposal(
             p_title = "phase_title" if "phase_title" in goal_cols else "NULL"
             outcome = "outcome" if "outcome" in goal_cols else "NULL"
             arc_v = "arc_version" if "arc_version" in goal_cols else "NULL"
+            # Version-bearing: prefer the semver anchor over the arc-N label.
+            anchor_v = (
+                f"COALESCE(arc_release_anchor, {arc_v})"
+                if "arc_release_anchor" in goal_cols
+                else arc_v
+            )
             grow = conn.execute(
-                f"SELECT {outcome}, {p_title}, {arc_v} FROM goals WHERE goal_id=? OR id=? LIMIT 1",
+                f"SELECT {outcome}, {p_title}, {anchor_v} FROM goals WHERE goal_id=? OR id=? LIMIT 1",
                 (resolved_target_goal, resolved_target_goal),
             ).fetchone()
             if grow:
@@ -1195,21 +1408,149 @@ def package_next_release_proposal(
 
             rel_ver = f"v{version_str}"
 
+        from synlynk.release_packaging import load_limits, plan_goal_release
+        limits = load_limits(repo_root)
+
+        packaging_plan = None
+        context_stories = []
+
         if resolved_target_goal:
-            # Goal-aware packaging per dec-fcec4295: package ready/draft stories sharing target_goal_id up to ~12 stories
+            # Goal-aware packaging per dec-fb8ce5f7: whole goal packaged via pure release planner
+            story_cols = {row[1] for row in conn.execute("PRAGMA table_info(stories)").fetchall()}
+            umbrella_col = "s.umbrella" if "umbrella" in story_cols else "0 as umbrella"
+            phase_col = "s.phase" if "phase" in story_cols else "NULL as phase"
+
             rows = conn.execute(
-                "SELECT s.story_id, s.title, s.role, s.estimated_tokens, s.gh_issue, s.goal_id "
+                f"SELECT s.story_id, s.title, s.role, s.estimated_tokens, s.gh_issue, s.goal_id, s.status, {umbrella_col}, {phase_col} "
                 "FROM stories s "
                 "WHERE (s.goal_id = ? OR s.goal_id = ?) "
                 "  AND s.status NOT IN ('done', 'archived') "
                 "ORDER BY CASE s.readiness WHEN 'ready' THEN 1 WHEN 'draft' THEN 2 WHEN 'advisory' THEN 3 ELSE 4 END, "
                 "  COALESCE(s.priority, 0) DESC, "
-                "  s.rowid ASC LIMIT 12",
+                "  s.rowid ASC",
                 (resolved_target_goal, resolved_target_goal),
             ).fetchall()
-            target_cap = 12
+
+            if not rows:
+                return None
+
+            goal_story_ids = {r[0] for r in rows}
+
+            # Read dependencies if table exists
+            deps = []
+            has_deps = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='story_dependencies'"
+            ).fetchone()
+            if has_deps and goal_story_ids:
+                dep_rows = conn.execute(
+                    "SELECT story_id, depends_on_story_id FROM story_dependencies"
+                ).fetchall()
+                deps = [(s1, s2) for s1, s2 in dep_rows if s1 in goal_story_ids or s2 in goal_story_ids]
+
+            # Read approved splits if table exists
+            approved_splits = set()
+            has_approvals = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='release_split_approvals'"
+            ).fetchone()
+            if has_approvals:
+                app_rows = conn.execute(
+                    "SELECT phase FROM release_split_approvals WHERE goal_id=?",
+                    (resolved_target_goal,),
+                ).fetchall()
+                approved_splits = {r[0] for r in app_rows}
+
+            # Read independent phases flag if table exists
+            independent_phases = False
+            has_flags = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goal_packaging_flags'"
+            ).fetchone()
+            if has_flags:
+                flag_row = conn.execute(
+                    "SELECT independent_phases FROM goal_packaging_flags WHERE goal_id=?",
+                    (resolved_target_goal,),
+                ).fetchone()
+                if flag_row and flag_row[0]:
+                    independent_phases = bool(flag_row[0])
+
+            open_pr_story_ids = _get_open_pr_story_ids(repo_root)
+
+            # Build planner input and check for unflagged umbrella patterns (gh:#5525)
+            import re
+            umbrella_pattern = re.compile(r"(?i)\b(fixes|part of)\s+#\d+\b")
+            umbrella_warnings = []
+
+            planner_stories = []
+            story_row_map = {}
+            for r in rows:
+                sid, title, role, tokens, gh_issue, gid, status, umbrella, phase = r
+                story_row_map[sid] = r
+                if not umbrella and title and umbrella_pattern.search(title):
+                    umbrella_warnings.append(f"Story {sid} looks like an umbrella; set the flag")
+                    logger.warning("Story %s looks like an umbrella; set the flag", sid)
+                planner_stories.append({
+                    "story_id": sid,
+                    "status": status,
+                    "umbrella": bool(umbrella),
+                    "has_open_pr": sid in open_pr_story_ids,
+                    "phase": phase,
+                    "estimated_tokens": tokens,
+                })
+
+            plan = plan_goal_release(
+                planner_stories,
+                deps,
+                limits,
+                approved_splits=approved_splits,
+                independent_phases=independent_phases,
+            )
+
+            if plan.escalation:
+                return {
+                    "escalation": plan.escalation,
+                    "goal_id": resolved_target_goal,
+                    "proposal": None,
+                }
+
+            packaging_plan = plan
+            candidate_stories = []
+            for sid in plan.parts[0] if plan.parts else []:
+                r = story_row_map[sid]
+                sid, title, role, tokens, gh_issue, gid = r[0], r[1], r[2] or "dev", r[3] or 25000, r[4], r[5]
+                inum = int(gh_issue) if gh_issue and str(gh_issue).isdigit() else None
+                candidate_stories.append({
+                    "story_id": sid,
+                    "issue_number": inum,
+                    "title": title,
+                    "role": role,
+                    "goal_id": gid,
+                    "harness": _resolve_harness(role, repo_root),
+                    "estimated_tokens": tokens,
+                    "estimated_cost_usd": round(tokens * 0.000002, 2),
+                    "status": "Ready",
+                })
+
+            for sid in plan.context:
+                r = story_row_map[sid]
+                sid, title, role, tokens, gh_issue, gid = r[0], r[1], r[2] or "dev", r[3] or 25000, r[4], r[5]
+                inum = int(gh_issue) if gh_issue and str(gh_issue).isdigit() else None
+                context_stories.append({
+                    "story_id": sid,
+                    "issue_number": inum,
+                    "title": title,
+                    "role": role,
+                    "goal_id": gid,
+                    "harness": _resolve_harness(role, repo_root),
+                    "estimated_tokens": tokens,
+                    "estimated_cost_usd": round(tokens * 0.000002, 2),
+                    "status": r[6],
+                })
+
+            # For goals, skip _cluster_candidate_stories truncation
+            clustered_stories = _cluster_candidate_stories(candidate_stories, target_count=len(candidate_stories))
+
         else:
-            # Orphan / maintenance stories: flat cap of 5 stories under maintenance theme
+            # Orphan / maintenance stories: flat cap of mixed_pool_cap stories under maintenance theme
+            mixed_cap = limits.get("mixed_pool_cap", 5)
             if has_goals:
                 query = (
                     "SELECT s.story_id, s.title, s.role, s.estimated_tokens, s.gh_issue, s.goal_id "
@@ -1219,39 +1560,40 @@ def package_next_release_proposal(
                     "  AND (s.goal_id IS NULL OR s.goal_id = '' OR g.id IS NULL) "
                     "ORDER BY CASE s.readiness WHEN 'advisory' THEN 1 WHEN 'ready' THEN 2 ELSE 3 END, "
                     "  COALESCE(s.priority, 0) DESC, "
-                    "  s.rowid DESC LIMIT 5"
+                    f"  s.rowid DESC LIMIT {mixed_cap}"
                 )
             else:
                 query = (
                     "SELECT story_id, title, role, estimated_tokens, gh_issue, goal_id FROM stories "
                     "WHERE (readiness='advisory' OR (readiness IN ('ready', 'draft') AND status NOT IN ('done', 'archived'))) "
-                    "ORDER BY CASE readiness WHEN 'advisory' THEN 1 WHEN 'ready' THEN 2 ELSE 3 END, rowid ASC LIMIT 5"
+                    "ORDER BY CASE readiness WHEN 'advisory' THEN 1 WHEN 'ready' THEN 2 ELSE 3 END, "
+                    f"rowid ASC LIMIT {mixed_cap}"
                 )
             rows = conn.execute(query).fetchall()
-            target_cap = 5
+            target_cap = mixed_cap
             resolved_theme = resolved_theme or "Maintenance & Operational Hardening"
 
-        if not rows:
-            return None
+            if not rows:
+                return None
 
-        candidate_stories = []
-        for r in rows:
-            sid, title, role, tokens, gh_issue, gid = r[0], r[1], r[2] or "dev", r[3] or 25000, r[4], r[5]
-            inum = int(gh_issue) if gh_issue and str(gh_issue).isdigit() else None
-            candidate_stories.append({
-                "story_id": sid,
-                "issue_number": inum,
-                "title": title,
-                "role": role,
-                "goal_id": gid,
-                "harness": _resolve_harness(role, repo_root),
-                "estimated_tokens": tokens,
-                "estimated_cost_usd": round(tokens * 0.000002, 2),
-                "status": "Ready",
-            })
+            candidate_stories = []
+            for r in rows:
+                sid, title, role, tokens, gh_issue, gid = r[0], r[1], r[2] or "dev", r[3] or 25000, r[4], r[5]
+                inum = int(gh_issue) if gh_issue and str(gh_issue).isdigit() else None
+                candidate_stories.append({
+                    "story_id": sid,
+                    "issue_number": inum,
+                    "title": title,
+                    "role": role,
+                    "goal_id": gid,
+                    "harness": _resolve_harness(role, repo_root),
+                    "estimated_tokens": tokens,
+                    "estimated_cost_usd": round(tokens * 0.000002, 2),
+                    "status": "Ready",
+                })
 
-        # Apply clustering with the goal-aware cap
-        clustered_stories = _cluster_candidate_stories(candidate_stories, target_count=target_cap)
+            clustered_stories = _cluster_candidate_stories(candidate_stories, target_count=target_cap)
+
         role_breakdown: dict[str, list[str]] = {}
         for s in clustered_stories:
             role_breakdown.setdefault(s["role"], []).append(s["title"])
@@ -1268,12 +1610,24 @@ def package_next_release_proposal(
             "bookend_wtd": meta["bookend_wtd"],
             "bookend_today": meta["bookend_today"],
             "stories": clustered_stories,
+            "context_stories": context_stories,
+            "packaging_plan": packaging_plan,
             "role_breakdown": role_breakdown,
             "bookend_horizon": meta["bookend_horizon"],
+            "warnings": umbrella_warnings if resolved_target_goal else [],
         }
     finally:
         if own_conn:
             conn.close()
+
+
+def _bump_semver(v: str) -> str:
+    """Return next patch version, e.g. v0.39.2 -> v0.39.3."""
+    clean = v.lstrip("v").strip()
+    parts = clean.split(".")
+    if len(parts) == 3 and parts[2].isdigit():
+        return f"v{parts[0]}.{parts[1]}.{int(parts[2]) + 1}"
+    return f"{v}.1"
 
 
 def dispatch_tpm_advisory_proposal(
@@ -1282,15 +1636,16 @@ def dispatch_tpm_advisory_proposal(
     assignee: str = "nikhilsoman",
     repo_root: str = ".",
 ) -> Optional[str]:
-    """Create a single-release proposal issue assigned to the operator if under max limit.
+    """Create release proposal issue(s) assigned to the operator if under max limit.
 
     Dedup guards:
-    1. Global cap: no more than ``max_active_proposals`` open release_proposal
-       tickets may exist at once.
-    2. Per-version dedup: if an open (or held) proposal already exists for the
-       same ``release_version``, skip filing a duplicate.
+    1. Global cap: no more than ``max_active_proposals`` open non-continuation
+       release_proposal tickets may exist at once (continuations are exempt per dec-fb8ce5f7).
+    2. Per-version/part dedup: if an open (or held) proposal already exists, skip duplicate.
+    3. Idempotent continuations and independent phase proposals filed transactionally.
     """
     from synlynk.db import _get_db
+    from synlynk.gh_role import run_gh_as_role
 
     own_conn = conn is None
     if own_conn:
@@ -1298,6 +1653,10 @@ def dispatch_tpm_advisory_proposal(
     try:
         proposal = package_next_release_proposal(conn=conn, repo_root=repo_root)
         if not proposal:
+            return None
+
+        if proposal.get("proposal") is None and proposal.get("escalation"):
+            logger.warning("Release packaging escalation for goal %s: %s", proposal.get("goal_id"), proposal["escalation"])
             return None
 
         rel_ver = proposal["release_version"]
@@ -1315,10 +1674,12 @@ def dispatch_tpm_advisory_proposal(
         except Exception as exc:
             logger.warning("Stale proposal auto-reconciliation failed: %s", exc)
 
-        # Check active unapproved proposals (global cap)
+        # Check active unapproved proposals (global cap - continuations exempt)
+        cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
+        part_filter = " AND (part_index IS NULL OR part_index <= 1)" if "part_index" in cols else ""
         try:
             count_row = conn.execute(
-                "SELECT COUNT(*) FROM approval_tickets WHERE action='release_proposal' AND status='open'"
+                f"SELECT COUNT(*) FROM approval_tickets WHERE action='release_proposal' AND status='open'{part_filter}"
             ).fetchone()
             val = count_row[0] if count_row else 0
             active_count = int(val) if isinstance(val, (int, float, str)) and str(val).isdigit() else 0
@@ -1326,8 +1687,25 @@ def dispatch_tpm_advisory_proposal(
             logger.warning("Failed to query active proposal count: %s", exc)
             active_count = 0
 
-        if active_count >= max_active_proposals:
-            return None
+        plan = proposal.get("packaging_plan")
+        target_goal = proposal.get("target_goal_id")
+
+        # Check if goal has independent_phases flag
+        is_independent_phases = False
+        if target_goal:
+            try:
+                has_flags = conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='goal_packaging_flags'"
+                ).fetchone()
+                if has_flags:
+                    fl_row = conn.execute(
+                        "SELECT independent_phases FROM goal_packaging_flags WHERE goal_id=?",
+                        (target_goal,),
+                    ).fetchone()
+                    if fl_row and fl_row[0]:
+                        is_independent_phases = bool(fl_row[0])
+            except Exception:
+                pass
 
         # Per-version dedup: skip if an open or held proposal already exists for this version
         try:
@@ -1345,66 +1723,255 @@ def dispatch_tpm_advisory_proposal(
         except Exception as exc:
             logger.warning("Per-version dedup check failed: %s", exc)
 
-        body = format_release_proposal_markdown(proposal)
-        title = f"[Proposal] {rel_ver}: {proposal['theme']}"
+        if active_count >= max_active_proposals:
+            return None
 
-        # Attempt to file GitHub issue via gh CLI as the TPM agent role
-        issue_url = None
+        # Determine parts to dispatch
+        num_parts = len(plan.parts) if (plan and plan.parts) else 1
+
+        if is_independent_phases and num_parts > 1:
+            # File independent proposals for each phase
+            first_url = None
+            cur_ver = rel_ver
+            for idx, part_story_ids in enumerate(plan.parts, 1):
+                # Query stories for this phase
+                part_stories = []
+                for sid in part_story_ids:
+                    srow = conn.execute(
+                        "SELECT story_id, title, role, estimated_tokens, gh_issue, goal_id, phase FROM stories WHERE story_id=?",
+                        (sid,),
+                    ).fetchone()
+                    if srow:
+                        inum = int(srow[4]) if srow[4] and str(srow[4]).isdigit() else None
+                        part_stories.append({
+                            "story_id": srow[0],
+                            "issue_number": inum,
+                            "title": srow[1],
+                            "role": srow[2] or "dev",
+                            "goal_id": srow[5],
+                            "harness": _resolve_harness(srow[2] or "dev", repo_root),
+                            "estimated_tokens": srow[3] or 25000,
+                            "estimated_cost_usd": round((srow[3] or 25000) * 0.000002, 2),
+                            "status": "Ready",
+                        })
+                phase_name = srow[6] if (srow and len(srow) > 6 and srow[6]) else f"phase-{idx}"
+                phase_theme = proposal["theme"]
+
+                part_proposal = dict(proposal)
+                part_proposal["release_version"] = cur_ver
+                part_proposal["theme"] = phase_theme
+                part_proposal["stories"] = part_stories
+                part_proposal["independent_phase"] = phase_name
+                part_proposal["part_index"] = idx
+                part_proposal["total_parts"] = num_parts
+
+                body = format_release_proposal_markdown(part_proposal)
+                title = f"[Proposal] {cur_ver}: {phase_theme}"
+
+                issue_url = None
+                try:
+                    res = run_gh_as_role(
+                        "tpm",
+                        [
+                            "issue", "create",
+                            "--title", title,
+                            "--body", body,
+                            "--assignee", assignee,
+                            "--label", "tpm-advisory,release-proposal",
+                        ],
+                        timeout=15,
+                    )
+                    if res.returncode == 0:
+                        issue_url = res.stdout.strip()
+                except Exception as exc:
+                    logger.error("gh issue create failed: %s", exc)
+
+                if not issue_url:
+                    issue_url = f"https://github.com/nikhilsoman/synlynk/issues/simulated-{int(os.getpid())}-{idx}"
+
+                if not first_url:
+                    first_url = issue_url
+
+                # Record in approval_tickets
+                constituent_ids = [s["story_id"] for s in part_stories]
+                try:
+                    conn.execute(
+                        "INSERT INTO approval_tickets (story_id, action, issue_url, status, constituent_story_ids, theme, goal_id, part_index, total_parts) "
+                        "VALUES (?, 'release_proposal', ?, 'open', ?, ?, ?, ?, ?)",
+                        (cur_ver, issue_url, json.dumps(constituent_ids), phase_theme, target_goal, idx, num_parts),
+                    )
+                    conn.commit()
+                except Exception as exc:
+                    logger.error("Failed to insert approval_ticket for independent phase %s: %s", cur_ver, exc)
+                cur_ver = _bump_semver(cur_ver)
+
+            return first_url
+
+        # Otherwise coupled continuation handling
+        part1_proposal = dict(proposal)
+        part1_proposal["part_index"] = 1
+        part1_proposal["total_parts"] = num_parts
+
+        # File part 1 issue
+        body1 = format_release_proposal_markdown(part1_proposal)
+        title1 = f"[Proposal] {rel_ver}: {proposal['theme']}"
+
+        issue_url1 = None
         try:
-            from synlynk.gh_role import run_gh_as_role
-
             res = run_gh_as_role(
                 "tpm",
                 [
                     "issue", "create",
-                    "--title", title,
-                    "--body", body,
+                    "--title", title1,
+                    "--body", body1,
                     "--assignee", assignee,
                     "--label", "tpm-advisory,release-proposal",
                 ],
                 timeout=15,
             )
             if res.returncode == 0:
-                issue_url = res.stdout.strip()
-            else:
-                logger.error(
-                    "gh issue create for %s failed (rc=%d): %s",
-                    rel_ver, res.returncode, res.stderr.strip() if hasattr(res, 'stderr') else "",
-                )
+                issue_url1 = res.stdout.strip()
         except Exception as exc:
             logger.error("gh issue create for %s raised: %s", rel_ver, exc)
-            issue_url = None
 
-        if not issue_url:
-            issue_url = f"https://github.com/nikhilsoman/synlynk/issues/simulated-{int(os.getpid())}"
+        if not issue_url1:
+            issue_url1 = f"https://github.com/nikhilsoman/synlynk/issues/simulated-{int(os.getpid())}-1"
 
-        # Record in approval_tickets table
-        constituent_ids = [s["story_id"] for s in proposal.get("stories", [])]
-        constituent_ids_json = json.dumps(constituent_ids)
+        constituent_ids1 = [s["story_id"] for s in proposal.get("stories", [])]
+        extra_cols = []
+        extra_vals = []
+        if "constituent_story_ids" in cols:
+            extra_cols.append("constituent_story_ids")
+            extra_vals.append(json.dumps(constituent_ids1))
+        if "theme" in cols:
+            extra_cols.append("theme")
+            extra_vals.append(proposal["theme"])
+        if "goal_id" in cols:
+            extra_cols.append("goal_id")
+            extra_vals.append(target_goal)
+        if "part_index" in cols:
+            extra_cols.append("part_index")
+            extra_vals.append(1)
+        if "total_parts" in cols:
+            extra_cols.append("total_parts")
+            extra_vals.append(num_parts)
+
+        col_list = "story_id, action, issue_url, status" + "".join(f", {c}" for c in extra_cols)
+        placeholders = "?, 'release_proposal', ?, 'open'" + ", ?" * len(extra_cols)
         try:
-            cols = {row[1] for row in conn.execute("PRAGMA table_info(approval_tickets)")}
-            extra_cols: list[str] = []
-            extra_vals: list[Any] = []
-            if "constituent_story_ids" in cols:
-                extra_cols.append("constituent_story_ids")
-                extra_vals.append(constituent_ids_json)
-            if "theme" in cols:
-                extra_cols.append("theme")
-                extra_vals.append(proposal["theme"])
-            col_list = "story_id, action, issue_url, status" + "".join(f", {c}" for c in extra_cols)
-            placeholders = "?, 'release_proposal', ?, 'open'" + ", ?" * len(extra_cols)
             conn.execute(
                 f"INSERT INTO approval_tickets ({col_list}) VALUES ({placeholders})",
-                (rel_ver, issue_url, *extra_vals),
+                (rel_ver, issue_url1, *extra_vals),
             )
             conn.commit()
         except Exception as exc:
             logger.error(
                 "Failed to insert approval_ticket for %s (%s): %s",
-                rel_ver, issue_url, exc,
+                rel_ver, issue_url1, exc,
             )
 
-        return issue_url
+        # If goal is split into multiple parts, file continuation transactionally
+        if num_parts > 1:
+            part2_ver = _bump_semver(rel_ver)
+            part2_theme = f"{proposal['theme']} (part 2)"
+            part2_story_ids = plan.parts[1]
+            part2_stories = []
+            for sid in part2_story_ids:
+                srow = conn.execute(
+                    "SELECT story_id, title, role, estimated_tokens, gh_issue, goal_id FROM stories WHERE story_id=?",
+                    (sid,),
+                ).fetchone()
+                if srow:
+                    inum = int(srow[4]) if srow[4] and str(srow[4]).isdigit() else None
+                    part2_stories.append({
+                        "story_id": srow[0],
+                        "issue_number": inum,
+                        "title": srow[1],
+                        "role": srow[2] or "dev",
+                        "goal_id": srow[5],
+                        "harness": _resolve_harness(srow[2] or "dev", repo_root),
+                        "estimated_tokens": srow[3] or 25000,
+                        "estimated_cost_usd": round((srow[3] or 25000) * 0.000002, 2),
+                        "status": "Ready",
+                    })
+
+            part2_proposal = dict(proposal)
+            part2_proposal["release_version"] = part2_ver
+            part2_proposal["theme"] = part2_theme
+            part2_proposal["stories"] = part2_stories
+            part2_proposal["part_index"] = 2
+            part2_proposal["total_parts"] = num_parts
+
+            body2 = format_release_proposal_markdown(part2_proposal)
+            title2 = f"[Proposal] {part2_ver}: {part2_theme}"
+
+            # Check if continuation already exists
+            existing_cont = None
+            if "goal_id" in cols and "part_index" in cols:
+                existing_cont = conn.execute(
+                    "SELECT issue_url FROM approval_tickets WHERE action='release_proposal' AND goal_id=? AND part_index=2 AND status IN ('open', 'held')",
+                    (target_goal,),
+                ).fetchone()
+
+            issue_url2 = existing_cont[0] if existing_cont else None
+            if not issue_url2:
+                try:
+                    res2 = run_gh_as_role(
+                        "tpm",
+                        [
+                            "issue", "create",
+                            "--title", title2,
+                            "--body", body2,
+                            "--assignee", assignee,
+                            "--label", "tpm-advisory,release-proposal",
+                        ],
+                        timeout=15,
+                    )
+                    if res2.returncode == 0:
+                        issue_url2 = res2.stdout.strip()
+                except Exception as exc:
+                    logger.error("gh issue create for continuation %s raised: %s", part2_ver, exc)
+
+                if not issue_url2:
+                    issue_url2 = f"https://github.com/nikhilsoman/synlynk/issues/simulated-{int(os.getpid())}-2"
+
+                extra_cols2 = []
+                extra_vals2 = []
+                if "constituent_story_ids" in cols:
+                    extra_cols2.append("constituent_story_ids")
+                    extra_vals2.append(json.dumps(part2_story_ids))
+                if "theme" in cols:
+                    extra_cols2.append("theme")
+                    extra_vals2.append(part2_theme)
+                if "goal_id" in cols:
+                    extra_cols2.append("goal_id")
+                    extra_vals2.append(target_goal)
+                if "part_index" in cols:
+                    extra_cols2.append("part_index")
+                    extra_vals2.append(2)
+                if "total_parts" in cols:
+                    extra_cols2.append("total_parts")
+                    extra_vals2.append(num_parts)
+                if "split_reason" in cols and plan.split_reasons:
+                    extra_cols2.append("split_reason")
+                    extra_vals2.append(plan.split_reasons[0])
+
+                col_list2 = "story_id, action, issue_url, status" + "".join(f", {c}" for c in extra_cols2)
+                placeholders2 = "?, 'release_proposal', ?, 'open'" + ", ?" * len(extra_cols2)
+                conn.execute(
+                    f"INSERT INTO approval_tickets ({col_list2}) VALUES ({placeholders2})",
+                    (part2_ver, issue_url2, *extra_vals2),
+                )
+
+                # Link continuation to part 1 ticket
+                if "continuation_ticket_url" in cols:
+                    conn.execute(
+                        "UPDATE approval_tickets SET continuation_ticket_url=? WHERE issue_url=?",
+                        (issue_url2, issue_url1),
+                    )
+                conn.commit()
+
+        return issue_url1
     finally:
         if own_conn:
             conn.close()
@@ -1592,4 +2159,29 @@ def process_proposal_comments(
     finally:
         if own_conn:
             conn.close()
+
+
+from synlynk.maintainer_registry import register_action as _register_tpm_action
+
+_register_tpm_action(
+    role_slug="tpm",
+    name="wake_cycle",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: run_tpm_wake_cycle(),
+)
+_register_tpm_action(
+    role_slug="tpm",
+    name="advisory_proposal",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: {"proposal_url": dispatch_tpm_advisory_proposal()},
+)
+_register_tpm_action(
+    role_slug="tpm",
+    name="sweep_pass",
+    default_config={"enabled": True, "mode": "promote", "notify_slack": False},
+    filter_schema=[],
+    run_fn=lambda **kwargs: run_sweep_pass(),
+)
 

@@ -22,12 +22,14 @@ def _quad_harness_billing():
     }
 
 
-def test_repository_config_has_quad_harness_subscription_billing():
+def test_repository_config_has_five_harness_subscription_billing():
     billing = json.loads(BILLING_PATH.read_text())["harness_billing"]
+    harnesses = (*HARNESSES, "muse")
 
-    assert set(billing) == set(HARNESSES)
-    assert sum(item["monthly_base_fee_usd"] for item in billing.values()) == pytest.approx(90.0)
-    for harness in HARNESSES:
+    assert set(billing) == set(harnesses)
+    assert sum(item["monthly_base_fee_usd"] for item in billing.values()) == pytest.approx(98.0)
+    assert billing["muse"]["monthly_base_fee_usd"] == 8.0
+    for harness in harnesses:
         assert billing[harness]["payment_mode"] == "subscription"
         assert billing[harness]["projected_monthly_tokens"] == 10_000_000
         assert billing[harness]["allow_extra_usage"] is False

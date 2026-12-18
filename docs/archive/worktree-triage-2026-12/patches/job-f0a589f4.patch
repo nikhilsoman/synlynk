@@ -1,0 +1,758 @@
+diff --git a/synlynk/release_approval.py b/synlynk/release_approval.py
+index d6395ded..5fec1d7e 100644
+--- a/synlynk/release_approval.py
++++ b/synlynk/release_approval.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ import hashlib
+ import re
++import subprocess
+ from dataclasses import dataclass
+ from datetime import datetime, timedelta
+ from typing import Any
+@@ -20,6 +21,16 @@ class Candidate:
+     changelog_digest: str
+ 
+ 
++def build_candidate(root: str) -> Candidate:
++    """Read the release manifest from one immutable commit."""
++    def git(*args: str) -> str:
++        return subprocess.check_output(["git", *args], cwd=root, text=True, timeout=15)
++
++    sha = git("rev-parse", "--verify", "HEAD").strip()
++    version = git("show", f"{sha}:VERSION").strip()
++    return Candidate(version, sha, changelog_digest(git("show", f"{sha}:CHANGELOG.md"), version))
++
++
+ @dataclass(frozen=True)
+ class ApprovalResult:
+     approved: bool
+diff --git a/synlynk/release_publish.py b/synlynk/release_publish.py
+index 412ca72d..12daf2c0 100644
+--- a/synlynk/release_publish.py
++++ b/synlynk/release_publish.py
+@@ -7,6 +7,7 @@ import sys
+ from typing import Optional
+ 
+ from synlynk.db import _get_db, _try_sync_arc_by_version
++from synlynk.release_approval import Candidate
+ 
+ 
+ def _validate_release_closeout(version: str) -> None:
+@@ -115,7 +116,10 @@ def _restore_release_files(root: str) -> None:
+     _release_git(root, "clean", "-fd", "--", *_RELEASE_PATHS)
+ 
+ 
+-def _run_auto_publish(root: str, requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool) -> None:
++def _run_auto_publish(
++    root: str, requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool,
++    candidate: Optional[Candidate] = None,
++) -> None:
+     import fcntl
+     from pathlib import Path
+ 
+@@ -126,11 +130,12 @@ def _run_auto_publish(root: str, requested_version: Optional[str], minor: bool,
+         except BlockingIOError as exc:
+             raise RuntimeError("Auto-publish is already running in this worktree") from exc
+         _publish_release_from_worktree(root, git_dir / "synlynk-release-pending", requested_version, minor,
+-                                       waivers, pr_mode)
++                                       waivers, pr_mode, candidate)
+ 
+ 
+ def _publish_release_from_worktree(
+     root: str, pending: "Path", requested_version: Optional[str], minor: bool, waivers: dict, pr_mode: bool,
++    candidate: Optional[Candidate] = None,
+ ) -> None:
+     from synlynk.release_sop import (
+         create_and_push_git_tag,
+@@ -145,6 +150,8 @@ def _publish_release_from_worktree(
+         raise RuntimeError("Auto-publish requires a clean Git worktree before release generation")
+ 
+     head = _release_git(root, "rev-parse", "HEAD").strip()
++    if candidate and head != candidate.commit_sha:
++        raise RuntimeError("HEAD changed after release approval verification")
+     base = head
+     if pending.exists():
+         base, version = pending.read_text(encoding="utf-8").split()
+@@ -156,6 +163,8 @@ def _publish_release_from_worktree(
+                 raise RuntimeError(f"HEAD changed while release v{version} was pending")
+             if _release_git(root, "show", "HEAD:VERSION").strip() != version:
+                 raise RuntimeError(f"HEAD VERSION does not match pending release v{version}")
++    elif candidate:
++        version = candidate.version
+     else:
+         _, version = _resolve_release_version(root, requested_version, minor)
+ 
+@@ -163,7 +172,12 @@ def _publish_release_from_worktree(
+         raise RuntimeError(f"Invalid auto-publish version: {version!r}")
+     _release_git(root, "check-ref-format", f"refs/tags/v{version}")
+     _validate_release_closeout(version)
+-    if head == base:
++    if candidate:
++        if version != candidate.version:
++            raise RuntimeError(f"Pending release v{version} does not match the approved candidate")
++        if not pending.exists():
++            pending.write_text(f"{head}\n{version}\n", encoding="utf-8")
++    elif head == base:
+         # Record the intended version before generation so a committed cut can
+         # be resumed even if the process exits immediately after git commit.
+         pending.write_text(f"{base}\n{version}\n", encoding="utf-8")
+@@ -181,16 +195,17 @@ def _publish_release_from_worktree(
+ 
+     validate_local_release_tag(version, repo_root=root)
+     try:
+-        _release_git(root, "push", "--no-follow-tags", "origin", "HEAD:refs/heads/main")
++        _release_git(root, "push", "--no-follow-tags", "origin",
++                     f"{candidate.commit_sha if candidate else 'HEAD'}:refs/heads/main")
+     except RuntimeError as exc:
+         raise RuntimeError(f"release branch push failed: {exc}") from exc
+ 
+-    tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True)
++    tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True, candidate=candidate)
+     if not tag_ok:
+         raise RuntimeError(tag_msg)
+     print(f"[x] release tag v{version}: {tag_msg}")
+     gh_ok, gh_msg = publish_github_release(
+-        version, notes=extract_release_notes(version, repo_root=root), repo_root=root,
++        version, notes=extract_release_notes(version, repo_root=root), repo_root=root, candidate=candidate,
+     )
+     if not gh_ok:
+         raise RuntimeError(gh_msg)
+@@ -256,14 +271,21 @@ def cmd_release(
+         if not authority.allowed:
+             raise RuntimeError(f"Release refused: role {role!r} is not authorized to cut a release per policy.json.")
+         if publishing:
+-            from synlynk.release_sop import assert_release_publication_enabled
++            from synlynk.release_sop import (
++                ReleasePublicationBlocked,
++                _publication_candidate,
++                assert_release_publication_enabled,
++            )
+ 
+-            assert_release_publication_enabled()
+-            if authority.requires_approval:
++            candidate = _publication_candidate(root, version)
++            assert_release_publication_enabled(candidate, repo_root=root)
++            if candidate and minor:
++                raise ReleasePublicationBlocked("Prepare and approve the minor release before publishing")
++            if authority.requires_approval and (candidate is None or authority.reason != "named_release"):
+                 raise RuntimeError(f"Auto-publish requires human approval per policy.json: {authority.reason}")
+ 
+     if publishing:
+-        _run_auto_publish(root, version, minor, waivers, pr_mode)
++        _run_auto_publish(root, version, minor, waivers, pr_mode, candidate)
+         return
+ 
+     current_version, next_version = _resolve_release_version(root, version, minor)
+diff --git a/synlynk/release_sop.py b/synlynk/release_sop.py
+index 1eb57100..ca728b83 100644
+--- a/synlynk/release_sop.py
++++ b/synlynk/release_sop.py
+@@ -13,8 +13,15 @@ from __future__ import annotations
+ import json
+ import logging
+ import os
++import re
+ import subprocess
++from datetime import datetime, timezone
+ from typing import Any, Dict, List, Optional
++from uuid import uuid4
++
++from synlynk import policy, release_approval_github as approval_github
++from synlynk.release_approval import ApprovalResult, Candidate, build_candidate
++from synlynk.release_gate_config import load_gate_config
+ 
+ logger = logging.getLogger(__name__)
+ 
+@@ -23,11 +30,80 @@ class ReleasePublicationBlocked(RuntimeError):
+     """Raised when release publication is held closed pending gh:#5706."""
+ 
+ 
+-def assert_release_publication_enabled() -> None:
+-    """Fail closed while release publication is disabled pending an authorized release coordinator."""
+-    raise ReleasePublicationBlocked(
+-        "Release publication is disabled pending an authorized release coordinator (gh:#5706)."
+-    )
++_PUBLICATION_HOLD = "Release publication is disabled pending an authorized release coordinator (gh:#5706)."
++
++
++def _approval_repo(root: str) -> str:
++    repos = set()
++    for flags in ((), ("--push",)):
++        urls = subprocess.check_output(
++            ["git", "remote", "get-url", *flags, "--all", "origin"], cwd=root, text=True, timeout=15,
++        ).splitlines()
++        if len(urls) != 1:
++            raise ValueError("expected a single GitHub origin")
++        match = re.fullmatch(
++            r"(?:https://github\.com/|ssh://git@github\.com/|git@github\.com:)"
++            r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+?)(?:\.git)?/?",
++            urls[0],
++        )
++        if not match:
++            raise ValueError("expected a GitHub origin")
++        repos.add(match[1].lower())
++    if len(repos) != 1:
++        raise ValueError("GitHub origin fetch and push repositories differ")
++    return repos.pop()
++
++
++def _publication_candidate(root: str, version: str | None = None) -> Candidate | None:
++    try:
++        config = load_gate_config(policy.load_policy(root))
++        if config.mode == "off":
++            return None
++        candidate = build_candidate(root)
++        if version and candidate.version != version.lstrip("v"):
++            raise ValueError(f"requested version v{version.lstrip('v')} does not match committed VERSION")
++        return candidate
++    except Exception as exc:
++        raise ReleasePublicationBlocked(f"Cannot build release candidate: {exc}") from exc
++
++
++def assert_release_publication_enabled(
++    candidate: Candidate | None = None, *, repo_root: str = ".",
++) -> ApprovalResult:
++    """Require live approval for the exact candidate before publication."""
++    if candidate is None:
++        raise ReleasePublicationBlocked(_PUBLICATION_HOLD)
++    mode = "invalid"
++    try:
++        config = load_gate_config(policy.load_policy(repo_root))
++        mode = config.mode
++        if config.mode == "off":
++            raise ReleasePublicationBlocked(_PUBLICATION_HOLD)
++        result = approval_github.verify_release_approval(
++            candidate, repo=_approval_repo(repo_root), config=config, now=datetime.now(timezone.utc),
++        )
++    except ReleasePublicationBlocked:
++        raise
++    except Exception as exc:
++        raise ReleasePublicationBlocked(f"mode={mode}; release verification failed: {exc}") from exc
++    if config.mode != "enforce" or not result.approved:
++        raise ReleasePublicationBlocked(result.reason)
++    return result
++
++
++def _claim_release(candidate: Candidate, root: str, approval: ApprovalResult) -> None:
++    if approval.state == "resume":
++        return
++    if approval.state != "unclaimed":
++        raise ReleasePublicationBlocked("Release approval has no valid claim state")
++    try:
++        claimed = approval_github.create_claim(
++            approval_github._run_api, _approval_repo(root), candidate, approval.comment_id, uuid4().hex,
++        )
++    except Exception as exc:
++        raise ReleasePublicationBlocked(f"Release claim failed: {exc}") from exc
++    if claimed is approval_github.ClaimExists:
++        raise ReleasePublicationBlocked("Release claim was created concurrently. Retry to verify a resume.")
+ 
+ 
+ def get_current_repo_version(repo_root: str = ".") -> Optional[str]:
+@@ -73,7 +149,9 @@ def extract_release_notes(version: str, repo_root: str = ".") -> str:
+         return f"## [v{clean_ver}]\n\nAutonomous release v{clean_ver}."
+ 
+ 
+-def validate_local_release_tag(version: str, repo_root: str = ".") -> bool:
++def validate_local_release_tag(
++    version: str, repo_root: str = ".", *, expected_sha: str | None = None,
++) -> bool:
+     """Return whether a matching tag exists, refusing unsafe local tags."""
+     tag_ref = f"refs/tags/v{version.lstrip('v')}"
+     exists = subprocess.run(
+@@ -92,10 +170,10 @@ def validate_local_release_tag(version: str, repo_root: str = ".") -> bool:
+         ["git", "for-each-ref", "--format=%(objecttype)%0a%(*objectname)%0a%(contents)", tag_ref],
+         cwd=repo_root, capture_output=True, text=True,
+     )
+-    sha = head.stdout.strip()
++    sha = expected_sha or head.stdout.strip()
+     fields = tag.stdout.splitlines()
+     markers = [line for line in fields[2:] if line.startswith("synlynk-release:")]
+-    if (head.returncode or tag.returncode or not sha or fields[:2] != ["tag", sha]
++    if (head.returncode or head.stdout.strip() != sha or tag.returncode or not sha or fields[:2] != ["tag", sha]
+             or markers != [f"synlynk-release: {sha}"]):
+         raise RuntimeError(f"Refusing {tag_ref}: expected an annotated tag at HEAD with matching release provenance")
+     return True
+@@ -106,6 +184,8 @@ def create_and_push_git_tag(
+     repo_root: str = ".",
+     dry_run: bool = False,
+     push: bool = True,
++    *,
++    candidate: Candidate | None = None,
+ ) -> tuple[bool, str]:
+     """Create annotated git tag v<version> and optionally push to remote.
+ 
+@@ -117,7 +197,8 @@ def create_and_push_git_tag(
+     tag_name = f"v{version.lstrip('v')}"
+     if dry_run:
+         return True, f"[DRY-RUN] Would create and push tag {tag_name}"
+-    assert_release_publication_enabled()
++    candidate = candidate or _publication_candidate(repo_root, version)
++    approval = assert_release_publication_enabled(candidate, repo_root=repo_root)
+ 
+     try:
+         points_at_head = subprocess.run(
+@@ -137,14 +218,23 @@ def create_and_push_git_tag(
+                 f"{existing_tags_at_head} (gh:#5618 — one release per commit)"
+             )
+ 
+-        if not validate_local_release_tag(version, repo_root):
++        if candidate and (candidate.version != version.lstrip("v") or subprocess.check_output(
++            ["git", "rev-parse", "HEAD"], cwd=repo_root, text=True, timeout=15,
++        ).strip() != candidate.commit_sha):
++            raise ReleasePublicationBlocked("Release tag does not match the approved candidate")
++        tag_exists = validate_local_release_tag(
++            version, repo_root, expected_sha=candidate.commit_sha if candidate else None,
++        )
++        if candidate and push:
++            _claim_release(candidate, repo_root, approval)
++        if not tag_exists:
+             head_sha_res = subprocess.run(
+                 ["git", "rev-parse", "HEAD"],
+                 cwd=repo_root,
+                 capture_output=True,
+                 text=True,
+             )
+-            head_sha = head_sha_res.stdout.strip()
++            head_sha = candidate.commit_sha if candidate else head_sha_res.stdout.strip()
+             if head_sha_res.returncode or not head_sha:
+                 return False, f"Cannot resolve HEAD: {head_sha_res.stderr.strip()}"
+             # Tag does not exist; create it
+@@ -175,6 +265,8 @@ def create_and_push_git_tag(
+             logger.info("Pushed git tag %s to origin", tag_name)
+ 
+         return True, f"Git tag {tag_name} created and pushed successfully."
++    except ReleasePublicationBlocked:
++        raise
+     except Exception as exc:
+         return False, f"Git tagging exception: {exc}"
+ 
+@@ -184,19 +276,53 @@ def publish_github_release(
+     notes: str,
+     repo_root: str = ".",
+     dry_run: bool = False,
++    *,
++    candidate: Candidate | None = None,
+ ) -> tuple[bool, str]:
+     """Publish a GitHub release using the QA role identity."""
+     tag_name = f"v{version.lstrip('v')}"
+     if dry_run:
+         return True, f"[DRY-RUN] Would publish GitHub release {tag_name}"
+-    assert_release_publication_enabled()
++    candidate = candidate or _publication_candidate(repo_root, version)
++    approval = assert_release_publication_enabled(candidate, repo_root=repo_root)
++    repo = None
++    if candidate:
++        if candidate.version != version.lstrip("v") or approval.state != "resume":
++            raise ReleasePublicationBlocked("GitHub release requires a matching approved claim")
++        try:
++            repo = _approval_repo(repo_root)
++            ref = f"refs/tags/{tag_name}"
++            remote = subprocess.check_output(
++                ["git", "ls-remote", "origin", f"{ref}^{{}}"], cwd=repo_root, text=True, timeout=15,
++            ).strip()
++            if remote != f"{candidate.commit_sha}\t{ref}^{{}}":
++                raise ReleasePublicationBlocked("Remote release tag does not match the approved candidate")
++        except ReleasePublicationBlocked:
++            raise
++        except Exception as exc:
++            raise ReleasePublicationBlocked(f"Cannot verify remote release tag: {exc}") from exc
++
++    ok, message = _publish_github_release(tag_name, notes, repo_root, repo)
++    if ok:
++        if candidate:
++            try:
++                approval_github.create_done(approval_github._run_api, repo, candidate)
++            except Exception as exc:
++                raise ReleasePublicationBlocked(f"Release completion failed: {exc}") from exc
++        reconcile_latest_release(repo_root=repo_root)
++    return ok, message
++
++
++def _publish_github_release(tag_name: str, notes: str, repo_root: str, repo: str | None) -> tuple[bool, str]:
+     create_args = ["release", "create", tag_name, "--verify-tag", "--title", tag_name, "--notes", notes]
++    repo_args = ["--repo", repo] if repo else []
++    create_args += repo_args
+ 
+     # Try publishing via synlynk gh_role
+     try:
+         from synlynk.gh_role import run_gh_as_role
+ 
+-        res = run_gh_as_role(
++        res = approval_github._run_api(create_args) if repo else run_gh_as_role(
+             "qa",
+             create_args,
+             cwd=repo_root,
+@@ -204,7 +330,6 @@ def publish_github_release(
+         )
+         if res.returncode == 0:
+             rel_url = res.stdout.strip()
+-            reconcile_latest_release(repo_root=repo_root)
+             return True, rel_url or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
+         else:
+             err = res.stderr.strip() if hasattr(res, "stderr") else ""
+@@ -212,33 +337,30 @@ def publish_github_release(
+     except Exception as exc:
+         logger.warning("Exception during run_gh_as_role release create: %s", exc)
+ 
+-    # Fallback to direct gh CLI
+-    try:
+-        res = subprocess.run(
+-            ["gh", *create_args],
+-            cwd=repo_root,
+-            capture_output=True,
+-            text=True,
+-            timeout=30,
+-        )
+-        if res.returncode == 0:
+-            reconcile_latest_release(repo_root=repo_root)
+-            return True, res.stdout.strip() or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
+-        error = f"gh release create failed: {res.stderr.strip()}"
+-    except Exception as exc:
+-        error = f"GitHub release creation exception: {exc}"
++    error = f"GitHub release creation failed for {tag_name}"
++    if not repo:
++        # Preserve the legacy fallback for callers using the ungated path.
++        try:
++            res = subprocess.run(
++                ["gh", *create_args], cwd=repo_root, capture_output=True, text=True, timeout=30,
++            )
++            if res.returncode == 0:
++                return True, res.stdout.strip() or f"https://github.com/nikhilsoman/synlynk/releases/tag/{tag_name}"
++            error = f"gh release create failed: {res.stderr.strip()}"
++        except Exception as exc:
++            error = f"GitHub release creation exception: {exc}"
+ 
+     # A timed-out request may have created the release. Accept a published
+     # release for the verified tag so a retry can finish roadmap closeout.
+     try:
+-        existing = subprocess.run(
+-            ["gh", "release", "view", tag_name, "--json", "tagName,isDraft,url"],
++        view_args = ["release", "view", tag_name, "--json", "tagName,isDraft,url", *repo_args]
++        existing = approval_github._run_api(view_args) if repo else subprocess.run(
++            ["gh", *view_args],
+             cwd=repo_root, capture_output=True, text=True, timeout=30,
+         )
+         if existing.returncode == 0:
+             release = json.loads(existing.stdout)
+             if release["tagName"] == tag_name and release["isDraft"] is False and release["url"]:
+-                reconcile_latest_release(repo_root=repo_root)
+                 return True, release["url"]
+     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+         logger.warning("Could not verify existing GitHub release %s", tag_name)
+@@ -362,10 +484,13 @@ def execute_post_release_sop(
+     skip_git: bool = False,
+     skip_gh: bool = False,
+     skip_marketing: bool = False,
++    *,
++    candidate: Candidate | None = None,
+ ) -> Dict[str, Any]:
+     """Execute the end-to-end Autonomous Post-Release SOP."""
+     if not dry_run:
+-        assert_release_publication_enabled()
++        candidate = candidate or _publication_candidate(repo_root, version)
++        assert_release_publication_enabled(candidate, repo_root=repo_root)
+ 
+     if not version:
+         version = get_current_repo_version(repo_root)
+@@ -416,7 +541,7 @@ def execute_post_release_sop(
+     # 3. Git Tagging & Push
+     if not skip_git:
+         tag_ok, tag_msg = create_and_push_git_tag(
+-            clean_ver, repo_root=repo_root, dry_run=dry_run, push=True
++            clean_ver, repo_root=repo_root, dry_run=dry_run, push=True, candidate=candidate,
+         )
+         results["steps"]["git_tag"] = {"ok": tag_ok, "message": tag_msg}
+         if not tag_ok and not dry_run:
+@@ -425,9 +550,9 @@ def execute_post_release_sop(
+         results["steps"]["git_tag"] = {"skipped": True}
+ 
+     # 4. GitHub Release Publication
+-    if not skip_gh:
++    if not skip_gh and (candidate is None or not results["errors"]):
+         gh_ok, gh_msg = publish_github_release(
+-            clean_ver, notes=notes, repo_root=repo_root, dry_run=dry_run
++            clean_ver, notes=notes, repo_root=repo_root, dry_run=dry_run, candidate=candidate,
+         )
+         results["steps"]["gh_release"] = {"ok": gh_ok, "url_or_message": gh_msg}
+         if not gh_ok and not dry_run:
+@@ -436,7 +561,7 @@ def execute_post_release_sop(
+         results["steps"]["gh_release"] = {"skipped": True}
+ 
+     # 5. Database Closeout
+-    if not dry_run:
++    if not dry_run and (candidate is None or not skip_gh and not results["errors"]):
+         shipped_count = mark_milestone_shipped_in_db(clean_ver)
+         results["steps"]["db_closeout"] = {"ok": True, "shipped_tickets": shipped_count}
+     else:
+diff --git a/synlynk/tpm_sweep.py b/synlynk/tpm_sweep.py
+index 9d7883b5..6b46ba8f 100644
+--- a/synlynk/tpm_sweep.py
++++ b/synlynk/tpm_sweep.py
+@@ -598,13 +598,15 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
+         if pending == 0:
+             from synlynk.release_sop import (
+                 ReleasePublicationBlocked,
++                _publication_candidate,
+                 assert_release_publication_enabled,
+                 execute_post_release_sop,
+             )
+ 
+             try:
+-                assert_release_publication_enabled()
+-                if _release_commit_exists(release_ver, repo_root):
++                candidate = _publication_candidate(repo_root, release_ver)
++                assert_release_publication_enabled(candidate, repo_root=repo_root)
++                if candidate is None and _release_commit_exists(release_ver, repo_root):
+                     logger.info(
+                         "Release commit already exists for %s; skipping post-release SOP",
+                         release_ver,
+@@ -616,7 +618,9 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
+                     conn.commit()
+                     return None
+                 logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
+-                res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
++                res = execute_post_release_sop(
++                    version=release_ver, repo_root=repo_root, dry_run=False, candidate=candidate,
++                )
+                 return {"release_version": release_ver, "sop_result": res}
+             except ReleasePublicationBlocked as exc:
+                 logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)
+diff --git a/tests/test_release.py b/tests/test_release.py
+index 8809148f..ce256ae7 100644
+--- a/tests/test_release.py
++++ b/tests/test_release.py
+@@ -32,7 +32,7 @@ def _stub_release_dependencies(monkeypatch, events, *, validate_closeout=False):
+     import synlynk.release_sop as release_sop
+ 
+     monkeypatch.setattr(policy, "check_authority", lambda *args, **kwargs: policy.AuthorityResult(allowed=True))
+-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
+     if not validate_closeout:
+         monkeypatch.setattr(synlynk_init, "_validate_release_closeout", lambda version: None)
+     real_run = subprocess.run
+diff --git a/tests/test_release_publication_gate_wiring.py b/tests/test_release_publication_gate_wiring.py
+new file mode 100644
+index 00000000..aff0301e
+--- /dev/null
++++ b/tests/test_release_publication_gate_wiring.py
+@@ -0,0 +1,132 @@
++import sqlite3
++import subprocess
++
++import pytest
++
++from synlynk import policy, release_approval_github, release_publish, release_sop, tpm_sweep
++from synlynk.release_approval import ApprovalResult
++
++
++@pytest.fixture
++def release_repo(tmp_path, monkeypatch):
++    root = tmp_path / "repo"
++    remote = tmp_path / "remote.git"
++    subprocess.run(["git", "init", "-qb", "main", str(root)], check=True)
++    subprocess.run(["git", "init", "-q", "--bare", str(remote)], check=True)
++    subprocess.run(["git", "-C", str(root), "config", "user.name", "Test"], check=True)
++    subprocess.run(["git", "-C", str(root), "config", "user.email", "test@example.com"], check=True)
++    (root / "VERSION").write_text("1.2.3\n")
++    (root / "CHANGELOG.md").write_text("## [v1.2.3]\n\n- Release notes\n")
++    subprocess.run(["git", "add", "."], cwd=root, check=True)
++    subprocess.run(
++        ["git", "commit", "-qm", "Release"],
++        cwd=root, check=True,
++    )
++    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=root, check=True)
++    monkeypatch.chdir(root)
++    monkeypatch.setattr(
++        policy, "check_authority", lambda *a, **k: policy.AuthorityResult(True, True, "named_release"),
++    )
++    monkeypatch.setattr(release_publish, "_validate_release_closeout", lambda version: None)
++    monkeypatch.setattr(release_publish, "_mark_roadmap_arc_shipped", lambda version: False)
++    monkeypatch.setattr(release_sop, "_approval_repo", lambda root: "example/project")
++    return root, remote
++
++
++@pytest.mark.parametrize("mode", [None, "dry_run"])
++@pytest.mark.parametrize("entry", ["cli", "tag", "github", "sop"])
++def test_publication_stays_closed(release_repo, monkeypatch, mode, entry):
++    root, remote = release_repo
++    authority = {} if mode is None else {"approval_gate_mode": mode}
++    monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": authority})
++    calls = {
++        "cli": lambda: release_publish.cmd_release(auto_publish=True),
++        "tag": lambda: release_sop.create_and_push_git_tag("1.2.3", repo_root=str(root)),
++        "github": lambda: release_sop.publish_github_release("1.2.3", "notes", repo_root=str(root)),
++        "sop": lambda: release_sop.execute_post_release_sop(repo_root=str(root)),
++    }
++    with pytest.raises(release_sop.ReleasePublicationBlocked, match="#5706" if mode is None else "dry_run"):
++        calls[entry]()
++    assert subprocess.check_output(["git", "tag"], cwd=root, text=True) == ""
++    assert subprocess.check_output(["git", "tag"], cwd=remote, text=True) == ""
++
++
++@pytest.mark.parametrize("mode", ["off", "dry_run", "enforce"])
++def test_tpm_reports_publication_denial(release_repo, monkeypatch, mode):
++    root, remote = release_repo
++    monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": {
++        "approval_gate_mode": mode, "approvers": ["owner"],
++    }})
++    monkeypatch.setattr(release_approval_github, "verify_release_approval", lambda *a, **k: (
++        ApprovalResult(False, "approval revoked")
++    ))
++    with sqlite3.connect(":memory:") as conn:
++        conn.executescript("""
++            CREATE TABLE approval_tickets (
++                id INTEGER PRIMARY KEY, story_id TEXT, action TEXT, status TEXT, constituent_story_ids TEXT
++            );
++            CREATE TABLE stories (story_id TEXT PRIMARY KEY, status TEXT);
++            INSERT INTO stories VALUES ('story-1', 'done');
++            INSERT INTO approval_tickets VALUES (1, 'v1.2.3', 'release_proposal', 'approved', '["story-1"]');
++        """)
++        result = tpm_sweep.check_and_trigger_post_release(conn=conn, repo_root=str(root))
++        assert result["status"] == "blocked"
++        assert conn.execute("SELECT status FROM approval_tickets").fetchone() == ("approved",)
++    assert subprocess.check_output(["git", "tag"], cwd=remote, text=True) == ""
++
++
++@pytest.mark.parametrize("failure", ["claim", "collision", "release", "done", None])
++def test_auto_publish_claim_and_completion_order(release_repo, monkeypatch, failure):
++    root, remote = release_repo
++    monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": {
++        "approval_gate_mode": "enforce", "approvers": ["owner"],
++    }})
++    events = []
++
++    def remote_tags():
++        return subprocess.check_output(["git", "tag"], cwd=remote, text=True)
++
++    def verify(candidate, **kwargs):
++        assert candidate.version == "1.2.3"
++        return ApprovalResult(True, "approved", 23, "resume" if "claim" in events else "unclaimed")
++
++    def claim(*args):
++        assert remote_tags() == ""
++        events.append("claim")
++        if failure == "claim":
++            raise RuntimeError("claim failed")
++        if failure == "collision":
++            return release_approval_github.ClaimExists
++
++    def gh_release(args):
++        if args[:2] == ["release", "view"]:
++            return subprocess.CompletedProcess(args, 1, "", "release not found")
++        assert args[:3] == ["release", "create", "v1.2.3"]
++        assert remote_tags() == "v1.2.3\n"
++        events.append("release")
++        return subprocess.CompletedProcess(args, 1 if failure == "release" else 0, "", "release failed")
++
++    def done(*args):
++        assert events == ["claim", "release"]
++        events.append("done")
++        if failure == "done":
++            raise RuntimeError("done failed")
++
++    monkeypatch.setattr(release_approval_github, "verify_release_approval", verify)
++    monkeypatch.setattr(release_approval_github, "create_claim", claim)
++    monkeypatch.setattr(release_approval_github, "create_done", done)
++    monkeypatch.setattr(release_approval_github, "_run_api", gh_release)
++    monkeypatch.setattr(release_sop, "reconcile_latest_release", lambda **kwargs: (True, "ok"))
++    pending = root / ".git" / "synlynk-release-pending"
++    if failure:
++        reason = {"release": "creation failed", "collision": "created concurrently"}.get(
++            failure, f"{failure} failed",
++        )
++        with pytest.raises(RuntimeError, match=reason):
++            release_publish.cmd_release(auto_publish=True)
++        assert pending.exists()
++    else:
++        release_publish.cmd_release(auto_publish=True)
++        assert not pending.exists()
++    expected = {"claim": ["claim"], "collision": ["claim"], "release": ["claim", "release"]}
++    assert events == expected.get(failure, ["claim", "release", "done"])
+diff --git a/tests/test_release_sop.py b/tests/test_release_sop.py
+index a00e6de0..db8780b0 100644
+--- a/tests/test_release_sop.py
++++ b/tests/test_release_sop.py
+@@ -125,12 +125,12 @@ def test_check_and_trigger_post_release_all_done(tmp_path, monkeypatch):
+     conn.commit()
+ 
+     called = []
+-    def mock_execute_sop(version=None, repo_root=".", dry_run=False):
++    def mock_execute_sop(version=None, repo_root=".", dry_run=False, *, candidate=None):
+         called.append(version)
+         return {"success": True}
+ 
+     # Simulate unlocked publication gate to retain unit coverage of post-gate trigger wiring.
+-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", mock_execute_sop)
+ 
+     res = check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path))
+@@ -175,7 +175,7 @@ def test_check_and_trigger_post_release_equal_version_remains_active(tmp_path, m
+     conn.execute("INSERT INTO stories VALUES ('story-1', 'done')")
+     conn.commit()
+     called = []
+-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", lambda **kwargs: called.append(kwargs) or {"success": True})
+     assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is not None
+     assert called[0]["version"] == "v0.33.0"
+@@ -251,7 +251,7 @@ def test_check_and_trigger_post_release_skips_existing_release_commit(tmp_path,
+     def fail_if_called(**kwargs):
+         pytest.fail("shipped release triggered the post-release SOP again")
+ 
+-    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr("synlynk.release_sop.assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr("synlynk.release_sop.execute_post_release_sop", fail_if_called)
+ 
+     assert check_and_trigger_post_release(conn=conn, repo_root=str(tmp_path)) is None
+@@ -274,7 +274,7 @@ def test_create_and_push_git_tag_refuses_when_head_already_tagged(tmp_path, monk
+             return subprocess_mod.CompletedProcess(args, 1, stdout="", stderr="")
+         raise AssertionError(f"unexpected subprocess call: {args}")
+ 
+-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr(subprocess_mod, "run", fake_run)
+     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
+     assert ok is False
+@@ -303,7 +303,7 @@ def test_create_and_push_git_tag_embeds_provenance_marker(tmp_path, monkeypatch)
+             return subprocess_mod.CompletedProcess(args, 0, stdout="", stderr="")
+         raise AssertionError(f"unexpected subprocess call: {args}")
+ 
+-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr(subprocess_mod, "run", fake_run)
+     ok, msg = create_and_push_git_tag("1.3.0", repo_root=str(tmp_path), dry_run=False, push=True)
+     assert ok is True
+@@ -393,7 +393,8 @@ def test_existing_release_tag_must_have_valid_provenance(monkeypatch, object_typ
+     import subprocess
+     import synlynk.release_sop as sop
+ 
+-    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda: None, raising=False)
++    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **k: None, raising=False)
++    monkeypatch.setattr(sop.policy, "load_policy", lambda root: {})
+ 
+     def run(args, **kwargs):
+         if args[:3] == ["git", "tag", "--points-at"]:
+@@ -417,7 +418,8 @@ def test_publish_recognizes_release_created_before_response_was_lost(monkeypatch
+     import synlynk.gh_role as gh_role
+     import synlynk.release_sop as sop
+ 
+-    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(sop, "assert_release_publication_enabled", lambda *a, **k: None)
++    monkeypatch.setattr(sop.policy, "load_policy", lambda root: {})
+ 
+     def run(args, **kwargs):
+         if args[:3] == ["gh", "release", "create"]:
+@@ -483,8 +485,9 @@ def test_reconcile_latest_release_noop_when_already_correct(monkeypatch):
+ def test_publish_github_release_calls_reconcile_on_success(monkeypatch):
+     import synlynk.release_sop as release_sop
+ 
+-    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda: None)
++    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: None)
+     monkeypatch.setattr(release_sop, "run_gh_as_role", None, raising=False)
++    monkeypatch.setattr(release_sop.policy, "load_policy", lambda root: {})
+ 
+     reconcile_calls = []
+     monkeypatch.setattr(

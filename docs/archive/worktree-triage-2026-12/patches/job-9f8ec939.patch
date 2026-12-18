@@ -1,0 +1,95 @@
+diff --git a/synlynk/models.py b/synlynk/models.py
+index 744d6a3c..74c57c47 100644
+--- a/synlynk/models.py
++++ b/synlynk/models.py
+@@ -1041,11 +1041,46 @@ def _rows_from_probe_specs(specs: list[ModelSpec], *, provider: str = "native")
+ 
+ 
+ def _curated_rows(harness: str) -> list[dict[str, Any]]:
+-    return [
+-        _discovery_row(harness, model.model_id, "curated_fallback", None, from_probe=False)
++    if not BUILTIN_MODEL_CATALOG:
++        return []
++    catalog = load_model_catalog()
++    builtin_ids = {
++        model.model_id
+         for model in BUILTIN_MODEL_CATALOG
+         if model.harness_binding == harness
+-    ]
++    }
++    catalog_models = {
++        str(model["model_id"]): model
++        for model in catalog.get("models", [])
++        if isinstance(model, dict)
++        and model.get("model_id")
++        and model.get("harness", model.get("harness_binding")) == harness
++    }
++    # The checked-in catalog is a richer presentation of the builtins. Treat
++    # it as an extension only when it is genuinely project-specific; this
++    # preserves the legacy one-model Codex bootstrap while recovering custom
++    # project catalogs after a database reset.
++    use_builtin_bootstrap = bool(builtin_ids and builtin_ids & catalog_models.keys())
++    if use_builtin_bootstrap:
++        catalog_models = {model_id: {} for model_id in builtin_ids}
++    # Tier mappings are valid curated entries even when a catalog omits a
++    # duplicate metadata row (for example Muse's static mapping).
++    if not use_builtin_bootstrap:
++        for tier_map in catalog.get("tiers", {}).values():
++            if isinstance(tier_map, dict) and tier_map.get(harness):
++                catalog_models.setdefault(str(tier_map[harness]), {})
++
++    rows = []
++    for model_id, metadata in catalog_models.items():
++        row = _discovery_row(
++            harness, model_id, "curated_fallback", None, from_probe=False,
++        )
++        if metadata.get("context_window") is not None:
++            row["context_window_tokens"] = metadata["context_window"]
++        if metadata.get("max_output") is not None:
++            row["max_output_tokens"] = metadata["max_output"]
++        rows.append(row)
++    return rows
+ 
+ 
+ def _discover_native_harness(harness: str) -> list[dict[str, Any]]:
+diff --git a/tests/test_model_catalog_discovery.py b/tests/test_model_catalog_discovery.py
+index 9678674d..621aa956 100644
+--- a/tests/test_model_catalog_discovery.py
++++ b/tests/test_model_catalog_discovery.py
+@@ -190,6 +190,36 @@ def test_codex_reads_config_file_and_falls_back_when_absent(monkeypatch, tmp_pat
+     conn.close()
+ 
+ 
++def test_catalog_recovery_uses_declarative_project_models_when_probe_is_empty(monkeypatch, tmp_path):
++    """An empty probe must recover the project's catalog, not only builtins."""
++    catalog_dir = tmp_path / ".synlynk"
++    catalog_dir.mkdir()
++    (catalog_dir / "models.json").write_text(json.dumps({
++        "schema_version": 1,
++        "tiers": {"fast": {"claude": "claude-project-fast"}},
++        "models": [{
++            "model_id": "claude-project-fast",
++            "family": "claude-project",
++            "harness": "claude",
++            "context_window": 123456,
++        }],
++    }))
++    monkeypatch.chdir(tmp_path)
++    _only(monkeypatch, "claude")
++    monkeypatch.setattr("synlynk.models.probe_cli_harness", lambda *args, **kwargs: [])
++
++    conn = _conn()
++    from synlynk.models import run_model_catalog_discovery
++
++    rows = run_model_catalog_discovery(conn)
++
++    assert [row["model_id"] for row in rows] == ["claude-project-fast"]
++    assert rows[0]["discovery_source"] == "curated_fallback"
++    assert rows[0]["context_window_tokens"] == 123456
++    assert _row(conn, "claude", "claude-project-fast")["status"] == "active"
++    conn.close()
++
++
+ def test_local_runtime_hit_skips_curated_fallback(monkeypatch):
+     _only(monkeypatch, "local")
+     monkeypatch.setattr(

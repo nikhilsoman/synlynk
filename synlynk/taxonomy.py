@@ -89,7 +89,20 @@ EXPERIMENTAL_COMMANDS = {
     "mesh",
 }
 
-HELP_GROUPS = ("core", "operational", "workflow", "advanced", "admin")
+# Commands that extend the core orchestration surface with semantic or
+# capability-pack functionality.  Keep this root-level list separate from
+# maturity tiers: a pack can be tier 1/2/3 without becoming a core primitive.
+PACK_COMMANDS = (
+    "domain",
+    "models",
+    "pack",
+    "media",
+    "addon",
+    "gateway",
+    "mesh",
+)
+
+HELP_GROUPS = ("core", "packs", "operational", "workflow", "advanced", "admin")
 
 
 def iter_leaf_commands(parser: argparse.ArgumentParser, prefix: tuple = ()):
@@ -133,6 +146,30 @@ COMMAND_TAXONOMY = [
      "orientation_gateway": False, "audience": "human", "trigger_phrases": ["show model details"], "hook_event": None},
     {"command": "models discover", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human", "trigger_phrases": ["discover installed models"], "hook_event": None},
+    {"command": "domain list", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["list domain packs"], "hook_event": None},
+    {"command": "domain inspect", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["inspect domain pack"], "hook_event": None},
+    {"command": "domain status", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["show domain graph status"], "hook_event": None},
+    {"command": "domain activate", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["activate domain pack"], "hook_event": None},
+    {"command": "domain approve", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["approve domain pack"], "hook_event": None},
+    {"command": "domain draft", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["draft domain pack"], "hook_event": None},
+    {"command": "domain drift", "governs_stage": "sustain", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["check domain pack drift"], "hook_event": None},
+    {"command": "domain enroll", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["enroll domain packs"], "hook_event": None},
+    {"command": "domain review", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["review domain pack"], "hook_event": None},
+    {"command": "domain rollback", "governs_stage": "sustain", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["restore domain pack generation"], "hook_event": None},
+    {"command": "domain upgrade", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["stage domain pack upgrade"], "hook_event": None},
+    {"command": "domain validate", "governs_stage": "execute", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["validate domain pack"], "hook_event": None},
     # --- Tier 0: FTUE ---
     {"command": "home", "governs_stage": "open", "maturity_tier": 0, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
@@ -285,6 +322,9 @@ COMMAND_TAXONOMY = [
     {"command": "goal update", "governs_stage": "goal", "maturity_tier": 1, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["update a goal", "change goal details"], "hook_event": None},
+    {"command": "goal packaging", "governs_stage": "goal", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["configure goal packaging", "toggle independent phases"], "hook_event": None},
     {"command": "story create", "governs_stage": "goal", "maturity_tier": 1, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["create a story for X", "write up this piece of work"], "hook_event": None},
@@ -309,6 +349,9 @@ COMMAND_TAXONOMY = [
     {"command": "story update", "governs_stage": "goal", "maturity_tier": 1, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["update a story", "change story status"], "hook_event": None},
+    {"command": "story depend", "governs_stage": "goal", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["record story dependency", "story depend on"], "hook_event": None},
     {"command": "story sync", "governs_stage": "goal", "maturity_tier": 1, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["sync stories to markdown", "render stories to todo"], "hook_event": None},
@@ -465,6 +508,12 @@ COMMAND_TAXONOMY = [
     {"command": "release", "governs_stage": "release", "maturity_tier": 2, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["cut a release", "ship v0.x.0"], "hook_event": None},
+    {"command": "release request-approval", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["request release approval"], "hook_event": None},
+    {"command": "release-split approve", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["approve release split", "approve mid-phase split"], "hook_event": None},
     {"command": "marketing ceremony", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["run marketing release ceremony", "synchronize release collateral"], "hook_event": None},
@@ -483,6 +532,9 @@ COMMAND_TAXONOMY = [
     {"command": "pr gate-status", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["qa merge gate status", "is the qa-gate green"], "hook_event": None},
+    {"command": "pr stale", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["sweep stale pull requests"], "hook_event": None},
     {"command": "policy check-merge", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["am I authorized to merge this", "check merge authority"], "hook_event": None},
@@ -559,6 +611,10 @@ COMMAND_TAXONOMY = [
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["run backlog burndown", "maintainer burndown", "close remediated issues"],
      "hook_event": None},
+    {"command": "maintainer wake", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["run the maintainer wake cycle", "maintainer wake"],
+     "hook_event": None},
     {"command": "cost log", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["log this manual session's cost"], "hook_event": None},
@@ -580,6 +636,27 @@ COMMAND_TAXONOMY = [
     {"command": "cost audit correct", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["correct provider source record"], "hook_event": None},
+    {"command": "cost audit repair-muse", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["repair Muse cost entries"], "hook_event": None},
+    {"command": "cost capture-session", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["capture native session usage", "ingest claude transcript"], "hook_event": None},
+    {"command": "cost reprice", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["reprice unpriced cost entries", "backfill transcript costs"], "hook_event": None},
+    {"command": "cost session", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["show session cost", "how much has this session cost"], "hook_event": None},
+    {"command": "cost link-session", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["link session to pull request", "associate native session with pr"], "hook_event": None},
+    {"command": "cost backfill-native", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["backfill native sessions", "reconcile historical manual estimates with transcripts"], "hook_event": None},
+    {"command": "hook", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "hook",
+     "trigger_phrases": [], "hook_event": None},
     {"command": "context checkpoint", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["write a mid-session context checkpoint", "checkpoint context before compaction"], "hook_event": None},
@@ -619,6 +696,18 @@ COMMAND_TAXONOMY = [
     {"command": "capability export-pack", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["export capability pack snapshot", "export signed capability json pack"], "hook_event": None},
+    {"command": "capability regen", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["regenerate capability policy", "regen capability policy from state.db"], "hook_event": None},
+    {"command": "shadow-review run", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["dispatch a muse shadow review", "shadow review a pull request"], "hook_event": None},
+    {"command": "shadow-review resolve", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["resolve a shadow review verdict", "record shadow review agreement"], "hook_event": None},
+    {"command": "shadow-review report", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["show the shadow review upgrade decision", "muse shadow review qualification report"], "hook_event": None},
     {"command": "preflight", "governs_stage": "open", "maturity_tier": 0, "prominence": "primary",
      "orientation_gateway": True, "audience": "human",
      "trigger_phrases": ["run preflight check on prompt", "which model should I use for this task", "preflight prompt routing"], "hook_event": None},
@@ -795,9 +884,15 @@ def entries_for_tier(tier) -> list:
 
 
 def entries_up_to_tier(tier: int) -> list:
+    """Return taxonomy entries visible up to `tier`, always keeping orientation gateways."""
     return [
         entry for entry in COMMAND_TAXONOMY
-        if isinstance(entry["maturity_tier"], int) and entry["maturity_tier"] <= tier
+        if entry.get("orientation_gateway")
+        or (
+            isinstance(entry["maturity_tier"], int)
+            and not isinstance(entry["maturity_tier"], bool)
+            and entry["maturity_tier"] <= tier
+        )
     ]
 
 
@@ -809,6 +904,11 @@ def entries_for_help(group: str = "core", *, include_all: bool = False) -> list:
     group = group or "core"
     if group == "core":
         return [entry for entry in COMMAND_TAXONOMY if entry["command"] in CORE_HELP_COMMANDS]
+    if group == "packs":
+        return [
+            entry for entry in COMMAND_TAXONOMY
+            if entry["command"].split()[0] in PACK_COMMANDS
+        ]
     if group == "operational":
         return [
             entry for entry in COMMAND_TAXONOMY
@@ -845,5 +945,5 @@ def format_tiered_help(group: str = "core", *, include_all: bool = False) -> str
         lines.append(f"  {command:<32}{suffix}")
     lines.append("")
     lines.append("Use `synlynk help --all` for the complete command catalog.")
-    lines.append("Use `synlynk help operational`, `synlynk help workflow`, `synlynk help advanced`, or `synlynk help admin` for a tier.")
+    lines.append("Use `synlynk help packs`, `synlynk help operational`, `synlynk help workflow`, `synlynk help advanced`, or `synlynk help admin` for a tier.")
     return "\n".join(lines)

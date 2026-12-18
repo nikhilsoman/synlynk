@@ -149,7 +149,8 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     monkeypatch.setattr("synlynk.policy.check_authority", lambda *args, **kwargs: type("Auth", (), {"allowed": True})())
 
     waives = ["hero=test", "install=test", "links=test", "commands=test"]
-    # Dry-run release should trigger dry-run marketing ceremony
+    # A plain release cut must reach the ceremony even though release.json
+    # still describes the previous release; the ceremony owns that sync.
     cmd_release(dry_run=True, version="0.19.0", role="dev", waive=waives)
     # Model the metadata committed with the proposed release before its
     # fail-closed validation. The validator deliberately does not let a
@@ -158,6 +159,9 @@ def test_cmd_release_invokes_marketing_ceremony(tmp_path, monkeypatch):
     (tmp_path / "CHANGELOG.md").write_text("# Changelog\n\n## [v0.19.0]\n- Test release\n")
     readme = tmp_path / "README.md"
     readme.write_text(readme.read_text().replace("**v0.18.0:**", "**v0.19.0:**"))
+    (tmp_path / "website" / "src" / "_data" / "release.json").write_text(
+        json.dumps({"version": "0.19.0"})
+    )
     (tmp_path / "pyproject.toml").write_text(
         "[project]\n"
         "dynamic = [\"version\"]\n\n"
