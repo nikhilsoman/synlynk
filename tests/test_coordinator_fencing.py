@@ -182,6 +182,7 @@ def test_worker_entrypoint_consumes_intent_before_running_command(conn, tmp_path
     env = dict(os.environ, SYNLYNK_COORDINATION_DB=conn.execute("PRAGMA database_list").fetchone()[2],
                SYNLYNK_ATTEMPT_ID=attempt_id, SYNLYNK_ATTEMPT_TOKEN=token,
                SYNLYNK_ATTEMPT_REQUEST="request")
+    env.pop("SYNLYNK_ALLOW_CWD_FALLBACK", None)
     from synlynk import coordinator_worker
 
     command = [sys.executable, coordinator_worker.__file__, "sh", "-c", "echo run >> launches"]

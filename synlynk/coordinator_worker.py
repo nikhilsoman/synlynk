@@ -18,7 +18,7 @@ def _record_exit(code):
     return code
 
 
-def main(argv):
+def main(argv, child_env):
     from synlynk import coordination_config, coordinator
     from synlynk.jobs import complete_coordinated_worker
 
@@ -32,7 +32,7 @@ def main(argv):
                 print("Coordination worker start refused", file=sys.stderr)
                 return 1
         interval = coordination_config.get("heartbeat_seconds")
-        with subprocess.Popen(argv) as worker:
+        with subprocess.Popen(argv, env=child_env) as worker:
             while True:
                 try:
                     result = worker.wait(timeout=interval)
@@ -64,5 +64,9 @@ def main(argv):
 
 if __name__ == "__main__":
     # Use the dispatcher's package even when cwd is the target worktree.
+    child_env = dict(os.environ)
+    # This launcher gets its ledger from the launch intent. Avoid resolving a
+    # new default ledger from the target checkout during package import.
+    os.environ["SYNLYNK_STATE_DB_PATH"] = child_env["SYNLYNK_COORDINATION_DB"]
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    raise SystemExit(main(sys.argv[1:]))
+    raise SystemExit(main(sys.argv[1:], child_env))
