@@ -19,7 +19,8 @@ import synlynk.jobs as jobs_mod
 # that's the point: the addition should be a deliberate, reviewed decision.
 _TERMINAL_STATUS_FUNCTIONS = [
     (dispatch_mod, "_check_job_stall"),
-    (jobs_mod, "_reconcile_daemon_jobs"),
+    # The wrapper manages the database handle; this function decides status.
+    (jobs_mod, "_reconcile_daemon_jobs_once"),
 ]
 
 # Functions explicitly reviewed and confirmed NOT to need gh_write_verified

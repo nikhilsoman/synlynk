@@ -78,6 +78,24 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
 .wizard .steps li.active{{color:#3de0c0;font-weight:700}}
 .wizard [data-panel]{{display:grid;gap:10px}}.wizard pre{{background:#0c2225;padding:10px;border-radius:7px;color:#9ef5df}}
 .wizard-status{{font-size:11px;color:#b7d4ce}}
+.ops-panel-body{{display:grid;gap:10px;margin-top:10px}}
+.ops-action-card{{border:1px solid var(--line);border-radius:10px;padding:12px;background:#fafbfc}}
+.ops-action-form{{display:grid;grid-template-columns:1fr;gap:8px}}
+.ops-action-header{{display:flex;flex-wrap:wrap;gap:8px;align-items:center}}
+.ops-action-name{{font-weight:700;color:var(--ink);margin-right:auto}}
+.ops-toggle-label{{display:inline-flex;flex-direction:row;align-items:center;gap:4px;color:var(--ink);font-size:12px}}
+.ops-action-mode{{border:1px solid var(--line);background:#fff;color:var(--ink);border-radius:6px;padding:4px 8px;font-size:12px}}
+.ops-action-meta{{display:flex;gap:12px;font-size:11px;color:var(--muted)}}
+.ops-action-fields{{display:grid;gap:6px}}
+.ops-field{{color:var(--muted);font-size:11px}}
+.ops-field input{{border:1px solid var(--line);background:#fff;color:var(--ink);padding:6px 8px}}
+.ops-action-footer{{display:flex;align-items:center;gap:8px}}
+.ops-save-btn{{padding:6px 12px;font-size:12px}}
+.ops-save-status{{font-size:11px;color:var(--muted)}}
+.ops-banner-warning{{background:#fff8e6;border:1px solid #f0c36d;color:#7a5600;border-radius:8px;padding:8px 10px;font-size:12px}}
+.ops-low-signal{{background:#f1f0ea;color:#8a7a3a;border-radius:99px;padding:2px 8px;font-size:11px}}
+.ops-proposal{{font-size:12px;padding-top:6px;border-top:1px dashed var(--line);display:flex;justify-content:space-between;gap:8px}}
+.ops-proposal-provenance{{color:var(--muted);font-size:11px}}
 </style></head><body><main>
 <div class="eyebrow">Vizor / Living Workspace</div><h1>Workspace Agent Roles</h1>
 <p class="subtitle">Living Charters for <strong>{workspace_name}</strong> — durable identities with visible ownership.</p>
@@ -99,6 +117,9 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
           <option value="dev">dev — delivery</option>
           <option value="qa">qa — quality/trust</option>
           <option value="secops">secops — quality/trust</option>
+          <option value="tpm">tpm — planning/release</option>
+          <option value="pm">pm — product/planning</option>
+          <option value="architect">architect — architecture</option>
           <option value="maintainer">maintainer — platform</option>
           <option value="infra-devops">infra-devops — platform</option>
           <option value="designer">designer — experience</option>
@@ -157,9 +178,12 @@ window.__submitFtue = function(ev) {{
     mandate: form.mandate.value,
   }};
   status.textContent = "activating...";
-  fetch("/roles/create", {{
+  const headers = window.vizorAuthHeaders
+    ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
+    : {{"Content-Type": "application/json"}};
+  fetch("roles/create", {{
     method: "POST",
-    headers: {{"Content-Type": "application/json"}},
+    headers: headers,
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     status.textContent = result.ok
@@ -176,11 +200,15 @@ window.__submitCharterEdit = function(ev) {{
     agent_id: form.dataset.agentId,
     parent_revision: parseInt(form.dataset.revision, 10),
     mandate: form.mandate.value,
+    capability_id: form.capability_id ? form.capability_id.value : "",
   }};
   status.textContent = "saving...";
-  fetch("/roles/charter/update", {{
+  const headers = window.vizorAuthHeaders
+    ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
+    : {{"Content-Type": "application/json"}};
+  fetch("roles/charter/update", {{
     method: "POST",
-    headers: {{"Content-Type": "application/json"}},
+    headers: headers,
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     if (result.ok) {{
@@ -189,6 +217,39 @@ window.__submitCharterEdit = function(ev) {{
     }} else {{
       status.textContent = "error: " + result.error;
     }}
+  }}).catch(() => {{ status.textContent = "network error"; }});
+  return false;
+}};
+window.__submitRoleOpsUpdate = function(ev) {{
+  ev.preventDefault();
+  const form = ev.target;
+  const panel = form.closest(".ops-panel");
+  const status = form.querySelector(".ops-save-status");
+  const role = panel ? panel.dataset.role : "";
+  const action = form.dataset.action || "";
+  const updates = {{}};
+  form.querySelectorAll("input, select").forEach(el => {{
+    if (!el.name) return;
+    if (el.type === "checkbox") {{
+      updates[el.name] = Boolean(el.checked);
+    }} else if (el.placeholder === "comma-separated") {{
+      updates[el.name] = el.value.split(",").map(s => s.trim()).filter(Boolean);
+    }} else {{
+      updates[el.name] = el.value;
+    }}
+  }});
+  status.textContent = "saving...";
+  const headers = window.vizorAuthHeaders
+    ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
+    : {{"Content-Type": "application/json"}};
+  fetch("api/roles/ops/update", {{
+    method: "POST",
+    headers: headers,
+    body: JSON.stringify({{role: role, action: action, updates: updates}}),
+  }}).then(r => r.json()).then(result => {{
+    status.textContent = result.ok
+      ? "saved (" + (result.config && result.config.mode ? result.config.mode : "ok") + ")"
+      : "error: " + (result.error || "failed");
   }}).catch(() => {{ status.textContent = "network error"; }});
   return false;
 }};

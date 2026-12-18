@@ -113,6 +113,34 @@ def test_provision_creates_server_and_arms_watchdog():
     assert "987654" not in driver._watchdogs
 
 
+def test_provision_honors_explicit_size_and_environment():
+    captured_requests = []
+
+    def mock_opener(req, timeout=30):
+        captured_requests.append(req)
+        return MockHTTPResponse({"server": {"id": 2468}})
+
+    driver = HetznerRunnerDriver(
+        config={"token": "fake-token", "timeout_seconds": 120},
+        opener=mock_opener,
+    )
+
+    server_id = driver.provision(
+        {
+            "runner_id": "synlynk-sized-node",
+            "size": "small",
+            "task_count": 9,
+            "env": {"SYNLYNK_LEASE_ID": "lease-abc123"},
+        }
+    )
+
+    assert server_id == "2468"
+    payload = json.loads(captured_requests[0].data.decode("utf-8"))
+    assert payload["server_type"] == "cpx21"
+    assert "export SYNLYNK_LEASE_ID=lease-abc123" in payload["user_data"]
+    driver.destroy(server_id)
+
+
 def test_destroy_cancels_watchdog_and_issues_delete():
     deleted_urls = []
 
@@ -136,6 +164,52 @@ def test_destroy_cancels_watchdog_and_issues_delete():
     assert timer.cancel.called
     assert "111" not in driver._watchdogs
     assert deleted_urls == ["https://api.hetzner.cloud/v1/servers/111"]
+
+
+def test_destroy_treats_missing_server_as_already_destroyed():
+    def mock_opener(req, timeout=30):
+        raise urllib.error.HTTPError(req.full_url, 404, "Not Found", {}, BytesIO(b"{}"))
+
+    driver = HetznerRunnerDriver(config={"token": "fake-token"}, opener=mock_opener)
+    timer = MagicMock()
+    driver._watchdogs["111"] = timer
+
+    assert driver.destroy("111") is True
+    timer.cancel.assert_called_once_with()
+    assert "111" not in driver._watchdogs
+
+
+def test_collect_results_returns_structured_runtime_and_cost_receipt():
+    def mock_opener(req, timeout=30):
+        return MockHTTPResponse({
+            "server": {
+                "id": 998877,
+                "name": "synlynk-lease-abc123",
+                "status": "running",
+                "created": "2026-11-23T08:00:00+00:00",
+                "labels": {"epic_id": "epic-123", "lease_id": "lease-abc123"},
+                "server_type": {"name": "cpx51", "cores": 16, "memory": 32},
+            }
+        })
+
+    driver = HetznerRunnerDriver(
+        config={"token": "fake-token", "location": "nbg1", "rate_eur_per_hour": 0.045},
+        opener=mock_opener,
+    )
+
+    results = driver.collect_results("998877")
+
+    assert results["event"] == "milestone_lease_completed"
+    assert results["lease_id"] == "lease-abc123"
+    assert results["epic_id"] == "epic-123"
+    assert results["provider"] == "hetzner"
+    assert results["server_id"] == 998877
+    assert results["server_type"] == "cpx51"
+    assert results["vcpus"] == 16
+    assert results["ram_gb"] == 32
+    assert results["location"] == "nbg1"
+    assert results["active_seconds"] > 0
+    assert results["raw_compute_cost_eur"] > 0
 
 
 def test_api_error_handling():

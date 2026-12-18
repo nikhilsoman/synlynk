@@ -1,0 +1,76 @@
+#!/bin/sh
+# commit-msg hook: enforce harness trailer identity outside the prompt.
+#
+# When SYNLYNK_HARNESS_NAME is unset, this is a human commit: allow it.
+# When set, the message must carry that harness's Co-Authored-By trailer
+# name and no other harness's trailer. Unknown harness names fail.
+# Enabled via: git config core.hooksPath githooks
+msg_file="$1"
+
+if [ -z "${SYNLYNK_HARNESS_NAME:-}" ]; then
+    exit 0
+fi
+
+case "$SYNLYNK_HARNESS_NAME" in
+    claude) expected="Co-Authored-By: Claude" ;;
+    codex) expected="Co-Authored-By: Codex" ;;
+    agy) expected="Co-Authored-By: Agy" ;;
+    grok) expected="Co-Authored-By: Grok" ;;
+    muse) expected="Co-Authored-By: Muse Spark" ;;
+    local|openrouter) expected="" ;;  # transport harnesses: no trailer policy of their own
+    *)
+        echo "commit-msg hook: unknown SYNLYNK_HARNESS_NAME='$SYNLYNK_HARNESS_NAME'; refusing commit (expected trailer unknown)" >&2
+        exit 1
+        ;;
+esac
+
+if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
+    echo "commit-msg hook: commit message file missing; refusing commit (expected trailer '${expected:-none}')" >&2
+    exit 1
+fi
+
+# Only the trailer block counts: the last paragraph of the message, and only when
+# the message has a body (a single-paragraph message is just a subject line, so a
+# "Co-Authored-By:" there is not a trailer). Comment lines are ignored.
+trailers=$(awk '
+    /^#/ { next }
+    /^[[:space:]]*$/ { if (cur != "") { last = cur; paras++ ; cur = "" } ; next }
+    { cur = (cur == "" ? $0 : cur "\n" $0) }
+    END { if (cur != "") { last = cur; paras++ } ; if (paras >= 2) printf "%s\n", last }
+' "$msg_file")
+
+# Anchored: the trailer name must end at whitespace or end of line, so
+# "Co-Authored-By: Muse SparkX" does not satisfy "Muse Spark".
+if [ -n "$expected" ] && ! printf '%s\n' "$trailers" | grep -Eq "^${expected}([[:space:]]|\$)"; then
+    echo "commit-msg hook: commit message missing required trailer '$expected' for harness '$SYNLYNK_HARNESS_NAME' (it must be in the final trailer paragraph, not the subject)" >&2
+    exit 1
+fi
+
+for other in "Co-Authored-By: Claude" "Co-Authored-By: Codex" "Co-Authored-By: Agy" "Co-Authored-By: Grok" "Co-Authored-By: Muse Spark"; do
+    if [ "$other" != "$expected" ] && printf '%s\n' "$trailers" | grep -Eq "^${other}([[:space:]]|\$)"; then
+        echo "commit-msg hook: commit message carries another harness's trailer '$other' (expected '$expected')" >&2
+        exit 1
+    fi
+done
+
+# Transport harnesses (local, openrouter) have no namespaced branches; the
+# trailer rejection above still stops them impersonating another harness.
+if [ -z "$expected" ]; then
+    exit 0
+fi
+
+# Branch namespace: feat/, fix/ and dispatch/ branches must carry the harness name.
+# A detached HEAD (merge/rebase/recovery in progress) has no branch name, so it
+# is deliberately not checked; the trailer checks above still apply.
+branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
+case "$branch" in
+    feat/*|fix/*|dispatch/*)
+        ns="${branch#*/}"
+        if [ "${ns%%/*}" != "$SYNLYNK_HARNESS_NAME" ]; then
+            echo "commit-msg hook: branch '$branch' is outside harness '$SYNLYNK_HARNESS_NAME' namespace (expected ${branch%%/*}/$SYNLYNK_HARNESS_NAME/...)" >&2
+            exit 1
+        fi
+        ;;
+esac
+
+exit 0

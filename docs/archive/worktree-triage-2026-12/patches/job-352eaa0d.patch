@@ -1,0 +1,124 @@
+diff --git a/synlynk/db.py b/synlynk/db.py
+index c68589e8..9a47a47e 100644
+--- a/synlynk/db.py
++++ b/synlynk/db.py
+@@ -4056,13 +4056,13 @@ def _generate_roadmap_md() -> None:
+     """Writes roadmap.md as a generated view of roadmap_arcs/roadmap_phases.
+     Post-migration: writes to .synlynk/project-docs/roadmap.md and project-docs/roadmap.md.
+     Pre-migration: writes to project-docs/roadmap.md."""
+-    from synlynk import _get_db, _is_migrated
++    from synlynk import _is_migrated, open_state_db
+     if not _is_migrated():
+         docs_dir = _resolved_docs_dir()
+         if not docs_dir or not os.path.exists(docs_dir):
+             return
+ 
+-    conn = _get_db()
++    conn = open_state_db(mode="canonical", read_only=True)
+     arcs = conn.execute(
+         "SELECT version, title, status, target_date, release_anchor, arc_uid, notes "
+         "FROM roadmap_arcs ORDER BY id ASC"
+@@ -4708,7 +4708,7 @@ def cmd_roadmap_add(
+     'arc-goal-<hex>' shadow goal. On an existing arc, retargets it onto goal_id
+     (unplacing whatever other goal previously claimed this arc_version). See gh:#5373.
+     """
+-    from synlynk import _GREEN, _RESET, _get_db
++    from synlynk import _GREEN, _RESET, open_state_db
+     from synlynk.policy import check_authority
+ 
+     authority = check_authority("roadmap_edit", role=role, repo_path=os.getcwd())
+@@ -4719,7 +4719,7 @@ def cmd_roadmap_add(
+     if release_anchor is not None and phase_title is not None:
+         raise ValueError("release anchor applies to an arc, not a phase")
+ 
+-    conn = _get_db()
++    conn = open_state_db(mode="canonical")
+     try:
+         arc_row = conn.execute(
+             "SELECT version FROM roadmap_arcs WHERE version=?", (version,)
+@@ -4928,8 +4928,8 @@ def cmd_roadmap_check() -> int:
+ 
+ def cmd_story_list() -> None:
+     """Prints all stories in state.db."""
+-    from synlynk import _get_db
+-    conn = _get_db()
++    from synlynk import open_state_db
++    conn = open_state_db(mode="canonical", read_only=True)
+     rows = conn.execute(
+         "SELECT story_id, title, engg_domain, org_domain, industry, phase, "
+         "estimated_tokens, actual_tokens, created_at "
+diff --git a/tests/test_canonical_command_db.py b/tests/test_canonical_command_db.py
+new file mode 100644
+index 00000000..b0d67611
+--- /dev/null
++++ b/tests/test_canonical_command_db.py
+@@ -0,0 +1,69 @@
++import sqlite3
++
++
++def test_roadmap_add_uses_canonical_state_db(monkeypatch, tmp_path):
++    from synlynk import db
++
++    canonical = sqlite3.connect(tmp_path / "canonical.db")
++    canonical.executescript(
++        """
++        CREATE TABLE roadmap_arcs (
++            id INTEGER PRIMARY KEY, version TEXT UNIQUE, title TEXT,
++            status TEXT, target_date TEXT, release_anchor TEXT, notes TEXT,
++            goal_id TEXT
++        );
++        CREATE TABLE roadmap_phases (
++            id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT,
++            status TEXT, priority TEXT, story_id TEXT, notes TEXT
++        );
++        """
++    )
++    canonical.commit()
++
++    monkeypatch.setattr("synlynk.open_state_db", lambda **_: canonical)
++    monkeypatch.setattr(
++        "synlynk._get_db",
++        lambda **_: (_ for _ in ()).throw(AssertionError("legacy DB opened")),
++    )
++    monkeypatch.setattr(db, "_generate_roadmap_md", lambda: None)
++    monkeypatch.setattr(db, "_try_sync_arc_by_version", lambda _: None)
++    monkeypatch.setattr(
++        "synlynk.policy.check_authority",
++        lambda *a, **kw: type("Authority", (), {"allowed": True})(),
++    )
++
++    db.cmd_roadmap_add(version="v9.9.9", title="Canonical", role="pm")
++
++    canonical.close()
++    canonical = sqlite3.connect(tmp_path / "canonical.db")
++    assert canonical.execute(
++        "SELECT title FROM roadmap_arcs WHERE version='v9.9.9'"
++    ).fetchone() == ("Canonical",)
++    canonical.close()
++
++
++def test_story_list_uses_canonical_state_db(monkeypatch, capsys, tmp_path):
++    from synlynk import db
++
++    canonical = sqlite3.connect(tmp_path / "canonical.db")
++    canonical.execute(
++        "CREATE TABLE stories (story_id TEXT, title TEXT, engg_domain TEXT, "
++        "org_domain TEXT, industry TEXT, phase TEXT, estimated_tokens INTEGER, "
++        "actual_tokens INTEGER, created_at TEXT)"
++    )
++    canonical.execute(
++        "INSERT INTO stories VALUES ('story-canonical', 'Canonical story', "
++        "'backend', 'platform', 'software', 'build', NULL, NULL, '2026-12-07')"
++    )
++    canonical.commit()
++
++    monkeypatch.setattr("synlynk.open_state_db", lambda **_: canonical)
++    monkeypatch.setattr(
++        "synlynk._get_db",
++        lambda **_: (_ for _ in ()).throw(AssertionError("legacy DB opened")),
++    )
++
++    db.cmd_story_list()
++
++    assert "Canonical story" in capsys.readouterr().out
++    canonical.close()

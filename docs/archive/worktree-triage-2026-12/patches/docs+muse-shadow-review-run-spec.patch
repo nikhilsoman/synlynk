@@ -1,0 +1,1652 @@
+diff --git a/docs/superpowers/plans/2026-12-12-muse-shadow-review-run.md b/docs/superpowers/plans/2026-12-12-muse-shadow-review-run.md
+new file mode 100644
+index 00000000..e73cbdba
+--- /dev/null
++++ b/docs/superpowers/plans/2026-12-12-muse-shadow-review-run.md
+@@ -0,0 +1,1340 @@
++# Muse Shadow-Review Run Implementation Plan
++
++> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. In this repo "subagent-driven" means `synlynk dispatch` to Codex (see Dispatch notes), not generic Claude subagents.
++
++> **PARKED (2026-12-12):** not needed to prove out Muse; reserved for unattended onboarding of future harnesses/models. Re-plan with the spec's section 10 generalization when the first non-Muse candidate arrives. Do not dispatch S1-S4 as written.
++
++**Goal:** Make `synlynk shadow-review run <PR>` dispatch a read-only Muse review, record it durably in `shadow_reviews`, enforce the caps, and post a `SHADOW (muse):` COMMENT without touching the binding-review path.
++
++**Architecture:** Four code PRs (S1–S4) on top of the merged bookkeeping. S1 adds a `shadow-review` task type that is tagged `purpose='shadow_review'` and is read-only everywhere `review` is. S2 adds a job-level cost ceiling and a wall-clock job waiter. S3 adds a `status` column, an atomic $3 reservation and the state helpers. S4 wires `cmd_shadow_review_run` using injected dependencies so every test is mocked. The host posts the comment; Muse only returns text.
++
++**Tech Stack:** Python 3 stdlib, sqlite3, pytest. No new dependencies.
++
++**Spec:** `docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md` (Draft v2, amended after the DECIDE panel). Epic gh:#5821, goal `goal-d407aadc`, arc v0.42.0.
++
++---
++
++## Dispatch notes (read before dispatching any task)
++
++- **Implementer:** Codex for S1–S4. Pin it: `--force-harness codex`. Reviewer is Claude (different harness and model); Grok cross-review for S4 if quota allows.
++- **Briefs** must not contain the strings `gh pr`, `merge a PR` or `create pr`. Describe GitHub steps in words.
++- **Test commands** use `pytest -q`, never `-v` (a verbose transcript inflates cost; gh:#2240).
++- **Dispatch worktrees are sparse checkouts** (no `docs/`, `website/`, `.agents/muse.json`, `.github`). About 22 broad-suite failures there are environmental. Run only the named test files in the job; the reviewer runs the broad suite on a full checkout.
++- **Run the CLI as** `python3 bin/synlynk.py …` from the worktree.
++- **Branches:** `feat/muse/<slug>` off `origin/main`, one worktree per task. Commit trailer `Co-Authored-By: Codex <noreply@openai.com>`.
++- **Parallelism:** S1, S2, S3 are independent and may run in parallel. S4 starts only after all three are merged and the spec is approved.
++- **Cost log:** each PR needs its dispatched job auto-captured; PM work gets a `synlynk cost log --pr <N>` entry.
++
++## File map
++
++| File | Change | Task |
++|---|---|---|
++| `synlynk/_constants.py` | add `"shadow-review": ["read:*"]` to `_ROLE_PERMISSION_DEFAULTS` | S1 |
++| `synlynk/dispatch.py` | `_job_purpose` branch; read-only gating for `shadow-review`; `max_job_cost_usd` kwarg | S1, S2 |
++| `synlynk/circuit_breaker.py` | job-level cost ceiling in `_resolve_circuit_breaker_limits` | S2 |
++| `synlynk/shadow_job.py` (new) | `JobOutcome`, `wait_for_job` with wall-clock timeout, `read_job_final_text` | S2 |
++| `synlynk/migrations/m0045_shadow_review_status.py` (new) | add `status` column | S3 |
++| `synlynk/migrations/runner.py` | register M0045 | S3 |
++| `synlynk/shadow_review.py` | states, reservation, helpers (S3); `run_shadow_review` + `cmd_shadow_review_run` (S4) | S3, S4 |
++| `synlynk/cli.py` | `--estimate`, `--implementer`, `--repost` | S4 |
++| `tests/test_shadow_review_task_type.py` (new) | isolation and tagging | S1 |
++| `tests/test_shadow_job_cost_ceiling.py` (new) | ceiling + waiter | S2 |
++| `tests/migrations/test_m0045_shadow_review_status.py` (new) | migration | S3 |
++| `tests/test_shadow_review_states.py` (new) | reservation, states, filters | S3 |
++| `tests/test_shadow_review_run.py` (new) | end-to-end mocked run | S4 |
++| `tests/test_shadow_review.py` | fixture runs M0044 + M0045 | S3 |
++
++## Task 0 (PM, before dispatching S2): record the Muse job log format
++
++Not code. Claude reads one existing completed Muse job (e.g. `job-e5714f4c`: `python3 bin/synlynk.py logs --job job-e5714f4c | head -60` and its summary file) and records in the S2 brief (a) how the final assistant text appears and (b) whether the log contains token or cost figures. S2 implements `read_job_final_text` against that recorded format and must not guess. If the log has no usage figures, the S2 brief states that the breaker cannot enforce the cost ceiling for Muse and the wall-clock timeout is the bound (spec §4.3).
++
++- [ ] Read the job log and summary; paste the two format facts into the S2 brief.
++
++---
++
++## Task S1: `shadow-review` task type and isolation
++
++**Files:**
++- Modify: `synlynk/_constants.py` (`_ROLE_PERMISSION_DEFAULTS`)
++- Modify: `synlynk/dispatch.py` (`_job_purpose` near line 275; review-only gating at the sites listed in Step 3)
++- Create: `tests/test_shadow_review_task_type.py`
++
++- [ ] **Step 1: Write the failing tests**
++
++```python
++# tests/test_shadow_review_task_type.py
++import pytest
++
++from synlynk._constants import _ROLE_PERMISSION_DEFAULTS
++from synlynk.dispatch import (
++    _READ_ONLY_TASK_TYPES,
++    _job_purpose,
++    _resolve_dispatch_permissions,
++)
++
++
++def test_shadow_review_task_type_is_tagged_shadow_review():
++    assert _job_purpose("qa", "shadow-review") == "shadow_review"
++
++
++def test_binding_review_task_type_is_unchanged():
++    assert _job_purpose("qa", "review") == "review"
++
++
++@pytest.mark.parametrize("role,task_type", [
++    ("dev", "shadow-review"), ("pm", "shadow-review"), (None, "shadow-review"),
++])
++def test_shadow_review_requires_qa_role(role, task_type):
++    assert _job_purpose(role, task_type) == "other"
++
++
++def test_non_explicit_dispatch_is_never_shadow_review():
++    assert _job_purpose("qa", "shadow-review", explicit=False) == "other"
++
++
++def test_shadow_review_permissions_are_exactly_read_only():
++    assert _ROLE_PERMISSION_DEFAULTS["shadow-review"] == ["read:*"]
++    perms = _resolve_dispatch_permissions(
++        "muse", role_list=["shadow-review"],
++        grants=["write:src/", "run:shell"], revokes=[], read_only=True)
++    # grants cannot add write scopes under the read-only filter; run:shell is the
++    # caller's explicit grant, and S4 never passes grants.
++    assert "write:src/" not in perms
++    assert _resolve_dispatch_permissions(
++        "muse", role_list=["shadow-review"], read_only=True) == ["read:*"]
++
++
++def test_read_only_task_types_cover_review_and_shadow_review():
++    assert _READ_ONLY_TASK_TYPES == frozenset({"review", "shadow-review"})
++```
++
++- [ ] **Step 2: Run to verify failure**
++
++Run: `pytest -q tests/test_shadow_review_task_type.py`
++Expected: FAIL (`ImportError: cannot import name '_READ_ONLY_TASK_TYPES'`).
++
++- [ ] **Step 3: Implement**
++
++In `synlynk/_constants.py`, add one line to `_ROLE_PERMISSION_DEFAULTS` after `"review": ["read:*"],`:
++
++```python
++    "shadow-review": ["read:*"],
++```
++
++In `synlynk/dispatch.py`, add near the top-level constants (above `_job_purpose`):
++
++```python
++# Task types whose jobs must run read-only: a binding review and a shadow review.
++_READ_ONLY_TASK_TYPES = frozenset({"review", "shadow-review"})
++```
++
++Change `_job_purpose` to add one branch directly after the `review` branch:
++
++```python
++    if role == "qa" and task_type == "shadow-review":
++        return "shadow_review"
++```
++
++Replace the review-only checks below with membership in `_READ_ONLY_TASK_TYPES`. These six sites carry read-only-sandbox behaviour and must apply to shadow reviews too (line numbers are from the spec date; locate by content):
++
++1. `role_list = ["review"]` block (`if task_type == "review":` near 5693) becomes `if task_type in _READ_ONLY_TASK_TYPES: role_list = [task_type]` so a shadow job resolves `shadow-review` → `["read:*"]`.
++2. `read_only=task_type == "review"` in the `_resolve_dispatch_permissions(...)` call (near 5706) becomes `read_only=task_type in _READ_ONLY_TASK_TYPES`.
++3. `read_only=task_type == "review"` in the local `DispatchRequest(...)` (near 5726): same replacement.
++4. The permission-translation block `if task_type == "review":` (near 5735): `if task_type in _READ_ONLY_TASK_TYPES:`.
++5. `_codex_network_flags(read_only=task_type == "review")` (near 5860): `read_only=task_type in _READ_ONLY_TASK_TYPES`.
++6. `if task_type == "review": … proc_env["SYNLYNK_SKIP_RECONCILE"] = "1"` (near 6171): `if task_type in _READ_ONLY_TASK_TYPES:`.
++
++Do **not** change: `_infer_task_type`-based branches (1304, 1391, 2753), the stall timeout at 2069, the diff-size estimate at 4452, or the reviewer-eligibility exclusion at 409. Shadow dispatch pins Muse and passes `task_type_explicit=True`, so none of those paths select a harness for it.
++
++- [ ] **Step 4: Run tests**
++
++Run: `pytest -q tests/test_shadow_review_task_type.py tests/test_dispatch.py -k "purpose or permission or review"`
++Expected: PASS.
++
++- [ ] **Step 5: Add the gate-isolation regression test**
++
++Append to `tests/test_shadow_review_task_type.py`:
++
++```python
++import sqlite3
++
++from synlynk.db import _review_job_for_pr  # noqa: E402
++
++
++def test_review_job_for_pr_ignores_shadow_review_jobs(tmp_path):
++    from synlynk import db as db_mod
++    conn = db_mod.get_db(str(tmp_path / "state.db")) if hasattr(db_mod, "get_db") else None
++    if conn is None:
++        pytest.skip("no get_db helper; adapt to the fixture used in tests/test_db_review_job.py")
++    conn.execute(
++        "INSERT INTO daemon_jobs (job_id, agent, status, purpose, gh_write_target, gh_write_expect)"
++        " VALUES ('job-shadow', 'muse', 'completed', 'shadow_review', 'pr:777', NULL)")
++    conn.commit()
++    assert _review_job_for_pr(conn, 777) is None
++```
++
++The implementer must replace the DB bootstrapping with the existing fixture used by the nearest `_review_job_for_pr` test (`grep -rn "_review_job_for_pr" tests | head`); the assertion is the requirement: a completed `shadow_review` job whose `gh_write_target` names the PR is never returned. Remove the `skip` once the fixture is real.
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add synlynk/_constants.py synlynk/dispatch.py tests/test_shadow_review_task_type.py
++git commit -m "feat(shadow-review): add shadow-review task type, tagged purpose=shadow_review, read-only like review
++
++Co-Authored-By: Codex <noreply@openai.com>"
++```
++
++---
++
++## Task S2: job cost ceiling and wall-clock waiter
++
++**Files:**
++- Modify: `synlynk/dispatch.py` (`dispatch_agent` signature near line 5082; job dict near line 6500)
++- Modify: `synlynk/circuit_breaker.py:47-79`
++- Create: `synlynk/shadow_job.py`
++- Create: `tests/test_shadow_job_cost_ceiling.py`
++
++- [ ] **Step 1: Write the failing tests**
++
++```python
++# tests/test_shadow_job_cost_ceiling.py
++import pytest
++
++from synlynk.circuit_breaker import _resolve_circuit_breaker_limits
++from synlynk.shadow_job import JobOutcome, wait_for_job
++
++
++def test_job_level_ceiling_lowers_a_higher_tier_limit():
++    job = {"model_tier": "pro", "max_job_cost_usd": 3.0}  # pro tier is $10
++    _tokens, max_cost, _zero, _log = _resolve_circuit_breaker_limits(job, {})
++    assert max_cost == 3.0
++
++
++def test_job_level_ceiling_never_raises_a_lower_tier_limit():
++    job = {"model_tier": "fast", "max_job_cost_usd": 9.0}  # fast tier is $2
++    _t, max_cost, _z, _l = _resolve_circuit_breaker_limits(job, {})
++    assert max_cost == 2.0
++
++
++def test_missing_ceiling_is_unchanged():
++    job = {"model_tier": "pro"}
++    _t, max_cost, _z, _l = _resolve_circuit_breaker_limits(job, {})
++    assert max_cost == 10.0
++
++
++@pytest.mark.parametrize("bad", [0, -1, float("nan"), float("inf"), "x", True])
++def test_invalid_job_ceiling_is_ignored(bad):
++    job = {"model_tier": "pro", "max_job_cost_usd": bad}
++    _t, max_cost, _z, _l = _resolve_circuit_breaker_limits(job, {})
++    assert max_cost == 10.0
++
++
++class _Clock:
++    def __init__(self):
++        self.now = 0.0
++
++    def monotonic(self):
++        return self.now
++
++    def sleep(self, seconds):
++        self.now += seconds
++
++
++def test_wait_returns_ok_with_text_when_job_finishes():
++    clock = _Clock()
++    states = iter(["running", "running", "completed"])
++    out = wait_for_job(
++        "job-1", timeout_seconds=900,
++        get_status=lambda jid: next(states),
++        read_text=lambda jid: "SHADOW (muse): fine\nVERDICT: WOULD-APPROVE\n",
++        kill=lambda jid: None,
++        sleep=clock.sleep, monotonic=clock.monotonic, poll_seconds=2)
++    assert out == JobOutcome("ok", "SHADOW (muse): fine\nVERDICT: WOULD-APPROVE\n")
++
++
++def test_wait_kills_and_reports_timeout():
++    clock = _Clock()
++    killed = []
++    out = wait_for_job(
++        "job-2", timeout_seconds=10,
++        get_status=lambda jid: "running",
++        read_text=lambda jid: "partial",
++        kill=killed.append,
++        sleep=clock.sleep, monotonic=clock.monotonic, poll_seconds=2)
++    assert out.status == "timeout"
++    assert killed == ["job-2"]
++
++
++def test_wait_reports_failed_for_non_success_terminal_status():
++    clock = _Clock()
++    out = wait_for_job(
++        "job-3", timeout_seconds=60,
++        get_status=lambda jid: "failed",
++        read_text=lambda jid: "429 rate limit exceeded",
++        kill=lambda jid: None,
++        sleep=clock.sleep, monotonic=clock.monotonic, poll_seconds=2)
++    assert out == JobOutcome("failed", "429 rate limit exceeded")
++```
++
++- [ ] **Step 2: Run to verify failure**
++
++Run: `pytest -q tests/test_shadow_job_cost_ceiling.py`
++Expected: FAIL (`ModuleNotFoundError: synlynk.shadow_job`).
++
++- [ ] **Step 3: Implement the ceiling**
++
++In `synlynk/circuit_breaker.py`, at the end of `_resolve_circuit_breaker_limits`, immediately before the `return`, add:
++
++```python
++    job_cap = job.get("max_job_cost_usd")
++    if (isinstance(job_cap, (int, float)) and not isinstance(job_cap, bool)
++            and math.isfinite(job_cap) and job_cap > 0):
++        max_cost = min(max_cost, float(job_cap))
++```
++
++Add `import math` at the top of the file if it is not already imported. In `synlynk/dispatch.py`, add the keyword `max_job_cost_usd: float = None` to `dispatch_agent`'s signature, and where the job dict is built (the dict containing `"pid": proc.pid`) add `"max_job_cost_usd": max_job_cost_usd,`. Jobs created without the argument store `None`, which the validator above ignores.
++
++- [ ] **Step 4: Implement the waiter**
++
++```python
++# synlynk/shadow_job.py
++"""Wait for a dispatched job with a wall-clock timeout (shadow-review run, spec §4.2 step 7)."""
++from __future__ import annotations
++
++import time
++from dataclasses import dataclass
++from typing import Callable
++
++from synlynk.job_truth import TERMINAL_STATUSES
++
++_SUCCESS_STATUSES = frozenset({"completed", "success", "succeeded", "done"})
++
++
++@dataclass(frozen=True)
++class JobOutcome:
++    status: str  # "ok" | "failed" | "timeout"
++    text: str
++
++
++def wait_for_job(job_id: str, *, timeout_seconds: float,
++                 get_status: Callable[[str], str],
++                 read_text: Callable[[str], str],
++                 kill: Callable[[str], None],
++                 sleep: Callable[[float], None] = time.sleep,
++                 monotonic: Callable[[], float] = time.monotonic,
++                 poll_seconds: float = 5.0) -> JobOutcome:
++    """Poll until the job is terminal; kill it and report ``timeout`` past the deadline.
++
++    ``text`` is whatever the job produced so far, so a quota or billing message
++    in a failed or timed-out job's output can still be classified by the caller.
++    """
++    deadline = monotonic() + timeout_seconds
++    while True:
++        status = (get_status(job_id) or "").strip().lower()
++        if status in TERMINAL_STATUSES or status in _SUCCESS_STATUSES:
++            ok = status in _SUCCESS_STATUSES
++            return JobOutcome("ok" if ok else "failed", read_text(job_id))
++        if monotonic() >= deadline:
++            kill(job_id)
++            return JobOutcome("timeout", read_text(job_id))
++        sleep(poll_seconds)
++```
++
++The implementer must confirm the real success status string by reading `synlynk/job_truth.py` (`TERMINAL_STATUSES` and any success constant) and set `_SUCCESS_STATUSES` to exactly that, adding a test pinned to the real value. Then add the real helpers in the same module:
++
++```python
++def read_job_final_text(job_id: str) -> str:
++    """Return the job's final assistant text.
++
++    Implemented against the Muse log format recorded in the brief (Task 0):
++    read ``daemon_jobs.log_file`` for ``job_id`` and extract the final message
++    exactly as the brief describes. Return "" when the log is absent.
++    """
++```
++
++Fill the body from the Task 0 format notes; add a test using a trimmed real Muse log fixture committed under `tests/fixtures/muse_job_log.txt`.
++
++- [ ] **Step 5: Run tests**
++
++Run: `pytest -q tests/test_shadow_job_cost_ceiling.py tests/test_circuit_breaker.py`
++Expected: PASS.
++
++- [ ] **Step 6: Commit**
++
++```bash
++git add synlynk/circuit_breaker.py synlynk/dispatch.py synlynk/shadow_job.py tests/test_shadow_job_cost_ceiling.py tests/fixtures/muse_job_log.txt
++git commit -m "feat(dispatch): job-level cost ceiling and wall-clock job waiter for shadow review
++
++Co-Authored-By: Codex <noreply@openai.com>"
++```
++
++---
++
++## Task S3: durable states, atomic reservation, computed failures
++
++**Files:**
++- Create: `synlynk/migrations/m0045_shadow_review_status.py`
++- Modify: `synlynk/migrations/runner.py` (import and list)
++- Modify: `synlynk/shadow_review.py`
++- Create: `tests/migrations/test_m0045_shadow_review_status.py`, `tests/test_shadow_review_states.py`
++- Modify: `tests/test_shadow_review.py` (fixture)
++
++- [ ] **Step 1: Write the migration test**
++
++```python
++# tests/migrations/test_m0045_shadow_review_status.py
++import sqlite3
++
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M44
++from synlynk.migrations.m0045_shadow_review_status import MIGRATION
++
++
++def _cols(conn):
++    return {r[1] for r in conn.execute("PRAGMA table_info(shadow_reviews)")}
++
++
++def test_m0045_adds_status_column_defaulting_to_posted():
++    conn = sqlite3.connect(":memory:")
++    M44.up(conn)
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, job_id, muse_verdict)"
++                 " VALUES (1, 'abc', 'j1', 'WOULD-APPROVE')")
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, job_id)"
++                 " VALUES (2, 'def', 'j2')")
++    MIGRATION.up(conn)
++    assert "status" in _cols(conn)
++    rows = dict(conn.execute("SELECT job_id, status FROM shadow_reviews"))
++    assert rows == {"j1": "posted", "j2": "failed_infra"}
++
++
++def test_m0045_is_idempotent():
++    conn = sqlite3.connect(":memory:")
++    M44.up(conn)
++    MIGRATION.up(conn)
++    conn.execute("INSERT INTO shadow_reviews (pr_number, head_sha, job_id, status)"
++                 " VALUES (3, 'x', 'j3', 'running')")
++    MIGRATION.up(conn)
++    assert conn.execute("SELECT status FROM shadow_reviews WHERE job_id='j3'").fetchone() == ("running",)
++
++
++def test_m0045_version_follows_m0044():
++    assert MIGRATION.version == 45
++```
++
++- [ ] **Step 2: Run to verify failure**
++
++Run: `pytest -q tests/migrations/test_m0045_shadow_review_status.py`
++Expected: FAIL (`ModuleNotFoundError`).
++
++- [ ] **Step 3: Implement the migration**
++
++```python
++# synlynk/migrations/m0045_shadow_review_status.py
++"""Migration 45: durable run status for shadow reviews.
++
++Plain TEXT (allowed values are enforced in Python, not by a CHECK) to avoid the
++fresh-vs-migrated schema drift fixed for daemon_jobs.purpose in #5849.
++Pre-existing rows keep ``posted`` when they carry a verdict; rows without one
++become ``failed_infra`` so they never score as disagreements.
++"""
++
++import sqlite3
++
++from synlynk.migrations import Migration
++
++
++def _up(conn: sqlite3.Connection) -> None:
++    cols = {row[1] for row in conn.execute("PRAGMA table_info(shadow_reviews)")}
++    if "status" in cols:
++        return
++    conn.execute("ALTER TABLE shadow_reviews ADD COLUMN status TEXT NOT NULL DEFAULT 'posted'")
++    conn.execute("UPDATE shadow_reviews SET status = 'failed_infra' WHERE muse_verdict IS NULL")
++
++
++MIGRATION = Migration(version=45, name="shadow_review_status", up=_up)
++```
++
++In `synlynk/migrations/runner.py` add `from synlynk.migrations.m0045_shadow_review_status import MIGRATION as M0045` after the M0044 import and append `M0045` to the `MIGRATIONS` list after `M0044`. Then run `pytest -q tests/migrations tests/test_db_migrations.py 2>/dev/null; pytest -q tests/migrations` and fix any test that asserts the latest migration version is 44 (find with `grep -rn "44" tests/migrations tests/test_db*.py | grep -i version`).
++
++- [ ] **Step 4: Update the shared fixture**
++
++In `tests/test_shadow_review.py`, replace the `conn` fixture body so it runs both migrations:
++
++```python
++from synlynk.migrations.m0045_shadow_review_status import MIGRATION as MIGRATION_45
++
++
++@pytest.fixture
++def conn():
++    c = sqlite3.connect(":memory:")
++    MIGRATION.up(c)
++    MIGRATION_45.up(c)
++    return c
++```
++
++- [ ] **Step 5: Write the state and reservation tests**
++
++```python
++# tests/test_shadow_review_states.py
++import sqlite3
++from datetime import datetime, timedelta, timezone
++
++import pytest
++
++from synlynk import shadow_review as sr
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M44
++from synlynk.migrations.m0045_shadow_review_status import MIGRATION as M45
++
++NOW = datetime(2026, 12, 12, 12, 0, 0, tzinfo=timezone.utc)
++IMPL = ("codex", "gpt-6.1-terra")
++
++
++@pytest.fixture
++def conn():
++    c = sqlite3.connect(":memory:")
++    M44.up(c)
++    M45.up(c)
++    return c
++
++
++def _reserve(conn, pr=10, sha="a" * 40, job="job-1", now=NOW):
++    return sr.reserve_shadow_review(conn, pr, sha, IMPL, job, now=now)
++
++
++def test_reservation_is_always_the_per_job_cap(conn):
++    rid = _reserve(conn)
++    cost, status = conn.execute("SELECT cost_usd, status FROM shadow_reviews WHERE id=?", (rid,)).fetchone()
++    assert (cost, status) == (sr.PER_JOB_CAP, "reserved")
++
++
++def test_muse_authored_pr_is_refused_and_writes_nothing(conn):
++    with pytest.raises(ValueError):
++        sr.reserve_shadow_review(conn, 10, "a" * 40, ("muse", "m"), "job-1", now=NOW)
++    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone() == (0,)
++
++
++@pytest.mark.parametrize("status", ["verdict_recorded", "posted", "stale"])
++def test_same_revision_is_refused_once_a_verdict_exists(conn, status):
++    rid = _reserve(conn, job="job-1")
++    conn.execute("UPDATE shadow_reviews SET status=?, muse_verdict='WOULD-APPROVE' WHERE id=?", (status, rid))
++    with pytest.raises(sr.ShadowRefused):
++        _reserve(conn, job="job-2")
++
++
++def test_same_revision_refused_while_run_in_flight_but_allowed_when_stale(conn):
++    _reserve(conn, job="job-1", now=NOW)
++    with pytest.raises(sr.ShadowRefused, match="in flight"):
++        _reserve(conn, job="job-2", now=NOW + timedelta(seconds=60))
++    later = NOW + timedelta(seconds=sr.STALE_WINDOW_SECONDS + 1)
++    assert _reserve(conn, job="job-3", now=later)
++
++
++def test_other_revision_of_same_pr_is_allowed(conn):
++    _reserve(conn, sha="a" * 40, job="job-1")
++    assert _reserve(conn, sha="b" * 40, job="job-2")
++
++
++def test_weekly_cap_refuses_and_reports_insufficient_evidence(conn):
++    for i in range(8):  # 8 x $3 = $24 reserved
++        _reserve(conn, pr=100 + i, job=f"job-{i}")
++    with pytest.raises(sr.ShadowRefused) as exc:
++        _reserve(conn, pr=200, job="job-x")  # would be $27 > $25
++    assert exc.value.insufficient_evidence is True
++
++
++def test_two_trailing_muse_failures_stop_the_programme(conn):
++    for i in range(2):
++        rid = _reserve(conn, pr=300 + i, job=f"f{i}")
++        sr.mark_shadow_status(conn, rid, "failed_muse")
++    assert sr.consecutive_failures(conn) == 2
++    with pytest.raises(sr.ShadowRefused) as exc:
++        _reserve(conn, pr=400, job="next")
++    assert exc.value.insufficient_evidence is True
++
++
++def test_infra_failures_neither_count_nor_reset(conn):
++    seq = ["failed_muse", "failed_infra", "failed_muse"]
++    for i, status in enumerate(seq):
++        rid = _reserve(conn, pr=500 + i, job=f"s{i}")
++        sr.mark_shadow_status(conn, rid, status)
++    assert sr.consecutive_failures(conn) == 2
++
++
++def test_posted_row_resets_the_failure_count(conn):
++    for i, status in enumerate(["failed_muse", "posted", "failed_muse"]):
++        rid = _reserve(conn, pr=600 + i, job=f"r{i}")
++        sr.mark_shadow_status(conn, rid, status)
++    assert sr.consecutive_failures(conn) == 1
++
++
++def test_set_verdict_requires_a_known_verdict_and_moves_to_verdict_recorded(conn):
++    rid = _reserve(conn)
++    sr.mark_shadow_status(conn, rid, "running")
++    with pytest.raises(ValueError):
++        sr.set_shadow_verdict(conn, rid, "LGTM")
++    sr.set_shadow_verdict(conn, rid, "WOULD-APPROVE")
++    assert conn.execute("SELECT status, muse_verdict FROM shadow_reviews WHERE id=?", (rid,)).fetchone() \
++        == ("verdict_recorded", "WOULD-APPROVE")
++
++
++def test_unknown_status_is_rejected(conn):
++    rid = _reserve(conn)
++    with pytest.raises(ValueError):
++        sr.mark_shadow_status(conn, rid, "done")
++
++
++def test_recover_stale_rows_marks_old_in_flight_rows_failed_infra(conn):
++    old = _reserve(conn, pr=700, job="old", now=NOW)
++    fresh_time = NOW + timedelta(seconds=sr.STALE_WINDOW_SECONDS + 5)
++    fresh = _reserve(conn, pr=701, job="fresh", now=fresh_time)
++    assert sr.recover_stale_rows(conn, now=fresh_time) == 1
++    statuses = dict(conn.execute("SELECT id, status FROM shadow_reviews"))
++    assert statuses[old] == "failed_infra" and statuses[fresh] == "reserved"
++
++
++def test_discard_only_removes_in_flight_rows(conn):
++    rid = _reserve(conn)
++    sr.discard_shadow_reservation(conn, rid)
++    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone() == (0,)
++    rid2 = _reserve(conn, job="job-2")
++    sr.mark_shadow_status(conn, rid2, "posted")
++    with pytest.raises(ValueError):
++        sr.discard_shadow_reservation(conn, rid2)
++
++
++def test_reconcile_lowers_cost_to_captured_total(conn):
++    conn.execute("CREATE TABLE cost_entries (job_id TEXT, total_cost_usd REAL)")
++    conn.execute("INSERT INTO cost_entries VALUES ('job-1', 0.84)")
++    rid = _reserve(conn, job="job-1")
++    assert sr.reconcile_shadow_cost(conn, rid) == 0.84
++    assert conn.execute("SELECT cost_usd FROM shadow_reviews WHERE id=?", (rid,)).fetchone() == (0.84,)
++
++
++def test_reconcile_keeps_reservation_when_nothing_captured(conn):
++    rid = _reserve(conn, job="job-9")
++    assert sr.reconcile_shadow_cost(conn, rid) is None
++    assert conn.execute("SELECT cost_usd FROM shadow_reviews WHERE id=?", (rid,)).fetchone() == (sr.PER_JOB_CAP,)
++
++
++def test_resolve_and_report_skip_rows_without_a_verdict(conn):
++    rid = _reserve(conn, job="job-null")
++    sr.mark_shadow_status(conn, rid, "failed_muse")
++    with pytest.raises(ValueError):
++        sr.resolve_shadow_review(conn, rid, "APPROVE", "claude")
++    assert sr._resolved_rows(conn) == []
++```
++
++- [ ] **Step 6: Run to verify failure**
++
++Run: `pytest -q tests/test_shadow_review_states.py`
++Expected: FAIL (`AttributeError: module 'synlynk.shadow_review' has no attribute 'reserve_shadow_review'`).
++
++- [ ] **Step 7: Implement in `synlynk/shadow_review.py`**
++
++Add the constants after `MAX_CONSECUTIVE_FAILURES`:
++
++```python
++SHADOW_JOB_TIMEOUT_SECONDS = 900
++STALE_WINDOW_SECONDS = SHADOW_JOB_TIMEOUT_SECONDS + 300
++RUN_STATES = ("reserved", "running", "verdict_recorded", "posted", "stale",
++              "failed_muse", "failed_infra")
++_IN_FLIGHT = ("reserved", "running")
++_HAS_VERDICT = ("verdict_recorded", "posted", "stale")
++```
++
++Add the helpers (place after `shadow_week_spend`):
++
++```python
++class ShadowRefused(Exception):
++    """A run was refused before any spend; ``insufficient_evidence`` marks cap/failure stops."""
++
++    def __init__(self, reason: str, *, insufficient_evidence: bool = False):
++        super().__init__(reason)
++        self.reason = reason
++        self.insufficient_evidence = insufficient_evidence
++
++
++def _parse_ts(value) -> Optional[datetime]:
++    try:
++        when = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
++    except ValueError:
++        return None
++    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
++
++
++def consecutive_failures(conn) -> int:
++    """Trailing ``failed_muse`` rows, newest first. ``failed_infra`` and in-flight rows
++    neither count nor reset; any row that produced a verdict ends the streak.
++    Ordered by ``id`` (AUTOINCREMENT, monotonic with ``created_at``) so ties are stable."""
++    count = 0
++    for (status,) in conn.execute("SELECT status FROM shadow_reviews ORDER BY id DESC"):
++        if status == "failed_muse":
++            count += 1
++        elif status == "failed_infra" or status in _IN_FLIGHT:
++            continue
++        else:
++            break
++    return count
++
++
++def reserve_shadow_review(conn, pr_number: int, head_sha: str, implementer: tuple,
++                          job_id: str, now: Optional[datetime] = None) -> int:
++    """Atomically check the caps and insert a ``reserved`` row for the full per-job cap.
++
++    One BEGIN IMMEDIATE transaction covers the same-revision guard, the weekly
++    budget check and the insert, so concurrent runs serialise and a small
++    ``--estimate`` cannot understate the reservation.
++    """
++    harness, model = implementer
++    assert_reviewable(harness)
++    now = now or datetime.now(timezone.utc)
++    if conn.in_transaction:
++        conn.commit()
++    conn.execute("BEGIN IMMEDIATE")
++    try:
++        cutoff = now - timedelta(seconds=STALE_WINDOW_SECONDS)
++        for status, created_at in conn.execute(
++                "SELECT status, created_at FROM shadow_reviews WHERE pr_number = ? AND head_sha = ?",
++                (pr_number, head_sha)).fetchall():
++            if status in _HAS_VERDICT:
++                raise ShadowRefused(
++                    f"PR #{pr_number} at {head_sha[:12]} already has a shadow review ({status})")
++            when = _parse_ts(created_at)
++            if status in _IN_FLIGHT and (when is None or when >= cutoff):
++                raise ShadowRefused(
++                    f"a shadow review for PR #{pr_number} at {head_sha[:12]} is already in flight")
++        failures = consecutive_failures(conn)
++        week_spend = shadow_week_spend(conn, now)
++        if not shadow_budget_ok(week_spend, PER_JOB_CAP, failures):
++            raise ShadowRefused(
++                f"shadow review budget exhausted (week ${week_spend:.2f} + ${PER_JOB_CAP:.2f} reserve "
++                f"vs ${WEEKLY_CAP:.2f} cap, {failures} consecutive failures): insufficient evidence",
++                insufficient_evidence=True)
++        cur = conn.execute(
++            "INSERT INTO shadow_reviews (pr_number, head_sha, implementer_harness, implementer_model,"
++            " cost_usd, job_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 'reserved', ?)",
++            (pr_number, head_sha, harness, model, PER_JOB_CAP, job_id, now.isoformat()))
++        conn.commit()
++        return cur.lastrowid
++    except BaseException:
++        conn.rollback()
++        raise
++
++
++def _require_state(status: str) -> None:
++    if status not in RUN_STATES:
++        raise ValueError(f"unknown shadow review status {status!r}; expected one of {RUN_STATES}")
++
++
++def mark_shadow_status(conn, row_id: int, status: str) -> None:
++    _require_state(status)
++    conn.execute("UPDATE shadow_reviews SET status = ? WHERE id = ?", (status, row_id))
++    conn.commit()
++
++
++def set_shadow_verdict(conn, row_id: int, verdict: str) -> None:
++    """Persist the parsed verdict before any GitHub call so a failed post cannot lose it."""
++    if verdict not in VERDICTS:
++        raise ValueError(f"unknown shadow verdict {verdict!r}")
++    conn.execute("UPDATE shadow_reviews SET muse_verdict = ?, status = 'verdict_recorded' WHERE id = ?",
++                 (verdict, row_id))
++    conn.commit()
++
++
++def set_shadow_posted(conn, row_id: int, review_url: str) -> None:
++    conn.execute("UPDATE shadow_reviews SET status = 'posted', muse_review_url = ? WHERE id = ?",
++                 (review_url, row_id))
++    conn.commit()
++
++
++def discard_shadow_reservation(conn, row_id: int) -> None:
++    """Delete a row for a run that failed before any spend (diff fetch, dispatch start)."""
++    row = conn.execute("SELECT status FROM shadow_reviews WHERE id = ?", (row_id,)).fetchone()
++    if row is None or row[0] not in _IN_FLIGHT:
++        raise ValueError(f"shadow review {row_id} is not in flight; refusing to delete")
++    conn.execute("DELETE FROM shadow_reviews WHERE id = ?", (row_id,))
++    conn.commit()
++
++
++def reconcile_shadow_cost(conn, row_id: int) -> Optional[float]:
++    """Set ``cost_usd`` to the captured ledger total for the row's job when one exists."""
++    row = conn.execute("SELECT job_id FROM shadow_reviews WHERE id = ?", (row_id,)).fetchone()
++    if row is None:
++        raise ValueError(f"no shadow review with id {row_id}")
++    captured = _job_costs(conn).get(row[0])
++    if captured is None or captured <= 0:
++        return None
++    conn.execute("UPDATE shadow_reviews SET cost_usd = ? WHERE id = ?", (captured, row_id))
++    conn.commit()
++    return captured
++
++
++def recover_stale_rows(conn, now: Optional[datetime] = None) -> int:
++    """Move in-flight rows older than the stale window to ``failed_infra``.
++
++    A job is killed at ``SHADOW_JOB_TIMEOUT_SECONDS``, so a row older than the
++    window (timeout plus five minutes) belongs to a crashed host, not a live run.
++    The reservation stays on the row until reconciled.
++    """
++    now = now or datetime.now(timezone.utc)
++    cutoff = now - timedelta(seconds=STALE_WINDOW_SECONDS)
++    stale = [rid for rid, created_at in conn.execute(
++        "SELECT id, created_at FROM shadow_reviews WHERE status IN ('reserved', 'running')").fetchall()
++        if (_parse_ts(created_at) or now) < cutoff]
++    for rid in stale:
++        conn.execute("UPDATE shadow_reviews SET status = 'failed_infra' WHERE id = ?", (rid,))
++    conn.commit()
++    return len(stale)
++```
++
++Make `record_shadow_review` keep working for verdict-bearing callers by adding `status` to its INSERT: change the column list to `(..., job_id, created_at, status)` with the extra value `'posted'`. Make `resolve_shadow_review` refuse a verdict-less row: after `muse_verdict = row[0]` add `if muse_verdict is None: raise ValueError(f"shadow review {row_id} has no verdict; nothing to score")`. In `_resolved_rows`, change the WHERE to `WHERE resolved_at IS NOT NULL AND muse_verdict IS NOT NULL`. In `cmd_shadow_review_resolve`, change the unresolved-row SELECT to add `AND muse_verdict IS NOT NULL AND status IN ('verdict_recorded', 'posted', 'stale')`, and after the loop print the skipped count: `skipped = conn.execute("SELECT COUNT(*) FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL AND (muse_verdict IS NULL OR status NOT IN ('verdict_recorded','posted','stale'))", (pr_number,)).fetchone()[0]` and `if skipped: print(f"skipped {skipped} shadow review(s) with no verdict")`.
++
++- [ ] **Step 8: Run tests**
++
++Run: `pytest -q tests/test_shadow_review_states.py tests/test_shadow_review.py tests/test_muse_gate_exclusion.py tests/migrations`
++Expected: PASS. If an existing test asserts `record_shadow_review` row shape, extend the expected columns with `status`.
++
++- [ ] **Step 9: Commit**
++
++```bash
++git add synlynk/migrations/m0045_shadow_review_status.py synlynk/migrations/runner.py synlynk/shadow_review.py tests/migrations/test_m0045_shadow_review_status.py tests/test_shadow_review_states.py tests/test_shadow_review.py
++git commit -m "feat(shadow-review): durable run states, atomic \$3 reservation, computed failure streak
++
++Co-Authored-By: Codex <noreply@openai.com>"
++```
++
++---
++
++## Task S4: wire `cmd_shadow_review_run`
++
++Depends on S1, S2, S3 merged and Nikhil's approval of the spec.
++
++**Files:**
++- Modify: `synlynk/shadow_review.py` (replace the `cmd_shadow_review_run` stub; add `run_shadow_review`, `build_comment_body`)
++- Modify: `synlynk/cli.py` (parser near line 1695, dispatch near line 3436)
++- Create: `tests/test_shadow_review_run.py`
++- Modify: any test that references `SYNLYNK_SHADOW_REVIEW_ENABLED` (`grep -rn SHADOW_REVIEW_ENABLED tests synlynk`)
++
++- [ ] **Step 1: Write the failing tests**
++
++```python
++# tests/test_shadow_review_run.py
++import json
++import sqlite3
++import subprocess
++from types import SimpleNamespace
++
++import pytest
++
++from synlynk import shadow_review as sr
++from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M44
++from synlynk.migrations.m0045_shadow_review_status import MIGRATION as M45
++from synlynk.shadow_job import JobOutcome
++
++SHA = "a" * 40
++GOOD = "SHADOW (muse): looks right\nVERDICT: WOULD-APPROVE\n"
++
++
++@pytest.fixture
++def conn():
++    c = sqlite3.connect(":memory:")
++    M44.up(c)
++    M45.up(c)
++    return c
++
++
++class FakeGh:
++    """Records every argv; answers `pr view`, `pr diff`, `pr review` from a script."""
++
++    def __init__(self, *, head=SHA, state="OPEN", reviews=None, diff="diff --git a b", post_rc=0,
++                 view_rc=0, diff_rc=0, head_after=None):
++        self.calls, self.head, self.state, self.reviews = [], head, state, reviews or []
++        self.diff, self.post_rc, self.view_rc, self.diff_rc = diff, post_rc, view_rc, diff_rc
++        self.head_after = head_after
++        self.views = 0
++
++    def __call__(self, args):
++        self.calls.append(list(args))
++        cp = lambda rc, out="": subprocess.CompletedProcess(args, rc, out, "")
++        if args[:2] == ["pr", "view"]:
++            self.views += 1
++            head = self.head_after if (self.head_after and self.views > 1) else self.head
++            return cp(self.view_rc, json.dumps({"headRefOid": head, "state": self.state,
++                                               "reviews": self.reviews, "url": "https://x/pull/9"}))
++        if args[:2] == ["pr", "diff"]:
++            return cp(self.diff_rc, self.diff)
++        if args[:2] == ["pr", "review"]:
++            return cp(self.post_rc)
++        raise AssertionError(f"unexpected gh call {args}")
++
++    def posts(self):
++        return [c for c in self.calls if c[:2] == ["pr", "review"]]
++
++
++BINDING = [{"state": "APPROVED", "body": "ok", "commit": {"oid": SHA}}]
++
++
++def make_deps(gh, *, outcome=JobOutcome("ok", GOOD), implementer=("codex", "gpt-6.1-terra")):
++    dispatched = []
++
++    def dispatch(**kw):
++        dispatched.append(kw)
++        return {"id": kw["job_id"], "pid": 1}
++
++    return SimpleNamespace(
++        gh=gh, dispatch=dispatch, wait=lambda job, timeout: outcome,
++        implementer=lambda conn, pr: implementer, new_job_id=lambda: "job-new",
++        now=lambda: sr.datetime(2026, 12, 12, 12, 0, tzinfo=sr.timezone.utc),
++        dispatched=dispatched)
++
++
++def run(conn, gh, deps=None, **kw):
++    return sr.run_shadow_review(conn, 9, deps or make_deps(gh), out=lambda *_: None, **kw)
++
++
++def status_of(conn):
++    return conn.execute("SELECT status FROM shadow_reviews ORDER BY id DESC LIMIT 1").fetchone()[0]
++
++
++def test_happy_path_posts_after_binding_review_and_records_posted(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh) == 0
++    assert status_of(conn) == "posted"
++    (post,) = gh.posts()
++    assert "--comment" in post
++    assert not {"--approve", "--request-changes", "merge"} & set(post)
++
++
++def test_dispatch_never_links_the_pr_or_grants_write(conn):
++    deps = make_deps(FakeGh(reviews=BINDING))
++    run(conn, deps.gh, deps)
++    (kw,) = deps.dispatched
++    assert kw["agent"] == "muse" and kw["task_type"] == "shadow-review" and kw["role"] == "qa"
++    assert kw["force_agent"] and kw["pin_harness"] and kw["context_mode"] == "none"
++    assert kw["max_job_cost_usd"] == sr.PER_JOB_CAP
++    for forbidden in ("pr", "issue", "requires_gh_write", "gh_write_target", "gh_write_expect"):
++        assert not kw.get(forbidden), forbidden
++
++
++def test_comment_body_has_prefix_sha_one_verdict_line_and_marker(conn):
++    gh = FakeGh(reviews=BINDING)
++    run(conn, gh)
++    body = gh.posts()[0][gh.posts()[0].index("--body") + 1] if "--body" in gh.posts()[0] else None
++    assert body is not None
++    assert body.startswith("SHADOW (muse):")
++    assert f"Reviewed commit: {SHA}" in body
++    assert body.count("VERDICT:") == 1
++    assert "<!-- synlynk-shadow-review:job-new -->" in body
++
++
++def test_post_is_deferred_until_a_binding_review_exists(conn):
++    gh = FakeGh(reviews=[])
++    assert run(conn, gh) == 3
++    assert status_of(conn) == "verdict_recorded" and gh.posts() == []
++
++
++def test_a_shadow_comment_alone_does_not_count_as_binding(conn):
++    gh = FakeGh(reviews=[{"state": "COMMENTED", "body": "SHADOW (muse): x", "commit": {"oid": SHA}}])
++    assert run(conn, gh) == 3 and gh.posts() == []
++
++
++def test_binding_review_on_an_older_commit_does_not_count(conn):
++    gh = FakeGh(reviews=[{"state": "APPROVED", "body": "", "commit": {"oid": "b" * 40}}])
++    assert run(conn, gh) == 3 and gh.posts() == []
++
++
++def test_repost_posts_saved_verdict_without_dispatching(conn):
++    gh = FakeGh(reviews=[])
++    run(conn, gh)  # deferred, verdict_recorded
++    gh2 = FakeGh(reviews=BINDING)
++    deps2 = make_deps(gh2)
++    assert run(conn, gh2, deps2, repost=True) == 0
++    assert deps2.dispatched == [] and status_of(conn) == "posted"
++
++
++def test_post_failure_keeps_the_verdict_and_exits_3(conn):
++    gh = FakeGh(reviews=BINDING, post_rc=1)
++    assert run(conn, gh) == 3
++    assert conn.execute("SELECT status, muse_verdict FROM shadow_reviews").fetchone() \
++        == ("verdict_recorded", "WOULD-APPROVE")
++
++
++def test_lost_post_response_is_recovered_by_marker(conn):
++    gh = FakeGh(reviews=BINDING, post_rc=1)
++    run(conn, gh)
++    seen = BINDING + [{"state": "COMMENTED", "commit": {"oid": SHA},
++                       "body": "SHADOW (muse): x\n<!-- synlynk-shadow-review:job-new -->"}]
++    gh2 = FakeGh(reviews=seen)
++    assert run(conn, gh2, repost=True) == 0
++    assert gh2.posts() == [] and status_of(conn) == "posted"
++
++
++def test_head_moved_before_posting_marks_stale_and_exits_4(conn):
++    gh = FakeGh(reviews=BINDING, head_after="c" * 40)
++    assert run(conn, gh) == 4
++    assert status_of(conn) == "stale" and gh.posts() == []
++
++
++def test_diff_fetch_failure_deletes_the_row_and_exits_1(conn):
++    gh = FakeGh(diff_rc=1)
++    assert run(conn, gh) == 1
++    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone() == (0,)
++
++
++def test_dispatch_start_failure_deletes_the_row_and_exits_1(conn):
++    deps = make_deps(FakeGh(reviews=BINDING))
++    deps.dispatch = lambda **kw: (_ for _ in ()).throw(RuntimeError("no muse"))
++    assert run(conn, deps.gh, deps) == 1
++    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone() == (0,)
++
++
++@pytest.mark.parametrize("outcome,expected", [
++    (JobOutcome("ok", "no verdict line here"), "failed_muse"),
++    (JobOutcome("timeout", "partial"), "failed_muse"),
++    (JobOutcome("failed", "crashed"), "failed_muse"),
++    (JobOutcome("failed", "429 rate limit exceeded"), "failed_infra"),
++    (JobOutcome("failed", "insufficient_quota: billing"), "failed_infra"),
++])
++def test_failure_classification_exits_2(conn, outcome, expected):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, make_deps(gh, outcome=outcome)) == 2
++    assert status_of(conn) == expected and gh.posts() == []
++
++
++def test_muse_authored_pr_is_refused_with_no_row(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, make_deps(gh, implementer=("muse", "m"))) == 1
++    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone() == (0,)
++
++
++def test_non_open_pr_is_refused(conn):
++    assert run(conn, FakeGh(state="MERGED")) == 1
++
++
++def test_implementer_flag_rejected_when_provenance_names_one(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, implementer=("grok", "g")) == 1  # provenance says codex
++
++
++def test_implementer_flag_accepted_when_provenance_is_empty(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, make_deps(gh, implementer=None), implementer=("codex", "gpt")) == 0
++
++
++def test_unresolvable_implementer_without_flag_is_refused(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, make_deps(gh, implementer=None)) == 1
++
++
++def test_muse_implementer_flag_is_refused(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh, make_deps(gh, implementer=None), implementer=("muse", "m")) == 1
++
++
++def test_reservation_ignores_a_tiny_estimate(conn):
++    gh = FakeGh(reviews=BINDING)
++    run(conn, gh, job_estimate=0.01)
++    # cost is reconciled only when the ledger has the job; with none, the reservation stands
++    assert conn.execute("SELECT cost_usd FROM shadow_reviews").fetchone()[0] == sr.PER_JOB_CAP
++
++
++def test_estimate_over_the_per_job_cap_is_refused(conn):
++    assert run(conn, FakeGh(reviews=BINDING), job_estimate=3.5) == 1
++
++
++def test_second_run_for_same_revision_is_refused(conn):
++    gh = FakeGh(reviews=BINDING)
++    assert run(conn, gh) == 0
++    assert run(conn, FakeGh(reviews=BINDING)) == 1
++
++
++def test_gh_is_only_ever_called_with_pr_view_diff_or_review(conn):
++    gh = FakeGh(reviews=BINDING)
++    run(conn, gh)
++    assert {tuple(c[:2]) for c in gh.calls} <= {("pr", "view"), ("pr", "diff"), ("pr", "review")}
++
++
++def test_brief_contains_no_binding_review_text(conn):
++    deps = make_deps(FakeGh(reviews=[{"state": "APPROVED", "body": "SECRET-BINDING-TEXT",
++                                      "commit": {"oid": SHA}}]))
++    run(conn, deps.gh, deps)
++    assert "SECRET-BINDING-TEXT" not in deps.dispatched[0]["task"]
++```
++
++- [ ] **Step 2: Run to verify failure**
++
++Run: `pytest -q tests/test_shadow_review_run.py`
++Expected: FAIL (`AttributeError: ... has no attribute 'run_shadow_review'`).
++
++- [ ] **Step 3: Implement `run_shadow_review`**
++
++Add to `synlynk/shadow_review.py`. `cmd_shadow_review_run` builds real deps (Step 4); `run_shadow_review` takes injected ones so tests never touch GitHub or Muse.
++
++```python
++MARKER_FMT = "<!-- synlynk-shadow-review:{job_id} -->"
++_BINDING_STATES = ("APPROVED", "CHANGES_REQUESTED")
++
++
++def build_comment_body(verdict: str, job_id: str, head_sha: str, muse_text: str) -> str:
++    """Host-authored comment: one verdict line (Muse's own are stripped), SHA and marker."""
++    kept = [ln for ln in muse_text.splitlines()
++            if not _VERDICT_LIKE_RE.match(ln) and ln.strip() != SHADOW_PREFIX]
++    return (f"{SHADOW_PREFIX}\nReviewed commit: {head_sha}\n\n" + "\n".join(kept).strip()
++            + f"\n\nVERDICT: {verdict}\n{MARKER_FMT.format(job_id=job_id)}\n")
++
++
++def _gh_json(deps, args):
++    cp = deps.gh(args)
++    if cp.returncode != 0:
++        return None
++    try:
++        return json.loads(cp.stdout)
++    except ValueError:
++        return None
++
++
++def _binding_exists(reviews, head_sha) -> bool:
++    return any(r.get("state") in _BINDING_STATES
++               and (r.get("commit") or {}).get("oid") == head_sha
++               and SHADOW_PREFIX not in (r.get("body") or "")
++               for r in reviews)
++
++
++def _post_verdict(conn, deps, pr_number, row, out) -> int:
++    """Step 10 / --repost: stale check, binding-review ordering, marker check, post."""
++    row_id, head_sha, job_id, verdict, muse_text = row
++    view = _gh_json(deps, ["pr", "view", str(pr_number), "--json", "headRefOid,state,reviews,url"])
++    if view is None:
++        out("could not read the PR; verdict kept, post deferred")
++        return 3
++    if view.get("headRefOid") != head_sha:
++        mark_shadow_status(conn, row_id, "stale")
++        out(f"PR head moved to {str(view.get('headRefOid'))[:12]}; verdict kept as stale, not posted")
++        return 4
++    reviews = view.get("reviews") or []
++    marker = MARKER_FMT.format(job_id=job_id)
++    for review in reviews:
++        if marker in (review.get("body") or ""):
++            set_shadow_posted(conn, row_id, view.get("url") or "")
++            out("shadow comment already present; recorded")
++            return 0
++    if not _binding_exists(reviews, head_sha):
++        out("post deferred until a binding review exists on this commit; use --repost later")
++        return 3
++    body = build_comment_body(verdict, job_id, head_sha, muse_text)
++    cp = deps.gh(["pr", "review", str(pr_number), "--comment", "--body", body])
++    if cp.returncode != 0:
++        out("posting failed; verdict kept, use --repost")
++        return 3
++    set_shadow_posted(conn, row_id, view.get("url") or "")
++    out("shadow comment posted")
++    return 0
++
++
++def run_shadow_review(conn, pr_number: int, deps, *, job_estimate: float = 1.0,
++                      implementer: Optional[tuple] = None, repost: bool = False,
++                      out=print) -> int:
++    """Synchronous shadow review (spec §4.2). Exit codes: 0 ok, 1 refused pre-spend,
++    2 job failed, 3 verdict kept but not posted, 4 stale head."""
++    if repost:
++        view = _gh_json(deps, ["pr", "view", str(pr_number), "--json", "headRefOid"])
++        row = conn.execute(
++            "SELECT id, head_sha, job_id, muse_verdict FROM shadow_reviews WHERE pr_number = ?"
++            " AND status = 'verdict_recorded' ORDER BY id DESC LIMIT 1", (pr_number,)).fetchone()
++        if view is None or row is None:
++            out("nothing to repost for this PR")
++            return 1
++        return _post_verdict(conn, deps, pr_number, (*row, _stored_text(conn, row[0])), out)
++
++    if not _valid_cost(job_estimate) or job_estimate > PER_JOB_CAP:
++        out(f"--estimate must be a positive number no greater than {PER_JOB_CAP}")
++        return 1
++    out(f"estimated_cost={PER_JOB_CAP}")
++    recover_stale_rows(conn, deps.now())
++
++    view = _gh_json(deps, ["pr", "view", str(pr_number), "--json", "headRefOid,state"])
++    if view is None or view.get("state") != "OPEN":
++        out("PR not found or not open")
++        return 1
++    head_sha = view["headRefOid"]
++
++    resolved = deps.implementer(conn, pr_number)
++    if resolved and implementer:
++        out("--implementer rejected: provenance already names the implementer")
++        return 1
++    who = resolved or implementer
++    if not who:
++        out("cannot resolve the implementer; pass --implementer <harness>:<model>")
++        return 1
++    try:
++        assert_reviewable(who[0])
++        job_id = deps.new_job_id()
++        row_id = reserve_shadow_review(conn, pr_number, head_sha, who, job_id, now=deps.now())
++    except ShadowRefused as exc:
++        out(exc.reason)
++        return 1
++    except ValueError as exc:
++        out(str(exc))
++        return 1
++
++    diff_cp = deps.gh(["pr", "diff", str(pr_number)])
++    if diff_cp.returncode != 0:
++        discard_shadow_reservation(conn, row_id)
++        out("diff fetch failed; nothing was spent")
++        return 1
++
++    try:
++        deps.dispatch(agent="muse", force_agent=True, pin_harness=True, role="qa",
++                      task_type="shadow-review", task_type_explicit=True, context_mode="none",
++                      job_id=job_id, max_job_cost_usd=PER_JOB_CAP,
++                      task=build_brief(pr_number, head_sha, diff_cp.stdout))
++    except Exception as exc:  # no process started: nothing was spent
++        discard_shadow_reservation(conn, row_id)
++        out(f"dispatch failed before start: {exc}")
++        return 1
++    mark_shadow_status(conn, row_id, "running")
++
++    outcome = deps.wait({"id": job_id}, SHADOW_JOB_TIMEOUT_SECONDS)
++    verdict = parse_shadow_verdict(outcome.text) if outcome.status == "ok" else None
++    if verdict is None:
++        quota = outcome.status == "failed" and any(
++            p.lower() in outcome.text.lower() for p in QUOTA_PATTERNS)
++        mark_shadow_status(conn, row_id, "failed_infra" if quota else "failed_muse")
++        reconcile_shadow_cost(conn, row_id)
++        out(f"shadow job {outcome.status}; no usable verdict")
++        return 2
++
++    set_shadow_verdict(conn, row_id, verdict)
++    captured = reconcile_shadow_cost(conn, row_id)
++    if captured is not None and captured > PER_JOB_CAP:
++        out(f"cost overshoot: captured ${captured:.2f} exceeds the ${PER_JOB_CAP:.2f} reservation")
++    _store_text(conn, row_id, outcome.text)
++    return _post_verdict(conn, deps, pr_number,
++                         (row_id, head_sha, job_id, verdict, outcome.text), out)
++```
++
++`--repost` and the post-failure path need Muse's review text after the process ends. Store it durably without a schema change: write it to `<state dir>/shadow_reviews/<job_id>.txt`. Add:
++
++```python
++def _text_path(conn, row_id):  # state dir comes from the same helper db.py uses for state.db's directory
++    ...
++def _store_text(conn, row_id, text): ...
++def _stored_text(conn, row_id) -> str: ...
++```
++
++The implementer must place the file beside `state.db` (use the directory helper that resolves the DB path in `synlynk/db.py`; do not hard-code `~/.synlynk`) and return `""` when the file is absent, in which case `build_comment_body` posts the verdict and SHA only. Add a test `test_repost_after_restart_reads_stored_text` using `tmp_path`.
++
++Add `from synlynk._constants import QUOTA_PATTERNS` at the top of the module.
++
++- [ ] **Step 4: Replace the stub with real wiring**
++
++```python
++def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
++                          implementer: Optional[str] = None, repost: bool = False) -> int:
++    """Run a Muse shadow review for one PR. The manual command is the only gate."""
++    from types import SimpleNamespace
++
++    from synlynk import _get_db
++    from synlynk.dispatch import dispatch_agent
++    from synlynk.gh_role import run_gh_as_role
++    from synlynk.shadow_job import read_job_final_text, wait_for_job
++
++    parsed = None
++    if implementer:
++        harness, _, model = implementer.partition(":")
++        if not harness or not model:
++            print("--implementer must be <harness>:<model>")
++            return 1
++        parsed = (harness, model)
++
++    def gh(args):
++        return run_gh_as_role("qa", list(args), timeout=60)
++
++    def wait(job, timeout):
++        return wait_for_job(job["id"], timeout_seconds=timeout,
++                            get_status=_job_status, read_text=read_job_final_text, kill=_kill_job)
++
++    deps = SimpleNamespace(
++        gh=gh, dispatch=dispatch_agent, wait=wait, implementer=_resolve_implementer,
++        new_job_id=_new_job_id, now=lambda: datetime.now(timezone.utc))
++    return run_shadow_review(_get_db(), pr_number, deps, job_estimate=job_estimate,
++                             implementer=parsed, repost=repost)
++```
++
++Implement the three small helpers beside it, reusing existing code rather than writing new logic: `_job_status(job_id)` reads `daemon_jobs.status` for the id; `_kill_job(job_id)` terminates the job's process tree using the same routine the circuit breaker uses (`grep -n "def .*kill\|killpg" synlynk/circuit_breaker.py synlynk/dispatch.py`); `_new_job_id()` returns an id in the same `job-<8 hex>` format dispatch generates (find the generator with `grep -n "job-{" synlynk/dispatch.py` and reuse it); `_resolve_implementer(conn, pr)` calls `_implementation_job_from_branch`, `_job_execution_identity` and `_implementation_identity_from_native_cost_entry` from `synlynk/db.py` in the order `synlynk pr check` uses them and returns `(harness, model)` or `None`. If importing underscore names across modules is awkward, add one public wrapper `resolve_pr_implementer(conn, pr_number)` to `synlynk/db.py` and call that.
++
++Remove the `SYNLYNK_SHADOW_REVIEW_ENABLED` check and its test.
++
++- [ ] **Step 5: CLI**
++
++In `synlynk/cli.py`, replace the `--job-estimate` argument with:
++
++```python
++    shadow_run_parser.add_argument("--estimate", "--job-estimate", dest="job_estimate",
++        type=float, default=1.0,
++        help="Caller's cost estimate in USD; the reservation is always the $3 per-job cap")
++    shadow_run_parser.add_argument("--implementer", default=None,
++        help="<harness>:<model>; only accepted when provenance cannot resolve the implementer")
++    shadow_run_parser.add_argument("--repost", action="store_true",
++        help="Post a saved verdict for this PR without dispatching or spending")
++```
++
++and in the dispatcher call `cmd_shadow_review_run(args.pr, job_estimate=getattr(args, "job_estimate", 1.0), implementer=getattr(args, "implementer", None), repost=getattr(args, "repost", False))`. Add a parser test: `synlynk shadow-review run 9 --estimate 0.5 --implementer codex:gpt --repost` parses to those values.
++
++- [ ] **Step 6: Run tests**
++
++Run: `pytest -q tests/test_shadow_review_run.py tests/test_shadow_review.py tests/test_shadow_review_states.py tests/test_muse_gate_exclusion.py tests/test_shadow_review_task_type.py`
++Expected: PASS.
++
++- [ ] **Step 7: Gate regression test**
++
++Append a test that builds a DB with a binding Codex implementation job and a PR, records `pr check`'s result for the PR (`synlynk pr check` helper, via the function `tests/test_pr_check.py` already calls), runs a full mocked `run_shadow_review`, and asserts the result is byte-identical. Use the existing `tests/test_pr_check.py` fixture for the PR database; the assertion is the requirement.
++
++- [ ] **Step 8: Commit**
++
++```bash
++git add synlynk/shadow_review.py synlynk/cli.py synlynk/db.py tests/test_shadow_review_run.py
++git commit -m "feat(shadow-review): wire shadow-review run (reserve, dispatch, parse, idempotent post, repost)
++
++Co-Authored-By: Codex <noreply@openai.com>"
++```
++
++---
++
++## Task P4: real smoke run (not code, after S1–S4 merge)
++
++PM-run, under the epic's caps ($3/job, $25/week, $30 calibration, stop after 2 consecutive failures):
++
++- [ ] Pick one open PR implemented by a non-Muse harness that already has a binding review on its head commit.
++- [ ] `python3 bin/synlynk.py shadow-review run <PR> --estimate 1.0`; confirm exit 0 and a `SHADOW (muse):` COMMENT on the PR.
++- [ ] Confirm `gh pr view <PR> --json reviewDecision` is unchanged before and after (spec §4.1 live check) and `synlynk pr check` output for the PR is unchanged.
++- [ ] Record the actual captured cost against the $3 reservation and whether the breaker or the timeout bounded it; report any overshoot.
++- [ ] Record results in a separate docs PR.
++
++---
++
++## GOVERNS-linked stories (created by the PM right after this plan is committed)
++
++| Story | Task | Goal / epic |
++|---|---|---|
++| S1 `shadow-review` task type + isolation | Task S1 | `goal-d407aadc` / gh:#5821 |
++| S2 job cost ceiling + waiter | Task 0, Task S2 | `goal-d407aadc` / gh:#5821 |
++| S3 durable states + atomic reservation | Task S3 | `goal-d407aadc` / gh:#5821 |
++| S4 wire `shadow-review run` | Task S4 | `goal-d407aadc` / gh:#5821 (blocked by S1–S3 and spec approval) |
++| P4 smoke run | Task P4 | existing `story-600b69e1` |
++
++Create with the project's story command (verify syntax with `python3 bin/synlynk.py story --help`); do not hand-edit `todo.md`.
++
++## Self-review against the spec
++
++| Spec requirement | Task |
++|---|---|
++| §4.1 tagging, read-only permissions, no GitHub write, no PR link, `role=qa` not a reviewer | S1 (tests), S4 (dispatch kwargs test, gate regression) |
++| §4.2 steps 1–11, exit codes 0–4, `--repost`, marker, staleness, binding-review ordering | S4 |
++| §4.2 step 4 atomic $3 reservation; `--estimate` ignored | S3 (`reserve_shadow_review`), S4 test |
++| §4.2 step 7 wall-clock timeout | S2 (`wait_for_job`), S4 |
++| §4.3 job-level ceiling as monitored threshold; Muse usage visibility | Task 0, S2 |
++| §4.4 states, `m0045`, recovery, resolve/report skip | S3 |
++| §4.5 computed `consecutive_failures`; env gate removed; CLI flags | S3, S4 |
++| §7 tests | S1–S4 test steps; live `reviewDecision` check in P4 |
++
++Interfaces used across tasks are defined where first used: `JobOutcome(status, text)` and `wait_for_job` (S2) feed `deps.wait` in S4; `reserve_shadow_review`, `mark_shadow_status`, `set_shadow_verdict`, `set_shadow_posted`, `discard_shadow_reservation`, `reconcile_shadow_cost`, `recover_stale_rows`, `ShadowRefused`, `consecutive_failures` (S3) are the exact names S4 calls; `PER_JOB_CAP`, `SHADOW_JOB_TIMEOUT_SECONDS`, `STALE_WINDOW_SECONDS` are defined in S3 and used in S2's tests only through the waiter's `timeout_seconds` argument.
+diff --git a/docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md b/docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md
+new file mode 100644
+index 00000000..beec6f63
+--- /dev/null
++++ b/docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md
+@@ -0,0 +1,182 @@
++# Wiring `synlynk shadow-review run` — Design Spec
++
++**Status: PARKED (2026-12-12), reusable for unattended harness/model onboarding.** Muse itself is being proven out by hand (par validation, #5821); this automation is not needed for that. Build it when the first non-Muse candidate (local/sovereign model, router/gateway model) is onboarded, generalizing per §10 instead of extending the Muse-specific design. Draft history: Draft v2 for Nikhil's review (2026-12-12), amended after the DECIDE panel (claude, codex; record: `project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.md`). Not approved; S4 is not dispatchable until Nikhil signs off.
++**Epic:** gh:#5821 (parent: Muse activation) · **Goal:** `goal-d407aadc` · **Arc:** v0.42.0
++**Parent spec:** `docs/superpowers/specs/2026-12-10-muse-activation-and-interactive-isolation-design.md` §4.4 (shadow review) and §5 (P4)
++**Depends on (all merged):** #5825–#5832 (shadow bookkeeping, gate exclusion), #5849 (fresh-DB `purpose='shadow_review'`)
++
++## 1. Problem
++
++The shadow-review bookkeeping is merged, but nothing can produce evidence. `cmd_shadow_review_run` in `synlynk/shadow_review.py` is an intentional stub: it validates a budget and then refuses. Consequently:
++
++- No production code writes `daemon_jobs.purpose='shadow_review'`. `_job_purpose` (`synlynk/dispatch.py:275`) returns only `implementation`, `review` or `other`. A Muse job dispatched with `--role qa --task-type review` would be tagged `'review'`, the exact value `_review_job_for_pr` (`synlynk/db.py:263`) selects for the binding review.
++- No `shadow_reviews` row is ever written, so the qualification criteria (≥10 reviews over ≥5 distinct PRs, ≥90% agreement, zero false approvals, median cost ≤ $3) cannot accumulate.
++- The weekly cap ($25) and per-job cap ($3) are enforced against a `consecutive_failures` literal of `0`, and the estimate is caller-supplied.
++
++## 2. Decisions (settled with Nikhil, 2026-12-12)
++
++1. **The host posts the comment; Muse is read-only.** synlynk fetches the diff, runs Muse as a read-only job that returns text only, parses the verdict, and posts the `SHADOW (muse):` COMMENT review itself via a role token. Muse never holds GitHub write access in the shadow path, so it structurally cannot approve, request changes or merge. This supersedes the parent spec's wording that the Muse job posts the comment; the refusal shim named in the old stub docstring is no longer on this path.
++2. **Manual per-PR trigger.** `synlynk shadow-review run <PR>` is the only entry point. The function is written so a later auto-hook can call it unchanged, but the hook is out of scope.
++3. **Synchronous run (Approach A).** One process performs eligibility, reservation, diff fetch, dispatch, wait, parse, update and post. There is no separate `collect` command; recovery of an interrupted run is §4.4.
++
++## 3. Non-Goals
++
++- Auto-firing shadow reviews when a binding review is dispatched.
++- Shadow `WOULD-MERGE` / `WOULD-NOT-MERGE` operation. The verdict tokens stay parseable, but this spec runs review only.
++- The upgrade-to-binding PR (reads the `report` output; separate, later PR).
++- P4 operation itself (the real smoke run under the caps).
++- Changes to `synlynk pr check` or `policy check-merge` beyond the regression tests in §7.
++
++## 4. Design
++
++### 4.1 Tagging and isolation from the binding-review path
++
++- **New task type `shadow-review`.** `_job_purpose` gains one branch: `role == "qa" and task_type == "shadow-review"` returns `"shadow_review"`. The existing `qa` + `review` → `"review"` branch is unchanged.
++- **Permissions.** `_ROLE_PERMISSION_DEFAULTS` (`synlynk/_constants.py:37`) gets `"shadow-review": ["read:*"]`, and the resolver at `synlynk/dispatch.py:1492` keeps the read-only filter for it. No `write:*` or `run:shell` grants. The dispatched job's effective permission set must equal exactly `{"read:*"}`.
++- **No GitHub write and no inherited credentials.** The dispatch passes no `requires_gh_write`, `gh_write_target` or `gh_write_expect`, and the job environment carries no `GH_TOKEN`, no role `GH_CONFIG_DIR` and no `SYNLYNK_GH_*` variable (dispatch already isolates `GH_CONFIG_DIR`; §7 asserts it for this task type). `_review_job_for_pr` requires `purpose='review'` **and** `gh_write_expect='review_posted'`; a shadow job fails both tests independently.
++- **No PR link on the dispatched job.** The dispatch passes neither `pr=` nor `issue=`. `_review_identity_from_native_cost_entry` (`synlynk/db.py:246`) resolves a PR's reviewer from cost rows keyed by PR number; a shadow job's cost row carrying the PR number could make Muse look like that PR's reviewer and trip `_shadow_only_review_block` on a legitimate PR. The PR association lives only in `shadow_reviews`.
++- **`role="qa"` on the job is a permission scope, not a reviewer identity.** Nothing in `pr check`, `_cross_harness_review_verdict` or `_shadow_only_review_block` may treat a `shadow_review` job as the PR's reviewing job. §7 asserts this with a completed shadow job present and no binding review.
++- **The shadow comment is invisible to the binding reviewer until after they decide.** The comment is posted only once a binding review exists on the same head SHA (§4.2 step 10), so it cannot anchor the binding reviewer. Muse's verdict is computed independently and held durably in the meantime.
++- **GitHub-side behaviour.** A `--comment` review does not count toward required approvals and does not dismiss existing ones; GitHub only counts APPROVE for the required-review rule and only dismisses approvals on a new push. This is asserted indirectly in §7 (argv never contains `--approve`) and verified live once in P4 (`reviewDecision` unchanged before and after the shadow comment on a real PR).
++- **Brief.** `build_brief` already excludes any binding-review text. `run` never reads the binding review's text, only whether one exists (§4.2 step 10).
++
++### 4.2 `run` flow
++
++`cmd_shadow_review_run(pr_number, job_estimate=1.0, implementer=None, repost=False)`:
++
++1. **Print** `estimated_cost=<reserve>` first, where the reserve is defined in step 4. `job_estimate` remains a caller input for the log line and for refusing nonsense (`shadow_budget_ok` still rejects non-positive, non-finite or over-cap values) but it no longer determines what is reserved.
++2. **Recover stale rows** (§4.4): any `reserved` or `running` row older than the stale window (timeout + 5 minutes) is moved to `failed_infra`. The test is age-only: the job is killed at the timeout, there is no pid column, and a row past the window belongs to a crashed host.
++3. **Resolve the PR head and implementer.** Head SHA via `synlynk gh --role qa -- pr view <PR> --json headRefOid,state`. Refuse a non-OPEN PR. Implementer `(harness, model)` via the same provenance sources `synlynk pr check` uses (`_implementation_job_from_branch`, `_job_execution_identity`, `_implementation_identity_from_native_cost_entry` in `synlynk/db.py`). `--implementer <harness>:<model>` is accepted **only** when resolution yields nothing; if provenance already names an implementer the flag is rejected, so an operator cannot overwrite a known identity. `assert_reviewable` applies to whichever value is used, so a Muse-authored PR is always refused.
++4. **Atomic reservation.** In one `BEGIN IMMEDIATE` transaction:
++   - refuse if a row for `(pr_number, head_sha)` is `verdict_recorded`, `posted` or `stale`, or is `reserved`/`running` and not stale (a run is already in flight);
++   - compute `consecutive_failures` (§4.5) and `week_spend = shadow_week_spend(conn)`;
++   - the **reserve is always `PER_JOB_CAP` ($3.00)**, the pessimistic maximum, regardless of `job_estimate`;
++   - call `shadow_budget_ok(week_spend, reserve, consecutive_failures)`; on refusal print the reason, and when the weekly cap or the failure stop is the cause report **insufficient evidence**, not pass or fail;
++   - insert the `shadow_reviews` row with `status='reserved'`, `cost_usd=reserve`, a pre-generated `job_id` and the head SHA, then commit.
++   Concurrent runs serialise on the transaction, so two runs cannot both pass the weekly check, and a tiny `--estimate` cannot understate the reservation.
++5. **Diff.** `synlynk gh --role qa -- pr diff <PR>` (never raw `gh`, never the personal token). On failure, delete the `reserved` row (nothing was spent), print the reason and exit 1. This is an infrastructure failure and never counts toward the two-failure stop.
++6. **Dispatch** Muse with `dispatch_agent(agent="muse", force_agent=True, pin_harness=True, role="qa", task_type="shadow-review", task_type_explicit=True, context_mode="none", job_id=<pre-generated>, max_job_cost_usd=PER_JOB_CAP)` and the brief from `build_brief`. Set `status='running'`. If dispatch raises before a process starts, delete the row (nothing was spent), exit 1, and do not count it as a failure.
++7. **Wait with a wall-clock timeout** of `SHADOW_JOB_TIMEOUT_SECONDS = 900`. On expiry kill the process tree and treat as step 8's failure branch. Read the job id from the dispatched job dict, not from stdout.
++8. **Parse.** Read the final text from the job log and apply `parse_shadow_verdict`. A job that ended in a quota/auth/billing class (the existing `QUOTA_PATTERNS` markers in `synlynk/_constants.py`) is `failed_infra`; any other missing, ambiguous or timed-out outcome is `failed_muse`. Either way exit 2; only `failed_muse` rows count as failures.
++9. **Persist the verdict first.** `set_shadow_verdict(conn, row_id, verdict)` sets `status='verdict_recorded'`, before any GitHub call. The verdict therefore survives a failed or interrupted post. Reconcile `cost_usd` to the captured `cost_entries` total for the job when one exists; if the captured total exceeds the reservation it is stored as-is and the overshoot is printed. If none is captured the reservation stands.
++10. **Post, idempotently and not stale.**
++    - Re-fetch the head SHA. If it differs from the row's `head_sha`, set `status='stale'`, do not post, exit 4. (A stale row still counts toward spend; it can be resolved only against a binding verdict for the SHA it reviewed.)
++    - Check for a binding review at this head SHA (a non-COMMENT review on the PR for that commit, via `synlynk gh --role qa -- pr view <PR> --json reviews`). If none yet, leave `verdict_recorded` and exit 3 with "post deferred until a binding review exists"; `--repost` posts later.
++    - Before posting, look for an existing review whose body contains the hidden marker `<!-- synlynk-shadow-review:<job_id> -->`. If found (an earlier post whose response was lost), record its URL, set `status='posted'` and exit 0 without posting again.
++    - Otherwise post `synlynk gh --role qa -- pr review <PR> --comment --body <text>` (argv, no shell). The body starts with `SHADOW (muse):`, states `Reviewed commit: <full head sha>`, contains exactly one verdict line, and ends with the hidden marker. Set `status='posted'` and `muse_review_url`. The shadow path never passes an approve, request-changes or merge flag. If the post errors, leave `verdict_recorded`, exit 3.
++11. **`--repost <PR>`** performs step 10 only, for an existing `verdict_recorded` row for the PR's current head SHA. It never dispatches and never spends. If the head moved it marks the row `stale` and exits 4.
++
++**Exit codes:** 0 verdict recorded and posted · 1 refused or failed before any spend · 2 job failed or timed out (`failed_muse` or `failed_infra`) · 3 verdict recorded, post failed or deferred · 4 stale (head moved).
++
++### 4.3 Caps and cost
++
++- **Weekly cap and per-job cap** use the existing `shadow_budget_ok`, unchanged. Because every run reserves the full $3 until it reconciles, at most eight runs can be in flight against the $25 weekly cap; finished runs reconcile down to captured cost.
++- **The $3 per-job cap is a monitored threshold with bounded overshoot, not a guarantee.** The circuit breaker (`synlynk/circuit_breaker.py`) reads in-flight token and cost metrics from the job log on a 30-second watch interval and kills the process tree when a limit is crossed, so spend can exceed the limit by up to roughly one watch interval of usage. Its ceilings are per-tier (fast $2, pro $10, default $15); S2 adds a job-level `max_job_cost_usd` (accepted by `dispatch_agent`, stored on the job, and applied as `min(resolved_max_cost, job["max_job_cost_usd"])` in `_resolve_circuit_breaker_limits`; jobs without the field are unchanged).
++- **S2 must establish what Muse exposes**, and its report must state which of these actually bound a shadow job: (a) a provider-side token, turn or spend limit available via Muse's CLI or config; (b) whether Muse's job log contains token or cost figures the breaker can parse; (c) the wall-clock timeout of §4.2 step 7, which bounds a job whose usage is invisible. If (b) is false the breaker cannot enforce the cost ceiling for Muse, and the spec's guarantee is reduced to (a) if present, otherwise (c) plus the reconciled captured cost; P4 reports the shortfall rather than assuming the cap held.
++- **Reconciliation.** After the job ends, `cost_usd` is set to the captured `cost_entries` total when present. `shadow_week_spend` and `_resolved_rows` keep taking the larger of the stored cost and captured cost, so a late or understated capture cannot hide spend.
++
++### 4.4 Durable run states and recovery
++
++`shadow_reviews` gains a `status` column (migration `m0045`, plain `TEXT NOT NULL DEFAULT 'posted'` with the allowed values enforced in Python, not by a CHECK, to avoid the fresh-vs-migrated drift fixed in #5849). Existing rows, which none have yet in production, keep `'posted'` only if they carry a verdict; otherwise the migration sets them `failed_infra`.
++
++| State | Meaning | Written at |
++|---|---|---|
++| `reserved` | budget reserved, job not yet started | §4.2 step 4 |
++| `running` | job dispatched | step 6 |
++| `verdict_recorded` | verdict parsed and stored, comment not (or not yet) posted | step 9 |
++| `posted` | comment posted, URL stored | step 10 |
++| `stale` | head moved before posting; verdict kept, not posted | step 10 / `--repost` |
++| `failed_muse` | job ran but produced no usable verdict (timeout, crash, ambiguous or missing verdict line) | step 8 |
++| `failed_infra` | quota/auth/billing class, or a host crash left the row stuck | step 8 / step 2 |
++
++- **Crash recovery.** A host crash mid-run leaves a `reserved` or `running` row. The next `run` (step 2) moves such rows older than the stale window with no live process to `failed_infra`; spend stays at the reservation until reconciled.
++- **No double spend, no double post.** The reservation transaction blocks a concurrent run for the same revision, the marker check prevents a second comment after a lost response, and `--repost` never dispatches.
++- **Resolve and report** (`resolve_shadow_review`, `_resolved_rows`) only operate on `verdict_recorded`, `posted` and `stale` rows with a non-NULL verdict. The latent bug where resolving a NULL-verdict row scored it as a disagreement (`agrees(None, …)` is false) is fixed by this filter, and `resolve` reports how many rows it skipped.
++
++### 4.5 State changes in `synlynk/shadow_review.py`
++
++- `record_shadow_review` becomes `reserve_shadow_review` for the `reserved` insert (verdict `None`); existing verdict-bearing callers and tests keep a compatible wrapper that writes `status='posted'`.
++- New `set_shadow_verdict`, `mark_shadow_status`, and `reconcile_shadow_cost` helpers, each validating against the state table.
++- `consecutive_failures` replaces the literal `0`: the count of trailing most-recent `shadow_reviews` rows (ordered by `created_at`) in `failed_muse`, skipping `failed_infra` rows (they neither count nor reset) and stopping at the first row in `verdict_recorded`, `posted` or `stale`. Two stops the programme (`MAX_CONSECUTIVE_FAILURES`).
++- **The manual command is the only gate.** `SYNLYNK_SHADOW_REVIEW_ENABLED` is removed. It guarded the case where Muse might hold GitHub write; the shadow path never gives Muse any, so anyone with the CLI can spend, bounded by the caps, the atomic reservation and the failure stop. Behaviour change, called out in the PR.
++- The CLI parser in `synlynk/cli.py:1695` gains `--estimate`, `--implementer <harness>:<model>` and `--repost`.
++
++## 5. Work breakdown (each a separate PR; docs in their own PRs)
++
++| PR | Content | Implementer | Reviewer (binding) |
++|---|---|---|---|
++| S1 | `shadow-review` task type: `_job_purpose` branch, `_ROLE_PERMISSION_DEFAULTS` entry, read-only filter, isolation tests (§7 first group) | Codex | Claude |
++| S2 | Per-job `max_job_cost_usd` (dispatch kwarg + `_resolve_circuit_breaker_limits`), Muse usage-visibility probe and report (§4.3), wall-clock timeout helper, tests | Codex | Claude |
++| S3 | Migration `m0045` (`status`), state helpers, atomic reservation, computed `consecutive_failures`, NULL/skip filters in resolve and report, tests | Codex | Claude |
++| S4 | `cmd_shadow_review_run` wiring §4.2 incl. `--repost`, idempotent post, staleness and binding-review ordering, CLI flags, env-flag removal, tests (all mocked) | Codex | Claude (Grok cross-harness if quota allows) |
++| P4 | Real end-to-end smoke under the caps, plus the live `reviewDecision` check of §4.1; results in a docs PR | Muse job, verified by Claude | cross-harness |
++
++Order: S1, S2, S3 in parallel (the panel confirmed S3 and a reframed S2 can start before this spec is approved, because they do not depend on the run wiring); S4 only after all three and after Nikhil approves this spec. Claude does not implement (interim role split); the reviewer differs from the implementer in harness and model.
++
++## 6. Spec amendments from the DECIDE panel
++
++| Panel item | Where addressed |
++|---|---|
++| 1 Cost cap is not a guarantee; atomic reservation; estimate bypass | §4.2 step 4 (reserve = $3), §4.3 |
++| 2 Durable states, repost, timeout, crash recovery, failure classification | §4.2 steps 5–11, §4.4, §4.5 |
++| 3 Isolation: comment cannot satisfy or dismiss, role=qa not a reviewer, ordering after binding verdict, no inherited credentials, implementer override | §4.1, §4.2 steps 3 and 10, §7 |
++| 4 Head SHA staleness | §4.2 step 10, state `stale` |
++| 5 Removing the env flag makes the manual command the only gate | §4.5 |
++
++## 7. Verification
++
++All tests mock the dispatch, diff fetch and comment post; no real Muse call is made before P4.
++
++**Isolation (S1, S4)**
++- `_job_purpose("qa", "shadow-review")` is `"shadow_review"`; `("qa", "review")` is still `"review"`.
++- A `shadow_review` job is never returned by `_review_job_for_pr`, even with a `pr:N` write target present.
++- **Gate regression:** after a full mocked `run` on a PR, `synlynk pr check` and `policy check-merge` produce the same result for that PR as before the run. Asserts the dispatch carried no `pr=`/`issue=`.
++- With a completed `shadow_review` job (role `qa`) present and **no** binding review, `pr check` still reports no reviewing job provenance; it never treats the shadow job as the reviewer.
++- The dispatched job's effective permissions equal `{"read:*"}`, it has no `requires_gh_write`, and its environment contains no `GH_TOKEN`, role `GH_CONFIG_DIR` or `SYNLYNK_GH_*` variables.
++- The posted `gh` argv contains `--comment` and none of `--approve`, `--request-changes` or `merge`. A fixture PR whose only review is the shadow COMMENT is still blocked by `pr check` and `_shadow_only_review_block` logic.
++- `--implementer` is rejected when provenance already names an implementer; a Muse-authored PR is refused with no row written; an unresolvable implementer is refused unless `--implementer` is given; a non-OPEN PR is refused.
++- The brief contains no binding-review text; the shadow body is not posted until a binding review exists on the same head SHA.
++
++**Budget, states and recovery (S3, S4)**
++- Reservation is always $3.00 regardless of `--estimate` (including `--estimate 0.01`); two concurrent runs cannot both pass a weekly check that only has room for one (transaction test); a second `run` for the same revision is refused while a non-stale row is `reserved`/`running` or any row is `verdict_recorded`/`posted`/`stale`.
++- Refused at the weekly cap and over the per-job cap; two trailing `failed_muse` rows stop the programme and report insufficient evidence; `failed_infra` rows neither count nor reset; a `posted` row resets the count.
++- Diff-fetch failure and pre-start dispatch failure delete the row and exit 1 without counting a failure.
++- Job crash, ambiguous verdict and timeout set `failed_muse` (exit 2); a quota-class failure sets `failed_infra` (exit 2).
++- The verdict is persisted before the post: a post failure leaves `verdict_recorded` with the verdict intact (exit 3) and nothing re-dispatched; `--repost` posts it without dispatching or spending.
++- A lost post response is recovered by the marker check: the next `run`/`--repost` finds the existing marker, records its URL and does not post again.
++- A head SHA that moved before posting sets `stale`, does not post (exit 4), and `--repost` on a moved head also exits 4.
++- A stuck `reserved`/`running` row older than the stale window with no live process becomes `failed_infra` on the next `run`.
++- `resolve` and `report` ignore rows without a verdict and report the skipped count; migration `m0045` runs on a database without the column and on one that already has it.
++
++**Cost ceiling (S2)**
++- With `max_job_cost_usd=3.0` a job whose log reports $3.01 trips even under a $10 tier; without the field behaviour is unchanged.
++- S2's report states which of provider limit, parsable usage and wall-clock timeout bound a Muse job (§4.3).
++
++Use `pytest -q`, never `-v`. Dispatch worktrees are sparse checkouts, so tests needing `docs/`, `website/` or `.agents/muse.json` fail there for environmental reasons; verify those on a full checkout.
++
++## 8. Risks
++
++- **Muse output format.** Muse may not follow the single-verdict-line contract; that surfaces as `failed_muse` rows and the two-failure stop, which is acceptable and visible. P4 is where this is learned.
++- **The cost ceiling may be weaker than $3.** If Muse's log exposes no usage, the breaker cannot enforce the ceiling (§4.3); the wall-clock timeout and reconciled captured cost then bound it, and P4 must report the actual overshoot.
++- **Token bloat.** A previously observed Muse token-bloat issue (job-e5714f4c) could push cost toward the ceiling; the monitored threshold plus the timeout bound it, and reservation keeps weekly accounting pessimistic.
++- **Correlation with the binding reviewer.** The brief excludes the binding review and the comment is withheld until the binding review exists, but agreement with one reviewer is not proof of correctness; disagreements are inspected individually, as the parent spec requires.
++- **Deferred comments lose visibility.** Withholding the comment until a binding review exists delays the PR-side audit trail; the row and verdict are durable meanwhile, and `--repost` posts later.
++- **Private-helper reuse.** Implementer resolution reuses private helpers in `synlynk/db.py`; S4 may expose one small public wrapper rather than import underscore names across modules.
++- **Migration under parallel PRs.** `m0045` lands in S3 only; S1 and S2 do not touch the schema, so there is no migration-number collision.
++
++## 9. Cost capture
++
++Dispatched Muse jobs are auto-captured. This spec session's native PM work is recorded via `synlynk cost capture-session` and `cost log` as part of PR housekeeping.
++
++## 10. Generalization notes for onboarding other candidates (added 2026-12-12)
++
++Decided with Nikhil: the shadow mechanism is the standard unattended gate for onboarding any new harness or model, in particular local/sovereign models and router/gateway-accessible intelligence. Trigger to build: the first non-Muse candidate. The Muse-specific literals here (`agent="muse"`, the `SHADOW (muse):` prefix, `assert_reviewable`) become parameters. Requirements that differ from Muse:
++
++1. **Candidate identity is (harness, model, route).** Key `shadow_reviews` on it, not on the harness alone. A gateway can swap the model behind an alias, so record the resolved model id on every review and reset qualification evidence when it changes.
++2. **Caps are not dollars for local models.** The $3/job and $25/week limits are meaningless at $0. Local candidates need wall-clock, token or compute caps, and the "median cost" criterion needs an equivalent metric. Gateway candidates keep dollar caps.
++3. **Privacy gate for gateway candidates.** A gateway sends the diff off the host. Add a policy check before any such candidate sees private code. Local and sovereign candidates skip it.
++4. **Review-only scope.** Shadow review qualifies a candidate to review. Qualifying one to implement needs a separate shadow, for example replaying closed tickets and comparing against the merged diff.
++5. **Keep the panel safeguards.** Unattended runs are where the atomic reservation, durable states, staleness handling and binding-path isolation earn their cost.
++6. **Policy fit.** Qualification follows the Empirical Capability Assessment Policy (at least 5 merged samples before routing changes); this mechanism supplies that evidence for reviewers.
++
++Tracking: harness-independence thread gh:#2126.
+diff --git a/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.json b/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.json
+new file mode 100644
+index 00000000..ccc32e2a
+--- /dev/null
++++ b/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.json
+@@ -0,0 +1,17 @@
++{
++  "decision_id": "dec-fb9be22a",
++  "topic": "Approve the design in docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md for wiring synlynk shadow-review run: host posts the SHADOW (muse) COMMENT with Muse read-only, new shadow-review task type tagged purpose=shadow_review, manual per-PR trigger, synchronous run, per-job max_job_cost_usd ceiling in the circuit breaker, NULL-verdict rows skipped in resolve and report. Challenge gaps in isolation from the binding-review path, cost caps, and failure handling.",
++  "date": "2026-12-12",
++  "panel": [
++    "claude",
++    "codex"
++  ],
++  "status": "approved",
++  "inputs": {
++    "claude": "[model=sonnet; version=2.1.337 (Claude Code)]\n\n**Analysis: approve, with required amendments before S4.**\n\nThe core design is sound. Host-posts-comment with Muse read-only is the right structural choice, and the \u00a74.1 isolation reasoning is careful: the job is tagged `shadow_review`, requests no `gh_write_expect`, and carries no `pr=` link, so it misses `_review_job_for_pr` on two independent tests.\n\n**Gaps in isolation from the binding path**\n1. The host posts as the `qa` role token. That is the same GitHub identity as the binding reviewer. A `SHADOW (muse):` COMMENT from `qa` is not an approval, but the spec never confirms that `synlynk pr check`, `_shadow_only_review_block` and branch protection ignore COMMENT reviews by prefix. \u00a76 tests only synlynk's own gates. A GitHub-side check is needed: a COMMENT review must not satisfy or dismiss required reviews.\n2. `role=\"qa\"` on the job. Any code that keys on role (permission defaults, merge authority, charters) could treat the job as a qa reviewer. `task_type_explicit=True` mitigates this, but a regression test on `role` is worth adding.\n3. A visible shadow comment on the PR could anchor the binding reviewer, which weakens independence. Trigger order must be binding review first, or the shadow must not be posted until the binding verdict exists. This is unspecified.\n\n**Cost caps**\n- The `max_job_cost_usd` ceiling is the right fix. But the row is inserted at `job_estimate` (default $1.0) and `--estimate` is user-supplied, so someone could pass `--estimate 0.01`. `shadow_budget_ok` then admits a job that may cost $3. Clamp the recorded cost to `max(estimate, PER_JOB_CAP)` pessimistically, or reconcile to captured cost on completion.\n- Weekly-cap races: two concurrent manual runs can both pass the budget check before either inserts. The insert should be atomic with the check, in one transaction.\n\n**Failure handling**\n- Exit 3 (verdict recorded, post failed) has no retry path. The duplicate guard blocks a re-run because the verdict is non-NULL, so the comment can never be posted. Add `--repost`.\n- The synchronous wait has no timeout. A hung Muse job holds the process, and the row stays NULL with no reaper. Add a wall-clock timeout that maps to exit 2.\n- Consecutive-failure counting also counts diff-fetch-induced or infrastructure failures. Distinguishing \"Muse unparseable\" from \"infra\" would keep the two-failure stop meaningful.\n- Removing `SYNLYNK_SHADOW_REVIEW_ENABLED` is acceptable, but note that the manual command becomes the only gate.\n\n**Recommendation:** Approve the design. Fold in five amendments before S4 is dispatched: confirm COMMENT reviews are inert on the GitHub side, specify the binding-first ordering, apply a pessimistic cost clamp with an atomic budget insert, add `--repost`, and add a job timeout. None of these change the architecture. The ceiling (S2) and the NULL-skip (S3) can proceed now.",
++    "codex": "[model=default; version=codex-cli 0.174.0]\n\nThe design has a sound isolation strategy: Muse receives read-only permissions, the host posts a COMMENT, and the dispatched job carries neither binding-review purpose nor PR attribution. Skipping NULL verdicts also prevents failed attempts from being scored as disagreements. The gate-regression test is essential because it checks the combined effect on the real binding path.\n\nThe cost guarantee needs revision. The proposed circuit-breaker test trips at $3.01, which itself contradicts the claim that a job cannot exceed $3. A periodically evaluated breaker can overshoot between observations, particularly if usage arrives only after a model call completes. The spec should establish how Muse usage is measured in flight, what happens when usage is unavailable, and whether a provider-side spending or token limit can enforce a hard ceiling. Otherwise, describe $3 as a monitored threshold with bounded or unknown overshoot. Likewise, the weekly check reserves only the estimate: concurrent runs or actual costs above estimates can exceed $25. Require an atomic reservation using the maximum permitted exposure, followed by reconciliation.\n\nFailure and identity handling also need tighter contracts. Steps 9 and 10 disagree about whether the verdict is stored before or after a failed post. Define durable states for dispatch, verdict, and posting, including recovery after a crash or an ambiguous GitHub response, so retries do not create duplicate comments or spend. Make duplicate checks and reservations atomic, and order failures deterministically when timestamps tie. Recheck the PR head before posting and associate the review with the reviewed commit; otherwise a changed PR can receive a stale verdict. Finally, an operator-supplied implementer override must not defeat a known Muse identity, and the design should prove that Muse cannot inherit credentials or acquire write grants through another dispatch path.\n\n**Recommendation: do not approve yet.** Approve after the spec resolves the cap guarantees, concurrent-run and crash recovery semantics, head-SHA handling, and credential isolation, with tests covering those boundaries."
++  },
++  "synthesis": "**Where the panel agrees**\n\n- The architecture is sound. The host posts the comment, Muse is read-only, and the job carries no `pr=` link, no `gh_write_expect` and a `shadow_review` purpose. That keeps it out of `_review_job_for_pr` on two independent tests.\n- The NULL-verdict skip in resolve and report is correct.\n- Both panelists found the same two defects: the cost cap is not actually a guarantee, and the failure paths are underspecified.\n\n**Where they differ**\n\nClaude would approve now and fold the amendments in before S4. Codex would hold approval until the spec itself resolves them. The disagreement is about timing, not substance. The amendments are contract-level, and several change what the tests must assert. Writing them as promises to be added later is how the \u00a76 test gap went unnoticed. I side with Codex on that: fix the spec, then approve.\n\n**Amendments required in the spec**\n\n1. **Cost cap.**\n   - Describe $3 as a monitored threshold with bounded overshoot, not a hard guarantee. The spec's own test trips at $3.01.\n   - Say how in-flight Muse usage is measured and what happens when usage is unavailable. Check whether a provider-side token or spend limit can enforce a real ceiling.\n   - Reserve the pessimistic maximum ($3, or the greater of the estimate and the cap) atomically with the weekly budget check, in one transaction. Reconcile to the captured cost afterward. This also closes the `--estimate 0.01` bypass and the concurrent-run race.\n2. **Failure states.**\n   - Define durable states for dispatch, verdict and posting. Reconcile steps 9 and 10, which disagree on whether the verdict is stored before or after a failed post.\n   - Add `--repost` for exit 3, since the duplicate guard currently blocks any retry.\n   - Add a wall-clock job timeout that maps to exit 2.\n   - Cover crash recovery and ambiguous GitHub responses so a retry cannot double-post or double-spend.\n   - Count only genuine Muse failures toward the two-failure stop, not infrastructure or diff-fetch failures.\n3. **Isolation from the binding path.**\n   - The host posts as the `qa` token. Confirm on the GitHub side that a `SHADOW (muse):` COMMENT review neither satisfies nor dismisses required reviews. Add a test that `pr check`, `_shadow_only_review_block` and branch protection ignore it.\n   - Add a regression test that the job's `role=\"qa\"` is never treated as a qa reviewer.\n   - Specify that the shadow comment is posted only after the binding verdict exists, so it cannot anchor the binding reviewer.\n   - Prove Muse cannot inherit credentials or gain write grants through another dispatch path. An operator-supplied implementer override must not defeat a known Muse identity.\n4. **Staleness.** Recheck the PR head SHA before posting, and record the reviewed SHA on the comment and the row.\n5. **Gate.** Note that removing `SYNLYNK_SHADOW_REVIEW_ENABLED` makes the manual command the only gate.\n\n**Sequencing:** the NULL-skip (S3) can proceed now. The circuit-breaker ceiling (S2) can too, once it is documented as a monitored threshold. S4, the `run` wiring, waits for the amended spec.\n\nDecision: Approve the architecture, but do not mark the spec approved or dispatch S4 until it is revised to include the five amendments above. The spec stays unapproved until Nikhil signs off, per the Brainstorm-First Policy. S3 and the reframed S2 may proceed in the meantime. I'll revise the spec, re-run the panel only if the cost-reservation or state-machine changes are substantial, and then bring it back for your sign-off.",
++  "decision": "Decision: Approve the architecture, but do not mark the spec approved or dispatch S4 until it is revised to include the five amendments above. The spec stays unapproved until Nikhil signs off, per the Brainstorm-First Policy. S3 and the reframed S2 may proceed in the meantime. I'll revise the spec, re-run the panel only if the cost-reservation or state-machine changes are substantial, and then bring it back for your sign-off.",
++  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgAs9inCUGSovfg3oP0zHPHwoQhh\nf1bM4uxl6QBc7/39UAAAAOc3lubHluay1yYXRpbmcAAAAAAAAABnNoYTUxMgAAAFMAAAAL\nc3NoLWVkMjU1MTkAAABAsz4zlbUJRVcLlkQPhQINUwfEcUCI8WeXI5wW9VJFeA0vuuTafK\nYXBgVFR5sUrkcB8vTCbFL1XtvH7QevDQK1BQ==\n-----END SSH SIGNATURE-----"
++}
+\ No newline at end of file
+diff --git a/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.md b/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.md
+new file mode 100644
+index 00000000..b72118f7
+--- /dev/null
++++ b/project-docs/decisions/2026-12-12-approve-the-design-in-docs-superpowers-s.md
+@@ -0,0 +1,88 @@
++<!-- generated - source of truth is state.db -->
++---
++decision_id: dec-fb9be22a
++topic: "Approve the design in docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md for wiring synlynk shadow-review run: host posts the SHADOW (muse) COMMENT with Muse read-only, new shadow-review task type tagged purpose=shadow_review, manual per-PR trigger, synchronous run, per-job max_job_cost_usd ceiling in the circuit breaker, NULL-verdict rows skipped in resolve and report. Challenge gaps in isolation from the binding-review path, cost caps, and failure handling."
++date: 2026-12-12
++panel: [claude, codex]
++status: approved
++---
++
++## Topic
++Approve the design in docs/superpowers/specs/2026-12-12-muse-shadow-review-run-design.md for wiring synlynk shadow-review run: host posts the SHADOW (muse) COMMENT with Muse read-only, new shadow-review task type tagged purpose=shadow_review, manual per-PR trigger, synchronous run, per-job max_job_cost_usd ceiling in the circuit breaker, NULL-verdict rows skipped in resolve and report. Challenge gaps in isolation from the binding-review path, cost caps, and failure handling.
++
++## Panel Inputs
++
++### claude
++[model=sonnet; version=2.1.337 (Claude Code)]
++
++**Analysis: approve, with required amendments before S4.**
++
++The core design is sound. Host-posts-comment with Muse read-only is the right structural choice, and the §4.1 isolation reasoning is careful: the job is tagged `shadow_review`, requests no `gh_write_expect`, and carries no `pr=` link, so it misses `_review_job_for_pr` on two independent tests.
++
++**Gaps in isolation from the binding path**
++1. The host posts as the `qa` role token. That is the same GitHub identity as the binding reviewer. A `SHADOW (muse):` COMMENT from `qa` is not an approval, but the spec never confirms that `synlynk pr check`, `_shadow_only_review_block` and branch protection ignore COMMENT reviews by prefix. §6 tests only synlynk's own gates. A GitHub-side check is needed: a COMMENT review must not satisfy or dismiss required reviews.
++2. `role="qa"` on the job. Any code that keys on role (permission defaults, merge authority, charters) could treat the job as a qa reviewer. `task_type_explicit=True` mitigates this, but a regression test on `role` is worth adding.
++3. A visible shadow comment on the PR could anchor the binding reviewer, which weakens independence. Trigger order must be binding review first, or the shadow must not be posted until the binding verdict exists. This is unspecified.
++
++**Cost caps**
++- The `max_job_cost_usd` ceiling is the right fix. But the row is inserted at `job_estimate` (default $1.0) and `--estimate` is user-supplied, so someone could pass `--estimate 0.01`. `shadow_budget_ok` then admits a job that may cost $3. Clamp the recorded cost to `max(estimate, PER_JOB_CAP)` pessimistically, or reconcile to captured cost on completion.
++- Weekly-cap races: two concurrent manual runs can both pass the budget check before either inserts. The insert should be atomic with the check, in one transaction.
++
++**Failure handling**
++- Exit 3 (verdict recorded, post failed) has no retry path. The duplicate guard blocks a re-run because the verdict is non-NULL, so the comment can never be posted. Add `--repost`.
++- The synchronous wait has no timeout. A hung Muse job holds the process, and the row stays NULL with no reaper. Add a wall-clock timeout that maps to exit 2.
++- Consecutive-failure counting also counts diff-fetch-induced or infrastructure failures. Distinguishing "Muse unparseable" from "infra" would keep the two-failure stop meaningful.
++- Removing `SYNLYNK_SHADOW_REVIEW_ENABLED` is acceptable, but note that the manual command becomes the only gate.
++
++**Recommendation:** Approve the design. Fold in five amendments before S4 is dispatched: confirm COMMENT reviews are inert on the GitHub side, specify the binding-first ordering, apply a pessimistic cost clamp with an atomic budget insert, add `--repost`, and add a job timeout. None of these change the architecture. The ceiling (S2) and the NULL-skip (S3) can proceed now.
++
++### codex
++[model=default; version=codex-cli 0.174.0]
++
++The design has a sound isolation strategy: Muse receives read-only permissions, the host posts a COMMENT, and the dispatched job carries neither binding-review purpose nor PR attribution. Skipping NULL verdicts also prevents failed attempts from being scored as disagreements. The gate-regression test is essential because it checks the combined effect on the real binding path.
++
++The cost guarantee needs revision. The proposed circuit-breaker test trips at $3.01, which itself contradicts the claim that a job cannot exceed $3. A periodically evaluated breaker can overshoot between observations, particularly if usage arrives only after a model call completes. The spec should establish how Muse usage is measured in flight, what happens when usage is unavailable, and whether a provider-side spending or token limit can enforce a hard ceiling. Otherwise, describe $3 as a monitored threshold with bounded or unknown overshoot. Likewise, the weekly check reserves only the estimate: concurrent runs or actual costs above estimates can exceed $25. Require an atomic reservation using the maximum permitted exposure, followed by reconciliation.
++
++Failure and identity handling also need tighter contracts. Steps 9 and 10 disagree about whether the verdict is stored before or after a failed post. Define durable states for dispatch, verdict, and posting, including recovery after a crash or an ambiguous GitHub response, so retries do not create duplicate comments or spend. Make duplicate checks and reservations atomic, and order failures deterministically when timestamps tie. Recheck the PR head before posting and associate the review with the reviewed commit; otherwise a changed PR can receive a stale verdict. Finally, an operator-supplied implementer override must not defeat a known Muse identity, and the design should prove that Muse cannot inherit credentials or acquire write grants through another dispatch path.
++
++**Recommendation: do not approve yet.** Approve after the spec resolves the cap guarantees, concurrent-run and crash recovery semantics, head-SHA handling, and credential isolation, with tests covering those boundaries.
++
++## Synthesis
++**Where the panel agrees**
++
++- The architecture is sound. The host posts the comment, Muse is read-only, and the job carries no `pr=` link, no `gh_write_expect` and a `shadow_review` purpose. That keeps it out of `_review_job_for_pr` on two independent tests.
++- The NULL-verdict skip in resolve and report is correct.
++- Both panelists found the same two defects: the cost cap is not actually a guarantee, and the failure paths are underspecified.
++
++**Where they differ**
++
++Claude would approve now and fold the amendments in before S4. Codex would hold approval until the spec itself resolves them. The disagreement is about timing, not substance. The amendments are contract-level, and several change what the tests must assert. Writing them as promises to be added later is how the §6 test gap went unnoticed. I side with Codex on that: fix the spec, then approve.
++
++**Amendments required in the spec**
++
++1. **Cost cap.**
++   - Describe $3 as a monitored threshold with bounded overshoot, not a hard guarantee. The spec's own test trips at $3.01.
++   - Say how in-flight Muse usage is measured and what happens when usage is unavailable. Check whether a provider-side token or spend limit can enforce a real ceiling.
++   - Reserve the pessimistic maximum ($3, or the greater of the estimate and the cap) atomically with the weekly budget check, in one transaction. Reconcile to the captured cost afterward. This also closes the `--estimate 0.01` bypass and the concurrent-run race.
++2. **Failure states.**
++   - Define durable states for dispatch, verdict and posting. Reconcile steps 9 and 10, which disagree on whether the verdict is stored before or after a failed post.
++   - Add `--repost` for exit 3, since the duplicate guard currently blocks any retry.
++   - Add a wall-clock job timeout that maps to exit 2.
++   - Cover crash recovery and ambiguous GitHub responses so a retry cannot double-post or double-spend.
++   - Count only genuine Muse failures toward the two-failure stop, not infrastructure or diff-fetch failures.
++3. **Isolation from the binding path.**
++   - The host posts as the `qa` token. Confirm on the GitHub side that a `SHADOW (muse):` COMMENT review neither satisfies nor dismisses required reviews. Add a test that `pr check`, `_shadow_only_review_block` and branch protection ignore it.
++   - Add a regression test that the job's `role="qa"` is never treated as a qa reviewer.
++   - Specify that the shadow comment is posted only after the binding verdict exists, so it cannot anchor the binding reviewer.
++   - Prove Muse cannot inherit credentials or gain write grants through another dispatch path. An operator-supplied implementer override must not defeat a known Muse identity.
++4. **Staleness.** Recheck the PR head SHA before posting, and record the reviewed SHA on the comment and the row.
++5. **Gate.** Note that removing `SYNLYNK_SHADOW_REVIEW_ENABLED` makes the manual command the only gate.
++
++**Sequencing:** the NULL-skip (S3) can proceed now. The circuit-breaker ceiling (S2) can too, once it is documented as a monitored threshold. S4, the `run` wiring, waits for the amended spec.
++
++Decision: Approve the architecture, but do not mark the spec approved or dispatch S4 until it is revised to include the five amendments above. The spec stays unapproved until Nikhil signs off, per the Brainstorm-First Policy. S3 and the reframed S2 may proceed in the meantime. I'll revise the spec, re-run the panel only if the cost-reservation or state-machine changes are substantial, and then bring it back for your sign-off.
++
++## Decision
++Decision: Approve the architecture, but do not mark the spec approved or dispatch S4 until it is revised to include the five amendments above. The spec stays unapproved until Nikhil signs off, per the Brainstorm-First Policy. S3 and the reframed S2 may proceed in the meantime. I'll revise the spec, re-run the panel only if the cost-reservation or state-machine changes are substantial, and then bring it back for your sign-off.
++
++> Signatures: see 2026-12-12-approve-the-design-in-docs-superpowers-s.json

@@ -1,0 +1,34 @@
+diff --git a/synlynk/capability_window.py b/synlynk/capability_window.py
+index affb7a42..ed435c10 100644
+--- a/synlynk/capability_window.py
++++ b/synlynk/capability_window.py
+@@ -240,6 +240,9 @@ def sync_harness_models_window(
+         ORDER BY harness_name, model_id
+     """).fetchall()
+ 
++    now = datetime.datetime.now(datetime.timezone.utc)
++    cutoff = now - datetime.timedelta(days=lookback_days)
++
+     return [
+         {
+             "harness_name": r[0],
+@@ -247,6 +250,7 @@ def sync_harness_models_window(
+             "first_seen_at": r[2],
+             "last_seen_at": r[3],
+             "status": r[4],
++            "sliding_window_eligible": parse_timestamp(r[3]) >= cutoff,
+         }
+         for r in rows
+     ]
+diff --git a/tests/test_capability_window.py b/tests/test_capability_window.py
+index 1f5d1c96..8ad01938 100644
+--- a/tests/test_capability_window.py
++++ b/tests/test_capability_window.py
+@@ -119,3 +119,7 @@ def test_sync_harness_models_sliding_window(mock_db):
+     assert "gpt-5.6-terra" in active
+     assert "claude-3-opus" in deprecated
+     assert "grok-4.6" in active
++
++    by_model = {row["model_id"]: row for row in synced}
++    assert by_model["gpt-5.6-terra"]["sliding_window_eligible"] is True
++    assert by_model["claude-3-opus"]["sliding_window_eligible"] is False

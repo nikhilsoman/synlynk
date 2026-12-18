@@ -8,8 +8,12 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 from typing import List, Optional, Tuple
 
+from synlynk.autonomy import AutonomyLevel, get_agent_autonomy_level
+from synlynk.cycle_sla import enforce_cycle_slas
 from synlynk.maintainer_taxonomy import cluster_keywords, remediation_topics
+from synlynk.node_health import run_node_health_check
 from synlynk.sentinel import _iter_sentinel_alerts, _normalize_sentinel_severity
+from synlynk.worktree_hygiene import run_tiered_worktree_hygiene
 
 SEVERITY_RANKS = {
     "CRITICAL": 4,
@@ -78,6 +82,11 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
         first_seen_str = str(alert.get("first_seen") or alert.get("timestamp") or "unknown")
         last_seen_str = str(alert.get("last_seen") or alert.get("timestamp") or "unknown")
         message = str(alert.get("message") or alert.get("raw_line") or "").strip()
+        day_bucket = (
+            last_seen.strftime("%Y-%m-%d")
+            if last_seen is not None
+            else (last_seen_str[:10] if len(last_seen_str) >= 10 and last_seen_str[:4].isdigit() else "unknown")
+        )
 
         if fingerprint not in groups:
             groups[fingerprint] = {
@@ -85,15 +94,19 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
                 "severity": sev,
                 "code": code,
                 "total_occurrences": occurrences,
+                "distinct_alerts": 1,
                 "first_seen": first_seen_str,
                 "last_seen": last_seen_str,
+                "chronology": {day_bucket: occurrences},
                 "sample_messages": [message] if message else [],
                 "alerts": [alert],
             }
         else:
             g = groups[fingerprint]
             g["total_occurrences"] += occurrences
+            g["distinct_alerts"] += 1
             g["last_seen"] = last_seen_str
+            g["chronology"][day_bucket] = g["chronology"].get(day_bucket, 0) + occurrences
             if message and message not in g["sample_messages"]:
                 g["sample_messages"].append(message)
             g["alerts"].append(alert)
@@ -106,27 +119,62 @@ def triage_sentinel_alerts(path: Optional[str] = None, max_age_days: int = 7) ->
     return ranked
 
 
+_SEVERITY_INDICATORS = {
+    "CRITICAL": "🔴 CRITICAL",
+    "ERROR": "🟠 ERROR",
+    "WARN": "🟡 WARN",
+    "INFO": "🔵 INFO",
+}
+
+
+def format_triage_issue_title(group: dict) -> str:
+    """Format a clean single-line GitHub issue title for a sentinel fault group."""
+    code = str(group.get("code") or "GENERAL").strip()
+    sev = str(group.get("severity") or "INFO").strip().upper()
+    occurrences = int(group.get("total_occurrences") or 1)
+    unit = "occurrence" if occurrences == 1 else "occurrences"
+    return f"[Maintainer Triage] [{sev}] {code} ({occurrences} {unit})"
+
+
 def format_triage_issue(group: dict) -> str:
     """Format structured GitHub issue body for a recurring sentinel fault group."""
     code = group.get("code", "GENERAL")
-    sev = group.get("severity", "INFO")
+    sev = str(group.get("severity", "INFO")).upper()
+    sev_indicator = _SEVERITY_INDICATORS.get(sev, sev)
     fingerprint = group.get("fingerprint", f"{sev}:{code}")
-    occurrences = group.get("total_occurrences", 1)
+    occurrences = int(group.get("total_occurrences", 1))
+    distinct_alerts = int(group.get("distinct_alerts") or len(group.get("alerts") or []) or 1)
     first_seen = group.get("first_seen", "unknown")
     last_seen = group.get("last_seen", "unknown")
-    samples = "\n".join(f"- {msg}" for msg in group.get("sample_messages", [])[:5]) or "- No detailed messages."
+    chronology = group.get("chronology") or {}
+    chronology_lines = (
+        "\n".join(f"- `{day}`: {count} occurrences" for day, count in sorted(chronology.items()))
+        if chronology
+        else f"- `{last_seen}`: {occurrences} occurrences"
+    )
+    sample_list = group.get("sample_messages", [])[:5]
+    samples = "\n".join(f"- {msg}" for msg in sample_list) or "- No detailed messages."
+    primary_signal = sample_list[0] if sample_list else "No diagnostic sample captured."
 
     return f"""# [Maintainer Triage] {code}: recurring {sev.lower()} sentinel fault
 
 ## Intent
-Automated triage by workspace Maintainer agent for recurring sentinel fault `{code}`.
+Automated triage by workspace Maintainer agent for recurring sentinel fault `{code}` ({sev_indicator}).
 
 ## Context
-- **Severity:** `{sev}`
+- **Severity:** {sev_indicator} (`{sev}`)
 - **Fingerprint:** `{fingerprint}`
-- **Total Occurrences:** {occurrences}
+- **Total Occurrences:** {occurrences} (across {distinct_alerts} alert entries)
 - **First Seen:** `{first_seen}`
 - **Last Seen:** `{last_seen}`
+
+## Chronology
+{chronology_lines}
+
+## Investigation
+- **Signal pattern:** `{code}` has fired **{occurrences} time(s)** between `{first_seen}` and `{last_seen}`.
+- **Primary evidence:** {primary_signal}
+- **Next step:** Inspect the failing subsystem via `synlynk sentinel list --code {code}` and recent `.synlynk/daemon.log` entries around `{last_seen}`.
 
 ## Diagnostic Evidence
 ```
@@ -142,6 +190,12 @@ Automated triage by workspace Maintainer agent for recurring sentinel fault `{co
 - [ ] Root cause identified and reproduction test committed.
 - [ ] Minimal fix implemented without architectural scope creep.
 - [ ] Sentinel alert cleared via `synlynk sentinel clear --code {code}`.
+
+## Operator Actions
+Reply with one of the following verbs:
+- `/approve` — Approve remediation and dispatch a fix story for `{code}`.
+- `/hold` — Keep open and defer remediation until the next triage cycle.
+- `/dismiss` — Acknowledge as expected/non-actionable and silence via `synlynk sentinel ack --code {code}`.
 """
 
 
@@ -540,6 +594,23 @@ def _qa_role_token_available(repo_root: str = ".") -> bool:
     (spec §5.3a, DECIDE panel defect #2)."""
     import os
 
+    # App material is flat files (qa.json / qa.pem), not a qa/ directory.
+    # Use the same resolution as dispatch/product_store so worktrees and
+    # product-scoped stores are covered. Fall back to the repo-local check
+    # for plain checkouts.
+    try:
+        from synlynk.product_store import resolve_github_apps_dir
+
+        apps_dir = resolve_github_apps_dir(repo_root)
+        qa_json = os.path.join(str(apps_dir), "qa.json")
+        if os.path.isfile(qa_json):
+            return True
+    except Exception:
+        pass
+    app_file = os.path.join(repo_root, ".synlynk", "github_apps", "qa.json")
+    if os.path.isfile(app_file):
+        return True
+    # Legacy fallback: a qa/ directory with any file inside (pre-flat layout)
     app_dir = os.path.join(repo_root, ".synlynk", "github_apps", "qa")
     return os.path.isdir(app_dir) and bool(os.listdir(app_dir))
 
@@ -778,7 +849,10 @@ def _notify_slack_on_promotion(proposal: dict, repo_root: str = ".") -> None:
 
 
 def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str = "") -> dict:
-    groups = triage_sentinel_alerts(max_age_days=7)
+    groups = triage_sentinel_alerts(
+        path=os.path.join(repo_root, ".synlynk", "sentinel.md"),
+        max_age_days=7,
+    )
     proposals = []
     for group in groups:
         severity_label = "critical" if group["severity"] == "CRITICAL" else (
@@ -787,7 +861,8 @@ def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str =
         if severity_label in ("critical", "high"):
             story = {
                 "story_id": group["fingerprint"],
-                "title": format_triage_issue(group)[:80],
+                "title": format_triage_issue_title(group),
+                "body": format_triage_issue(group),
                 "github_issue": None,
             }
             if mode == "promote":
@@ -883,6 +958,69 @@ register_action(
 )
 
 
+def _load_workspace_config(repo_root: str) -> dict:
+    """Read `.synlynk/workspace.json` if present, returning {} on missing/invalid files."""
+    import json
+
+    ws_path = os.path.join(repo_root, ".synlynk", "workspace.json")
+    try:
+        with open(ws_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError, TypeError):
+        return {}
+
+
+def _parse_goal_timestamp(raw_ts: object) -> Optional[float]:
+    """Parse numeric or ISO/SQLite timestamp strings into UTC epoch seconds."""
+    if raw_ts is None:
+        return None
+    if isinstance(raw_ts, (int, float)):
+        return float(raw_ts)
+    text = str(raw_ts).strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.timestamp()
+    except ValueError:
+        return None
+
+
+def _load_active_goals_for_sla() -> list[dict]:
+    """Load active goals from state.db formatted for `enforce_cycle_slas`."""
+    try:
+        from synlynk import _get_db
+
+        conn = _get_db()
+    except Exception:
+        return []
+    try:
+        rows = conn.execute(
+            "SELECT goal_id, created_at FROM goals WHERE status = 'active'"
+        ).fetchall()
+    except Exception:
+        return []
+    finally:
+        conn.close()
+
+    goals: list[dict] = []
+    for row in rows:
+        goal_id = row[0]
+        started_at = _parse_goal_timestamp(row[1])
+        if started_at is None:
+            continue
+        goals.append({
+            "goal_id": goal_id,
+            "stage": "goal",
+            "started_at": started_at,
+            "pause_intervals": [],
+        })
+    return goals
+
+
 def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
     """Run Maintainer's autonomous wake-cycle SOP: sentinel triage, backlog
     burndown, mesh sweep -- mirroring run_tpm_wake_cycle()'s shape (spec §5.1).
@@ -910,6 +1048,70 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
         for proposal in (outcome.get("proposals") or []):
             all_proposals.append({**proposal, "action": action_name})
     _persist_maintainer_proposals(all_proposals, repo_root=repo_root)
+
+    try:
+        from synlynk import _get_db, _write_sentinel_alert
+        from synlynk.governs_cli import detect_goal_bucket_drift, format_goal_bucket_drift_warnings
+        from synlynk.release_packaging import load_limits
+
+        ceiling = load_limits(repo_root)["goal_story_ceiling"]
+        conn = _get_db()
+        try:
+            findings = detect_goal_bucket_drift(conn, ceiling=ceiling, repo_root=repo_root)
+        finally:
+            conn.close()
+        sentinel_path = os.path.join(repo_root, ".synlynk", "sentinel.md")
+        for warning in format_goal_bucket_drift_warnings(findings, ceiling):
+            _write_sentinel_alert("WARN", "GOAL_BUCKET_DRIFT", warning, sentinel_path)
+        results["goal_bucket_drift"] = {"findings": findings}
+    except Exception:
+        pass
+
+    ws_config = _load_workspace_config(repo_root)
+    synlynk_home = os.path.join(repo_root, ".synlynk")
+    sentinel_path = os.path.join(synlynk_home, "sentinel.md")
+
+    try:
+        autonomy_level = get_agent_autonomy_level("maintainer")
+    except Exception:
+        autonomy_level = AutonomyLevel.L1_ADVISORY
+
+    maintainer_cfg = ws_config.get("maintainer") if isinstance(ws_config.get("maintainer"), dict) else {}
+    try:
+        stale_ttl_days = int(maintainer_cfg.get("stale_worktree_ttl_days") or 7)
+        results["worktree_hygiene"] = run_tiered_worktree_hygiene(
+            repo_root=repo_root,
+            autonomy_level=autonomy_level,
+            stale_ttl_days=stale_ttl_days,
+        )
+    except Exception as exc:
+        results["worktree_hygiene"] = {"error": str(exc)}
+
+    sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
+    try:
+        active_goals = _load_active_goals_for_sla()
+        sla_actions = enforce_cycle_slas(
+            goals=active_goals,
+            now=time.time(),
+            config=sla_cfg,
+            autonomy_level=autonomy_level,
+            sentinel_path=sentinel_path,
+        )
+        results["cycle_slas"] = {"actions": sla_actions, "breached": len(sla_actions)}
+    except Exception as exc:
+        results["cycle_slas"] = {"error": str(exc)}
+
+    node_health_cfg = ws_config.get("node_health") if isinstance(ws_config.get("node_health"), dict) else None
+    try:
+        results["node_health"] = run_node_health_check(
+            repo_root=repo_root,
+            synlynk_home=synlynk_home,
+            autonomy_level=autonomy_level,
+            config=node_health_cfg,
+            sentinel_path=sentinel_path,
+        )
+    except Exception as exc:
+        results["node_health"] = {"error": str(exc)}
 
     return results
 

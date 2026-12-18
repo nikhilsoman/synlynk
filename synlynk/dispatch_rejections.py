@@ -44,6 +44,11 @@ HARNESS_DISPATCH_REJECTION_TAXONOMY = {
     "HARNESS_MANIFEST_REVALIDATION_FAILED": DispatchRejection(
         "manifest_revalidation", "probe the harness manifest again or use the explicit force override"
     ),
+    "PREFLIGHT_BLOCKED": DispatchRejection(
+        "worktree_circuit_breaker",
+        "free host disk space, prune stale git worktrees, or resolve the reported "
+        "prune or flow-control configuration error before retrying dispatch",
+    ),
 }
 
 
