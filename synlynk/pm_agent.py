@@ -11,6 +11,7 @@ import os
 import re
 from datetime import datetime, timezone
 from synlynk.team import HARNESS_CAPABILITY_BASELINES
+import synlynk.planning_overlap as planning_overlap
 
 CONFIG_PATH = "docs/strategy/competitive-config.json"
 DOC_PATH = "docs/strategy/competitive-landscape.md"
