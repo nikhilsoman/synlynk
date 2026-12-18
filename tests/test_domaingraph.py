@@ -56,3 +56,37 @@ def test_compile_domain_graph_reuses_graph_until_manifest_changes(tmp_path):
     rebuilt = compile_domain_graph(str(root), pack)
     assert rebuilt["built_at"] != first_payload["built_at"]
     assert graph_path.stat().st_mtime_ns > first_mtime
+
+
+def test_compile_domain_graph_indexes_kotlin_and_swift_sources(tmp_path):
+    (tmp_path / "build.gradle.kts").write_text("plugins {}\n", encoding="utf-8")
+    (tmp_path / "app").mkdir()
+    (tmp_path / "app" / "MainActivity.kt").write_text("class MainActivity\n", encoding="utf-8")
+    (tmp_path / "app" / "build.gradle.kts").write_text("android {}\n", encoding="utf-8")
+    (tmp_path / "Package.swift").write_text("// swift-tools-version:5.9\n", encoding="utf-8")
+    (tmp_path / "Sources").mkdir()
+    (tmp_path / "Sources" / "App.swift").write_text("struct App {}\n", encoding="utf-8")
+
+    pack = load_builtin_pack("mobile_applications")
+    graph = compile_domain_graph(str(tmp_path), pack)
+
+    assert graph["code_to_domain_index"]["app/MainActivity.kt"]["stack"] == "android_kotlin"
+    assert graph["code_to_domain_index"]["Sources/App.swift"]["stack"] == "ios_swift"
+    assert "app/MainActivity.kt" in graph["domain_to_code_index"]["android_kotlin"]
+    assert "Sources/App.swift" in graph["domain_to_code_index"]["ios_swift"]
+
+
+def test_compile_domain_graph_activates_ios_from_xcodeproj_bundle(tmp_path):
+    xcodeproj = tmp_path / "MyApp.xcodeproj"
+    xcodeproj.mkdir()
+    (xcodeproj / "project.pbxproj").write_text("// !$*UTF8*$!\n", encoding="utf-8")
+    (tmp_path / "Sources").mkdir()
+    (tmp_path / "Sources" / "ContentView.swift").write_text("struct ContentView {}\n", encoding="utf-8")
+
+    pack = load_builtin_pack("mobile_applications")
+    graph = compile_domain_graph(str(tmp_path), pack)
+
+    assert "MyApp.xcodeproj" in graph["code_to_domain_index"]
+    assert graph["code_to_domain_index"]["MyApp.xcodeproj"]["stack"] == "ios_swift"
+    assert graph["code_to_domain_index"]["Sources/ContentView.swift"]["stack"] == "ios_swift"
+    assert "Sources/ContentView.swift" in graph["domain_to_code_index"]["ios_swift"]

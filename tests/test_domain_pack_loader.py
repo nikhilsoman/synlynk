@@ -61,3 +61,29 @@ def test_invalid_workspace_pack_falls_back_to_builtin(tmp_path):
 
 def test_unknown_pack_returns_none(tmp_path):
     assert load_domain_pack("does_not_exist", workspace_root=str(tmp_path)) is None
+
+
+def test_mobile_applications_has_ios_qa_test_task():
+    pack = load_builtin_pack("mobile_applications")
+    workflow = pack.functions["client_engineering"].workflows["feature_screen_delivery"]
+    ios_qa_tasks = [
+        task for task in workflow.tasks.values()
+        if task.default_role == "qa" and "ios_swift" in task.required_stacks
+    ]
+    assert ios_qa_tasks, "Expected at least one QA test task requiring ios_swift"
+    assert any("xcodebuild" in task.verification_command for task in ios_qa_tasks)
+
+
+def test_mobile_applications_main_dispatcher_antipattern_not_in_state_hoisting():
+    pack = load_builtin_pack("mobile_applications")
+    competencies = {c.name: c for c in pack.stacks["android_kotlin"].competencies}
+    hoisting = competencies["compose_state_hoisting"]
+    misfiled = "Blocking the main dispatcher with synchronous work."
+    assert misfiled not in hoisting.anti_patterns
+    other_antipatterns = [
+        ap
+        for name, comp in competencies.items()
+        if name != "compose_state_hoisting"
+        for ap in comp.anti_patterns
+    ]
+    assert misfiled in other_antipatterns
