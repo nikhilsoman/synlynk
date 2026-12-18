@@ -5272,12 +5272,15 @@ def cmd_story_update(
                 conn=conn,
             )
             if not result.get("acquired"):
+                if result["reason"] != "already_leased":
+                    print(f"  Story {story_id} claim refused: {result.get('detail', result['reason'])}")
+                    return 1
                 print(f"\n  synlynk story update REFUSED — story={story_id} already claimed")
                 print(f"  Held by harness={result.get('harness')}  leased_by={result.get('leased_by')}  expires_at={result.get('expires_at')}")
                 print("  Pass --override to force-take this claim.\n")
                 return 1
             try:
-                _add_active_claim(story_id, result["lease_id"])
+                _add_active_claim(result["story_id"], result["lease_id"])
             except OSError:
                 pass
         elif status == "done":

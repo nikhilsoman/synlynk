@@ -5104,68 +5104,6 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     return candidate
 
 
-def _verify_dispatch_story_lease(story_id: str, override: bool = False, conn=None) -> None:
-    """Pre-dispatch lease verification in story resolution (gh:#2511, #2528).
-
-    If an interactive home session holds an unexpired claim on story_id,
-    dispatch fails immediately unless override is passed.
-    """
-    if not story_id or str(story_id).startswith("story-adhoc-"):
-        return
-    owns_conn = False
-    if conn is None:
-        try:
-            from synlynk import _get_db
-            conn = _get_db()
-            owns_conn = True
-        except Exception as e:
-            import logging
-            logging.getLogger("synlynk").warning(
-                "Advisory: database unavailable for dispatch lease check: %s", e
-            )
-            return
-    if conn is None:
-        return
-
-    try:
-        from synlynk.jobs import get_active_lease, _pid_is_alive
-        lease = get_active_lease(story_id, conn=conn)
-        if lease and lease.get("status") == "active":
-            now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            is_expired = lease["expires_at"] < now_str
-            holder_pid = lease.get("pid")
-            is_dead = False
-            if holder_pid is not None:
-                is_dead = not _pid_is_alive(holder_pid)
-            is_dispatch_worker = (lease.get("leased_by") or "").startswith("dispatch:")
-            if not is_expired and not is_dead and not is_dispatch_worker:
-                if not override:
-                    leased_by = lease.get("leased_by") or f"{lease.get('harness')}:{holder_pid}"
-                    raise RuntimeError(
-                        f"Story {story_id} is currently claimed by active home session {leased_by}"
-                    )
-                else:
-                    conn.execute(
-                        "UPDATE task_leases SET status='expired' WHERE lease_id=?",
-                        (lease["lease_id"],),
-                    )
-                    conn.commit()
-    except RuntimeError:
-        raise
-    except (sqlite3.OperationalError, sqlite3.DatabaseError) as e:
-        import logging
-        logging.getLogger("synlynk").warning(
-            "Advisory: dispatch story lease check bypassed due to database error: %s", e
-        )
-        return
-    finally:
-        if owns_conn and conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-
-
 def _record_new_preflight_block(conn, job_id, agent, task, story_id, error):
     """Record direct failures before process launch. The queue owns existing jobs."""
     from synlynk.jobs import _settle_daemon_job_terminal
@@ -5617,14 +5555,20 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     dconn = db_conn
     owns_dconn = False
-    if dconn is None:
-        get_db_fn = _pkg("_get_db")
-        if get_db_fn:
-            dconn = get_db_fn() if callable(get_db_fn) else get_db_fn
+    try:
+        if dconn is None:
+            get_db_fn = _pkg("_get_db")
+            if get_db_fn:
+                dconn = get_db_fn() if callable(get_db_fn) else get_db_fn
+                owns_dconn = True
+        elif callable(dconn) and not isinstance(dconn, sqlite3.Connection):
+            dconn = dconn()
             owns_dconn = True
-    elif callable(dconn) and not isinstance(dconn, sqlite3.Connection):
-        dconn = dconn()
-        owns_dconn = True
+    except (sqlite3.OperationalError, OSError):
+        if story_id or issue:
+            return {"passed": False, "status": "blocked", "coordination_reason": "queued",
+                    "reason": "Coordination queued: ledger unavailable"}
+        raise
 
     # Local models have already been validated against the authoritative
     # local policy and authenticated live oMLX inventory above. The global
@@ -5846,16 +5790,15 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     # Captured before ad-hoc story synthesis. story-adhoc-* is not GOVERNS linkage.
     caller_story_id = story_id
     resolve_or_create_story_id = _pkg("resolve_or_create_story_id")
-    if resolve_or_create_story_id:
+    # Issue aliases must resolve to existing linked stories; provisioning one as
+    # a story ID would create a second identity for the same issue.
+    if resolve_or_create_story_id and not (story_id and story_id.startswith("gh:#")):
         if story_id:
             story_id = resolve_or_create_story_id(
                 task, issue=issue, timestamp=dispatch_time, story_id=story_id
             )
         else:
             story_id = resolve_or_create_story_id(task, issue=issue, timestamp=dispatch_time)
-
-    # Pre-dispatch lease verification in story resolution (gh:#2511, #2528)
-    _verify_dispatch_story_lease(caller_story_id or story_id, override=override, conn=dconn)
 
     baselines = baselines_map[agent]
     cli = baselines["cli"]
@@ -6012,6 +5955,43 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         preflight = _call_preflight_compat(preflight_fn, agent, preflight_kwargs)
     else:
         preflight = _dispatch_wip_preflight(task_type, task, override_wip)
+    from synlynk import coordinator
+
+    coordination_token = None
+    effective_story = story_id
+    if ((not preflight or isinstance(preflight, dict) and preflight.get("passed"))
+            and effective_story and not effective_story.startswith("story-adhoc-")):
+        alias = effective_story
+        admission = coordinator.gate_dispatch(
+            dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
+            request_key=f"dispatch:{job_id}:{time.time_ns()}",
+            role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
+            head_revision=review_dispatch_head or review_head, harness=agent,
+            override=override, legacy_story=True,
+        )
+        if not admission["admitted"]:
+            if capacity_reservation_id is not None:
+                from synlynk.quota import _release_reservation
+
+                try:
+                    _release_reservation(dconn, capacity_reservation_id)
+                except sqlite3.Error:
+                    logging.getLogger("synlynk").warning(
+                        "Could not release capacity for unadmitted dispatch %s", job_id,
+                    )
+            if owns_dconn and dconn is not None:
+                dconn.close()
+            holder = admission.get("leased_by")
+            if holder and not holder.startswith("dispatch:"):
+                raise RuntimeError(
+                    f"Story {effective_story} is currently claimed by active home session {holder}"
+                )
+            return {
+                "passed": False, "status": "blocked", "coordination_reason": admission["reason"],
+                "reason": f"Coordination {admission['reason']}: {admission.get('detail', alias)}",
+            }
+        coordination_token = admission["token"]
+        story_id = admission["story_id"] or story_id
     if isinstance(preflight, dict):
         if not preflight.get("passed", False):
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
@@ -6440,6 +6420,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 or _local_max_concurrent() != 1
             ):
                 dconn.rollback()
+                if coordination_token:
+                    coordinator.abandon_dispatch(dconn, coordination_token)
                 local_pilot_control.__exit__(None, None, None)
                 local_pilot_control = None
                 if pytest_shim_dir is not None:
@@ -6449,6 +6431,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 return frontier_fallback("Local authorization or runtime changed before slot claim", local_pilot_receipt)
         if _local_concurrency_exceeded(dconn, max_concurrent=1):
             dconn.rollback()
+            if coordination_token:
+                coordinator.abandon_dispatch(dconn, coordination_token)
             if local_pilot_control is not None:
                 local_pilot_control.__exit__(None, None, None)
                 local_pilot_control = None
@@ -6601,6 +6585,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         from synlynk.review_fallback import review_lock
 
         launch_lock = review_lock(dconn, review_pr, "launch")
+    proc = None
     try:
         with launch_lock as acquired:
             if review_pr is not None:
@@ -6615,6 +6600,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     or not dispatch_allowed(dconn, review_pr, review_dispatch_head, agent)
                 )
                 if changed or blocked:
+                    if coordination_token:
+                        if local_slot_claimed:
+                            dconn.rollback()
+                        coordinator.abandon_dispatch(dconn, coordination_token)
                     if capacity_reservation_id is not None:
                         from synlynk.quota import _release_reservation
 
@@ -6649,6 +6638,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             pytest_shim_dir.cleanup()
         if local_slot_claimed:
             dconn.rollback()
+        if coordination_token and proc is None:
+            coordinator.abandon_dispatch(dconn, coordination_token)
         if local_pilot_control is not None:
             local_pilot_control.__exit__(None, None, None)
             local_pilot_control = None
@@ -6683,6 +6674,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             startup_exit = None
     container_failed = isolated_execution and startup_exit not in (None, 0)
     if container_failed:
+        if coordination_token:
+            if local_slot_claimed:
+                dconn.rollback()
+            coordinator.abandon_dispatch(dconn, coordination_token)
         exit_path = log_file + ".exit"
         if not os.path.exists(exit_path):
             with open(exit_path, "w", encoding="utf-8") as exit_handle:
@@ -6693,6 +6688,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         if secondary and not touched:
             if local_slot_claimed:
                 dconn.rollback()
+            if coordination_token:
+                coordinator.abandon_dispatch(dconn, coordination_token)
             print(f"  ↪ startup failure on '{agent}' (exit {startup_exit}); failing over to '{secondary}'")
             failover_route = None
             if routing_fallback:
@@ -7040,6 +7037,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     started_at=review_started_at,
                 )
             dconn.commit()
+            if coordination_token and not container_failed:
+                try:
+                    coordinator.record_worker(dconn, coordination_token, pid=proc.pid, harness=agent)
+                except sqlite3.Error:
+                    logging.getLogger("synlynk").warning(
+                        "Could not record worker PID for admitted dispatch %s", job_id,
+                    )
             # PR1: every dispatched daemon job gets an immutable effect
             # contract.  Legacy/test ledgers without the new tables remain
             # compatible; normal state DBs are migrated before this point.
@@ -7057,23 +7061,6 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 dconn.close()
             except Exception:
                 pass
-
-    effective_story = caller_story_id or story_id
-    if effective_story and not str(effective_story).startswith("story-adhoc-") and not container_failed:
-        try:
-            from synlynk.jobs import acquire_task_lease
-            dispatch_session = f"dispatch:{agent}:{job_id}"
-            acquire_task_lease(
-                effective_story,
-                dispatch_session,
-                duration_seconds=3600,
-                pid=getattr(proc, "pid", None),
-                harness=agent,
-                override=True,
-            )
-        except Exception as e:
-            import logging
-            logging.getLogger("synlynk").warning("Advisory: could not record dispatch task lease: %s", e)
 
     if local_pilot_control is not None:
         threading.Thread(

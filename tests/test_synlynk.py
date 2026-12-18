@@ -700,7 +700,7 @@ def test_dispatch_agent_gh_write_raises_without_resolvable_role(tmp_path, isolat
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
         raising=False,
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
 
     with pytest.raises(RuntimeError, match="--requires-gh-write"):
         dispatch_mod.dispatch_agent(
@@ -730,7 +730,7 @@ def test_dispatch_agent_gh_write_resolves_explicit_role_flag(tmp_path, isolated_
         "_dispatch_capability_preflight",
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})()
     )
@@ -760,7 +760,7 @@ def test_dispatch_agent_non_gh_write_still_defaults_role_to_dev(tmp_path, isolat
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
         raising=False,
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})()
     )
@@ -940,7 +940,7 @@ def test_dispatch_agent_gh_write_auto_implies_run_shell(tmp_path, isolated_db, m
     monkeypatch.setattr(dispatch_mod, "_permissions_to_flags", fake_permissions_to_flags)
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", lambda *a, **kw: ({}, None))
     monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", lambda role: "test-gh-token")
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod,
         "_dispatch_capability_preflight",
@@ -975,7 +975,7 @@ def test_dispatch_agent_non_gh_write_does_not_add_run_shell(tmp_path, isolated_d
 
     monkeypatch.setattr(dispatch_mod, "_permissions_to_flags", fake_permissions_to_flags)
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", lambda *a, **kw: ({}, None))
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod,
         "_dispatch_capability_preflight",
@@ -7636,6 +7636,12 @@ def test_dispatch_ready_jobs_commits_per_job(project_dir, monkeypatch):
             commits_after_update.append(self._updates_since_commit)
             self._updates_since_commit = 0
             self._real.commit()
+
+        def executemany(self, sql, params):
+            return self._real.executemany(sql, params)
+
+        def rollback(self):
+            self._real.rollback()
 
         def fetchone(self):
             return self._real.fetchone()

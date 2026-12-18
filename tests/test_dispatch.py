@@ -3,6 +3,7 @@ import json
 import os
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -1400,6 +1401,7 @@ def test_dispatch_agent_reuses_existing_story_id_for_repeat_issue_dispatch(proje
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
     import synlynk.story_provisioning as sp
+    from synlynk.jobs import release_task_lease
 
     class FakeProc:
         pid = 1
@@ -1409,9 +1411,43 @@ def test_dispatch_agent_reuses_existing_story_id_for_repeat_issue_dispatch(proje
     monkeypatch.setattr(sp.subprocess, "run", lambda *a, **kw: (_ for _ in ()).throw(FileNotFoundError("gh not found")))
 
     job1 = sl.dispatch_agent("claude", "first pass on #395", context_mode="none")
+    blocked = sl.dispatch_agent("codex", "follow-up fix on #395", context_mode="none")
+    assert blocked["coordination_reason"] == "queued"
+    assert release_task_lease(job1["story_id"], f"dispatch:claude:{job1['id']}", new_status="ready")
     job2 = sl.dispatch_agent("codex", "follow-up fix on #395", context_mode="none")
 
     assert job1["story_id"] == job2["story_id"] == "story-issue-395"
+
+
+def test_issue_alias_dispatch_uses_existing_story_without_provisioning(project_dir, monkeypatch):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id, gh_issue) VALUES ('story-linked', '987')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: pytest.fail("unexpected provisioning"))
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})())
+    job = sl.dispatch_agent("claude", "issue task", story_id="gh:#987", context_mode="none", skip_preflight=True)
+    assert job["story_id"] == "story-linked"
+    conn = sl._get_db()
+    assert conn.execute("SELECT COUNT(*) FROM stories WHERE story_id='gh:#987'").fetchone()[0] == 0
+    conn.close()
+
+
+def test_dispatch_gates_resolved_story_id(project_dir, monkeypatch):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id) VALUES ('story-resolved')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: "story-resolved")
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})())
+    job = sl.dispatch_agent("claude", "resolved task", story_id="story-original", context_mode="none", skip_preflight=True)
+    assert job["story_id"] == "story-resolved"
 
 
 def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, monkeypatch):
@@ -2408,6 +2444,9 @@ def test_dispatch_agent_gh_write_valid_token_proceeds(project_dir, monkeypatch):
         "_preflight_dispatch",
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
     )
+    with closing(sl._get_db()) as conn:
+        conn.execute("INSERT INTO stories (story_id) VALUES ('story-gh-write')")
+        conn.commit()
     monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: "story-gh-write")
     monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", lambda role: "fresh-token")
 
@@ -4573,16 +4612,20 @@ def test_dispatch_cost_capture_preserves_explicit_role_across_same_story_dispatc
     conn.commit()
     conn.close()
 
+    first_job = sl.dispatch_agent(
+        "codex",
+        "analyze the implementation",
+        story_id=story_id,
+        role="architect",
+        job_id="job-role-cost-first",
+        force_agent=True,
+        context_mode="none",
+    )
+    assert jobs_mod.release_task_lease(
+        story_id, f"dispatch:codex:{first_job['id']}", new_status="ready",
+    )
     jobs = [
-        sl.dispatch_agent(
-            "codex",
-            "analyze the implementation",
-            story_id=story_id,
-            role="architect",
-            job_id="job-role-cost-first",
-            force_agent=True,
-            context_mode="none",
-        ),
+        first_job,
         sl.dispatch_agent(
             "codex",
             "verify the follow-up",
