@@ -2374,6 +2374,13 @@ def test_cli_dispatch_explicit_task_type_and_non_review_gh_write_remain_unchange
 
 def test_job_status_propen_ghwrite_jobs_hardcode_pr_open_expectation(project_dir, monkeypatch):
     import synlynk.dispatch as dispatch_mod
+    import synlynk as sl
+
+    # The stubbed resolver stands in for provisioning, so seed its story too.
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id) VALUES ('story-test')")
+    conn.commit()
+    conn.close()
 
     class FakeProc:
         pid = 1379

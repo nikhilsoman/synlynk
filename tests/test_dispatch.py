@@ -1419,6 +1419,37 @@ def test_dispatch_agent_reuses_existing_story_id_for_repeat_issue_dispatch(proje
     assert job1["story_id"] == job2["story_id"] == "story-issue-395"
 
 
+def test_issue_alias_dispatch_uses_existing_story_without_provisioning(project_dir, monkeypatch):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id, gh_issue) VALUES ('story-linked', '987')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: pytest.fail("unexpected provisioning"))
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})())
+    job = sl.dispatch_agent("claude", "issue task", story_id="gh:#987", context_mode="none", skip_preflight=True)
+    assert job["story_id"] == "story-linked"
+    conn = sl._get_db()
+    assert conn.execute("SELECT COUNT(*) FROM stories WHERE story_id='gh:#987'").fetchone()[0] == 0
+    conn.close()
+
+
+def test_dispatch_gates_resolved_story_id(project_dir, monkeypatch):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id) VALUES ('story-resolved')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: "story-resolved")
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})())
+    job = sl.dispatch_agent("claude", "resolved task", story_id="story-original", context_mode="none", skip_preflight=True)
+    assert job["story_id"] == "story-resolved"
+
+
 def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, monkeypatch):
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod

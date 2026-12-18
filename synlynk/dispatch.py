@@ -5790,6 +5790,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     # Captured before ad-hoc story synthesis. story-adhoc-* is not GOVERNS linkage.
     caller_story_id = story_id
     resolve_or_create_story_id = _pkg("resolve_or_create_story_id")
+    # Issue aliases must resolve to existing linked stories; provisioning one as
+    # a story ID would create a second identity for the same issue.
     if resolve_or_create_story_id and not (story_id and story_id.startswith("gh:#")):
         if story_id:
             story_id = resolve_or_create_story_id(
@@ -5956,10 +5958,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     from synlynk import coordinator
 
     coordination_token = None
-    effective_story = caller_story_id or story_id
+    effective_story = story_id
     if ((not preflight or isinstance(preflight, dict) and preflight.get("passed"))
             and effective_story and not effective_story.startswith("story-adhoc-")):
-        alias = f"gh:#{issue}" if issue and not caller_story_id else effective_story
+        alias = effective_story
         admission = coordinator.gate_dispatch(
             dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
             request_key=f"dispatch:{job_id}:{time.time_ns()}",

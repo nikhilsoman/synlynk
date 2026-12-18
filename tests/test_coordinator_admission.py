@@ -57,6 +57,20 @@ def test_duplicate_issue_mapping_is_ambiguous(conn):
     assert admit(conn, "second", "gh:#42")["reason"] == "ambiguous"
 
 
+def test_unknown_alias_is_distinct_from_ambiguous(conn):
+    assert admit(conn, "missing", "story-missing")["reason"] == "not_found"
+
+
+def test_numeric_story_id_can_be_admitted(conn):
+    conn.execute("INSERT INTO stories (story_id) VALUES ('14')")
+    conn.commit()
+    assert admit(conn, "numeric", "14")["admitted"]
+
+
+def test_incompatible_connection_queues():
+    assert gate(object(), "broken")["reason"] == "queued"
+
+
 def test_generated_issue_story_cannot_claim_around_linked_story(conn):
     conn.execute("INSERT INTO stories (story_id) VALUES ('story-issue-42')")
     conn.commit()

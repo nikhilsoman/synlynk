@@ -49,6 +49,8 @@ def token_valid(conn: sqlite3.Connection, token: str) -> bool:
 
 @contextmanager
 def _write_transaction(conn):
+    # Callers must enter outside any transaction: admission reserves the write
+    # lock before resolving aliases and must own the transaction through commit.
     conn.execute("BEGIN IMMEDIATE")
     try:
         yield
@@ -66,8 +68,15 @@ def _issue_alias(value):
 
 def _resolve_item(conn, alias, product_id=None, repository=None):
     """Find or backfill every candidate before deciding whether it is unique."""
+    if alias.isdigit() and conn.execute(
+        "SELECT 1 FROM stories WHERE story_id=?", (alias,)
+    ).fetchone():
+        issue_alias = None
+    else:
+        issue_alias = _issue_alias(alias)
     generated = re.fullmatch(r"story-issue-(\d+)", alias)
-    issue_alias = _issue_alias(generated[1] if generated else alias)
+    if generated:
+        issue_alias = _issue_alias(generated[1])
     alias = issue_alias or alias
     if issue_alias:
         number = issue_alias.removeprefix("gh:#")
@@ -123,6 +132,8 @@ def _resolve_item(conn, alias, product_id=None, repository=None):
              AND (? IS NULL OR w.repository=?)""",
         (alias, product_id, repository, repository),
     ).fetchall()
+    if not candidates:
+        return False
     if len(candidates) != 1:
         return None
     item = candidates[0][0]
@@ -170,7 +181,7 @@ def record_readiness(conn, *, alias, approved_revision, ready_revision, role, bu
     """Persist TPM's current approved revision and the grants bound to its readiness."""
     with _write_transaction(conn):
         item = _resolve_item(conn, alias, product_id, repository)
-        if item is None:
+        if item is None or item is False:
             raise ValueError(f"Ambiguous work alias: {alias}")
         _set_metadata(conn, f"readiness:{item}", {
             "approved_revision": approved_revision, "ready_revision": ready_revision,
@@ -216,6 +227,8 @@ def _admit(
                                 (True, *existing)))
 
             item = _resolve_item(conn, alias, product_id, repository)
+            if item is False:
+                return {"admitted": False, "reason": "not_found"}
             if item is None:
                 return {"admitted": False, "reason": "ambiguous"}
             story_id = _story_for_item(conn, item)
@@ -349,7 +362,7 @@ def gate_dispatch(conn, *, alias, owner_session, request_key, role, purpose="bui
         if result.get("reason") == "already_owned":
             result.update(reason="queued", detail="already owned")
         return result
-    except (sqlite3.OperationalError, OSError):
+    except (sqlite3.OperationalError, OSError, AttributeError):
         return {"admitted": False, "reason": "queued", "detail": "ledger unavailable"}
     finally:
         if owned and isinstance(conn, sqlite3.Connection):
