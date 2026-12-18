@@ -64,14 +64,19 @@ def test_run_sweep_pass_selects_ready_story_and_dispatches_it(isolated_db, proje
         "failed": 0,
         "failure_reasons": [],
     }
-    mock_dispatch.assert_called_once_with(
-        "codex",
-        "ready story",
-        story_id="story-ready",
-        task_type="implement",
-        context_mode="full",
-        role="dev",
-    )
+    mock_dispatch.assert_called_once()
+    args, kwargs = mock_dispatch.call_args
+    assert args == ("codex", "ready story")
+    admission = kwargs.pop("admission")
+    assert kwargs == {
+        "story_id": "story-ready",
+        "task_type": "implement",
+        "context_mode": "full",
+        "role": "dev",
+    }
+    assert admission["admitted"] is True
+    assert admission["story_id"] == "story-ready"
+    assert admission["token"] and admission["request_key"]
 
 
 def test_run_sweep_pass_routes_marketing_role_to_agy(isolated_db, project_dir):

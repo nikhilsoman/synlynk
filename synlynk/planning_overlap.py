@@ -104,8 +104,10 @@ def list_drafts_for_epic(
         WHERE epic = ?
         ORDER BY created_at DESC
     """, (epic,)).fetchall()
-    
-    return [dict(row) for row in rows]
+    drafts = [dict(row) for row in rows]
+    if caller_role is None:
+        return drafts
+    return [draft for draft in drafts if can_read_draft(conn, draft["draft_id"], caller_role)]
 
 
 def list_active_drafts(
@@ -170,6 +172,15 @@ def list_overlaps_for_epic(
     """, (epic,)).fetchall()
     
     return [dict(row) for row in rows]
+
+
+def list_active_overlap_alerts(conn: sqlite3.Connection, epic: str) -> List[Dict[str, Any]]:
+    """Overlaps whose drafts are both still active. Supersession clears the alert."""
+    active = {draft["draft_id"] for draft in list_active_drafts(conn, epic)}
+    return [
+        row for row in list_overlaps_for_epic(conn, epic)
+        if row["draft_id_1"] in active and row["draft_id_2"] in active
+    ]
 
 
 def supersede_draft(
@@ -307,9 +318,15 @@ def can_read_draft(
     draft_id: str,
     role: str
 ) -> bool:
-    """Check if a role can read a draft (permission filtering)."""
-    # Simple stub: all roles can read in pilot
-    return True
+    """PM and the drafting role can read a draft. Other roles cannot."""
+    _ensure_tables(conn)
+    row = conn.execute(
+        "SELECT source_role FROM plan_drafts WHERE draft_id = ?",
+        (draft_id,),
+    ).fetchone()
+    if row is None:
+        return False
+    return role in {row[0], "pm"}
 
 
 def commission_design(
@@ -383,4 +400,28 @@ def commission_design(
         "epic": epic,
         "status": "pending",
         "attached": False
+    }
+
+
+def approve_commission(conn: sqlite3.Connection, commission_id: str, revision: str) -> Dict[str, Any]:
+    """Record the approved plan revision TPM must bind readiness to."""
+    _ensure_tables(conn)
+    conn.execute("""
+        UPDATE plan_commissions
+        SET status = 'approved', approved_revision = ?, approved_at = CURRENT_TIMESTAMP
+        WHERE commission_id = ?
+    """, (revision, commission_id))
+    conn.commit()
+    row = conn.execute(
+        "SELECT commission_id, epic, status, approved_revision FROM plan_commissions WHERE commission_id = ?",
+        (commission_id,),
+    ).fetchone()
+    if row is None:
+        return {"approved": False, "commission_id": commission_id}
+    return {
+        "approved": True,
+        "commission_id": row[0],
+        "epic": row[1],
+        "status": row[2],
+        "approved_revision": row[3],
     }
