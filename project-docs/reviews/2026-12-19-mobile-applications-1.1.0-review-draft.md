@@ -3,7 +3,7 @@
 - **Pack ID:** `software_technology/mobile_applications`
 - **Version:** `1.1.0` (`schema_version: "4.0"`)
 - **Status:** `pending owner` (DRAFT STAGE ONLY — gold key NOT frozen/hashed, paid eval gate NOT run, activation state NOT bumped)
-- **Pack Digest (canonical SHA-256):** `a2983265d9abce367f7e2cf88b2595b4d439a1824e4f4ed3b0e90f2034d50ead`
+- **Pack Digest (canonical SHA-256):** `8a5f82bf1a73bd5b37b08b835bf5c070d516c34dc098989e3719d7983af0f3dd`
 - **Author Harness:** `agy` (story `story-1fe727f0`)
 - **Reviewer Harness:** `pending owner` (cross-harness review & owner sign-off required before activation)
 - **Pack Artifacts:**

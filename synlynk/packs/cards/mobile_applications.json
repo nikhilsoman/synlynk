@@ -678,7 +678,7 @@
       "android_kotlin",
       "ios_swift"
     ],
-    "summary": "Avoid deprecated AsyncTask on Android and ObservableObject on iOS 17+.",
+    "summary": "Avoid deprecated AsyncTask on Android and ObservableObject superseded by the @Observable macro on iOS 17+.",
     "why": "AsyncTask leaks Activities; @Observable cuts redundant redraws.",
     "applies_when": "New features on modern SDK targets",
     "not_when": "iOS 15-16 compatibility layers",

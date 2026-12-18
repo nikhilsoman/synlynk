@@ -183,7 +183,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:e99a74b117798ebca4826e0e6fd1e439"
+        "content_hash": "sha256:46981a682efca62fb77124a103fa5aa7075a16cc29da42bf389cf10a77dca152"
       },
       "s2": {
         "type": "source",
@@ -197,7 +197,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:342dfe82570794cdb840433989632a0a"
+        "content_hash": "sha256:d081deea15bb147cfa2b49ce6c988c057f8c43d8f9ccfca396573c8776d7d33e"
       },
       "s3": {
         "type": "source",
@@ -211,7 +211,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:42e70f5348c36f833afcac107561e0a1"
+        "content_hash": "sha256:c3df0309e98c6eaf528fb22c335362d70f8dc9c8e1135aa586b0301818528aee"
       },
       "s4": {
         "type": "source",
@@ -225,7 +225,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:955ff3f70c174f972768dab23678b8ca"
+        "content_hash": "sha256:324227223298863d3fae1f7fe7663cde357cca3c9b4271b5caf085bfebc23a4c"
       },
       "s5": {
         "type": "source",
@@ -239,7 +239,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:25ca805d214bc359ffcb0a05bce6fa84"
+        "content_hash": "sha256:9ad33fb6b9e380602bdbffc0619f5a91f486b792808196c9227098fbd1bc3103"
       },
       "s6": {
         "type": "source",
@@ -253,7 +253,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:2636d5ec4da5b4b1dd56b0d1c07cffaf"
+        "content_hash": "sha256:74fbc60594dca6c41c9f9938b8b429a8b9293a355c05b5b0eba38d4728a2d540"
       },
       "s7": {
         "type": "source",
@@ -267,7 +267,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:b4b32dd7275188a611363aec97a67f08"
+        "content_hash": "sha256:456ba29d207802b6aa5ec67ca529b65fb20f1722fc8c8951dd65cd4d9cdde859"
       },
       "s8": {
         "type": "source",
@@ -281,7 +281,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:963806c901cb408f4bd5b2c6f48cce08"
+        "content_hash": "sha256:2499d18ae7461dc5a557af62d3fc2c5b16024826ae6d8248272060f254bd6562"
       },
       "s9": {
         "type": "source",
@@ -295,7 +295,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:7115f6b38305e73dddc8611ba3b2a0c3"
+        "content_hash": "sha256:0dc49534d86bc527b283345adba431f584bc3fe80a3f3d4e7688c30db3d590d5"
       },
       "s10": {
         "type": "source",
@@ -309,7 +309,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:e98f099db999a6e9c6a235cf351a8cd3"
+        "content_hash": "sha256:19d7776235bddac09dedc605217adf3cb5e810e52c26ab5b76226d9d113827b3"
       },
       "s11": {
         "type": "source",
@@ -323,7 +323,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:e16b3a566a0d9ce923ae8e7b7eb8b3fe"
+        "content_hash": "sha256:81f94f0953f40e9020669fd4828475e0b1d15e4a17ead3dfb20b0e3b882ea636"
       },
       "s12": {
         "type": "source",
@@ -337,7 +337,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:7bdf7d0dba7f4326ce26398e0f86e0d6"
+        "content_hash": "sha256:9972be940fe34dd853f3d3df1a9ef24f7c0eeaa6367b65769f9c79e71d0e4142"
       },
       "mobile:c-udf-architecture": {
         "type": "concept",
@@ -870,7 +870,7 @@
       },
       "mobile:ap-legacy-asynctask-observable": {
         "type": "anti_pattern",
-        "claim": "Avoid deprecated AsyncTask on Android and ObservableObject on iOS 17+.",
+        "claim": "Avoid deprecated AsyncTask on Android and ObservableObject superseded by the @Observable macro on iOS 17+.",
         "why": "AsyncTask leaks Activities; @Observable cuts redundant redraws.",
         "applies_when": "New features on modern SDK targets",
         "not_when": "iOS 15-16 compatibility layers",

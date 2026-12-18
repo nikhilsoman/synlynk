@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date
 from pathlib import Path
 
@@ -112,7 +113,9 @@ def test_mobile_applications_sources_link_blocks_and_local_cards():
     for sid, src in sources.items():
         assert src.url.startswith("https://"), f"Source {sid} must use https url"
         assert src.publisher.strip()
-        assert src.content_hash.startswith("sha256:")
+        assert re.fullmatch(r"sha256:[0-9a-f]{64}", src.content_hash), (
+            f"Source {sid} content_hash must be a 64-hex sha256 digest, got {src.content_hash!r}"
+        )
         assert src.status == "verified"
 
     block_stages = {lb.stage for lb in pack.link_blocks}
