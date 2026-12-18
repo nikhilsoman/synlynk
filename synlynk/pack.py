@@ -4,6 +4,7 @@ import ast
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
 
@@ -612,6 +613,7 @@ def synthesize_sub3k_context_pack(
         task_id="",
         story_title=task_text,
         max_tokens=_DOMAIN_SLICE_TOKENS,
+        repo_root=repo_root,
     ) if domain_graph else ""
 
     # Extract primary communities / subsystems
@@ -710,7 +712,10 @@ def synthesize_sub3k_context_pack(
 
 def cmd_pack(args) -> int:
     """CLI handler for `synlynk pack <query-or-story>`, `pack query`, and `pack explain`."""
-    target = getattr(args, "target", None) or ""
+    target = (getattr(args, "target", None) or "").strip()
+    if not target:
+        print("Error: target is required (task description, story ID, 'query', or 'explain')", file=sys.stderr)
+        return 2
     if target == "query":
         from synlynk.domain_pack_query import cmd_pack_query
 

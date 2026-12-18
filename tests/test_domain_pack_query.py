@@ -344,3 +344,101 @@ def test_extract_domain_context_slice_supports_v4_pack():
     )
     assert "[mobile:p-offline-queue -> s12§3]" in rendered
     assert len(rendered) <= 1500 * 4
+
+
+def test_query_deterministic_on_score_ties_across_hash_seeds(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    pack_dict = _sample_v4_pack_dict()
+    for suffix in ("f", "b", "e", "a", "d", "c"):
+        nid = f"mobile:p-tie-{suffix}"
+        pack_dict["graph"]["nodes"][nid] = {
+            "type": "practice",
+            "claim": "Synchronize local cache state reliably",
+            "why": "Keeps offline state consistent",
+            "stage": "build",
+            "stacks": ["android_kotlin"],
+            "confidence": 0.9,
+            "criticality": 0.8,
+        }
+        pack_dict["graph"]["edges"].append(
+            {"source": nid, "target": "s12", "type": "cites", "weight": 1.0}
+        )
+
+    pack_path = tmp_path / "pack.json"
+    pack_path.write_text(json.dumps(pack_dict), encoding="utf-8")
+
+    script = (
+        "import json, sys; "
+        "from synlynk.domain_pack_query import query_domain_pack; "
+        "data = json.loads(open(sys.argv[1], encoding='utf-8').read()); "
+        "print(query_domain_pack(data, stage='build', task='synchronize local cache', stack='android_kotlin', budget=900))"
+    )
+
+    outputs = []
+    for seed in ("1", "2", "3", "42", "99", "123", "456", "789"):
+        env = dict(os.environ, PYTHONHASHSEED=seed)
+        proc = subprocess.run(
+            [sys.executable, "-c", script, str(pack_path)],
+            capture_output=True,
+            text=True,
+            env=env,
+            check=True,
+        )
+        outputs.append(proc.stdout)
+
+    assert len(set(outputs)) == 1
+    assert "mobile:p-tie-a" in outputs[0]
+
+
+def test_query_flags_unverified_sources_in_offline_mode():
+    pack_dict = _sample_v4_pack_dict()
+    pack_dict["graph"]["nodes"]["s12"]["status"] = "unverified"
+    pack = validate_pack_dict(pack_dict)
+    result = query_domain_pack(
+        pack,
+        stage="build",
+        task="offline queue",
+        stack="android_kotlin",
+        budget=1500,
+    )
+    assert "one or more cited sources are unverified/expired (offline mode)" in result
+
+
+def test_cli_pack_explain_without_domain(tmp_path, capsys):
+    packs_dir = tmp_path / ".synlynk" / "packs"
+    packs_dir.mkdir(parents=True)
+    (packs_dir / "mobile_applications.json").write_text(
+        json.dumps(_sample_v4_pack_dict()),
+        encoding="utf-8",
+    )
+
+    from synlynk.cli import main
+
+    with pytest.raises(SystemExit) as exc:
+        main([
+            "pack", "explain", "mobile:p-offline-queue",
+            "--repo-root", str(tmp_path),
+        ])
+    assert exc.value.code == 0
+    out = capsys.readouterr().out
+    assert "mobile:p-offline-queue" in out
+    assert "Strict real-time financial locks" in out
+
+
+def test_cli_pack_and_pack_query_require_arguments(capsys):
+    from synlynk.cli import main
+
+    with pytest.raises(SystemExit) as exc_bare:
+        main(["pack"])
+    assert exc_bare.value.code == 2
+    captured_bare = capsys.readouterr()
+    assert "target" in (captured_bare.err + captured_bare.out).lower()
+
+    with pytest.raises(SystemExit) as exc_query:
+        main(["pack", "query"])
+    assert exc_query.value.code == 2
+    captured_query = capsys.readouterr()
+    assert "--domain" in (captured_query.err + captured_query.out)

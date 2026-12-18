@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -21,7 +22,6 @@ from synlynk.domain_pack_schema import (
 _DEFAULT_QUERY_BUDGET = 1500
 _TIER0_SPINE_RATIO = 800 / 1500
 _CONTENT_NODE_TYPES = frozenset({"concept", "practice", "pattern", "anti_pattern", "tool", "decision"})
-_STRUCTURAL_EDGE_TYPES = frozenset({"cites", "applies_at"})
 _EXPLAIN_DETAIL_TYPES = frozenset({"decision", "practice", "anti_pattern"})
 _STAGES = ("orient", "design", "build", "test", "ship", "operate")
 _STOPWORDS = frozenset({
@@ -339,8 +339,7 @@ def query_domain_pack(
 
     ranked_ids = sorted(
         candidate_ids,
-        key=lambda nid: (scores[nid][0], scores[nid][1], scores[nid][2]),
-        reverse=True,
+        key=lambda nid: (-scores[nid][0], -scores[nid][1], -scores[nid][2], nid),
     )
 
     mandatory_seeds: List[str] = []
@@ -518,7 +517,10 @@ def explain_node(
 
 def cmd_pack_query(args: Any) -> int:
     """CLI handler for `synlynk pack query`."""
-    domain = getattr(args, "domain", None) or ""
+    domain = (getattr(args, "domain", None) or "").strip()
+    if not domain:
+        print("Error: --domain is required for `synlynk pack query`", file=sys.stderr)
+        return 2
     stage = getattr(args, "stage", None) or ""
     task = getattr(args, "task", None) or ""
     stack = getattr(args, "stack", None)
