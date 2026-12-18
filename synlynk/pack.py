@@ -7,7 +7,34 @@ import re
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
 
-from synlynk.graph_schema import load_repo_graph
+from synlynk.graph_schema import CALL_RELATIONS, edges_with_relation, load_repo_graph
+from synlynk.domain_pack_schema import DomainPackV2
+
+
+_DOMAIN_SLICE_TOKENS = 1500
+
+
+def pack_body(pack: str) -> str:
+    """The pack minus its leading provenance lines. "" means no symbols matched."""
+    lines = (pack or "").splitlines()
+    while lines and (lines[0].startswith("> graph:") or lines[0].startswith("> ⚠ graph")):
+        lines = lines[1:]
+    return "\n".join(lines).strip()
+
+
+def _with_provenance(
+    body: str,
+    repo_root: str,
+    *,
+    compact: bool = False,
+    token_budget: int = 1500,
+) -> str:
+    from synlynk.graph_generation import graph_provenance, provenance_line
+
+    header = provenance_line(graph_provenance(repo_root), compact=compact)
+    if not body:
+        return header
+    return _cut_to_token_budget(f"{header}\n{body}", token_budget=token_budget)
 
 
 def _cut_to_token_budget(text: str, token_budget: int = 1500) -> str:
@@ -81,7 +108,7 @@ def extract_domain_context_slice(
     domaingraph: Any,
     task_id: str,
     story_title: str = "",
-    max_tokens: int = 1500,
+    max_tokens: int = _DOMAIN_SLICE_TOKENS,
 ) -> str:
     """Render a compact domain-graph prior for one task.
 
@@ -129,24 +156,45 @@ def extract_domain_context_slice(
         for anti_pattern in competency.get("anti_patterns") or []:
             lines.append(f"  - Anti-pattern: {anti_pattern}")
 
+    if "composition_sha256" in graph:
+        max_tokens = min(max_tokens, _DOMAIN_SLICE_TOKENS)
+        rendered = "\n".join(lines)
+        if len(json.dumps(rendered, ensure_ascii=False)) <= max_tokens * 4:
+            return rendered
+        marker = f"[Context truncated to {max_tokens} token budget]"
+        remaining = max_tokens * 4 - len(marker) - 6  # Quotes and two escaped newlines.
+        kept = []
+        for line in lines:
+            remaining -= len(json.dumps(line, ensure_ascii=False))
+            if remaining < 0:
+                break
+            kept.append(line)
+        return "\n\n".join(("\n".join(kept), marker)) if kept else marker[:max_tokens * 4]
     return _cut_to_token_budget("\n".join(lines), token_budget=max_tokens)
 
 
 def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any]:
     """Add validated pack task and stack guidance to a compact graph sidecar."""
+    if "composition_sha256" in graph:
+        return graph
     pack_meta = graph.get("pack") or {}
     domain_id = pack_meta.get("domain") if isinstance(pack_meta, dict) else None
     if not domain_id:
         return graph
     try:
-        from synlynk.domain_pack_loader import load_domain_pack
+        from synlynk.domain_pack_loader import _load_legacy_pack
 
-        pack = load_domain_pack(str(domain_id), workspace_root=repo_root)
+        pack = _load_legacy_pack(str(domain_id), repo_root)
     except Exception:
         return graph
     if pack is None:
         return graph
 
+    return _with_domain_guidance(graph, pack)
+
+
+def _with_domain_guidance(graph: Dict[str, Any], pack: DomainPackV2) -> Dict[str, Any]:
+    """Attach renderable task and stack guidance from an already resolved pack."""
     enriched = dict(graph)
     stack_index: Dict[str, Any] = {}
     for stack_id, stack in pack.stacks.items():
@@ -279,12 +327,12 @@ def synthesize_context_pack(
     """Synthesize a rich AST context pack for a task or story."""
     graph = load_repo_graph(repo_root)
     if graph is None:
-        return ""
+        return _with_provenance("", repo_root, token_budget=token_budget)
     nodes = graph.nodes
-    edges = graph.edges
+    edges = edges_with_relation(graph, CALL_RELATIONS)
 
     if not nodes:
-        return ""
+        return _with_provenance("", repo_root, token_budget=token_budget)
 
     query_text = task_text or ""
     if story_id:
@@ -305,13 +353,17 @@ def synthesize_context_pack(
 
     keywords = _extract_keywords(query_text)
     if not keywords and not task_text:
-        return ""
+        return _with_provenance("", repo_root, token_budget=token_budget)
 
     from synlynk.graph_cache import lookup_traversal, render_cached_pack
 
     cached = lookup_traversal(repo_root, keywords)
     if cached:
-        return render_cached_pack(cached, token_budget=token_budget)
+        return _with_provenance(
+            render_cached_pack(cached, token_budget=token_budget),
+            repo_root,
+            token_budget=token_budget,
+        )
 
     # Score nodes by keyword matches
     scored_nodes = []
@@ -338,14 +390,14 @@ def synthesize_context_pack(
     top_nodes = [n for _, n in scored_nodes[:8]]
 
     if not top_nodes:
-        return ""
+        return _with_provenance("", repo_root, token_budget=token_budget)
 
     # Build caller and callee maps
     inbound: Dict[str, List[dict]] = {}
     outbound: Dict[str, List[dict]] = {}
     node_by_id = {str(n.get("id")): n for n in nodes}
 
-    for edge in edges:  # adjacency, not call semantics
+    for edge in edges:  # CALL_RELATIONS only (gh:#5658)
         src = str(edge.get("source"))
         tgt = str(edge.get("target"))
         if tgt in node_by_id:
@@ -445,7 +497,7 @@ def synthesize_context_pack(
             lines.append(f"- `pytest {tf}`")
 
     result = "\n".join(lines)
-    return _cut_to_token_budget(result, token_budget=token_budget)
+    return _with_provenance(result, repo_root, token_budget=token_budget)
 
 
 def synthesize_sub3k_context_pack(
@@ -457,11 +509,10 @@ def synthesize_sub3k_context_pack(
     """Synthesize high-density, AST-compacted task context pack bounded strictly <= max_tokens."""
     graph = load_repo_graph(repo_root)
     if graph is None:
-        return ""
+        return _with_provenance("", repo_root, compact=True, token_budget=max_tokens)
     nodes = graph.nodes
-    edges = graph.edges
     if not nodes:
-        return ""
+        return _with_provenance("", repo_root, compact=True, token_budget=max_tokens)
 
     query_text = task_text or ""
     if story_id:
@@ -478,7 +529,7 @@ def synthesize_sub3k_context_pack(
 
     keywords = _extract_keywords(query_text)
     if not keywords and not task_text:
-        return ""
+        return _with_provenance("", repo_root, compact=True, token_budget=max_tokens)
 
     # Score nodes by keyword matches
     scored_nodes = []
@@ -505,22 +556,28 @@ def synthesize_sub3k_context_pack(
     top_nodes = [n for _, n in scored_nodes[:6]]
 
     if not top_nodes:
-        return ""
+        return _with_provenance("", repo_root, compact=True, token_budget=max_tokens)
 
     # Domain guidance is an optional sidecar.  It is rendered before the
     # final envelope cut so the overall sub-3k ceiling remains authoritative.
-    domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
-    try:
-        domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        domain_graph = None
-    if isinstance(domain_graph, dict):
-        domain_graph = _enrich_domain_graph(domain_graph, repo_root)
+    from synlynk.domain_pack_activation import resolve
+
+    active = resolve(repo_root)
+    if active.managed:
+        domain_graph = active.generation["graph"] if active.generation else None
+    else:
+        domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
+        try:
+            domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            domain_graph = None
+        if isinstance(domain_graph, dict):
+            domain_graph = _enrich_domain_graph(domain_graph, repo_root)
     domain_slice = extract_domain_context_slice(
         domain_graph,
         task_id="",
         story_title=task_text,
-        max_tokens=1500,
+        max_tokens=_DOMAIN_SLICE_TOKENS,
     ) if domain_graph else ""
 
     # Extract primary communities / subsystems
@@ -614,7 +671,7 @@ def synthesize_sub3k_context_pack(
         lines.extend(["", domain_slice])
 
     result = "\n".join(lines)
-    return _cut_to_token_budget(result, token_budget=max_tokens)
+    return _with_provenance(result, repo_root, compact=True, token_budget=max_tokens)
 
 
 def cmd_pack(args) -> int:
@@ -632,7 +689,7 @@ def cmd_pack(args) -> int:
         story_id=story_id,
         max_tokens=budget,
     )
-    if not pack:
+    if not pack_body(pack):
         pack = synthesize_context_pack(
             repo_root=repo_root,
             task_text=task_text,
@@ -640,8 +697,10 @@ def cmd_pack(args) -> int:
             token_budget=budget,
         )
 
-    if not pack:
+    if not pack_body(pack):
         print("No matching knowledge graph symbols found or graphify index not present.")
+        if pack:
+            print(pack)
         return 0
 
     if inspect_mode:

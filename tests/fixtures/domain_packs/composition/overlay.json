@@ -1,0 +1,24 @@
+{
+  "schema_version": "2.1",
+  "industry": "software_technology",
+  "domain": "mobile_applications",
+  "id": "software_technology/mobile_deployment",
+  "version": "1.0.0",
+  "overlay_of": "software_technology/mobile_applications",
+  "stacks": {},
+  "functions": {
+    "deployment": {
+      "workflows": {
+        "release": {
+          "tasks": {
+            "verify_deployment": {
+              "name": "Verify deployment",
+              "tools": ["second", "first"],
+              "required_stacks": ["android_kotlin"]
+            }
+          }
+        }
+      }
+    }
+  }
+}

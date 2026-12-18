@@ -76,6 +76,27 @@ def test_regen_rewrites_only_derived_policy_fields(tmp_path):
     assert result["other"] == original["other"]
 
 
+def test_regen_preserves_scoped_override_without_claiming_measured_calibration(tmp_path):
+    db_path = tmp_path / "state.db"
+    _db(db_path)
+    policy_path = tmp_path / "policy.json"
+    override = {"muse": {"scope": ["implement", "test", "gh_write"], "review_excluded": True}}
+    policy_path.write_text(json.dumps({"capability_policy": {"calibration_overrides": override}}))
+
+    result = regenerate_capability_policy(
+        db_path=db_path, policy_path=policy_path, harnesses=["muse"],
+        task_types=["implement", "review"],
+    )["capability_policy"]
+    assert result["calibration_overrides"] == override
+    assert result["calibration_detail"]["muse"] == {"implement": False, "review": False}
+    assert "muse" not in result["not_yet_calibrated"]
+
+    result = regenerate_capability_policy(
+        db_path=db_path, policy_path=policy_path, harnesses=["muse"], task_types=["review"],
+    )["capability_policy"]
+    assert "muse" in result["not_yet_calibrated"]
+
+
 def test_regen_dry_run_does_not_write(tmp_path, capsys):
     db_path = tmp_path / "state.db"
     _db(db_path)

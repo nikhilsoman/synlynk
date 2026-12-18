@@ -1,0 +1,331 @@
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index 07853856..4f367dde 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -1725,6 +1725,26 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+     shim_dir, _shim_path = _create_exec_gh_shim()
+     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
+     env = os.environ.copy()
++    # F2 / gh:#5764: an interactive harness must not inherit the operator's
++    # personal GitHub credentials. The opt-in is read from the parent for this
++    # invocation, but is never propagated into the child.
++    for key in (
++        "GH_TOKEN",
++        "GITHUB_TOKEN",
++        "GH_ENTERPRISE_TOKEN",
++        "GITHUB_ENTERPRISE_TOKEN",
++    ):
++        env.pop(key, None)
++    operator_opt_in = _gh_write_allow_host_auth()
++    env.pop("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", None)
++    if operator_opt_in:
++        env.pop("GH_CONFIG_DIR", None)
++    else:
++        env["GH_CONFIG_DIR"] = _isolated_gh_config_dir("exec")
++    env["GIT_CONFIG_COUNT"] = "1"
++    env["GIT_CONFIG_KEY_0"] = "credential.helper"
++    env["GIT_CONFIG_VALUE_0"] = ""
++    env["GIT_TERMINAL_PROMPT"] = "0"
+     env["SYNLYNK_HARNESS"] = "1"
+     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+     env["ZDOTDIR"] = zdot_dir
+@@ -1734,15 +1754,17 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+     return env, shim_dir
+ 
+ 
+-def _isolated_gh_config_dir() -> str:
++def _isolated_gh_config_dir(kind: str = "dispatch") -> str:
+     """Return a directory for GH_CONFIG_DIR so `gh` cannot use the host keyring session.
+ 
+     `gh` prefers GH_TOKEN when set, but still consults config under HOME. Pointing
+     GH_CONFIG_DIR at an empty synlynk-managed dir isolates host `gh auth login`
+-    state from the dispatched child (#569).
++    state from the child. ``kind`` distinguishes headless dispatches from
++    interactive ``synlynk exec`` sessions (#569, #5764).
+     """
+-    path = os.path.join(os.path.expanduser("~/.synlynk"), "gh-config", "dispatch")
++    path = os.path.join(os.path.expanduser("~/.synlynk"), "gh-config", kind)
+     os.makedirs(path, mode=0o700, exist_ok=True)
++    os.chmod(path, 0o700)
+     return path
+ 
+ 
+diff --git a/synlynk/doctor.py b/synlynk/doctor.py
+index c773bf95..bc4189dd 100644
+--- a/synlynk/doctor.py
++++ b/synlynk/doctor.py
+@@ -1555,6 +1555,49 @@ def _hc_dual_ledger_sync() -> HealthCheck:
+     return HealthCheck("dual_ledger_sync", "ok", sync_res["detail"])
+ 
+ 
++def _gh_auth_status_text() -> str:
++    """Return the local GitHub CLI authentication status without mutating it."""
++    if shutil.which("gh") is None:
++        return ""
++    try:
++        result = subprocess.run(
++            ["gh", "auth", "status"],
++            capture_output=True,
++            text=True,
++            check=False,
++            timeout=10,
++        )
++    except (OSError, subprocess.SubprocessError):
++        return ""
++    return (result.stdout or "") + (result.stderr or "")
++
++
++def _check_gh_exposure() -> dict:
++    """Report whether this shell can reach a personal GitHub CLI login."""
++    config_dir = os.environ.get("GH_CONFIG_DIR", "")
++    managed_root = os.path.realpath(os.path.expanduser("~/.synlynk/gh-config"))
++    if config_dir:
++        config_path = os.path.realpath(os.path.expanduser(config_dir))
++        if config_path == managed_root or config_path.startswith(managed_root + os.sep):
++            return {"status": "ok", "detail": "gh config is isolated by synlynk"}
++
++    auth_text = _gh_auth_status_text()
++    if not auth_text or "not logged in" in auth_text.lower():
++        return {"status": "ok", "detail": "personal gh login is not reachable"}
++    return {
++        "status": "warn",
++        "detail": (
++            "personal gh login reachable from this shell; start harness sessions "
++            "with `synlynk exec <harness>`"
++        ),
++    }
++
++
++def _hc_gh_exposure() -> HealthCheck:
++    result = _check_gh_exposure()
++    return HealthCheck("gh_exposure", result["status"], result["detail"])
++
++
+ def _hc_product_state_db_leftover() -> HealthCheck:
+     """Warn about the legacy repo graph after product migration."""
+     try:
+@@ -1876,6 +1919,7 @@ HEALTH_CHECKS = [
+     _hc_pr_review_cycles,
+     _hc_version_current,
+     _hc_dual_ledger_sync,
++    _hc_gh_exposure,
+     _hc_product_state_db_leftover,
+     _hc_product_policy_merge_types,
+     _hc_product_specialist_apps,
+diff --git a/synlynk/probe.py b/synlynk/probe.py
+index e215f351..4251dd3c 100644
+--- a/synlynk/probe.py
++++ b/synlynk/probe.py
+@@ -105,6 +105,7 @@ _HERDR_WORKSPACE_SOP = """\
+ - (Local harness — Ornith+Aider+oMLX — is a future extension, not yet wired up.)
+ 6. Any new harness interactive session also gets its own new tab within the same workspace.
+ 7. Begin every Claude session with `/rc`.
++- Interactive harness sessions start through `synlynk exec <harness>`, never as a bare binary. A bare binary can reach the personal GitHub login.
+ - **Precondition for all Herdr commands:** check `test "${HERDR_ENV:-}" = 1` before issuing any `herdr` command; if unset, this agent is not running inside Herdr and must not attempt to control a Herdr session from outside it.
+ - Herdr is Apache-2.0 licensed (no NOTICE file) — free to reference/use without royalty or attribution beyond standard license retention.
+ - Full CLI reference: https://github.com/herdrdev/herdr/blob/v0.8.2/skills/herdr/SKILL.md
+diff --git a/tests/test_agent_cli.py b/tests/test_agent_cli.py
+index 572b52b1..bba97d38 100644
+--- a/tests/test_agent_cli.py
++++ b/tests/test_agent_cli.py
+@@ -1205,7 +1205,7 @@ def test_wire_charter_content_into_dispatchexecut(project_dir, tmp_path, monkeyp
+     assert "Charter injection regression." in context_text
+ 
+ 
+-def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_allows_tokens(
++def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_strips_inherited_tokens(
+     project_dir, tmp_path, monkeypatch, capsys
+ ):
+     """Hole B: only synlynk exec's child PATH must guard raw gh."""
+@@ -1240,19 +1240,27 @@ def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth
+     assert "gh-ran" not in refused.out
+     assert "synlynk gh --role" in refused.out
+ 
++    # gh:#5764 (spec 4.2, acceptance (a)): an inherited token is stripped from
++    # the interactive child env, so it is refused and never reaches gh.
+     monkeypatch.setenv("GH_TOKEN", "app-token")
+-    assert exec_command(["gh", "--no-tty"]) == 0
+-    assert "gh-ran:app-token" in capsys.readouterr().out
++    assert exec_command(["gh", "--no-tty"]) == 1
++    stripped = capsys.readouterr()
++    assert "gh-ran" not in stripped.out
++    assert "app-token" not in stripped.out + stripped.err
+ 
+     monkeypatch.delenv("GH_TOKEN")
+     monkeypatch.setenv("GITHUB_TOKEN", "github-token")
+-    assert exec_command(["gh", "--no-tty"]) == 0
+-    assert "gh-ran:" in capsys.readouterr().out
++    assert exec_command(["gh", "--no-tty"]) == 1
++    stripped = capsys.readouterr()
++    assert "gh-ran" not in stripped.out
++    assert "github-token" not in stripped.out + stripped.err
+ 
+     monkeypatch.delenv("GITHUB_TOKEN")
++    # Spec 4.2 acceptance (d): the operator opt-in is read by the parent for
++    # this invocation but never propagated, so the child shim still refuses.
+     monkeypatch.setenv("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "yes")
+-    assert exec_command(["gh", "--no-tty"]) == 0
+-    assert "gh-ran:" in capsys.readouterr().out
++    assert exec_command(["gh", "--no-tty"]) == 1
++    assert "gh-ran" not in capsys.readouterr().out
+ 
+ 
+ def test_implement_1436_leftover_charter_patch_so_exec_non_gh_command_is_unchanged(
+diff --git a/tests/test_doctor_gh_exposure.py b/tests/test_doctor_gh_exposure.py
+new file mode 100644
+index 00000000..e60231af
+--- /dev/null
++++ b/tests/test_doctor_gh_exposure.py
+@@ -0,0 +1,22 @@
++from unittest import mock
++
++from synlynk import doctor
++
++
++def test_gh_exposure_check_reports_personal_login_without_failing(monkeypatch):
++    monkeypatch.delenv("GH_CONFIG_DIR", raising=False)
++    with mock.patch.object(
++        doctor,
++        "_gh_auth_status_text",
++        return_value="Logged in to github.com account someone (keyring)",
++    ):
++        result = doctor._check_gh_exposure()
++    assert result["status"] == "warn"
++    assert "personal" in result["detail"].lower()
++    assert "synlynk exec" in result["detail"]
++
++
++def test_gh_exposure_check_ok_when_isolated(monkeypatch, tmp_path):
++    monkeypatch.setenv("GH_CONFIG_DIR", str(tmp_path / ".synlynk" / "gh-config" / "exec"))
++    with mock.patch.object(doctor, "_gh_auth_status_text", return_value="You are not logged in"):
++        assert doctor._check_gh_exposure()["status"] == "ok"
+diff --git a/tests/test_exec_child_env_isolation.py b/tests/test_exec_child_env_isolation.py
+new file mode 100644
+index 00000000..b28972d9
+--- /dev/null
++++ b/tests/test_exec_child_env_isolation.py
+@@ -0,0 +1,124 @@
++"""``synlynk exec`` must isolate the personal GitHub login (gh:#5764 F2)."""
++
++import os
++import shutil
++import stat
++import subprocess
++
++import pytest
++
++from synlynk import dispatch, gh_shim
++
++
++@pytest.fixture
++def clean_env(monkeypatch, tmp_path):
++    monkeypatch.setenv("HOME", str(tmp_path))
++    for key in (
++        "GH_TOKEN",
++        "GITHUB_TOKEN",
++        "GH_ENTERPRISE_TOKEN",
++        "GITHUB_ENTERPRISE_TOKEN",
++        "SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH",
++        "GH_CONFIG_DIR",
++    ):
++        monkeypatch.delenv(key, raising=False)
++    return tmp_path
++
++
++def _env():
++    env, shim_dir = dispatch._exec_child_env()
++    try:
++        return env
++    finally:
++        shim_dir.cleanup()
++
++
++def test_exec_env_isolates_gh_config_dir(clean_env):
++    env = _env()
++    assert env["GH_CONFIG_DIR"].startswith(str(clean_env))
++    assert env["GH_CONFIG_DIR"].endswith(os.path.join("gh-config", "exec"))
++    assert oct(os.stat(env["GH_CONFIG_DIR"]).st_mode & 0o777) == "0o700"
++
++
++def test_exec_env_keeps_shim_on_path_and_sets_no_token(clean_env):
++    env = _env()
++    assert env["SYNLYNK_HARNESS"] == "1"
++    assert env["PATH"].split(os.pathsep)[0] == env["SYNLYNK_SHIM_DIR"]
++    assert "GH_TOKEN" not in env and "GITHUB_TOKEN" not in env
++
++
++@pytest.mark.parametrize(
++    "key",
++    ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"],
++)
++def test_exec_env_strips_inherited_tokens(clean_env, monkeypatch, key):
++    monkeypatch.setenv(key, "personal-token-value")
++    assert key not in _env()
++
++
++def test_exec_env_disables_git_credential_helpers(clean_env):
++    env = _env()
++    assert env["GIT_CONFIG_COUNT"] == "1"
++    assert env["GIT_CONFIG_KEY_0"] == "credential.helper"
++    assert env["GIT_CONFIG_VALUE_0"] == ""
++    assert env["GIT_TERMINAL_PROMPT"] == "0"
++
++
++def test_exec_env_does_not_inherit_host_auth_opt_in(clean_env, monkeypatch):
++    monkeypatch.setenv("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "1")
++    env = _env()
++    assert "SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH" not in env
++
++
++def test_exec_env_host_auth_opt_in_is_the_only_way_to_unisolate(clean_env, monkeypatch):
++    monkeypatch.setenv("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "1")
++    env = _env()
++    assert "GH_CONFIG_DIR" not in env or not env["GH_CONFIG_DIR"].endswith(
++        os.path.join("gh-config", "exec")
++    )
++
++
++@pytest.mark.skipif(shutil.which("gh") is None, reason="gh not installed")
++def test_real_gh_by_absolute_path_is_unauthenticated(clean_env):
++    env = _env()
++    real_gh = shutil.which("gh", path=os.environ.get("PATH", ""))
++    result = subprocess.run(
++        [real_gh, "auth", "status"],
++        env=env,
++        capture_output=True,
++        text=True,
++        timeout=30,
++    )
++    assert result.returncode != 0
++    assert "not logged in" in (result.stdout + result.stderr).lower()
++
++
++@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
++def test_git_credential_fill_returns_no_password(clean_env):
++    env = _env()
++    result = subprocess.run(
++        ["git", "credential", "fill"],
++        env=env,
++        input="protocol=https\nhost=github.com\n\n",
++        capture_output=True,
++        text=True,
++        timeout=30,
++    )
++    assert "password=" not in result.stdout
++
++
++def test_exec_env_role_path_resolves_role_token(clean_env, monkeypatch, tmp_path):
++    fake_bin = tmp_path / "bin"
++    fake_bin.mkdir()
++    fake_gh = fake_bin / "gh"
++    fake_gh.write_text("#!/bin/sh\nprintf 'gh-ran:%s' \"$GH_TOKEN\"\n")
++    fake_gh.chmod(stat.S_IRWXU)
++    monkeypatch.setenv("PATH", str(fake_bin))
++    monkeypatch.setattr(dispatch, "_resolve_dispatch_gh_token", lambda role: "role-token")
++
++    env = _env()
++    env["SYNLYNK_GH_ROLE"] = "pm"
++    result = gh_shim.run_gh(["--version"], env=env, capture_output=True, text=True)
++
++    assert result.returncode == 0
++    assert result.stdout == "gh-ran:role-token"

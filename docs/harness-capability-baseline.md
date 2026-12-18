@@ -45,6 +45,8 @@ check whether that evidence is still current before trusting it.
 | **Grok** | **Reliable, reassessed 2026-10-05** (gh:#2034, gh:#2038) — `capability_probe.py` flipped `CAP_GH_WRITE` to `True` after the LIVE-13 permission-bypass fix (PRs #1734/#1735) passed a live TC-9 probe. Corroborated by 5 independently verified gh-write samples (job-3690f7b6, job-a5093ee3 merge, job-510ecc32, job-f048d5e6, #1277) — supersedes the PR #880 session-expiry/billing finding, not reproduced in this sample set | **Reliable, reassessed 2026-10-05** (gh:#2038) — 3 of the 5 gh-write samples were PR #2029 re-reviews (job-3690f7b6, job-510ecc32, job-f048d5e6) that each correctly posted CHANGES_REQUESTED after independently reproducing real regressions rather than rubber-stamping; supersedes the 2026-08-25 LIVE-8/#1166 unreliable finding | Reliable for canvas/JS/infra scaffold/complex data structures | Every one of the 5 gh-write samples showed a failure-shaped job-status label (`unpushed_branch`, `TASK_DELIVERY_FAILED`, `insufficient_evidence`) despite genuinely succeeding — independent `gh pr view`/`gh issue view` verification was required in all 5 cases. Shell dispatch separately confirmed working via `--always-approve` + `--permission-mode bypassPermissions` since #1277. |
 | **Meta Muse** | **Reliable** — PR #1508; first-class CLI adapter in `synlynk/dispatch.py` with `can_gh_write: True` | Reliable — verifier/builder role | Reliable — surgical refactoring, algorithmic synthesis, automated tests | Meta Muse CLI (`muse run --non-interactive -C <worktree> --prompt ...`) integrated in Milestone v0.20.0 Cluster D (#1508) as next-gen commercial model adapter |
 
+2026-12-12 — Muse's P4 hand-run ladder (gh:#5821, PR #5852) had four models fix gh:#5848, a passing test rung and a passing gh-write probe. Its seven jobs are below five merged jobs per task type: the implement/test/gh-write fallback is a reviewed override, not a measured promotion. Routing remains unchanged; re-measure at five merged jobs per task type. Review remains shadow-only.
+
 ## Known false-negative risks (don't over-correct on stale data)
 
 - **Job status alone is not proof of completion.** `synlynk jobs` / job-report
@@ -77,7 +79,11 @@ this is overall quality, not a gh-write-only slice.
 | 4 | agy | 89 | 7.58 |
 
 `local` (n=2) and `muse` (n=1) stay out. Codex remains the default because
-the measurement says so. The pre-2026-10-04 constant `("claude", "agy", "grok")`
+the original measured ranking excludes those samples. On 2026-12-12, the Muse P4
+ladder (gh:#5821, PR #5852) supported a reviewed fallback override for implement,
+test and gh-write, not a measured promotion; seven hand-run jobs remain below
+the five-merged-jobs-per-task-type bar.
+The pre-2026-10-04 constant `("claude", "agy", "grok")`
 omitted Codex and listed Grok last; that heuristic is retired. Grok's
 sandbox-deny finding stays superseded (gh:#2034).
 

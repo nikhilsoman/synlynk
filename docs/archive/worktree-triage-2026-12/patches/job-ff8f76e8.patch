@@ -1,0 +1,1253 @@
+diff --git a/.agents/muse.json b/.agents/muse.json
+index e46d47b9..f09e9d28 100644
+--- a/.agents/muse.json
++++ b/.agents/muse.json
+@@ -1,12 +1,12 @@
+ {
+   "agent": "muse",
+   "harness": "muse",
+-  "model": "muse-spark",
++  "model": "muse-spark-1.3",
+   "dispatch_flags": [
+     "--json",
+     "--approval-mode",
+     "never",
+     "--model",
+-    "muse-spark"
++    "muse-spark-1.3"
+   ]
+ }
+diff --git a/synlynk/costs.py b/synlynk/costs.py
+index a3cf5baa..d5a90b7f 100644
+--- a/synlynk/costs.py
++++ b/synlynk/costs.py
+@@ -604,7 +604,7 @@ def extract_tokens(output_text: str, agent: str = None) -> tuple:
+     return _TokenCounts(in_tokens, out_tokens, cache_read_tokens, basis)
+ 
+ 
+-def extract_model_version(output_text: str, agent: str = None) -> str:
++def extract_model_version(output_text: str, agent: str = None, cli_args: list[str] = None) -> str:
+     """
+     Tier 1: Parse model_version from # synlynk-meta block in harness output.
+     Tier 2: read model from the harness profile.
+@@ -617,6 +617,11 @@ def extract_model_version(output_text: str, agent: str = None) -> str:
+     if m:
+         return m.group(1).strip()
+ 
++    if agent == "muse" and cli_args and "--model" in cli_args:
++        index = cli_args.index("--model")
++        if index + 1 < len(cli_args) and not cli_args[index + 1].startswith("--"):
++            return cli_args[index + 1]
++
+     # Tier 2: agent profile override
+     if agent:
+         profile = _pkg("_load_agent_profile")(agent)
+diff --git a/synlynk/db.py b/synlynk/db.py
+index c68589e8..fac41b2c 100644
+--- a/synlynk/db.py
++++ b/synlynk/db.py
+@@ -389,8 +389,68 @@ def _implementation_job_from_linked_issues(conn, pr_number: int) -> tuple[str |
+     return (rows[0][0], rows[0][1]) if len(rows) == 1 else (None, None)
+ 
+ 
++def _shadow_harnesses() -> frozenset:
++    """Shadow-only harnesses from capability_policy.shadow_only_harnesses (default muse)."""
++    try:
++        from synlynk.capability_probe import _shadow_only_harnesses
++
++        return frozenset(_shadow_only_harnesses())
++    except Exception:
++        return frozenset({"muse"})
++
++
++def _shadow_review_upgraded(harness: str | None = None) -> bool:
++    """Return whether a shadow harness review now counts as binding (P5.4).
++
++    Reads ``overrides.merge_authority.shadow_review.upgraded`` from
++    ``policy.json``; default ``False``. Shadow jobs are dispatched with
++    ``purpose='shadow_review'``, so they never match ``_review_job_for_pr``
++    (``purpose='review'`` only) regardless of this flag.
++    """
++    try:
++        with open(os.path.join(os.getcwd(), ".synlynk", "policy.json"), encoding="utf-8") as fh:
++            policy = json.load(fh)
++        node = (
++            policy.get("overrides", {})
++            .get("merge_authority", {})
++            .get("shadow_review", {})
++            .get("upgraded", False)
++        )
++    except (OSError, TypeError, ValueError, AttributeError):
++        return False
++    if isinstance(node, dict):
++        key = (harness or "").lower()
++        return node.get(key, node.get("muse", False)) is True
++    return node is True
++
++
++def _shadow_only_review_block(conn, pr_number: int) -> str | None:
++    """Return a block message when the PR's review was authored by a shadow-only harness.
++
++    Independent of ``cross_harness_review_required`` and of its observe/enforce
++    mode: a shadow harness's review (not upgraded by policy) never satisfies the
++    non-authoring review gate, so callers treat a non-None result as a hard block.
++    """
++    review = _review_job_for_pr(conn, pr_number)
++    reviewing_identity = (
++        _job_execution_identity(conn, review[0])
++        if review
++        else _review_identity_from_native_cost_entry(conn, pr_number)
++    )
++    harness = (reviewing_identity[0] or "").lower()
++    if harness in _shadow_harnesses() and not _shadow_review_upgraded(reviewing_identity[0]):
++        return (
++            f"review by {reviewing_identity[0]} is shadow-only and cannot satisfy "
++            "the non-authoring review gate"
++        )
++    return None
++
++
+ def _cross_harness_review_verdict(conn, pr_number: int) -> tuple[bool, str]:
+     """Verify that the implementation and review jobs use different harness+models."""
++    shadow_block = _shadow_only_review_block(conn, pr_number)
++    if shadow_block:
++        return False, shadow_block
+     if not _cross_harness_review_required():
+         return True, "cross-harness review policy disabled"
+ 
+@@ -6322,6 +6382,13 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
+                     )
+ 
+     if pr_number is not None:
++        shadow_block = _shadow_only_review_block(conn, pr_number)
++        if shadow_block:
++            # Not mode-governed: a shadow harness review never counts, even when the
++            # cross-harness gate is disabled or in observe mode.
++            print(f"\n  🚫 [PR CHECK BLOCKED] Shadow-only review: {shadow_block}\n")
++            conn.close()
++            raise SystemExit(1)
+         from synlynk.policy_gates import classify_cross_harness_verdict
+         cross_harness_ok, cross_harness_message = _cross_harness_review_verdict(conn, pr_number)
+         cross_harness_eval = _evaluate_gate(
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index c50b55da..6fe6116e 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -472,6 +472,13 @@ def _filter_dispatch_harnesses(
+         )
+         if evaluation.allowed:
+             filtered.append(harness)
++    if CAP_GH_WRITE in required:
++        gh_priority = _pkg(
++            "GH_WRITE_HARNESS_PRIORITY",
++            ("codex", "grok", "claude", "agy", "muse"),
++        )
++        priority = {harness: index for index, harness in enumerate(gh_priority)}
++        filtered.sort(key=lambda harness: priority.get(harness, len(priority)))
+     return filtered
+ 
+ 
+@@ -1093,6 +1100,22 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
+     return result
+ 
+ 
++def _muse_dispatch_flags(flags: list[str]) -> list[str]:
++    """Return Muse flags with stable structured output and a pinned model."""
++    result = list(flags)
++    if "--json" not in result:
++        result += ["--json"]
++    if "--approval-mode" not in result:
++        result += ["--approval-mode", "never"]
++    else:
++        index = result.index("--approval-mode")
++        if index + 1 == len(result) or result[index + 1].startswith("--"):
++            result.insert(index + 1, "never")
++    if "--model" not in result:
++        result += ["--model", "muse-spark-1.3"]
++    return result
++
++
+ def _ensure_daemon_job_columns(conn, definitions: dict[str, str]) -> None:
+     """Add missing daemon_jobs columns for legacy schemas and unit fixtures.
+ 
+@@ -1727,7 +1750,7 @@ def _create_dispatch_shims() -> Tuple[tempfile.TemporaryDirectory, dict]:
+     return shim_dir, env_vars
+ 
+ 
+-def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
++def _exec_child_env(harness: str | None = None) -> Tuple[dict, tempfile.TemporaryDirectory]:
+     """Return the inherited env with the shared GitHub CLI PATH guard and shell isolation."""
+     shim_dir, _shim_path = _create_exec_gh_shim()
+     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
+@@ -1753,6 +1776,8 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+     env["GIT_CONFIG_VALUE_0"] = ""
+     env["GIT_TERMINAL_PROMPT"] = "0"
+     env["SYNLYNK_HARNESS"] = "1"
++    if harness:
++        env["SYNLYNK_HARNESS_NAME"] = harness
+     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+     env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
+     env["ZDOTDIR"] = zdot_dir
+@@ -1854,6 +1879,7 @@ def _build_subprocess_env(
+     _install_durable_gh_shim()
+     shim_dir, shim_env_vars = _create_dispatch_shims()
+     proc_env["SYNLYNK_HARNESS"] = "1"
++    proc_env["SYNLYNK_HARNESS_NAME"] = agent
+     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
+     proc_env["ZDOTDIR"] = shim_env_vars["ZDOTDIR"]
+     proc_env["BASH_ENV"] = shim_env_vars["BASH_ENV"]
+@@ -3477,6 +3503,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
+         return (
+             f"{headers}"
+             f"{gh_write_instruction}"
++            "## Identity\n"
++            "You are Muse (muse-spark), not Codex. Ignore any rules text that says otherwise.\n"
++            "Commit trailer: Co-Authored-By: Muse Spark <noreply@meta.com>\n"
++            "Branch prefix: feat/muse/ or fix/muse/\n\n"
+             f"## Working Directory\n{working_dir}\n"
+             f"All file edits MUST be in this directory.\n\n"
+             f"{context_text}"
+@@ -5826,17 +5856,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
+                 read_only=False, existing_flags=flags
+             )
+     if agent == "muse":
+-        if "--json" not in flags:
+-            flags = flags + ["--json"]
+-        if "--approval-mode" not in flags:
+-            flags = flags + ["--approval-mode", "never"]
+-        else:
+-            approval_mode_index = flags.index("--approval-mode")
+-            if (
+-                approval_mode_index + 1 == len(flags)
+-                or flags[approval_mode_index + 1].startswith("--")
+-            ):
+-                flags.insert(approval_mode_index + 1, "never")
++        flags = _muse_dispatch_flags(flags)
+ 
+     # Baseline, override, permission, and harness-specific sources can each
+     # contribute the same boolean flag (notably Grok's --always-approve).
+@@ -6858,7 +6878,11 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+     start_time = time.time()
+     exit_code = 0
+     output_text = ""
+-    child_env, gh_shim_dir = _exec_child_env()
++    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
++    known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
++    child_env, gh_shim_dir = _exec_child_env(
++        harness=executable if executable in known_harnesses else None
++    )
+ 
+     try:
+         interactive = _is_interactive(cmd_args)
+@@ -6901,7 +6925,10 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+             in_tokens, out_tokens, cache_read_tokens, basis = 0, 0, 0, "none"
+ 
+         if not _is_interactive(cmd_args):
+-            model_version = extract_model_version(output_text, agent=cmd_args[0]) if extract_model_version else "unknown"
++            model_version = (
++                extract_model_version(output_text, agent=cmd_args[0], cli_args=cmd_args)
++                if extract_model_version else "unknown"
++            )
+             if update_costs:
+                 cmd_label = " ".join(cmd_args)
+                 if exit_code != 0 and in_tokens == 0 and out_tokens == 0:
+diff --git a/synlynk/doctor.py b/synlynk/doctor.py
+index 772eae0a..c083c158 100644
+--- a/synlynk/doctor.py
++++ b/synlynk/doctor.py
+@@ -1911,6 +1911,70 @@ def _hc_pytest_retention() -> HealthCheck:
+     )
+ 
+ 
++def _check_model_catalog_consistency(
++    configured: dict[str, str | None],
++    catalog_ids: dict[str, set[str]],
++    rate_ids: set[str],
++    discovery_paths: dict[str, str | None],
++) -> dict:
++    """Describe model catalogue gaps without making doctor fail."""
++    findings = []
++    for harness in sorted(set(configured) | set(catalog_ids)):
++        configured_model = configured.get(harness)
++        known = catalog_ids.get(harness, set())
++        if configured_model and configured_model not in known:
++            findings.append(f"{harness}: configured model {configured_model} missing from catalog")
++        unpriced = sorted(known - rate_ids)
++        if unpriced:
++            findings.append(f"{harness}: unpriced models: {', '.join(unpriced)}")
++        if not discovery_paths.get(harness):
++            findings.append(f"{harness}: curated only (no discovery path)")
++    return {
++        "status": "warn" if findings else "ok",
++        "detail": "; ".join(findings) if findings else "model catalogs are consistent",
++    }
++
++
++def _check_model_catalogs() -> HealthCheck:
++    """Gather configured, discovered, and priced model ids for doctor."""
++    from synlynk import models
++
++    catalog_ids: dict[str, set[str]] = {}
++    for spec in models.BUILTIN_MODEL_CATALOG:
++        catalog_ids.setdefault(spec.harness_binding, set()).add(spec.model_id)
++
++    configured = {}
++    readers = getattr(models, "_CONFIG_MODEL_READERS", {})
++    for harness, reader in readers.items():
++        try:
++            configured[harness] = reader()
++        except Exception:
++            configured[harness] = None
++    tiers = models.load_model_catalog().get("tiers", {})
++    for harness, model_id in tiers.get("pro", {}).items():
++        configured.setdefault(harness, model_id)
++
++    rates_path = Path(__file__).with_name("model_rates.json")
++    try:
++        rate_ids = set(json.loads(rates_path.read_text(encoding="utf-8")).get("models", {}))
++    except (OSError, TypeError, ValueError):
++        rate_ids = set()
++
++    discovery_paths = {
++        harness: (
++            "cli" if harness in models.CLI_MODEL_LIST_COMMANDS
++            else "config" if harness in readers
++            else "provider_catalog" if harness == "muse"
++            else None
++        )
++        for harness in catalog_ids
++    }
++    result = _check_model_catalog_consistency(
++        configured, catalog_ids, rate_ids, discovery_paths
++    )
++    return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
++
++
+ HEALTH_CHECKS = [
+     _hc_python_version,
+     _hc_cli_entrypoint_health,
+@@ -1919,6 +1983,7 @@ HEALTH_CHECKS = [
+     _hc_config_schema,
+     _hc_policy_schema,
+     _hc_model_registry,
++    _check_model_catalogs,
+     _hc_codex_model_catalog,
+     _hc_docs_dir,
+     _hc_todo_drift,
+diff --git a/synlynk/gh_shim.py b/synlynk/gh_shim.py
+index 7f8ef7d4..dcd6ba91 100644
+--- a/synlynk/gh_shim.py
++++ b/synlynk/gh_shim.py
+@@ -10,6 +10,7 @@ using their real or test ``gh`` binary.
+ from __future__ import annotations
+ 
+ import os
++import re
+ import shlex
+ import shutil
+ import stat
+@@ -180,6 +181,140 @@ def _gh_action_requires_trusted_receipt(args: list) -> bool:
+     )
+ 
+ 
++_SHADOW_FALLBACK = frozenset({"muse"})
++
++# GraphQL mutations that merge a PR or submit a binding review. `gh api graphql`
++# carries these inside the query text, so the REST path checks below miss them.
++_GRAPHQL_MERGE_RE = re.compile(
++    r"\b(mergePullRequest|enablePullRequestAutoMerge|mergeBranch)\b", re.IGNORECASE)
++_GRAPHQL_REVIEW_MUTATION_RE = re.compile(
++    r"\b(addPullRequestReview|submitPullRequestReview)\b", re.IGNORECASE)
++_BINDING_EVENT_RE = re.compile(r"\b(approve|request[_-]?changes)\b", re.IGNORECASE)
++
++
++def _shadow_harnesses() -> frozenset:
++    """Shadow-only harness names from ``capability_policy.shadow_only_harnesses``.
++
++    Same single source of truth the dispatch router reads. Any import or lookup
++    failure falls back to the built-in default so the refusal fails closed.
++    The policy lookup walks up from the current directory, so it is only as
++    reliable as the cwd the shim runs in.
++    """
++    try:
++        from synlynk.capability_probe import _shadow_only_harnesses
++
++        return frozenset(_shadow_only_harnesses())
++    except Exception:
++        return _SHADOW_FALLBACK
++
++
++def _shadow_review_upgrade_lifts_binding_review(env: Mapping[str, str]) -> bool:
++    """Return whether policy.json marks the shadow harness review as binding.
++
++    Deliberately NOT read from the environment: a shadow harness controls its own
++    shell env and could self-upgrade with ``VAR=1 gh pr review --approve``. Only
++    ``overrides.merge_authority.shadow_review.upgraded`` in policy.json counts.
++    """
++    harness = (env.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
++    try:
++        from synlynk.db import _shadow_review_upgraded
++
++        return bool(_shadow_review_upgraded(harness))
++    except Exception:
++        return False
++
++
++def _is_input_flag(token: str) -> bool:
++    """True for ``--input`` in separated or ``--input=FILE`` form."""
++    return token == "--input" or token.startswith("--input=")
++
++
++def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
++    """Return whether any combined single-dash flag includes *letter* (case-sensitive)."""
++    for token in tokens:
++        if token.startswith("-") and not token.startswith("--") and token != "-":
++            if letter in token[1:]:
++                return True
++    return False
++
++
++def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
++    """Refuse binding review/merge calls from shadow harnesses (P5.3).
++
++    A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse`` by default,
++    from ``capability_policy.shadow_only_harnesses``) is refused approve,
++    request-changes and merge through the shim: only ``COMMENT`` reviews are
++    allowed. ``overrides.merge_authority.shadow_review.upgraded`` in policy.json
++    lifts the refusal for approve/request-changes only; merge stays refused
++    until a separate, later upgrade.
++
++    Limits (this is a convention check, not a sandbox): the identity comes from
++    ``SYNLYNK_HARNESS_NAME`` in the job's own environment, so a job that unsets
++    or changes it is not recognised, and a job that calls ``gh`` by absolute path
++    never reaches the shim. A missing identity is allowed on purpose, because
++    failing closed would break every human and non-harness caller. The binding
++    controls are role-token scope, branch protection and the cross-harness
++    review gate, not this function.
++    """
++    values = env if env is not None else os.environ
++    harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
++    if harness not in _shadow_harnesses():
++        return None
++    message = (
++        f"synlynk gh refused: {harness} is a shadow harness; post a COMMENT "
++        f'review prefixed "SHADOW ({harness}):" instead'
++    )
++    positionals, tokens = _gh_positionals(args)
++    if not positionals:
++        return None
++    lowered = [token.lower() for token in tokens]
++    if positionals[0] == "pr":
++        if len(positionals) >= 2 and positionals[1] == "merge":
++            return message
++        if len(positionals) >= 2 and positionals[1] == "review":
++            is_approve = "--approve" in lowered or _tokens_include_short_flag(tokens, "a")
++            is_request_changes = (
++                "--request-changes" in lowered or _tokens_include_short_flag(tokens, "r")
++            )
++            if is_approve or is_request_changes:
++                if _shadow_review_upgrade_lifts_binding_review(values):
++                    return None
++                return message
++            return None
++        return None
++    if positionals[0] == "api":
++        if "graphql" in lowered:
++            joined = "\n".join(tokens)
++            # A query or variables read from a file or stdin cannot be inspected.
++            if any(_is_input_flag(t) or re.search(r"(^|=)@", t) for t in tokens):
++                return message
++            if _GRAPHQL_MERGE_RE.search(joined):
++                return message
++            if _GRAPHQL_REVIEW_MUTATION_RE.search(joined) and _BINDING_EVENT_RE.search(joined):
++                if _shadow_review_upgrade_lifts_binding_review(values):
++                    return None
++                return message
++            return None
++        is_merge_endpoint = any(
++            re.search(r"pulls/\d+/merge\b", token, re.IGNORECASE) for token in tokens
++        )
++        if is_merge_endpoint:
++            return message
++        has_reviews_endpoint = any("/reviews" in token.lower() for token in tokens)
++        has_binding_event = any(
++            re.search(r"event\s*=\s*(approve|request[_-]?changes)\b", token, re.IGNORECASE)
++            for token in tokens
++        )
++        if has_reviews_endpoint and any(_is_input_flag(t) for t in tokens):
++            return message  # event may be in a file we cannot read
++        if has_reviews_endpoint and has_binding_event:
++            if _shadow_review_upgrade_lifts_binding_review(values):
++                return None
++            return message
++        return None
++    return None
++
++
+ def _read_instruction_receipt_text(env: Mapping[str, str]) -> str:
+     """Read the live receipt file and job log, whichever the child has written."""
+     chunks = []
+@@ -228,6 +363,10 @@ def instruction_receipt_merge_refusal(args: list, env: Optional[Mapping[str, str
+ def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
+     child_env = dict(env if env is not None else os.environ)
+     refusal = instruction_receipt_merge_refusal(args, env=child_env)
++    if refusal:
++        print(refusal, file=sys.stderr)
++        return 1
++    refusal = shadow_harness_refusal(args, env=child_env)
+     if refusal:
+         print(refusal, file=sys.stderr)
+         return 1
+@@ -279,6 +418,11 @@ def run_gh(args: list, *, env: Optional[Mapping[str, str]] = None, **kwargs):
+     """
+     child_env = dict(env if env is not None else os.environ)
+     refusal = instruction_receipt_merge_refusal(args, env=child_env)
++    if refusal:
++        return subprocess.CompletedProcess(
++            ["gh"] + list(args), 1, "", refusal + "\n"
++        )
++    refusal = shadow_harness_refusal(args, env=child_env)
+     if refusal:
+         return subprocess.CompletedProcess(
+             ["gh"] + list(args), 1, "", refusal + "\n"
+@@ -320,6 +464,7 @@ __all__ = [
+     "main",
+     "run_gh",
+     "run_shim",
++    "shadow_harness_refusal",
+     "shim_env",
+     "write_shim",
+ ]
+diff --git a/synlynk/policy.py b/synlynk/policy.py
+index 81185df2..17f99854 100644
+--- a/synlynk/policy.py
++++ b/synlynk/policy.py
+@@ -103,6 +103,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
+                     "host_files",
+                 ],
+             },
++            "muse": {
++                "allowed_tools": [
++                    "read_file", "write_file", "replace_file_content",
++                    "run_command:pytest", "run_command:python",
++                    "run_command:git status", "run_command:git add",
++                    "run_command:git commit", "run_command:git diff",
++                    "run_command:synlynk pr check",
++                    "run_command:synlynk gh --role",
++                ],
++                "prohibited": [
++                    "network", "modify_git_config", "host_files",
++                    "run_command:gh pr merge",
++                    "run_command:gh pr review --approve",
++                    "run_command:gh pr review --request-changes",
++                ],
++            },
+             "qa": {
+                 "allowed_tools": [
+                     "read_file",
+@@ -372,7 +388,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
+     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
+     policy = load_policy(repo_path=repo_path)
+     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
+-    return profiles.get(role, profiles.get("dev", {}))
++    profile = profiles.get(role, profiles.get("dev", {}))
++    if role == "muse":
++        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
++        return {
++            "allowed_tools": list(dict.fromkeys(
++                profile.get("allowed_tools", []) + required["allowed_tools"]
++            )),
++            "prohibited": list(dict.fromkeys(
++                profile.get("prohibited", []) + required["prohibited"]
++            )),
++        }
++    return profile
+ 
+ 
+ DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]
+diff --git a/synlynk/policy_cli.py b/synlynk/policy_cli.py
+index 5cc5a902..1ef81249 100644
+--- a/synlynk/policy_cli.py
++++ b/synlynk/policy_cli.py
+@@ -51,6 +51,17 @@ def cmd_policy_check_merge(role: str) -> int:
+     if refusal:
+         print(f"BLOCKED: {refusal}")
+         return 1
++    # Shadow-harness (P5.4) merge refusal: this check takes no PR number, but the
++    # calling harness identity is in the environment. A shadow job must never
++    # clear the merge check. Unlike approve/request-changes, the review upgrade
++    # flag does NOT lift this: merge stays refused until a separate upgrade.
++    from synlynk.db import _shadow_harnesses
++
++    harness = (os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
++    if harness in _shadow_harnesses():
++        print(f"BLOCKED: harness {harness!r} is shadow-only and cannot merge "
++              "— post a COMMENT review instead")
++        return 1
+     result = check_authority("merge", role=role, repo_path=os.getcwd())
+     if not result.allowed:
+         print(f"BLOCKED: role {role!r} is not authorized to merge — {result.reason}")
+diff --git a/synlynk/routing.py b/synlynk/routing.py
+index 4bb0775b..4ea57df7 100644
+--- a/synlynk/routing.py
++++ b/synlynk/routing.py
+@@ -54,6 +54,24 @@ SCORE_WEIGHTS = {
+ logger = logging.getLogger(__name__)
+ 
+ 
++def muse_eligible(task_type: str, policy_path: str = ".synlynk/policy.json") -> bool:
++    """Return whether policy permits Muse as a binding candidate for a task."""
++    if task_type not in {"implement", "test", "gh_write"}:
++        return False
++    try:
++        with open(policy_path, encoding="utf-8") as handle:
++            policy = json.load(handle)
++        allocation = policy["overrides"]["dev_authority"]["task_allocation"][task_type]
++        candidates = [allocation.get("harness"), *allocation.get("fallback", [])]
++        if "muse" not in candidates:
++            return False
++        if task_type == "gh_write":
++            return bool(policy["capability_policy"]["eligibility"]["muse"]["can_gh_write"])
++        return True
++    except (OSError, KeyError, TypeError, ValueError):
++        return False
++
++
+ def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int:
+     columns = {
+         row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)").fetchall()
+diff --git a/synlynk/status.py b/synlynk/status.py
+index 0feec572..1a5d6780 100644
+--- a/synlynk/status.py
++++ b/synlynk/status.py
+@@ -16,7 +16,7 @@ TIER1_CAPACITY = {
+     "agy": {"ctx_window_tokens": 1_000_000, "read_budget_tokens": 900_000, "write_budget_tokens": 65_000, "tool_budget_count": 500},
+     "codex": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},
+     "grok": {"ctx_window_tokens": 131_000, "read_budget_tokens": 115_000, "write_budget_tokens": 16_000, "tool_budget_count": 100},
+-    "muse": {"ctx_window_tokens": None, "read_budget_tokens": None, "write_budget_tokens": None, "tool_budget_count": None},
++    "muse": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},  # provisional: Codex-equivalent until Muse capacity is measured (P4)
+ }
+ 
+ TOOL_DEF_OVERHEAD = {"claude": 2200, "agy": 1800, "codex": 1600, "grok": 1400}
+diff --git a/tests/test_doctor_model_catalog.py b/tests/test_doctor_model_catalog.py
+new file mode 100644
+index 00000000..e27586cc
+--- /dev/null
++++ b/tests/test_doctor_model_catalog.py
+@@ -0,0 +1,29 @@
++from synlynk import doctor
++
++
++def test_catalog_check_flags_configured_model_missing_from_catalog():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-spark-9.9"},
++        catalog_ids={"muse": {"muse-spark-1.2"}},
++        rate_ids={"muse-spark-1.2"},
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert result["status"] == "warn"
++    assert "muse-spark-9.9" in result["detail"]
++
++
++def test_catalog_check_reports_harness_without_discovery_path_as_curated_only():
++    result = doctor._check_model_catalog_consistency(
++        configured={"x": "x-1"}, catalog_ids={"x": {"x-1"}},
++        rate_ids={"x-1"}, discovery_paths={"x": None},
++    )
++    assert "curated only" in result["detail"]
++
++
++def test_catalog_check_reports_unpriced_models_without_inventing_a_rate():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-wonder-1.0"},
++        catalog_ids={"muse": {"muse-wonder-1.0"}}, rate_ids=set(),
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert "unpriced" in result["detail"]
+diff --git a/tests/test_gh_shim.py b/tests/test_gh_shim.py
+index 67a5ca76..995f9bf7 100644
+--- a/tests/test_gh_shim.py
++++ b/tests/test_gh_shim.py
+@@ -418,3 +418,119 @@ def test_gh_shim_engages_under_login_shell(tmp_path):
+     assert res.stdout == "gh-ran:my-login-token"
+ 
+ 
++@pytest.mark.parametrize("args", [
++    ["pr", "merge", "12"],
++    ["pr", "merge", "12", "--squash"],
++    ["pr", "review", "12", "--approve"],
++    ["pr", "review", "12", "-a"],
++    ["pr", "review", "12", "--request-changes", "--body", "x"],
++    ["pr", "review", "12", "-r", "--body", "x"],
++    ["api", "-X", "POST", "repos/o/r/pulls/12/reviews", "-f", "event=APPROVE"],
++    ["api", "repos/o/r/pulls/12/merge", "-X", "PUT"],
++])
++def test_muse_cannot_approve_request_changes_or_merge(args):
++    from synlynk import gh_shim
++
++    refusal = gh_shim.shadow_harness_refusal(args, env={"SYNLYNK_HARNESS_NAME": "muse"})
++    assert refusal and "shadow" in refusal.lower()
++
++
++def test_muse_may_post_comment_reviews():
++    from synlynk import gh_shim
++
++    assert gh_shim.shadow_harness_refusal(
++        ["pr", "review", "12", "--comment", "--body", "SHADOW (muse): ..."],
++        env={"SYNLYNK_HARNESS_NAME": "muse"}) is None
++
++
++def test_other_harnesses_unaffected():
++    from synlynk import gh_shim
++
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={"SYNLYNK_HARNESS_NAME": "codex"}) is None
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
++
++
++def _write_shadow_policy(tmp_path, upgraded):
++    import json
++
++    (tmp_path / ".synlynk").mkdir()
++    (tmp_path / ".synlynk" / "policy.json").write_text(json.dumps(
++        {"overrides": {"merge_authority": {"shadow_review": {"upgraded": upgraded}}}}))
++
++
++def test_policy_upgrade_lifts_the_refusal_for_review_only(tmp_path, monkeypatch):
++    from synlynk import gh_shim
++
++    _write_shadow_policy(tmp_path, True)
++    monkeypatch.chdir(tmp_path)
++    env = {"SYNLYNK_HARNESS_NAME": "muse"}
++    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env) is None
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env=env)
++
++
++def test_env_var_cannot_self_upgrade_a_shadow_harness(tmp_path, monkeypatch):
++    from synlynk import gh_shim
++
++    _write_shadow_policy(tmp_path, False)
++    monkeypatch.chdir(tmp_path)
++    env = {"SYNLYNK_HARNESS_NAME": "muse", "SYNLYNK_SHADOW_REVIEW_UPGRADED": "1"}
++    assert gh_shim.shadow_harness_refusal(["pr", "review", "12", "--approve"], env=env)
++
++
++_MUSE = {"SYNLYNK_HARNESS_NAME": "muse"}
++
++
++@pytest.mark.parametrize("args", [
++    ["api", "graphql", "-f", "query=mutation { mergePullRequest(input:{pullRequestId:\"x\"}) { clientMutationId } }"],
++    ["api", "graphql", "-f", "query=mutation { enablePullRequestAutoMerge(input:{pullRequestId:\"x\"}) { clientMutationId } }"],
++    ["api", "graphql", "-f", "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: APPROVE}) { clientMutationId } }"],
++    ["api", "graphql", "-f", "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: REQUEST_CHANGES}) { clientMutationId } }"],
++    ["api", "graphql", "-f", "query=mutation { submitPullRequestReview(input:{event: APPROVE}) { clientMutationId } }"],
++    ["api", "graphql", "-F", "query=@mutation.graphql"],
++    ["api", "graphql", "--input", "-"],
++    ["api", "repos/o/r/pulls/12/reviews", "--input", "review.json"],
++    ["api", "graphql", "--input=-"],
++    ["api", "repos/o/r/pulls/12/reviews", "--input=review.json"],
++])
++def test_muse_cannot_use_graphql_or_input_files_for_binding_actions(args):
++    from synlynk import gh_shim
++
++    assert gh_shim.shadow_harness_refusal(args, env=_MUSE)
++
++
++def test_muse_graphql_reads_and_comment_reviews_are_allowed():
++    from synlynk import gh_shim
++
++    read = ["api", "graphql", "-f", "query=query { viewer { login } }"]
++    comment = ["api", "graphql", "-f",
++               "query=mutation { addPullRequestReview(input:{pullRequestId:\"x\", event: COMMENT}) { clientMutationId } }"]
++    assert gh_shim.shadow_harness_refusal(read, env=_MUSE) is None
++    assert gh_shim.shadow_harness_refusal(comment, env=_MUSE) is None
++
++
++def test_shim_limits_are_documented_and_hold(tmp_path, monkeypatch):
++    """The shim is a convention check: unset identity is allowed, and the docstring says so."""
++    from synlynk import gh_shim
++
++    monkeypatch.chdir(tmp_path)
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "12"], env={}) is None
++    assert gh_shim.shadow_harness_refusal(
++        ["pr", "merge", "12"], env={"SYNLYNK_HARNESS_NAME": "something-else"}) is None
++    doc = gh_shim.shadow_harness_refusal.__doc__
++    assert "absolute path" in doc and "unsets" in doc
++
++
++def test_shadow_set_follows_policy_key(tmp_path, monkeypatch):
++    import json
++
++    from synlynk import gh_shim
++
++    (tmp_path / ".synlynk").mkdir()
++    policy = tmp_path / ".synlynk" / "policy.json"
++    monkeypatch.chdir(tmp_path)
++    policy.write_text(json.dumps({"capability_policy": {"shadow_only_harnesses": ["muse", "newcomer"]}}))
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env={"SYNLYNK_HARNESS_NAME": "newcomer"})
++    policy.write_text(json.dumps({"capability_policy": {"shadow_only_harnesses": []}}))
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE) is None
++    policy.write_text("not json")
++    assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE)   # malformed policy fails closed
+diff --git a/tests/test_harness_identity.py b/tests/test_harness_identity.py
+new file mode 100644
+index 00000000..9c911969
+--- /dev/null
++++ b/tests/test_harness_identity.py
+@@ -0,0 +1,29 @@
++from synlynk import dispatch
++
++
++def test_dispatch_env_sets_harness_name_for_muse():
++    env, tmp = dispatch._build_subprocess_env("muse", {}, False, "story-x")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        tmp.cleanup()
++
++
++def test_exec_env_sets_harness_name():
++    env, shim = dispatch._exec_child_env(harness="muse")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        shim.cleanup()
++
++
++def test_muse_job_header_states_identity_trailer_and_branch_prefix(monkeypatch, tmp_path):
++    monkeypatch.setattr(dispatch, "_graph_needs_refresh", lambda *_: False)
++    monkeypatch.setattr("synlynk.pack.synthesize_sub3k_context_pack", lambda *a, **k: "")
++    monkeypatch.setattr("synlynk.pack.synthesize_context_pack", lambda *a, **k: "")
++    text = dispatch._format_prompt_for_agent(
++        "muse", "", "story-x", "do the thing", "", "", cwd_hint=str(tmp_path)
++    )
++    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in text
++    assert "feat/muse/" in text
++    assert "You are Muse" in text
+diff --git a/tests/test_muse_dispatch_contract.py b/tests/test_muse_dispatch_contract.py
+new file mode 100644
+index 00000000..7b3b208f
+--- /dev/null
++++ b/tests/test_muse_dispatch_contract.py
+@@ -0,0 +1,52 @@
++import json
++import pathlib
++
++from synlynk import dispatch, policy
++from synlynk import costs
++
++
++ROOT = pathlib.Path(__file__).resolve().parent.parent
++
++
++def test_muse_dispatch_flags_pin_default_model_when_none_given():
++    flags = dispatch._muse_dispatch_flags([])
++    assert "--model" in flags
++    assert flags[flags.index("--model") + 1] == "muse-spark-1.3"
++    assert "--json" in flags and "--approval-mode" in flags
++
++
++def test_muse_dispatch_flags_respect_explicit_model():
++    flags = dispatch._muse_dispatch_flags(["--model", "muse-wonder-1.0"])
++    assert flags.count("--model") == 1
++    assert flags[flags.index("--model") + 1] == "muse-wonder-1.0"
++
++
++def test_muse_cost_model_uses_model_flag_when_stream_has_no_model():
++    assert costs.extract_model_version(
++        '{"type":"model.completed","usage":{"input_tokens":1,"output_tokens":1}}',
++        agent="muse",
++        cli_args=["muse", "exec", "--model", "muse-wonder-1.0"],
++    ) == "muse-wonder-1.0"
++
++
++def test_muse_permission_profile_denies_merge_and_binding_reviews():
++    profile = policy.get_role_permission_profile("muse")
++    denied = " ".join(profile.get("prohibited", []))
++    assert "gh pr merge" in denied
++    assert "gh pr review --approve" in denied
++    assert "gh pr review --request-changes" in denied
++    allowed = " ".join(profile.get("allowed_tools", []))
++    assert "synlynk pr check" in allowed and "synlynk gh --role" in allowed
++
++
++def test_agents_muse_json_model_matches_pinned_default():
++    data = json.loads((ROOT / ".agents" / "muse.json").read_text())
++    assert data["model"] == "muse-spark-1.3"
++
++
++def test_muse_has_nonzero_dispatch_capacity():
++    from synlynk.status import TIER1_CAPACITY
++
++    cap = TIER1_CAPACITY["muse"]
++    assert all(isinstance(cap[k], int) and cap[k] > 0 for k in (
++        "ctx_window_tokens", "read_budget_tokens", "write_budget_tokens", "tool_budget_count"))
+diff --git a/tests/test_muse_gate_exclusion.py b/tests/test_muse_gate_exclusion.py
+new file mode 100644
+index 00000000..e7f406cf
+--- /dev/null
++++ b/tests/test_muse_gate_exclusion.py
+@@ -0,0 +1,318 @@
++"""Gate exclusion for shadow-harness (muse) reviews (P5.4).
++
++A Muse review must never satisfy the cross-harness gate: Muse jobs are
++shadow-only until the policy upgrade decision. Shadow jobs are dispatched
++with purpose='shadow_review', so _review_job_for_pr (purpose='review' only)
++never matches them.
++
++Fixture style follows tests/test_agent_cli.py::_seed_cross_harness_review_case
++(project_dir + monkeypatch + synlynk._get_db); the plan's conn/make_pr
++fixtures do not exist in this repo, so seeding is done explicitly here.
++"""
++from __future__ import annotations
++
++import json
++from types import SimpleNamespace
++
++import synlynk
++import synlynk.db as db
++
++PR_NUMBER = 1991
++IMPL_HARNESS = "codex"
++IMPL_MODEL = "gpt-6.1-terra"
++MUSE_MODEL = "muse-spark-1.3"
++
++
++def _mock_gh_reviews(monkeypatch):
++    monkeypatch.setattr(
++        "synlynk.db.subprocess.run",
++        lambda *a, **k: SimpleNamespace(
++            returncode=0,
++            stdout=json.dumps(
++                {"reviews": [{"author": {"login": "qa-app[bot]"}, "submittedAt": "2026-10-04T00:01:00Z"}]}
++            ),
++        ),
++    )
++
++
++def _write_policy(project_dir, extra_merge_authority=None):
++    merge_authority = {"cross_harness_review_required": True}
++    if extra_merge_authority:
++        merge_authority.update(extra_merge_authority)
++    policy_path = project_dir / ".synlynk" / "policy.json"
++    policy_path.parent.mkdir(parents=True, exist_ok=True)
++    policy_path.write_text(json.dumps({"overrides": {"merge_authority": merge_authority}}))
++
++
++def _seed_case(project_dir, monkeypatch, *, review_harness, review_model,
++               reviewer_purpose="review", extra_shadow=None, write_policy=True):
++    """Seed impl + review jobs and return an open connection (caller closes)."""
++    _mock_gh_reviews(monkeypatch)
++    if write_policy:
++        _write_policy(project_dir)
++    monkeypatch.chdir(project_dir)
++    conn = synlynk._get_db()
++    conn.execute(
++        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose) "
++        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++        ("job-impl", IMPL_HARNESS, IMPL_HARNESS, "implement issue #1991", "done",
++         "2026-10-04T00:00:00", IMPL_MODEL, "implementation"),
++    )
++    conn.execute(
++        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
++        "gh_write_target, gh_write_expect, gh_write_author, started_at) "
++        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++        ("job-review", review_harness, review_harness, "review PR #1991", "done",
++         "2026-10-04T00:00:01", review_model, reviewer_purpose,
++         f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
++    )
++    if extra_shadow is not None:
++        shadow_harness, shadow_model = extra_shadow
++        # Stand-in purpose: 'shadow_review' (dispatched by P5.2, migration m0044)
++        # is not yet in the daemon_jobs purpose CHECK, so 'other' — also not
++        # 'review' — exercises the same purpose='review' exclusion filter.
++        conn.execute(
++            "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
++            "gh_write_target, gh_write_expect, gh_write_author, started_at) "
++            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++            ("job-shadow", shadow_harness, shadow_harness, "shadow-review PR #1991", "done",
++             "2026-10-04T00:00:01", shadow_model, "other",
++             f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
++        )
++    conn.execute("INSERT INTO stories (story_id, title) VALUES (?, ?)", ("story-1991", "cross-harness review"))
++    for job_id, harness, model, story_id in (
++        ("job-impl", IMPL_HARNESS, IMPL_MODEL, "story-1991"),
++        ("job-review", review_harness, review_model, None),
++    ):
++        conn.execute(
++            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
++            "VALUES (?, ?, ?, ?, ?, ?, ?)",
++            ("2026-10-04", harness, harness, model, story_id, "test", job_id),
++        )
++    if extra_shadow is not None:
++        shadow_harness, shadow_model = extra_shadow
++        conn.execute(
++            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
++            "VALUES (?, ?, ?, ?, ?, ?, ?)",
++            ("2026-10-04", shadow_harness, shadow_harness, shadow_model, None, "test", "job-shadow"),
++        )
++    conn.execute(
++        "INSERT INTO capability_ratings (story_id, agent, model_version, quality, pr_number) "
++        "VALUES (?, ?, ?, ?, ?)",
++        ("story-1991", IMPL_HARNESS, IMPL_MODEL, 1.0, PR_NUMBER),
++    )
++    conn.commit()
++    return conn
++
++
++def test_pr_whose_only_review_is_from_muse_fails_the_cross_harness_gate(project_dir, monkeypatch):
++    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL)
++    try:
++        ok, reason = db._cross_harness_review_verdict(conn, PR_NUMBER)
++    finally:
++        conn.close()
++    assert ok is False
++    assert "shadow" in reason.lower()
++
++
++def test_muse_review_job_with_purpose_shadow_review_is_not_seen_as_a_review_job(project_dir, monkeypatch):
++    # _review_job_for_pr selects purpose='review' only; shadow jobs use purpose='shadow_review'.
++    # 'shadow_review' is not yet in the daemon_jobs purpose CHECK (P5.2 migration
++    # m0044, parallel slice), so 'other' stands in: also not 'review', so it
++    # exercises the same exclusion filter.
++    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
++                      reviewer_purpose="other")
++    try:
++        assert db._review_job_for_pr(conn, PR_NUMBER) is None
++    finally:
++        conn.close()
++
++
++def test_binding_reviewer_still_passes_when_a_shadow_review_also_exists(project_dir, monkeypatch):
++    conn = _seed_case(project_dir, monkeypatch, review_harness="claude", review_model="claude-sonnet-5",
++                      extra_shadow=("muse", MUSE_MODEL))
++    try:
++        ok, _ = db._cross_harness_review_verdict(conn, PR_NUMBER)
++    finally:
++        conn.close()
++    assert ok is True
++
++
++def test_pr_check_merge_gate_blocks_pr_whose_only_approved_review_is_muse(project_dir, monkeypatch):
++    # Verdict-level regression only (calls _cross_harness_review_verdict directly).
++    # The real cmd_pr_check path, in every gate mode, is covered by
++    # test_pr_check_blocks_a_muse_only_review_in_every_gate_mode below.
++    import synlynk.db as db_module
++    from types import SimpleNamespace as _NS
++
++    monkeypatch.setattr(
++        "synlynk.db.subprocess.run",
++        lambda *a, **k: _NS(
++            returncode=0,
++            stdout=json.dumps(
++                {"reviews": [{"author": {"login": "qa-app[bot]"},
++                              "state": "APPROVED",
++                              "submittedAt": "2026-10-04T00:01:00Z"}]}
++            ),
++        ),
++    )
++    _write_policy(project_dir)
++    monkeypatch.chdir(project_dir)
++    conn = synlynk._get_db()
++    conn.execute(
++        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose) "
++        "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
++        ("job-impl", IMPL_HARNESS, IMPL_HARNESS, "implement issue #1991", "done",
++         "2026-10-04T00:00:00", IMPL_MODEL, "implementation"),
++    )
++    conn.execute(
++        "INSERT INTO daemon_jobs (job_id, agent, harness, task, status, enqueued_at, resolved_model, purpose, "
++        "gh_write_target, gh_write_expect, gh_write_author, started_at) "
++        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++        ("job-review", "muse", "muse", "review PR #1991", "done",
++         "2026-10-04T00:00:01", MUSE_MODEL, "review",
++         f"pr:{PR_NUMBER}", "review_posted", "qa-app[bot]", "2026-10-04T00:00:01Z"),
++    )
++    conn.execute("INSERT INTO stories (story_id, title) VALUES (?, ?)", ("story-1991", "cross-harness review"))
++    for job_id, harness, model, story_id in (
++        ("job-impl", IMPL_HARNESS, IMPL_MODEL, "story-1991"),
++        ("job-review", "muse", MUSE_MODEL, None),
++    ):
++        conn.execute(
++            "INSERT INTO cost_entries (session_date, agent, harness, model, story_id, cost_source, job_id) "
++            "VALUES (?, ?, ?, ?, ?, ?, ?)",
++            ("2026-10-04", harness, harness, model, story_id, "test", job_id),
++        )
++    conn.execute(
++        "INSERT INTO capability_ratings (story_id, agent, model_version, quality, pr_number) "
++        "VALUES (?, ?, ?, ?, ?)",
++        ("story-1991", IMPL_HARNESS, IMPL_MODEL, 1.0, PR_NUMBER),
++    )
++    conn.commit()
++    try:
++        ok, reason = db_module._cross_harness_review_verdict(conn, PR_NUMBER)
++    finally:
++        conn.close()
++    assert ok is False
++    assert "shadow" in reason.lower()
++
++
++def test_policy_check_merge_blocks_shadow_harness_without_pr_context(tmp_path, monkeypatch, capsys):
++    # cmd_policy_check_merge takes no PR number, but the calling harness identity
++    # is in the environment: a Muse job must never clear the merge check.
++    from synlynk.policy_cli import cmd_policy_check_merge
++
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    monkeypatch.chdir(repo)
++    monkeypatch.setenv("SYNLYNK_HARNESS_NAME", "muse")
++    monkeypatch.delenv("SYNLYNK_EXPECTED_INSTRUCTION_VERSION", raising=False)
++    monkeypatch.delenv("SYNLYNK_JOB_LOG", raising=False)
++    exit_code = cmd_policy_check_merge(role="qa")
++    assert exit_code == 1
++    assert "shadow" in capsys.readouterr().out.lower()
++
++
++def test_policy_check_merge_unaffected_for_binding_harness(tmp_path, monkeypatch, capsys):
++    from synlynk.policy_cli import cmd_policy_check_merge
++
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    monkeypatch.chdir(repo)
++    monkeypatch.setenv("SYNLYNK_HARNESS_NAME", "codex")
++    monkeypatch.delenv("SYNLYNK_EXPECTED_INSTRUCTION_VERSION", raising=False)
++    monkeypatch.delenv("SYNLYNK_JOB_LOG", raising=False)
++    exit_code = cmd_policy_check_merge(role="qa")
++    assert exit_code == 0
++    assert "cleared to merge" in capsys.readouterr().out
++
++
++def test_upgraded_shadow_review_policy_lets_muse_satisfy_the_gate(project_dir, monkeypatch):
++    # overrides.merge_authority.shadow_review.upgraded defaults to False (covered
++    # by the first test); once the upgrade decision sets it, a Muse review counts
++    # as binding. This is the policy side of the merge-blocking path: the pr-check
++    # merge gate calls _cross_harness_review_verdict, so a False verdict blocks merge.
++    _write_policy(project_dir, extra_merge_authority={"shadow_review": {"upgraded": True}})
++    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
++                      write_policy=False)
++    try:
++        assert db._shadow_review_upgraded("muse") is True
++        ok, _ = db._cross_harness_review_verdict(conn, PR_NUMBER)
++    finally:
++        conn.close()
++    assert ok is True
++
++
++# ---- #5830 re-review: exclusion must hold through the real pr-check path, any mode ----
++
++import pytest
++
++
++def _pr_check_with_policy(project_dir, monkeypatch, merge_authority, *, review_harness, review_model):
++    from synlynk.db import cmd_pr_check
++
++    monkeypatch.setattr("synlynk.db._is_github_remote", lambda: False)
++    _mock_gh_reviews(monkeypatch)
++    policy_path = project_dir / ".synlynk" / "policy.json"
++    policy_path.parent.mkdir(parents=True, exist_ok=True)
++    policy_path.write_text(json.dumps({
++        "overrides": {
++            "merge_authority": merge_authority,
++            "governs_authority": {"require_linked_goal": True, "require_linked_goal_mode": "observe"},
++        }
++    }))
++    conn = _seed_case(project_dir, monkeypatch, review_harness=review_harness,
++                      review_model=review_model, write_policy=False)
++    conn.close()
++    cmd_pr_check(pr_number=PR_NUMBER)
++
++
++@pytest.mark.parametrize("merge_authority", [
++    {"cross_harness_review_required": True, "cross_harness_review_required_mode": "enforce"},
++    {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe"},
++    {"cross_harness_review_required": False},
++])
++def test_pr_check_blocks_a_muse_only_review_in_every_gate_mode(
++        project_dir, monkeypatch, capsys, merge_authority):
++    with pytest.raises(SystemExit) as exc:
++        _pr_check_with_policy(project_dir, monkeypatch, merge_authority,
++                              review_harness="muse", review_model=MUSE_MODEL)
++    assert exc.value.code == 1
++    assert "shadow-only" in capsys.readouterr().out.lower()
++
++
++def test_pr_check_does_not_block_a_binding_reviewer_via_the_shadow_rule(project_dir, monkeypatch, capsys):
++    # Positive control: the shadow block must not fire for a non-shadow reviewer.
++    try:
++        _pr_check_with_policy(
++            project_dir, monkeypatch,
++            {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe"},
++            review_harness="claude", review_model="claude-sonnet-5")
++    except SystemExit:
++        pass
++    assert "shadow-only" not in capsys.readouterr().out.lower()
++
++
++def test_pr_check_lets_an_upgraded_muse_review_past_the_shadow_rule(project_dir, monkeypatch, capsys):
++    try:
++        _pr_check_with_policy(
++            project_dir, monkeypatch,
++            {"cross_harness_review_required": True, "cross_harness_review_required_mode": "observe",
++             "shadow_review": {"upgraded": True}},
++            review_harness="muse", review_model=MUSE_MODEL)
++    except SystemExit:
++        pass
++    assert "shadow-only" not in capsys.readouterr().out.lower()
++
++
++def test_shadow_only_review_block_is_independent_of_the_required_flag(project_dir, monkeypatch):
++    conn = _seed_case(project_dir, monkeypatch, review_harness="muse", review_model=MUSE_MODEL,
++                      write_policy=False)
++    (project_dir / ".synlynk" / "policy.json").write_text(
++        json.dumps({"overrides": {"merge_authority": {"cross_harness_review_required": False}}}))
++    try:
++        assert "shadow-only" in (db._shadow_only_review_block(conn, PR_NUMBER) or "")
++        ok, reason = db._cross_harness_review_verdict(conn, PR_NUMBER)
++    finally:
++        conn.close()
++    assert ok is False and "shadow" in reason.lower()
+diff --git a/tests/test_muse_routing.py b/tests/test_muse_routing.py
+new file mode 100644
+index 00000000..f9df4043
+--- /dev/null
++++ b/tests/test_muse_routing.py
+@@ -0,0 +1,17 @@
++from synlynk import routing
++from tests.test_routing import _make_db
++
++
++def test_muse_is_routable_for_implement_test_gh_write_only():
++    for task in ("implement", "test", "gh_write"):
++        assert routing.muse_eligible(task) is True
++    for task in ("pm", "architecture-review", "brainstorm", "deploy", "review"):
++        assert routing.muse_eligible(task) is False
++
++
++def test_muse_round_robins_below_sample_floor_and_is_never_primary_by_decree():
++    conn = _make_db()
++    router = routing.LiveQueryRouter()
++    picks = [router.select(["codex", "muse"], "implement", conn) for _ in range(6)]
++    assert set(picks) == {"codex", "muse"}
++    assert picks.count("muse") == picks.count("codex")
+diff --git a/tests/test_policy_cli.py b/tests/test_policy_cli.py
+index f95f9168..da1b50e1 100644
+--- a/tests/test_policy_cli.py
++++ b/tests/test_policy_cli.py
+@@ -9,6 +9,9 @@ from synlynk.policy_cli import cmd_policy_sync_branch_protection
+ 
+ def test_cmd_policy_check_merge_exits_zero_for_authorized_role(tmp_path, monkeypatch, capsys):
+     monkeypatch.setenv("HOME", str(tmp_path))
++    # Isolate role-authority tests from ambient harness identity: under a Muse
++    # dispatch SYNLYNK_HARNESS_NAME=muse, and the shadow check must fail closed.
++    monkeypatch.delenv("SYNLYNK_HARNESS_NAME", raising=False)
+     repo = tmp_path / "repo"
+     repo.mkdir()
+     monkeypatch.chdir(repo)
+@@ -29,6 +32,8 @@ def test_cmd_policy_check_merge_blocks_untrusted_instruction_receipt(tmp_path, m
+ 
+ def test_cmd_policy_check_merge_exits_nonzero_for_unauthorized_role(tmp_path, monkeypatch, capsys):
+     monkeypatch.setenv("HOME", str(tmp_path))
++    # Isolate from ambient harness identity (see authorized-role test above).
++    monkeypatch.delenv("SYNLYNK_HARNESS_NAME", raising=False)
+     repo = tmp_path / "repo"
+     repo.mkdir()
+     monkeypatch.chdir(repo)
