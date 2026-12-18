@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import date
 from decimal import Decimal
+import subprocess
 
 import pytest
 
@@ -145,10 +146,23 @@ class TestGoldKeyTooling:
             freeze_gold_key(gk)
 
         resolved = resolve_contested_item(gk, "gk-2", approved=True, owner="nikhilsoman", note="Agreed")
+        assert resolved.items[1].resolved_by == "nikhilsoman"
+        assert resolved.items[1].resolution_note == "Agreed"
         frozen = freeze_gold_key(resolved)
         assert frozen.frozen is True
         assert len(frozen.sha256) == 64
         assert verify_gold_key(frozen) is True
+
+    def test_resolve_contested_item_refuses_non_contested_and_hashes_resolved_by(self):
+        gk = propose_gold_key("software_technology/mobile_applications", "1.1.0", _sample_gold_items())
+        with pytest.raises(GoldKeyError, match="not contested"):
+            resolve_contested_item(gk, "gk-1", approved=True, owner="nikhilsoman")
+
+        resolved = resolve_contested_item(gk, "gk-2", approved=True, owner="nikhilsoman", note="Agreed")
+        frozen = freeze_gold_key(resolved)
+        tampered = deepcopy(frozen)
+        tampered.items[1].resolved_by = "other_owner"
+        assert verify_gold_key(tampered) is False
 
     def test_rejected_contested_item_blocks_freeze(self):
         gk = propose_gold_key("software_technology/mobile_applications", "1.1.0", _sample_gold_items())
@@ -228,8 +242,34 @@ class TestDraftPipeline:
             edge for edge in pack["graph"]["edges"]
             if not (edge["source"] == "mobile:t-room" and edge["type"] == "cites")
         ]
-        with pytest.raises(ContentPipelineError):
+        with pytest.raises(ContentPipelineError, match="cites"):
             build_draft_pack(pack)
+
+    def test_build_draft_pack_with_gold_key_enforces_verification_and_hiding(self):
+        gk_unfrozen = resolve_contested_item(
+            propose_gold_key("software_technology/mobile_applications", "1.1.0", _sample_gold_items()),
+            "gk-2",
+            approved=True,
+            owner="nikhilsoman",
+        )
+        with pytest.raises(GoldKeyError, match="frozen"):
+            build_draft_pack(_sample_v4_pack(), gold_key=gk_unfrozen)
+
+        frozen = freeze_gold_key(gk_unfrozen)
+        result = build_draft_pack(_sample_v4_pack(), gold_key=frozen)
+        assert result.gold_key_hash == frozen.sha256
+
+        leaky_pack = _sample_v4_pack()
+        leaky_pack["description"] = "Use Room outbox table and WorkManager sync."
+        with pytest.raises(GoldKeyError, match="hidden"):
+            build_draft_pack(leaky_pack, gold_key=frozen)
+
+        with pytest.raises(GoldKeyError, match="does not match"):
+            build_draft_pack(
+                _sample_v4_pack(),
+                gold_key_ref={"pack_id": "x/y", "pack_version": "0.0.1", "sha256": "deadbeef"},
+                gold_key=frozen,
+            )
 
 
 class TestFactCheckStage:
@@ -283,6 +323,20 @@ class TestFactCheckStage:
         )
         assert result.passed is False
         assert any("gradle" in f for f in result.failures)
+
+    def test_fact_check_converts_command_timeout_into_failure(self):
+        def timeout_runner(cmd: str) -> tuple[int, str, str]:
+            raise subprocess.TimeoutExpired(cmd=cmd, timeout=30)
+
+        result = fact_check_pack(
+            _sample_v4_pack(),
+            command_runner=timeout_runner,
+            as_of=date(2026, 12, 18),
+        )
+        assert result.passed is False
+        assert result.executed_commands == 2
+        assert len(result.failures) == 2
+        assert all("timed out" in f.lower() for f in result.failures)
 
 
 class TestReviewRecordAndDigestPinning:
@@ -346,6 +400,59 @@ class TestReviewRecordAndDigestPinning:
                 is_builtin=True,
             )
 
+        record = create_review_record(
+            pack,
+            gold_key_sha256=gk.sha256,
+            author_harness="agy",
+            reviewer_harness="claude",
+            owner_signoff="nikhilsoman",
+            fact_check_passed=True,
+            eval_gate_passed=True,
+            is_builtin=True,
+        )
+        assert record.is_builtin is True
+        assert verify_review_record(record, pack, gold_key_sha256=gk.sha256) is True
+
+    def test_review_record_rejects_mismatched_gold_key_ref_pack_metadata(self):
+        other_gk = freeze_gold_key(
+            resolve_contested_item(
+                propose_gold_key("software_technology/other_domain", "9.9.9", _sample_gold_items()),
+                "gk-2",
+                approved=True,
+                owner="nikhilsoman",
+            )
+        )
+        pack = _sample_v4_pack()
+        pack["gold_key_ref"] = gold_key_ref_for_draft(other_gk)
+
+        with pytest.raises(ReviewRecordError, match="pack_id"):
+            create_review_record(
+                pack,
+                gold_key_sha256=other_gk.sha256,
+                author_harness="agy",
+                reviewer_harness="claude",
+                owner_signoff="nikhilsoman",
+                fact_check_passed=True,
+                eval_gate_passed=True,
+            )
+
+        # Even if a ReviewRecord were constructed for the pack, verify_review_record rejects mismatched gold_key_ref
+        valid_gk = self._frozen_gk()
+        valid_pack = _sample_v4_pack()
+        valid_pack["gold_key_ref"] = gold_key_ref_for_draft(valid_gk)
+        record = create_review_record(
+            valid_pack,
+            gold_key_sha256=valid_gk.sha256,
+            author_harness="agy",
+            reviewer_harness="claude",
+            owner_signoff="nikhilsoman",
+            fact_check_passed=True,
+            eval_gate_passed=True,
+        )
+        mismatched_pack = _sample_v4_pack()
+        mismatched_pack["gold_key_ref"] = gold_key_ref_for_draft(other_gk)
+        assert verify_review_record(record, mismatched_pack, gold_key_sha256=other_gk.sha256) is False
+
 
 class TestSpendCapsAndFreshness:
     def test_spend_caps_enforce_per_version_and_weekly_limits(self):
@@ -384,3 +491,11 @@ class TestSpendCapsAndFreshness:
         assert stale.expired_sources == ["s12"]
         assert stale.drifted_sources == ["s12"]
         assert stale.needs_reeval is True
+
+        never_evaluated = check_pack_freshness(
+            pack,
+            as_of=date(2026, 12, 18),
+            last_eval_date=None,
+        )
+        assert never_evaluated.fresh is False
+        assert never_evaluated.needs_reeval is True

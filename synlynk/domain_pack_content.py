@@ -24,6 +24,7 @@ from synlynk.domain_pack_schema import (
 MAX_SPEND_PER_PACK_VERSION = Decimal("5.00")
 MAX_SPEND_PER_WEEK = Decimal("25.00")
 QUARTERLY_REEVAL_DAYS = 90
+DEFAULT_COMMAND_TIMEOUT_SECONDS = 30
 
 
 class ContentPipelineError(ValueError):
@@ -89,6 +90,7 @@ class GoldKeyItem:
     proposed_by: str = ""
     contested: bool = False
     owner_approved: Optional[bool] = None
+    resolved_by: str = ""
     resolution_note: str = ""
 
 
@@ -142,6 +144,7 @@ class ReviewRecord:
     fact_check_passed: bool
     eval_gate_passed: bool
     eval_metrics: dict[str, Any] = field(default_factory=dict)
+    is_builtin: bool = False
     created_at: str = ""
     record_digest: str = ""
 
@@ -157,6 +160,7 @@ class FreshnessReport:
 
 
 def _gold_key_payload(gold_key: GoldKey) -> dict[str, Any]:
+    # Items are hashed in proposal order so item ordering is part of the canonical gold-key commitment.
     return {
         "pack_id": gold_key.pack_id,
         "pack_version": gold_key.pack_version,
@@ -210,8 +214,11 @@ def resolve_contested_item(
     updated = deepcopy(gold_key)
     for item in updated.items:
         if item.id == item_id:
+            if not item.contested:
+                raise GoldKeyError(f"Gold key item {item_id!r} is not contested")
             item.owner_approved = approved
-            item.resolution_note = note or f"resolved_by:{owner}"
+            item.resolved_by = owner.strip()
+            item.resolution_note = note
             return updated
     raise GoldKeyError(f"Unknown gold key item id: {item_id!r}")
 
@@ -269,6 +276,8 @@ def assert_gold_key_hidden(draft_payload: dict[str, Any], gold_key: GoldKey) -> 
     if gold_key.sha256 and ref_hash and ref_hash != gold_key.sha256:
         raise GoldKeyError("Draft gold_key_ref hash does not match the frozen gold key")
 
+    # Substring scan is a backstop against accidental leaks, not the primary isolation control:
+    # it can miss paraphrases and may false-positive if legitimate pack text happens to match.
     serialized = canonical_json(draft_payload).decode("utf-8")
     for item in gold_key.items:
         if item.expected_answer in serialized or item.prompt in serialized:
@@ -294,10 +303,17 @@ def build_draft_pack(
     raw_pack: dict[str, Any],
     *,
     gold_key_ref: Optional[str | dict[str, Any]] = None,
+    gold_key: Optional[GoldKey] = None,
     extractor: Optional[Callable[[Any], dict[str, Any]]] = None,
     source_inputs: Any = None,
 ) -> DraftStageResult:
     """Run optional extraction, attach hash-only gold-key ref, validate v4 schema, and hash."""
+    if gold_key is not None:
+        if not verify_gold_key(gold_key):
+            raise GoldKeyError("Gold key must be frozen and valid for draft stage verification")
+        if gold_key_ref is None:
+            gold_key_ref = gold_key_ref_for_draft(gold_key)
+
     candidate = deepcopy(extractor(source_inputs) if extractor is not None else raw_pack)
     if not isinstance(candidate, dict):
         raise ContentPipelineError("Draft pack payload must be a dictionary")
@@ -319,11 +335,13 @@ def build_draft_pack(
     if validated.schema_version != "4.0" or validated.graph is None:
         raise ContentPipelineError("Draft pack must use schema_version '4.0' with a graph")
 
+    # 100% node citation coverage is a schema-level guarantee enforced by validate_pack_dict (G1).
     node_count, source_count, coverage = _node_citation_coverage(validated)
-    if coverage < 1.0:
-        raise ContentPipelineError("Draft pack must have 100% node citation coverage")
 
     normalized_dict = validated.to_dict()
+    if gold_key is not None:
+        assert_gold_key_hidden(normalized_dict, gold_key)
+
     return DraftStageResult(
         pack_dict=normalized_dict,
         pack_digest=_sha256_canonical(normalized_dict),
@@ -334,12 +352,17 @@ def build_draft_pack(
     )
 
 
-def _default_command_runner(command: str) -> tuple[int, str, str]:
+def _default_command_runner(
+    command: str,
+    *,
+    timeout: float = DEFAULT_COMMAND_TIMEOUT_SECONDS,
+) -> tuple[int, str, str]:
     completed = subprocess.run(
         shlex.split(command),
         capture_output=True,
         text=True,
         check=False,
+        timeout=timeout,
     )
     return completed.returncode, completed.stdout, completed.stderr
 
@@ -400,21 +423,34 @@ def fact_check_pack(
                     )
         if node.verify and node.verify.verification_command.strip():
             executed_commands += 1
-            exit_code, _, stderr = runner(node.verify.verification_command)
-            if exit_code != 0:
+            try:
+                exit_code, _, stderr = runner(node.verify.verification_command)
+            except subprocess.TimeoutExpired as exc:
                 failures.append(
-                    f"Node '{node_id}' verify command failed ({exit_code}): {stderr.strip()}"
+                    f"Node '{node_id}' verify command timed out after {exc.timeout}s: "
+                    f"{node.verify.verification_command!r}"
                 )
+            else:
+                if exit_code != 0:
+                    failures.append(
+                        f"Node '{node_id}' verify command failed ({exit_code}): {stderr.strip()}"
+                    )
 
     for tool_id, tool in pack.tools.items():
         if tool.verify_cmd.strip():
             executed_commands += 1
-            exit_code, _, stderr = runner(tool.verify_cmd)
-            if exit_code != tool.expected_exit:
+            try:
+                exit_code, _, stderr = runner(tool.verify_cmd)
+            except subprocess.TimeoutExpired as exc:
                 failures.append(
-                    f"Tool '{tool_id}' verify_cmd {tool.verify_cmd!r} exited {exit_code}, "
-                    f"expected {tool.expected_exit}: {stderr.strip()}"
+                    f"Tool '{tool_id}' verify_cmd {tool.verify_cmd!r} timed out after {exc.timeout}s"
                 )
+            else:
+                if exit_code != tool.expected_exit:
+                    failures.append(
+                        f"Tool '{tool_id}' verify_cmd {tool.verify_cmd!r} exited {exit_code}, "
+                        f"expected {tool.expected_exit}: {stderr.strip()}"
+                    )
 
     return FactCheckResult(
         passed=not failures,
@@ -437,6 +473,7 @@ def _review_record_payload(record: ReviewRecord) -> dict[str, Any]:
         "fact_check_passed": record.fact_check_passed,
         "eval_gate_passed": record.eval_gate_passed,
         "eval_metrics": record.eval_metrics,
+        "is_builtin": record.is_builtin,
         "created_at": record.created_at,
     }
 
@@ -455,7 +492,6 @@ def create_review_record(
     created_at: Optional[str] = None,
 ) -> ReviewRecord:
     """Create a digest-pinned review record; built-in packs receive no gate exemption."""
-    _ = is_builtin  # Built-in packs are explicitly held to the exact same gate.
     try:
         pack = validate_pack_dict(raw_pack)
     except ValidationError as exc:
@@ -474,13 +510,26 @@ def create_review_record(
     if not gold_key_sha256.strip():
         raise ReviewRecordError("gold_key_sha256 is required")
 
+    expected_pack_id = f"{pack.industry}/{pack.domain}"
+    if isinstance(pack.gold_key_ref, dict):
+        if pack.gold_key_ref.get("pack_id") != expected_pack_id:
+            raise ReviewRecordError(
+                f"Pack gold_key_ref pack_id {pack.gold_key_ref.get('pack_id')!r} "
+                f"does not match {expected_pack_id!r}"
+            )
+        if pack.gold_key_ref.get("pack_version") != pack.version:
+            raise ReviewRecordError(
+                f"Pack gold_key_ref pack_version {pack.gold_key_ref.get('pack_version')!r} "
+                f"does not match {pack.version!r}"
+            )
+
     pack_ref_hash = _extract_gold_key_hash(pack.gold_key_ref)
     if pack_ref_hash and pack_ref_hash != gold_key_sha256:
         raise ReviewRecordError("Pack gold_key_ref hash does not match gold_key_sha256")
 
     pack_digest = _sha256_canonical(pack.to_dict())
     record = ReviewRecord(
-        pack_id=f"{pack.industry}/{pack.domain}",
+        pack_id=expected_pack_id,
         pack_version=pack.version,
         pack_digest=pack_digest,
         gold_key_sha256=gold_key_sha256,
@@ -490,6 +539,7 @@ def create_review_record(
         fact_check_passed=True,
         eval_gate_passed=True,
         eval_metrics=deepcopy(eval_metrics) if eval_metrics is not None else {},
+        is_builtin=is_builtin,
         created_at=created_at or _utc_now_iso(),
     )
     record_digest = _sha256_canonical(_review_record_payload(record))
@@ -519,12 +569,28 @@ def verify_review_record(
         pack = validate_pack_dict(raw_pack)
     except ValidationError:
         return False
+    expected_pack_id = f"{pack.industry}/{pack.domain}"
+    if isinstance(pack.gold_key_ref, dict):
+        if (
+            pack.gold_key_ref.get("pack_id") != expected_pack_id
+            or pack.gold_key_ref.get("pack_version") != pack.version
+        ):
+            return False
+        ref_hash = pack.gold_key_ref.get("sha256")
+        if ref_hash and ref_hash != record.gold_key_sha256:
+            return False
+    elif (
+        isinstance(pack.gold_key_ref, str)
+        and pack.gold_key_ref
+        and pack.gold_key_ref != record.gold_key_sha256
+    ):
+        return False
     return record.pack_digest == _sha256_canonical(pack.to_dict())
 
 
 @dataclass
 class SpendLedger:
-    """Enforce $5/pack-version and $25/week content pipeline spend caps."""
+    """In-memory $5/pack-version and $25/week spend ledger (persistence is G4/G5 scope)."""
 
     per_version_cap: Decimal = MAX_SPEND_PER_PACK_VERSION
     weekly_cap: Decimal = MAX_SPEND_PER_WEEK
@@ -604,7 +670,7 @@ def check_pack_freshness(
                 drifted_sources.append(node_id)
 
     needs_reeval = (
-        last_eval_date is not None and (check_date - last_eval_date).days >= QUARTERLY_REEVAL_DAYS
+        last_eval_date is None or (check_date - last_eval_date).days >= QUARTERLY_REEVAL_DAYS
     )
     fresh = not expired_sources and not drifted_sources and not needs_reeval
     return FreshnessReport(
