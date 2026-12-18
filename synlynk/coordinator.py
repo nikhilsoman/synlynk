@@ -9,6 +9,9 @@ from uuid import uuid4
 
 from synlynk import coordination_config
 
+_LIVE = "('active', 'launching', 'running')"
+_HELD = "('active', 'launching', 'running', 'parked', 'yielding', 'revoking')"
+
 
 def current_incarnation(conn: sqlite3.Connection) -> str:
     """Read or initialize the incarnation in the caller's transaction."""
@@ -32,19 +35,27 @@ def new_incarnation(conn: sqlite3.Connection) -> str:
            ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
         (incarnation,),
     )
+    _set_metadata(conn, "restore_pending", True)
     return incarnation
+
+
+def _current_token(conn, token, *, attempt_id=None, running=False):
+    return conn.execute(
+        f"""SELECT 1 FROM attempts
+           JOIN coordinator_meta
+             ON coordinator_meta.key = 'incarnation'
+            AND coordinator_meta.value = attempts.incarnation
+           WHERE attempts.token = ? AND attempts.status IN {_LIVE}
+             AND (attempts.expires_at IS NULL OR attempts.expires_at > ?)
+             AND (? IS NULL OR attempts.attempt_id = ?)
+             AND (NOT ? OR attempts.status = 'running')""",
+        (token, _timestamp(_now()), attempt_id, attempt_id, running),
+    ).fetchone() is not None
 
 
 def token_valid(conn: sqlite3.Connection, token: str) -> bool:
     """Check that an issued token belongs to the current incarnation."""
-    return conn.execute(
-        """SELECT 1 FROM attempts
-           JOIN coordinator_meta
-             ON coordinator_meta.key = 'incarnation'
-            AND coordinator_meta.value = attempts.incarnation
-           WHERE attempts.token = ? AND attempts.status = 'active'""",
-        (token,),
-    ).fetchone() is not None
+    return _current_token(conn, token)
 
 
 @contextmanager
@@ -160,7 +171,11 @@ def _story_for_item(conn, item):
 
 
 def _timestamp(value):
-    return value.isoformat(timespec="seconds").replace("+00:00", "Z")
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _now():
+    return datetime.now(timezone.utc)
 
 
 def _metadata(conn, key):
@@ -216,12 +231,14 @@ def _admit(
         lease_seconds = coordination_config.get("lease_seconds")
     try:
         with _write_transaction(conn):
+            if _metadata(conn, "restore_pending"):
+                return {"admitted": False, "reason": "queued", "detail": "restore reconciliation pending"}
             existing = conn.execute(
                 "SELECT attempt_id, token, work_item_id FROM attempts WHERE request_key=?",
                 (request_key,),
             ).fetchone()
             if existing:
-                if dispatch:
+                if dispatch or not token_valid(conn, existing[1]):
                     return {"admitted": False, "reason": "queued", "detail": "request already admitted"}
                 return dict(zip(("admitted", "attempt_id", "token", "work_item_id"),
                                 (True, *existing)))
@@ -245,22 +262,26 @@ def _admit(
             if purpose == "review" and dispatch and protected and (not role or not head_revision):
                 return {"admitted": False, "reason": "queued", "detail": "review requires role and head revision"}
 
-            now = datetime.now(timezone.utc)
+            now = _now()
             heartbeat = _timestamp(now)
             expires = _timestamp(now + timedelta(seconds=lease_seconds))
             cutoff = _timestamp(now - timedelta(seconds=lease_seconds))
             incarnation = current_incarnation(conn)
             active = conn.execute(
-                """SELECT a.attempt_id, a.owner_session, a.harness,
+                f"""SELECT a.attempt_id, a.owner_session, a.harness,
                           a.expires_at, a.heartbeat_at, a.incarnation,
-                          l.status, l.expires_at
+                          l.status, l.expires_at, a.status, a.branch, COALESCE(a.scope_order, a.seq)
                    FROM attempts a LEFT JOIN task_leases l ON l.lease_id=a.attempt_id
-                   WHERE a.work_item_id=? AND a.purpose=? AND a.status='active'""",
+                   WHERE a.work_item_id=? AND a.purpose=? AND a.status IN {_HELD}""",
                 (item, purpose),
             ).fetchone()
+            branch = scope_order = None
             if active:
-                attempt, holder, active_harness, expiry, beat, epoch, old_status, old_expiry = active
-                if old_status is not None:
+                (attempt, holder, active_harness, expiry, beat, epoch, old_status, old_expiry,
+                 status, branch, scope_order) = active
+                if status in ("parked", "yielding", "revoking") or _pending_effects(conn, attempt):
+                    return {"admitted": False, "reason": "queued", "detail": "reservation held"}
+                if status == "active" and old_status is not None:
                     fresh = old_status == "active" and old_expiry > heartbeat
                     expiry = old_expiry
                 else:
@@ -287,16 +308,16 @@ def _admit(
                 conn.execute("UPDATE task_leases SET status='expired' WHERE story_id=? AND status='active'",
                              (story_id,))
 
-            seq = conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM attempts").fetchone()[0]
+            seq = _next_sequence(conn)
             attempt_id = f"lease-{uuid4().hex}"
             token = f"{incarnation}:{seq}:{uuid4().hex}"
             conn.execute(
                 """INSERT INTO attempts
                    (attempt_id, work_item_id, purpose, incarnation, seq, token, owner_session,
-                    request_key, status, harness, pid, heartbeat_at, expires_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?)""",
+                    request_key, status, harness, pid, heartbeat_at, expires_at, branch, scope_order)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?, ?)""",
                 (attempt_id, item, purpose, incarnation, seq, token, owner_session,
-                 request_key, harness, pid, heartbeat, expires),
+                 request_key, harness, pid, heartbeat, expires, branch, scope_order),
             )
             if purpose == "review" and dispatch:
                 _set_metadata(conn, f"review:{attempt_id}", {"role": role, "head_revision": head_revision})
@@ -318,6 +339,8 @@ def _admit(
                 result["expires_at"] = expires
             if legacy or dispatch:
                 result["story_id"] = story_id
+            if dispatch:
+                result["request_key"] = request_key
             return result
     except sqlite3.IntegrityError:
         return {"admitted": False, "reason": "already_owned"}
@@ -391,9 +414,231 @@ def record_worker(conn, token, *, pid, harness):
 def abandon_dispatch(conn, token):
     """Release an admission when dispatch could not start a worker."""
     with _write_transaction(conn):
-        conn.execute(
-            """UPDATE task_leases SET status='released' WHERE status='active'
-               AND lease_id=(SELECT attempt_id FROM attempts WHERE token=? AND status='active')""",
+        row = conn.execute(
+            "SELECT attempt_id FROM attempts WHERE token=? AND status IN ('active', 'launching')",
             (token,),
+        ).fetchone()
+        if row:
+            _retire(conn, row[0], "abandoned")
+
+
+def _next_sequence(conn):
+    return conn.execute("SELECT COALESCE(MAX(seq), 0) + 1 FROM attempts").fetchone()[0]
+
+
+def _retire(conn, attempt_id, status):
+    conn.execute("UPDATE attempts SET status=? WHERE attempt_id=?", (status, attempt_id))
+    conn.execute(
+        "UPDATE task_leases SET status='released' WHERE lease_id=? AND status='active'",
+        (attempt_id,),
+    )
+
+
+def _pending_effects(conn, attempt_id):
+    return conn.execute(
+        "SELECT 1 FROM attempt_effects WHERE attempt_id=? AND reconciled_at IS NULL LIMIT 1",
+        (attempt_id,),
+    ).fetchone() is not None
+
+
+def record_launch_intent(conn, attempt_id, token, request_key, *, branch=None):
+    """Persist the exact launch identity before a dispatcher spawns a worker."""
+    with _write_transaction(conn):
+        return token_valid(conn, token) and conn.execute(
+            """UPDATE attempts SET status='launching', branch=COALESCE(branch, ?)
+               WHERE attempt_id=? AND token=? AND request_key=? AND status='active'""",
+            (branch, attempt_id, token, request_key),
+        ).rowcount == 1
+
+
+def start_worker(conn, attempt_id, token, request_key):
+    """Consume the launch intent exactly once across all worker processes."""
+    with _write_transaction(conn):
+        return token_valid(conn, token) and conn.execute(
+            """UPDATE attempts SET status='running'
+               WHERE attempt_id=? AND token=? AND request_key=? AND status='launching'""",
+            (attempt_id, token, request_key),
+        ).rowcount == 1
+
+
+def check_protected_write(conn, attempt_id, token):
+    return bool(attempt_id) and _current_token(conn, token, attempt_id=attempt_id, running=True)
+
+
+def renew(conn, attempt_id, token):
+    with _write_transaction(conn):
+        now = _now()
+        heartbeat = _timestamp(now)
+        expiry = _timestamp(now + timedelta(seconds=coordination_config.get("lease_seconds")))
+        if not token_valid(conn, token) or conn.execute(
+            f"""UPDATE attempts SET heartbeat_at=?, expires_at=?
+                WHERE attempt_id=? AND token=? AND status IN {_LIVE}""",
+            (heartbeat, expiry, attempt_id, token),
+        ).rowcount != 1:
+            return False
+        conn.execute(
+            "UPDATE task_leases SET heartbeat_at=?, expires_at=? WHERE lease_id=? AND status='active'",
+            (heartbeat, expiry, attempt_id),
         )
-        conn.execute("UPDATE attempts SET status='failed' WHERE token=? AND status='active'", (token,))
+        return True
+
+
+def complete(conn, attempt_id, token):
+    """Settle a running worker, holding uncertain effects for reconciliation."""
+    with _write_transaction(conn):
+        if not check_protected_write(conn, attempt_id, token):
+            return False
+        if _pending_effects(conn, attempt_id):
+            _park(conn, attempt_id, _now())
+        else:
+            _retire(conn, attempt_id, "completed")
+        return True
+
+
+def record_effect(conn, attempt_id, token, effect_key):
+    """Reserve an effect under the current token before sending it."""
+    with _write_transaction(conn):
+        return check_protected_write(conn, attempt_id, token) and conn.execute(
+            "INSERT OR IGNORE INTO attempt_effects (attempt_id, effect_key) VALUES (?, ?)",
+            (attempt_id, effect_key),
+        ).rowcount == 1
+
+
+def reconcile_effect(conn, attempt_id, effect_key):
+    """Record TPM's verified disposition of an effect."""
+    with _write_transaction(conn):
+        return conn.execute(
+            """UPDATE attempt_effects SET reconciled_at=?
+               WHERE attempt_id=? AND effect_key=? AND reconciled_at IS NULL""",
+            (_timestamp(_now()), attempt_id, effect_key),
+        ).rowcount == 1
+
+
+def _park(conn, attempt_id, now):
+    conn.execute(
+        "UPDATE attempts SET status='parked', parked_at=? WHERE attempt_id=?",
+        (_timestamp(now), attempt_id),
+    )
+
+
+def park(conn, attempt_id, token, *, now=None):
+    with _write_transaction(conn):
+        if not check_protected_write(conn, attempt_id, token):
+            return False
+        _park(conn, attempt_id, now or _now())
+        return True
+
+
+def yield_attempt(conn, attempt_id, token):
+    """Fence first and hold ownership until TPM reconciles prior effects."""
+    with _write_transaction(conn):
+        row = conn.execute(
+            """SELECT status FROM attempts JOIN coordinator_meta
+               ON key='incarnation' AND value=incarnation WHERE attempt_id=? AND token=?""",
+            (attempt_id, token),
+        ).fetchone()
+        if not row or (row[0] not in ("parked", "yielding") and not token_valid(conn, token)):
+            return False
+        conn.execute("UPDATE attempts SET status='yielding' WHERE attempt_id=?", (attempt_id,))
+        if _pending_effects(conn, attempt_id):
+            return False
+        _retire(conn, attempt_id, "yielded")
+        return True
+
+
+def takeover(conn, attempt_id, new_session, *, now=None):
+    """Apply TPM's authorized transfer, preserving the branch and scope order."""
+    now = now or _now()
+    with _write_transaction(conn):
+        if _metadata(conn, "restore_pending"):
+            return None
+        row = conn.execute(
+            f"""SELECT work_item_id, purpose, branch, COALESCE(scope_order, seq), harness
+                FROM attempts WHERE attempt_id=? AND status IN {_HELD}""",
+            (attempt_id,),
+        ).fetchone()
+        if not row:
+            return None
+        item, purpose, branch, scope_order, harness = row
+        conn.execute(
+            """UPDATE attempts SET status='revoking', reconcile_at=COALESCE(reconcile_at, ?)
+               WHERE attempt_id=?""",
+            (_timestamp(now), attempt_id),
+        )
+        if _pending_effects(conn, attempt_id):
+            return None
+        _retire(conn, attempt_id, "revoked")
+        incarnation = current_incarnation(conn)
+        seq = _next_sequence(conn)
+        replacement = f"lease-{uuid4().hex}"
+        request_key = uuid4().hex
+        token = f"{incarnation}:{seq}:{uuid4().hex}"
+        expiry = now + timedelta(seconds=coordination_config.get("lease_seconds"))
+        conn.execute(
+            """INSERT INTO attempts (attempt_id, work_item_id, purpose, incarnation, seq, token,
+                   owner_session, request_key, status, branch, harness, heartbeat_at, expires_at, scope_order)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?, ?, ?, ?)""",
+            (replacement, item, purpose, incarnation, seq, token, new_session, request_key,
+             branch, harness, _timestamp(now), _timestamp(expiry), scope_order),
+        )
+        review = review_assignment(conn, attempt_id)
+        if review:
+            _set_metadata(conn, f"review:{replacement}", review)
+        return dict(attempt_id=replacement, token=token, request_key=request_key,
+                    seq=seq, branch=branch, scope_order=scope_order)
+
+
+def recover(conn, now=None):
+    """Abandon expired launch intents whose workers never consumed the CAS."""
+    with _write_transaction(conn):
+        for (attempt_id,) in conn.execute(
+            "SELECT attempt_id FROM attempts WHERE status='launching' AND expires_at<=?",
+            (_timestamp(now or _now()),),
+        ).fetchall():
+            _retire(conn, attempt_id, "abandoned")
+
+
+def reconcile_uncertain(conn):
+    """Reopen admission only after all prior-incarnation effects are resolved."""
+    with _write_transaction(conn):
+        incarnation = current_incarnation(conn)
+        if conn.execute(
+            """SELECT 1 FROM attempt_effects e JOIN attempts a USING (attempt_id)
+               WHERE a.incarnation<>? AND e.reconciled_at IS NULL LIMIT 1""",
+            (incarnation,),
+        ).fetchone():
+            return False
+        for (attempt_id,) in conn.execute(
+            f"SELECT attempt_id FROM attempts WHERE incarnation<>? AND status IN {_HELD}",
+            (incarnation,),
+        ).fetchall():
+            _retire(conn, attempt_id, "abandoned")
+        _set_metadata(conn, "restore_pending", False)
+        return True
+
+
+def enforce_deadlines(conn, now=None):
+    """Alert the pilot owner once per breached deadline, retaining ownership."""
+    from synlynk.sentinel import _write_sentinel_alert
+
+    now = now or _now()
+    owner = coordination_config.get("alert_owner")
+    with _write_transaction(conn):
+        for prefix, timestamp, condition in (
+            ("park", "parked_at", "1"),
+            ("reconcile", "reconcile_at", """EXISTS (
+                SELECT 1 FROM attempt_effects e
+                WHERE e.attempt_id=attempts.attempt_id AND e.reconciled_at IS NULL)"""),
+        ):
+            hours = coordination_config.get(f"{prefix}_deadline_hours")
+            cutoff = _timestamp(now - timedelta(hours=hours))
+            for (attempt_id,) in conn.execute(
+                f"""SELECT attempt_id FROM attempts WHERE status IN {_HELD}
+                    AND {timestamp}<=? AND {prefix}_alerted=0 AND {condition}""",
+                (cutoff,),
+            ).fetchall():
+                _write_sentinel_alert("WARNING", f"COORDINATION_{prefix.upper()}_DEADLINE",
+                                      f"{owner}: attempt {attempt_id} exceeded its {hours}h {prefix} deadline")
+                conn.execute(
+                    f"UPDATE attempts SET {prefix}_alerted=1 WHERE attempt_id=?", (attempt_id,),
+                )

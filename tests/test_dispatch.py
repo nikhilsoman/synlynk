@@ -3487,9 +3487,12 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
     assert len(runner_calls) == 1
     assert "## How to Verify" not in Path(runner_calls[0]["prompt_file"]).read_text()
     assert runner_calls[0]["aider_args"]
-    assert spawned[0][0] == ["python", "-m", "synlynk.local_pilot_runner"]
-    assert spawned[0][1]["env"]["OPENAI_API_KEY"] == "local-pilot-test-key"
-    assert "GH_TOKEN" not in spawned[0][1]["env"]
+    command, spawn_kwargs = spawned[0]
+    assert command[1].endswith("/coordinator_worker.py")
+    assert command[2:] == ["python", "-m", "synlynk.local_pilot_runner"]
+    worker_env = spawn_kwargs["env"]
+    assert worker_env["OPENAI_API_KEY"] == "local-pilot-test-key"
+    assert "GH_TOKEN" not in worker_env
     expected_receipt = {
         **{key: value for key, value in receipt_payload.items() if key != "dispatch_key"},
         "cohort": "validation",
@@ -3508,10 +3511,16 @@ def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(pr
             "FROM local_pilot_evidence WHERE job_id = ?",
             (job["id"],),
         ).fetchone()
+        intent = conn.execute(
+            "SELECT status, token, request_key FROM attempts WHERE attempt_id=?",
+            (worker_env["SYNLYNK_ATTEMPT_ID"],),
+        ).fetchone()
     finally:
         conn.close()
 
     assert evidence == ("validation", "test_summary", "pending", "pending")
+    assert tuple(intent) == ("launching", worker_env["SYNLYNK_ATTEMPT_TOKEN"],
+                             worker_env["SYNLYNK_ATTEMPT_REQUEST"])
 
 
 def test_disabled_local_pilot_uses_frontier_without_creating_ledger_evidence(project_dir, monkeypatch):
