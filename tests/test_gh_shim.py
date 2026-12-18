@@ -571,3 +571,104 @@ def test_shadow_set_follows_policy_key(tmp_path, monkeypatch):
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE) is None
     policy.write_text("not json")
     assert gh_shim.shadow_harness_refusal(["pr", "merge", "1"], env=_MUSE)   # malformed policy fails closed
+
+
+
+def test_gh_shim_harness_name_extraction():
+    """Test that harness name is correctly extracted from environment."""
+    from synlynk.gh_shim import _get_harness_name
+    
+    assert _get_harness_name({"CLAUDECODE": "1"}) == "claude"
+    assert _get_harness_name({"GEMINI_CLI": "1"}) == "gemini"
+    assert _get_harness_name({"GROK_BUILD": "1"}) == "grok"
+    assert _get_harness_name({"CODEX_SANDBOX": "1"}) == "codex"
+    assert _get_harness_name({"ANTIGRAVITY": "1"}) == "agy"
+    assert _get_harness_name({}) is None
+    assert _get_harness_name({"CLAUDECODE": "", "GEMINI_CLI": "1"}) == "gemini"
+
+
+def test_gh_shim_session_registration_non_harness():
+    """Test that non-harness sessions are not registered."""
+    from synlynk.gh_shim import register_or_heartbeat_session
+    
+    result = register_or_heartbeat_session({})
+    assert result is None
+
+
+def test_gh_shim_session_registration_harness():
+    """Test that harness sessions are registered."""
+    from synlynk.gh_shim import register_or_heartbeat_session
+    
+    env = {
+        "CLAUDECODE": "1",
+        "SYNLYNK_GH_ROLE": "dev",
+    }
+    result = register_or_heartbeat_session(env)
+    assert result is not None
+    assert result.startswith("sess-")
+
+
+def test_gh_shim_session_registration_with_existing_session_id():
+    """Test that existing session_id is re-registered/heartbeated."""
+    from synlynk.gh_shim import register_or_heartbeat_session
+    from synlynk.session import register_session, get_active_sessions
+    
+    # Register initial session
+    reg = register_session("claude", session_id="existing-sess")
+    
+    env = {
+        "CLAUDECODE": "1",
+        "SYNLYNK_GH_ROLE": "dev",
+        "SYNLYNK_SESSION_ID": "existing-sess",
+    }
+    
+    result = register_or_heartbeat_session(env)
+    assert result == "existing-sess"
+    
+    # Verify session is still active
+    active = get_active_sessions()
+    ids = [s["session_id"] for s in active if s["session_id"] == "existing-sess"]
+    assert len(ids) > 0
+
+
+def test_fresh_ledger_supplied_session_and_repeated_calls(tmp_path, monkeypatch):
+    import sqlite3
+    import synlynk
+    from synlynk.gh_shim import register_or_heartbeat_session
+
+    path = tmp_path / "ledger.db"
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(path, isolation_level=None))
+    env = {"CLAUDECODE": "1", "SYNLYNK_SESSION_ID": "owner-1"}
+    assert register_or_heartbeat_session(env) == "owner-1"
+    assert register_or_heartbeat_session(env) == "owner-1"
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT session_id FROM session_registry").fetchall() == [("owner-1",)]
+
+
+def test_dispatch_owner_identity_is_stable(tmp_path, monkeypatch):
+    import sqlite3
+    import synlynk
+    from synlynk.gh_shim import register_or_heartbeat_session
+
+    path = tmp_path / "ledger.db"
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(path, isolation_level=None))
+    env = {"SYNLYNK_HARNESS": "1", "SYNLYNK_HARNESS_NAME": "claude", "SYNLYNK_JOB_ID": "job-123"}
+    assert register_or_heartbeat_session(env) == "dispatch:claude:job-123"
+    assert register_or_heartbeat_session(env) == "dispatch:claude:job-123"
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT session_id FROM session_registry").fetchall() == [("dispatch:claude:job-123",)]
+
+
+def test_unsupplied_identity_is_stable_for_process(tmp_path, monkeypatch):
+    import sqlite3
+    import synlynk
+    from synlynk.gh_shim import register_or_heartbeat_session
+
+    path = tmp_path / "ledger.db"
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(path, isolation_level=None))
+    env = {"CLAUDECODE": "1"}
+    first = register_or_heartbeat_session(env)
+    assert first is not None
+    assert register_or_heartbeat_session(env) == first
+    with sqlite3.connect(path) as conn:
+        assert conn.execute("SELECT session_id FROM session_registry").fetchall() == [(first,)]
