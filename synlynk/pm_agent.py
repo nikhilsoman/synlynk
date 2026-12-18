@@ -255,8 +255,10 @@ def cmd_pm_wake() -> dict:
     resolves a missing goal link.
     """
     from synlynk.db import _get_db
+    from synlynk.coordinator import enforce_deadlines
 
     conn = _get_db()
+    enforce_deadlines(conn)
     rows = conn.execute(
         "SELECT id, complexity_tier FROM backlog_items "
         "WHERE status IN ('tpm_drafted', 'needs_pm_priority_input')"

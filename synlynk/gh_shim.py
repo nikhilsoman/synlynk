@@ -14,10 +14,13 @@ import hashlib
 import re
 import shlex
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
 from datetime import datetime, timezone
+from contextlib import closing
+from pathlib import Path
 from typing import Mapping, Optional
 
 
@@ -363,11 +366,49 @@ def instruction_receipt_merge_refusal(args: list, env: Optional[Mapping[str, str
     )
 
 
+def coordination_write_refusal(args: list, env: Mapping[str, str]) -> Optional[str]:
+    """Require the current running token at managed GitHub write entry points."""
+    db = env.get("SYNLYNK_COORDINATION_DB")
+    attempt = env.get("SYNLYNK_ATTEMPT_ID")
+    token = env.get("SYNLYNK_ATTEMPT_TOKEN")
+    if not any((db, attempt, token, env.get("SYNLYNK_ATTEMPT_REQUEST"))):
+        return None
+    commands, tokens = _gh_positionals(args)
+    writes = {
+        "pr": {"create", "edit", "close", "reopen", "merge", "review", "comment", "update-branch",
+               "ready", "lock", "unlock", "revert"},
+        "issue": {"create", "edit", "close", "reopen", "comment", "delete", "transfer", "lock",
+                  "unlock", "pin", "unpin"},
+        "release": {"create", "edit", "delete", "upload", "delete-asset"},
+    }
+    protected = len(commands) >= 2 and commands[1] in writes.get(commands[0], ())
+    if commands and commands[0] == "api":
+        protected = any(
+            t in ("-f", "-F", "--field", "--raw-field", "-X", "--method")
+            or t.startswith(("--field=", "--raw-field=", "--method=", "-X"))
+            or _is_input_flag(t)
+            for t in tokens
+        )
+    if not protected:
+        return None
+    if db and attempt and token:
+        from synlynk.coordinator import check_protected_write
+
+        try:
+            with closing(sqlite3.connect(Path(db).as_uri() + "?mode=ro", uri=True)) as conn:
+                if check_protected_write(conn, attempt, token):
+                    return None
+        except (sqlite3.Error, ValueError):
+            pass
+    return "synlynk gh refused: coordination attempt is stale or unavailable"
+
+
 def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
     child_env = dict(env if env is not None else os.environ)
     # Register or heartbeat the session for multi-harness coordination tracking
     register_or_heartbeat_session(child_env)
-    refusal = instruction_receipt_merge_refusal(args, env=child_env)
+    refusal = (instruction_receipt_merge_refusal(args, env=child_env)
+               or coordination_write_refusal(args, child_env))
     if refusal:
         print(refusal, file=sys.stderr)
         return 1
@@ -422,7 +463,8 @@ def run_gh(args: list, *, env: Optional[Mapping[str, str]] = None, **kwargs):
     its cached App token before invoking the real binary.
     """
     child_env = dict(env if env is not None else os.environ)
-    refusal = instruction_receipt_merge_refusal(args, env=child_env)
+    refusal = (instruction_receipt_merge_refusal(args, env=child_env)
+               or coordination_write_refusal(args, child_env))
     if refusal:
         return subprocess.CompletedProcess(
             ["gh"] + list(args), 1, "", refusal + "\n"

@@ -159,14 +159,11 @@ def test_cmd_pm_sweep_malformed_output_exits_nonzero(tmp_path, monkeypatch, caps
 
 
 def _pm_wake_db(tmp_path, monkeypatch):
-    """Point cmd_pm_wake at a throwaway db with a minimal backlog_items table."""
+    """Point cmd_pm_wake at a migrated throwaway workspace ledger."""
+    from synlynk import _get_db
+
     db_path = str(tmp_path / "state.db")
-    conn = sqlite3.connect(db_path)
-    conn.execute(
-        "CREATE TABLE backlog_items (id INTEGER PRIMARY KEY AUTOINCREMENT, "
-        "title TEXT, complexity_tier INTEGER, status TEXT, priority INTEGER)"
-    )
-    conn.commit()
+    conn = _get_db(db_path)
     monkeypatch.setattr(
         "synlynk.db._get_db", lambda *a, **kw: sqlite3.connect(db_path)
     )
@@ -208,8 +205,8 @@ def test_cmd_pm_wake_leaves_needs_architect_input_untouched(
 ):
     db_path, conn = _pm_wake_db(tmp_path, monkeypatch)
     row_id = conn.execute(
-        "INSERT INTO backlog_items (title, complexity_tier, status) "
-        "VALUES ('ambiguous work', 3, 'needs_architect_input')"
+        "INSERT INTO backlog_items (title, complexity_tier, status, priority) "
+        "VALUES ('ambiguous work', 3, 'needs_architect_input', 4)"
     ).lastrowid
     conn.commit()
     conn.close()
@@ -218,7 +215,7 @@ def test_cmd_pm_wake_leaves_needs_architect_input_untouched(
 
     status, priority = _backlog_row(db_path, row_id)
     assert status == "needs_architect_input"
-    assert priority is None
+    assert priority == 4
     assert result["approved"] == 0
     assert result["escalated"] == 1
     out = capsys.readouterr().out
