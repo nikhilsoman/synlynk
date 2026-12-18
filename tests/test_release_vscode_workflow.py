@@ -116,6 +116,9 @@ def test_release_vscode_workflow_requires_approval_and_marks_completion():
     ("vsce_outcome", "ovsx_outcome", "can_complete"),
     [
         ("skipped", "skipped", False),
+        ("skipped", "success", False),
+        ("success", "skipped", False),
+        ("failure", "failure", False),
         ("failure", "skipped", False),
         ("skipped", "failure", False),
         ("success", "success", True),
@@ -145,7 +148,7 @@ def test_completion_requires_successful_publication(vsce_outcome, ovsx_outcome, 
     for name, outcome in (("vsce", vsce_outcome), ("ovsx", ovsx_outcome)):
         script = script.replace(f"${{{{ steps.{publishers[name]['id']}.outcome }}}}", outcome)
     result = subprocess.run(["bash", "-e", "-c", script], capture_output=True, text=True)
-    publish_succeeded = result.returncode == 0 and (vsce_outcome, ovsx_outcome) == ("success", "success")
+    publish_succeeded = result.returncode == 0
     assert "publish" in _needs_list(jobs["mark-complete"])
     assert not re.search(r"\b(always|failure|cancelled)\s*\(", str(jobs["mark-complete"].get("if") or ""))
     assert publish_succeeded is can_complete

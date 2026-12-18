@@ -84,8 +84,8 @@ jobs:
 
       - name: Require successful publication
         run: |
-          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] && [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
-            echo "No registry publication succeeded" >&2
+          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] || [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
+            echo "Both registry publications must succeed" >&2
             exit 1
           fi
 
