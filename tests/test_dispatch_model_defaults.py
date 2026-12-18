@@ -28,10 +28,17 @@ def test_default_models_by_tier_parity_with_catalog():
         assert tier in catalog_tiers, f"Missing tier {tier} in catalog"
 
         # Check agy tier alignment
-        assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
+        if tier == MODEL_TIER_REASONING:
+            assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == "gemini-4-hydrogen-high"
+        else:
+            assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
 
         # Check codex tier alignment
-        expected_codex = "gpt-6.1-terra" if tier == MODEL_TIER_PRO else "gpt-5.6-luna"
+        expected_codex = {
+            MODEL_TIER_FAST: "gpt-5.6-luna",
+            MODEL_TIER_PRO: "gpt-6.1-terra",
+            MODEL_TIER_REASONING: "gpt-6.2-sol",
+        }[tier]
         assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == expected_codex
 
         # Check grok tier alignment
@@ -46,5 +53,34 @@ def test_resolve_dispatch_model_agy_resolves_to_2026_models():
     pro_res = resolve_dispatch_model("agy", "multi-file refactor", model_tier="pro")
     assert pro_res["resolved_model"] == "gemini-4-hydrogen-high"
 
-    reasoning_res = resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
-    assert reasoning_res["resolved_model"] == "claude-opus-4-6-thinking"
+    with pytest.raises(ValueError, match=r"agy.*claude-opus-4-6-thinking"):
+        resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
+
+
+def test_resolve_dispatch_model_rejects_denied_harness_model_pair(monkeypatch):
+    """Denied (harness, model) pairs raise ValueError both via --model and tier resolution."""
+    with pytest.raises(ValueError) as exc_info:
+        resolve_dispatch_model(
+            "agy",
+            "simple syntax validation",
+            model="claude-opus-4-6-thinking",
+        )
+    msg = str(exc_info.value)
+    assert "agy" in msg
+    assert "claude-opus-4-6-thinking" in msg
+    assert "not supported" in msg.lower() or "always fails" in msg.lower()
+
+    monkeypatch.setattr(
+        "synlynk.models.resolve_tier_model",
+        lambda tier, harness, repo_path=None: "claude-opus-4-6-thinking",
+    )
+    with pytest.raises(ValueError, match=r"agy.*claude-opus-4-6-thinking"):
+        resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
+
+    allowed = resolve_dispatch_model(
+        "agy",
+        "architecture design",
+        model="gemini-4-hydrogen-high",
+        model_tier="reasoning",
+    )
+    assert allowed["resolved_model"] == "gemini-4-hydrogen-high"

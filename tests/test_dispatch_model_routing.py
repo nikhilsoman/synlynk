@@ -217,3 +217,69 @@ def test_codex_dispatch_probes_config_toml_when_unspecified(tmp_path, monkeypatc
         repo_root=str(tmp_path),
     )
     assert routed["resolved_model"] == "gpt-5.6-luna"
+
+
+@pytest.mark.parametrize(
+    "task_type",
+    ["implement", "test", "refactor", "cli-plumbing", "infra", "js", "canvas"],
+)
+def test_resolve_model_tier_floors_code_writing_task_types_at_pro(task_type):
+    assert resolve_model_tier("short brief", task_type=task_type) == MODEL_TIER_PRO
+    assert resolve_model_tier("short brief", role="architect", task_type=task_type) == MODEL_TIER_REASONING
+
+
+@pytest.mark.parametrize(
+    "task_type",
+    ["content", "templates", "css", "subpages"],
+)
+def test_resolve_model_tier_keeps_fast_for_non_code_task_types(task_type):
+    assert resolve_model_tier("update copy", task_type=task_type) == MODEL_TIER_FAST
+
+
+def test_resolve_model_tier_keeps_fast_for_docs_only_brief():
+    assert resolve_model_tier("update docs in README") == MODEL_TIER_FAST
+
+
+def test_resolve_dispatch_model_haiku_guard_for_implement_and_test(tmp_path):
+    for task_type in ("implement", "test"):
+        with pytest.raises(ValueError) as exc_info:
+            resolve_dispatch_model(
+                "claude",
+                "fix the bug",
+                task_type=task_type,
+                model="claude-haiku-4-5-20251001",
+                repo_root=str(tmp_path),
+            )
+        msg = str(exc_info.value).lower()
+        assert "300" in msg
+        assert "brief" in msg
+        assert "another model" in msg or "choose another" in msg
+
+    full_brief = "Implement the dispatch routing guard with full context. " * 6
+    assert len(full_brief) >= 300
+    allowed = resolve_dispatch_model(
+        "claude",
+        full_brief,
+        task_type="implement",
+        model="claude-haiku-4-5-20251001",
+        repo_root=str(tmp_path),
+    )
+    assert allowed["resolved_model"] == "claude-haiku-4-5-20251001"
+
+    content_allowed = resolve_dispatch_model(
+        "claude",
+        "update copy",
+        task_type="content",
+        model="claude-haiku-4-5-20251001",
+        repo_root=str(tmp_path),
+    )
+    assert content_allowed["resolved_model"] == "claude-haiku-4-5-20251001"
+
+    sonnet_allowed = resolve_dispatch_model(
+        "claude",
+        "fix the bug",
+        task_type="implement",
+        model="claude-sonnet-5",
+        repo_root=str(tmp_path),
+    )
+    assert sonnet_allowed["resolved_model"] == "claude-sonnet-5"
