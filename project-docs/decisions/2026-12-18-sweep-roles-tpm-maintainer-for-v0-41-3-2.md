@@ -3,7 +3,7 @@
 decision_id: dec-a4563a05
 topic: "# Sweep roles (TPM + MAINTAINER) for v0.41.3: mechanism decision brief (2026-12-18)
 
-Question for the DECIDE panel: choose among options 1, 2 and 3 below, and decide whether permission should be one mechanism (autonomy level) rather than four overlapping vocabularies.
+Question for the DECIDE panel: choose among options 1, 2, 3 and the proposed hybrid (option 4) below, and decide whether permission should be one mechanism (autonomy level) rather than four overlapping vocabularies.
 
 ## Owner statements (2026-12-18)
 - TPM and MAINTAINER were previously operational at L1/L2/L3 autonomy postures and generated proposals from their charter scopes. They were derailed last week by roadmap drift and related issues.
@@ -50,7 +50,7 @@ status: approved
 ## Topic
 # Sweep roles (TPM + MAINTAINER) for v0.41.3: mechanism decision brief (2026-12-18)
 
-Question for the DECIDE panel: choose among options 1, 2 and 3 below, and decide whether permission should be one mechanism (autonomy level) rather than four overlapping vocabularies.
+Question for the DECIDE panel: choose among options 1, 2, 3 and the proposed hybrid (option 4) below, and decide whether permission should be one mechanism (autonomy level) rather than four overlapping vocabularies.
 
 ## Owner statements (2026-12-18)
 - TPM and MAINTAINER were previously operational at L1/L2/L3 autonomy postures and generated proposals from their charter scopes. They were derailed last week by roadmap drift and related issues.
