@@ -42,6 +42,7 @@ from synlynk.migrations.m0047_backlog_priority import MIGRATION as M0047
 from synlynk.migrations.m0048_terminal_outbox import MIGRATION as M0048
 from synlynk.migrations.m0049_coordinator_ledger import MIGRATION as M0049
 from synlynk.migrations.m0050_attempt_fencing import MIGRATION as M0050
+from synlynk.migrations.m0051_write_reservations import MIGRATION as M0051
 from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
@@ -50,7 +51,7 @@ MIGRATIONS: list[Migration] = [
     M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023,
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
-    M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050,
+    M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051,
 ]
 
 
@@ -77,7 +78,7 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         # These migrations avoid executescript, so their schema changes,
         # version markers, and history entries can be committed atomically.
         # Earlier migrations predate this contract and may use executescript.
-        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version}:
+        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version, M0051.version}:
             with write_transaction(conn):
                 migration.up(conn)
                 conn.execute(f"PRAGMA user_version = {migration.version}")
