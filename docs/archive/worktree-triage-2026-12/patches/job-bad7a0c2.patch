@@ -1,0 +1,58 @@
+diff --git a/synlynk/_constants.py b/synlynk/_constants.py
+index 98197b1b..45b081bd 100644
+--- a/synlynk/_constants.py
++++ b/synlynk/_constants.py
+@@ -235,6 +235,14 @@ HARNESS_CAPABILITY_BASELINES = {
+             "required_endpoints": ["cli-chat-proxy.grok.com:443"],
+             "optional_endpoints": [],
+         },
++        # Stitch is supported by the Grok tool surface, but this local
++        # harness has not been configured with a Stitch server yet.
++        "mcp_servers": {
++            "stitch": {
++                "status": "unconfigured",
++                "config_path": "~/.grok/config.toml",
++            },
++        },
+         "auth_check": {
+             "probe": ["grok", "--version"],
+             "unauthenticated_markers": [
+@@ -335,6 +343,14 @@ HARNESS_CAPABILITY_BASELINES = {
+             "required_endpoints": [],
+             "optional_endpoints": [],
+         },
++        # Muse's MCP integration has not been independently verified, so do
++        # not advertise Stitch as available or invent a config path.
++        "mcp_servers": {
++            "stitch": {
++                "status": "unconfirmed",
++                "config_path": None,
++            },
++        },
+         "auth_check": {
+             "probe": ["muse", "--version"],
+             "unauthenticated_markers": [
+diff --git a/tests/test_synlynk.py b/tests/test_synlynk.py
+index 6ffca5c3..4c313e6e 100644
+--- a/tests/test_synlynk.py
++++ b/tests/test_synlynk.py
+@@ -68,6 +68,19 @@ def test_agent_capability_baselines_exist():
+     assert synlynk.HARNESS_CAPABILITY_BASELINES["local"]["dispatch_flags"]["required_flags"] == ["--no-auto-commits", "--yes-always"]
+ 
+ 
++def test_stitch_mcp_baseline_status_is_explicit_for_grok_and_muse():
++    baselines = synlynk.HARNESS_CAPABILITY_BASELINES
++
++    assert baselines["grok"]["mcp_servers"]["stitch"] == {
++        "status": "unconfigured",
++        "config_path": "~/.grok/config.toml",
++    }
++    assert baselines["muse"]["mcp_servers"]["stitch"] == {
++        "status": "unconfirmed",
++        "config_path": None,
++    }
++
++
+ def test_can_gh_write_baselines_match_live_verified_reality():
+     from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+ 

@@ -140,3 +140,13 @@ flowchart TD
   2. Deploy the Opt-In Anonymous Telemetry pipeline (GA4 + BigQuery).
   3. Publish the live public **Synaptic AI Capability Index**.
   4. Launch ephemeral cloud swarm runners on AWS Spot Docker.
+
+### Future Scope: Agent Economy & Provider Ecosystem (next review round)
+
+The following capabilities remain intentionally deferred until the next roadmap review. They should be treated as a coordinated future-scope arc, not as commitments in the current Agent Studio or Horizon 3 delivery plan:
+
+1. **Agent marketplace:** portable, discoverable agent identities and charters that can be published, installed, versioned, and governed across workspaces.
+2. **Tool-provider ecosystem:** a capability and provider surface for third-party tools, MCP servers, and execution services, with trust, permissions, provenance, and compatibility checks.
+3. **Token-bidding economics:** an opt-in allocation and pricing model in which agents or providers can bid for token/compute work, subject to workspace budgets, safety policy, and auditable settlement.
+
+These items depend on the identity, capability-registry, trust-gate, workspace, and telemetry seams above. The next review should decide product boundaries, economic assumptions, and governance requirements before any implementation plan is created. Governing goal: `goal-a222b393`.

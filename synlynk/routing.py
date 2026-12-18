@@ -54,6 +54,24 @@ SCORE_WEIGHTS = {
 logger = logging.getLogger(__name__)
 
 
+def muse_eligible(task_type: str, policy_path: str = ".synlynk/policy.json") -> bool:
+    """Return whether policy permits Muse as a binding candidate for a task."""
+    if task_type not in {"implement", "test", "gh_write"}:
+        return False
+    try:
+        with open(policy_path, encoding="utf-8") as handle:
+            policy = json.load(handle)
+        allocation = policy["overrides"]["dev_authority"]["task_allocation"][task_type]
+        candidates = [allocation.get("harness"), *allocation.get("fallback", [])]
+        if "muse" not in candidates:
+            return False
+        if task_type == "gh_write":
+            return bool(policy["capability_policy"]["eligibility"]["muse"]["can_gh_write"])
+        return True
+    except (OSError, KeyError, TypeError, ValueError):
+        return False
+
+
 def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int:
     columns = {
         row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)").fetchall()

@@ -88,6 +88,51 @@ def test_roadmap_arcs_view_surfaces_null_uid_on_divergence(tmp_path, monkeypatch
         conn.close()
 
 
+def test_roadmap_arcs_view_exposes_release_anchor(tmp_path, monkeypatch):
+    import synlynk
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, "
+            "arc_release_anchor, placement_status) VALUES "
+            "('goal-1', 'Outcome', 'crit', 'active', 'arc-1', '0.41.0', 'placed')"
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT version, release_anchor FROM roadmap_arcs WHERE version='arc-1'"
+        ).fetchone()
+        assert row == ("arc-1", "0.41.0")
+    finally:
+        conn.close()
+
+
+def test_roadmap_arcs_insert_trigger_writes_release_anchor(tmp_path, monkeypatch):
+    import synlynk
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO roadmap_arcs (goal_id, version, title, status, release_anchor) VALUES "
+            "('goal-2', 'arc-2', 'Second Arc', 'planned', '0.42.0')"
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT arc_version, arc_release_anchor FROM goals WHERE goal_id='goal-2'"
+        ).fetchone()
+        assert row == ("arc-2", "0.42.0")
+    finally:
+        conn.close()
+
+
 def test_roadmap_phases_view_surfaces_null_uid_on_divergence(tmp_path, monkeypatch):
     import synlynk
 

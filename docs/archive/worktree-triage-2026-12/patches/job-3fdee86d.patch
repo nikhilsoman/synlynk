@@ -1,0 +1,60 @@
+diff --git a/.github/workflows/remote-node.yml b/.github/workflows/remote-node.yml
+index 939091aa..88964590 100644
+--- a/.github/workflows/remote-node.yml
++++ b/.github/workflows/remote-node.yml
+@@ -81,6 +81,8 @@ jobs:
+           TIMEOUT_MINUTES: ${{ inputs.timeout_minutes || 15 }}
+           RUN_ID: ${{ github.run_id }}
+           ISSUE_NUMBER: ${{ github.event.issue.number || '' }}
++          REPOSITORY: ${{ github.repository }}
++          REPOSITORY_REF: ${{ github.ref_name }}
+         run: |
+           set -Eeuo pipefail
+           : "${AMI_ID:?Set workflow input ami_id or AWS_AMI_ID repository variable}"
+@@ -113,6 +115,10 @@ jobs:
+           echo "key_name=$key_name" >> "$GITHUB_OUTPUT"
+ 
+           command_b64=$(printf '%s' "$COMMAND" | base64 | tr -d '\n')
++          repository_ref="$REPOSITORY_REF"
++          if [ -z "$repository_ref" ]; then
++            repository_ref="main"
++          fi
+           user_data=$(mktemp)
+           trap 'rm -f "$user_data" "$key_file"' EXIT
+           cat > "$user_data" <<EOF
+@@ -122,9 +128,16 @@ jobs:
+           finish() { shutdown -h now || true; }
+           trap finish EXIT
+           shutdown -h +${TIMEOUT_MINUTES} || true
++          command -v git >/dev/null
++          command -v python3 >/dev/null
++          rm -rf /opt/synlynk
++          git clone --depth 1 --branch '${repository_ref}' 'https://github.com/${REPOSITORY}.git' /opt/synlynk
++          cd /opt/synlynk
++          python3 -m pip install .
++          synlynk --version
+           command_b64='$command_b64'
+           command="\$(printf '%s' \"\$command_b64\" | base64 -d)"
+-          timeout --signal=TERM --kill-after=30s "${TIMEOUT_MINUTES}m" bash -lc "\$command"
++          timeout --signal=TERM --kill-after=30s "${TIMEOUT_MINUTES}m" bash -lc "cd /opt/synlynk && \$command"
+           EOF
+ 
+           instance_id=$(aws ec2 run-instances \
+diff --git a/tests/test_remote_node_workflow.py b/tests/test_remote_node_workflow.py
+index 831a132a..cb4d1676 100644
+--- a/tests/test_remote_node_workflow.py
++++ b/tests/test_remote_node_workflow.py
+@@ -69,3 +69,13 @@ def test_remote_node_destroy_paths_are_fail_closed():
+     assert "github.event.action == 'unlabeled'" in text
+     assert "exit 1" in text
+     assert "describe-instances" in text
++
++
++def test_remote_node_bootstraps_repository_and_verifies_synlynk():
++    text = WORKFLOW.read_text(encoding="utf-8")
++
++    assert "github.repository" in text
++    assert "git clone" in text
++    assert "python3 -m pip install" in text
++    assert "synlynk --version" in text
++    assert "cd /opt/synlynk" in text
