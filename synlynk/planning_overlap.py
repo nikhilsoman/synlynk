@@ -45,6 +45,13 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS plan_canonical_heads (
+            epic TEXT PRIMARY KEY,
+            draft_id TEXT NOT NULL
+        )
+    """)
     
     conn.commit()
 
@@ -200,13 +207,36 @@ def promote(
     """
     _ensure_tables(conn)
     
-    # Simple CAS: check current head, promote if matches expected
-    conn.execute("""
-        UPDATE plan_drafts
-        SET promoted_at = CURRENT_TIMESTAMP
-        WHERE draft_id = ?
-    """, (draft_id,))
-    conn.commit()
+    conn.execute("BEGIN IMMEDIATE")
+    try:
+        draft = conn.execute(
+            "SELECT epic FROM plan_drafts WHERE draft_id = ?", (draft_id,)
+        ).fetchone()
+        if draft is None:
+            conn.rollback()
+            return {"promoted": False, "draft_id": draft_id, "reason": "draft_not_found"}
+        epic = draft[0]
+        head = conn.execute(
+            "SELECT draft_id FROM plan_canonical_heads WHERE epic = ?", (epic,)
+        ).fetchone()
+        current_head = head[0] if head else None
+        if current_head != expected_head:
+            conn.rollback()
+            return {
+                "promoted": False, "draft_id": draft_id,
+                "reason": "stale_head", "current_head": current_head,
+            }
+        conn.execute("""
+            INSERT INTO plan_canonical_heads (epic, draft_id) VALUES (?, ?)
+            ON CONFLICT(epic) DO UPDATE SET draft_id = excluded.draft_id
+        """, (epic, draft_id))
+        conn.execute("""
+            UPDATE plan_drafts SET promoted_at = CURRENT_TIMESTAMP WHERE draft_id = ?
+        """, (draft_id,))
+        conn.commit()
+    except BaseException:
+        conn.rollback()
+        raise
     
     return {
         "promoted": True,
