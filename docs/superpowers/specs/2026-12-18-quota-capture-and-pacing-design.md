@@ -22,7 +22,18 @@ Observed 2026-12-18, while running autonomous ticks:
 | Grok | `~/.grok/logs/unified.jsonl` billing line, written only after interactive `/usage` | weekly | stale unless `/usage` is run |
 | Muse | interactive `/usage` only (no known file or CLI source) | "Current" (resets 12:44 AM, so about a day or a 5h block) and weekly | none |
 
-Muse `/usage` sample supplied by the owner: Current 0% used, Weekly 7% used, reset text "Dec 7 at 5:30 AM". That reset date is in the past relative to 2026-12-18, so either the sample is from an older session or the display is stale; it must not be trusted as a current reading. Session totals shown (4.5M tokens, 53 turns, 49 observer calls) are per session and not a quota.
+Muse `/usage` samples supplied by the owner on 2026-12-18:
+
+| Sample | Current | Weekly | Session tokens |
+| --- | --- | --- | --- |
+| Earlier | 0% used, resets 12:44 AM | 7% used, resets "Dec 7 5:30 AM" | 4.5M total, 53 turns |
+| Latest | 0% used, resets 12:30 AM | 0% used, resets Dec 21 5:30 AM | 8.4M total, 77 turns |
+
+Reading these together:
+- The latest weekly reset (Dec 21, 5:30 AM) implies a window that started Dec 14, so about 62% of it has elapsed. The earlier "Dec 7" reset and 7% reading were stale or from an old window; the parser must reject any reading whose reset time is in the past.
+- Weekly fell from 7% to 0% while session tokens nearly doubled. Either Muse subscription usage does not track session tokens one-to-one (cached and observer tokens may be discounted), or the display lags. Muse percentages cannot be derived from token counts; only the displayed percentage can be trusted, and only when its reset time is in the future.
+- "Current" resets at a different clock time in each sample (12:44 AM, then 12:30 AM), which suggests a rolling window rather than a fixed daily boundary. Treat it as a short rolling window until confirmed.
+- On the latest sample Muse pace is 0.0x (0% used at 62% elapsed), the most headroom of the five harnesses, but with one reading that contradicts the earlier one it is `unverified`, not `known`, until two consecutive readings agree.
 
 ## 3. Proposals
 
@@ -67,7 +78,7 @@ Until Q2 ships, the tick follows a manual rule so the mandate does not burn the 
 
 1. Thresholds: are 1.2x (warn) and 1.5x (block) right, or should block be stricter for the harness that holds the PM role (Claude)?
 2. Critical override: who may override a block, and does it need a recorded decision?
-3. Muse: confirm the reset text on the `/usage` display (is "Dec 7" a stale session or a display bug), and whether "Current" is a daily or a 5h window.
+3. Muse: confirm whether "Current" is a rolling window (its reset time moved from 12:44 AM to 12:30 AM) and whether cached and observer tokens count toward the weekly percentage. The earlier "Dec 7" reset is treated as a stale display.
 4. Placement: which release should carry Q1 (suggest the next patch) and Q2/Q3 (suggest after the permission registry decision lands).
 5. Scope of Q3: Grok only, or all harnesses with a billing balance.
 
