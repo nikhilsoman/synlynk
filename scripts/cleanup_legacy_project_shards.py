@@ -16,7 +16,6 @@ from datetime import date, datetime
 from pathlib import Path
 
 DEFAULT_CUTOFF_DATE = date(2026, 9, 16)
-DEFAULT_PROJECTS_ROOT = Path.home() / ".synlynk" / "projects"
 
 
 @dataclass
@@ -115,7 +114,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument(
         "--projects-root",
         type=Path,
-        default=DEFAULT_PROJECTS_ROOT,
+        default=None,
         help="Root directory to scan for */state.db shards.",
     )
     parser.add_argument(
@@ -125,6 +124,8 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
         help="Where to write the summary report.",
     )
     args = parser.parse_args(argv)
+    if args.projects_root is None:
+        args.projects_root = Path.home() / ".synlynk" / "projects"
     args.projects_root = args.projects_root.expanduser()
     return args
 

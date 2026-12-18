@@ -72,3 +72,10 @@ def test_load_repo_graph_returns_none_when_unusable(tmp_path):
     assert load_repo_graph(str(tmp_path)).nodes[0]["file"] == "pkg/m.py"
     (out / "graph.json").write_text("{corrupt")
     assert load_repo_graph(str(tmp_path)) is None
+
+
+def test_strict_normalize_graph_rejects_node_missing_id():
+    payload = {"nodes": [{"source_file": "a.py"}], "links": []}
+    assert normalize_graph(payload).nodes == []
+    with pytest.raises(GraphSchemaError, match="id"):
+        normalize_graph(payload, strict=True)

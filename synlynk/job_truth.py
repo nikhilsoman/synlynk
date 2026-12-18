@@ -59,7 +59,7 @@ TERMINAL_WRITER_MANIFEST = {
         "adapter": "_record_job_truth_shadow",
     },
     "daemon_reconciliation": {
-        "entrypoint": "_reconcile_daemon_jobs",
+        "entrypoint": "_reconcile_daemon_jobs_once",
         "adapter": "_settle_daemon_job_terminal",
     },
     "terminal_json_reconciliation": {

@@ -198,7 +198,7 @@ def test_auto_filters_harnesses_without_required_github_write_before_routing(mon
     monkeypatch.setattr(
         dispatch_mod,
         "_eligible_harnesses_for_task_type",
-        lambda _task_type: ["muse", "codex", "grok"],
+        lambda _task_type: ["local", "codex", "grok"],
     )
     monkeypatch.setattr(dispatch_mod, "_preflight_local_silent", lambda: False)
     monkeypatch.setattr("synlynk.routing.LiveQueryRouter.select", capture_select)

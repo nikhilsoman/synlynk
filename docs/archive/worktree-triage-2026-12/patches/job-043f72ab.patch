@@ -1,0 +1,27 @@
+diff --git a/tests/test_wave2_state_policy.py b/tests/test_wave2_state_policy.py
+index 02669e0a..ce066365 100644
+--- a/tests/test_wave2_state_policy.py
++++ b/tests/test_wave2_state_policy.py
+@@ -56,3 +56,22 @@ def test_unknown_merge_type_keeps_legacy_string_matching(tmp_path, monkeypatch):
+     product_policy.parent.mkdir(parents=True, exist_ok=True)
+     product_policy.write_text(json.dumps({"defaults": {"merge_authority": {"can_merge": ["qa"]}}}))
+     assert check_authority("merge", "qa", str(repo)).allowed is True
++
++
++def test_check_authority_allows_configured_canonical_qa_role_to_merge(tmp_path, monkeypatch):
++    """Merge authority is assigned to roles, including product-defined QA roles."""
++    monkeypatch.setenv("HOME", str(tmp_path / "home"))
++    repo = _repo(tmp_path, slug="hitchcock")
++    product_root = state_db_path("hitchcock").parent
++    product_root.mkdir(parents=True, exist_ok=True)
++    (product_root / "types.yaml").write_text(json.dumps({"types": {
++        "reviewer": {"kind": "qa", "canonical": True},
++        "qa": {"kind": "qa", "canonical": True},
++    }}))
++    (product_root / "policy.json").write_text(json.dumps({
++        "defaults": {"merge_authority": {"can_merge": ["reviewer"]}},
++    }))
++
++    result = check_authority("merge", "reviewer", str(repo))
++
++    assert result.allowed is True

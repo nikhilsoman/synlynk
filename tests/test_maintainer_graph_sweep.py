@@ -92,3 +92,18 @@ def test_sweep_refresh_records_drift_and_exits_0(tmp_path, monkeypatch):
     sentinel = (syn / "sentinel.md").read_text()
     assert "MESH_CONTRACT_DRIFT" in sentinel
     assert "GET /users" in sentinel
+
+
+from tests.graphify_fixture import make_fixture_repo, requires_real_graphify
+
+
+@requires_real_graphify
+def test_sweep_refresh_exits_0_with_dirty_in_scope_file(tmp_path, monkeypatch, no_stub_graphify_extract):
+    repo = make_fixture_repo(tmp_path)
+    (repo / "pkg" / "m.py").write_text("def b():\n    return 2\n\n\ndef a():\n    return b()\n")
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+    monkeypatch.chdir(repo)
+
+    code = cmd_maintainer_sweep(repo_root=str(repo), refresh_graph=True)
+    assert code == 0
+    assert (repo / ".synlynk" / "graphify-out" / "graph.json").is_file()

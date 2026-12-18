@@ -9,6 +9,8 @@ from synlynk.capability_probe import (
     infer_task_required_capabilities,
     evaluate_harness_capabilities,
     probe_harness_runtime_capability,
+    IncompatibleHarnessCapabilityError,
+    resolve_capable_dispatch_harness,
 )
 
 
@@ -42,8 +44,8 @@ def test_harness_profiles_conform_to_known_constraints():
     assert HARNESS_CAPABILITY_PROFILES["local"][CAP_GH_WRITE] is False
 
 
-def test_muse_profile_denies_review_and_github_write_pending_calibration():
-    """Muse keeps implement/test capabilities without review or GitHub write."""
+def test_muse_profile_allows_github_write_but_denies_review_pending_calibration():
+    """Muse is active for implement/test/gh_write (2026-12-10 decision); review stays denied (shadow only)."""
     from synlynk.capability_probe import CAP_REVIEW
 
     implement_result = evaluate_harness_capabilities(
@@ -54,8 +56,7 @@ def test_muse_profile_denies_review_and_github_write_pending_calibration():
     review_result = evaluate_harness_capabilities("muse", {CAP_REVIEW})
 
     assert implement_result.allowed is True
-    assert gh_write_result.allowed is False
-    assert CAP_GH_WRITE in gh_write_result.missing_capabilities
+    assert gh_write_result.allowed is True
     assert review_result.allowed is False
     assert CAP_REVIEW in review_result.missing_capabilities
 
@@ -130,3 +131,58 @@ def test_evaluate_harness_capabilities_grants_and_revokes():
     )
     assert res_revoked.allowed is False
     assert CAP_SHELL in res_revoked.missing_capabilities
+
+
+def test_runtime_probe_preserves_explicit_grants(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "synlynk.capability_probe.shutil.which",
+        lambda name: "/usr/bin/muse" if name == "muse" else None,
+    )
+
+    assert probe_harness_runtime_capability(
+        "muse", CAP_GH_WRITE, grants=[CAP_GH_WRITE], ttl_seconds=0
+    ) is True
+
+
+def test_runtime_probe_normalizes_harness_name(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(
+        "synlynk.capability_probe.shutil.which",
+        lambda name: "/usr/bin/grok" if name == "grok" else None,
+    )
+
+    assert probe_harness_runtime_capability("Grok", CAP_SHELL, ttl_seconds=0) is True
+
+
+def test_missing_runtime_binary_refuses_forced_harness(monkeypatch):
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: None)
+
+    with pytest.raises(IncompatibleHarnessCapabilityError, match="failed runtime capability probe"):
+        resolve_capable_dispatch_harness(
+            "codex",
+            "implement the change",
+            required_capabilities={CAP_SHELL},
+            force_agent=True,
+        )
+
+
+def test_runtime_probe_does_not_cache_pytest_mode(monkeypatch):
+    monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: None)
+    monkeypatch.setenv("PYTEST_CURRENT_TEST", "test-running")
+
+    assert probe_harness_runtime_capability("codex", CAP_SHELL) is True
+
+    monkeypatch.delenv("PYTEST_CURRENT_TEST")
+    assert probe_harness_runtime_capability("codex", CAP_SHELL) is False
+
+
+def test_runtime_probe_does_not_cache_grok_kill_switch(monkeypatch):
+    monkeypatch.setattr("synlynk.capability_probe.shutil.which", lambda _name: "/usr/bin/grok")
+    monkeypatch.delenv("SYNLYNK_GROK_SHELL_DISABLED", raising=False)
+
+    assert probe_harness_runtime_capability("grok", CAP_SHELL) is True
+
+    monkeypatch.setenv("SYNLYNK_GROK_SHELL_DISABLED", "1")
+    assert probe_harness_runtime_capability("grok", CAP_SHELL) is False

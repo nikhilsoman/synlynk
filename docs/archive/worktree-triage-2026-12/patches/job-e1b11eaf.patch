@@ -1,0 +1,64 @@
+diff --git a/synlynk/multirepo_graph.py b/synlynk/multirepo_graph.py
+index 4f9aadbc..efcb61e8 100644
+--- a/synlynk/multirepo_graph.py
++++ b/synlynk/multirepo_graph.py
+@@ -29,6 +29,7 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+ 
+         repo_name = repo_dir.name
+ 
++        node_ids: Dict[str, str] = {}
+         for n in nodes:
+             nid = str(n.get("id") or "")
+             if not nid:
+@@ -36,7 +37,9 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+             # If node id doesn't have repo namespace, prefix it
+             if not nid.startswith(f"{repo_name}:") and ":" not in nid:
+                 nid = f"{repo_name}:{nid}"
+-                n["id"] = nid
++            node_ids[str(n.get("id") or "")] = nid
++            n = dict(n)
++            n["id"] = nid
+             if nid not in seen_node_ids:
+                 seen_node_ids.add(nid)
+                 n["repo"] = repo_name
+@@ -46,7 +49,10 @@ def merge_fleet_graphs(repo_paths: List[str]) -> Dict[str, Any]:
+             src = str(e.get("source") or "")
+             tgt = str(e.get("target") or "")
+             if src and tgt:
+-                merged_edges.append(e)
++                edge = dict(e)
++                edge["source"] = node_ids.get(src, src)
++                edge["target"] = node_ids.get(tgt, tgt)
++                merged_edges.append(edge)
+ 
+     return {
+         "nodes": merged_nodes,
+diff --git a/tests/test_multirepo_graph.py b/tests/test_multirepo_graph.py
+index 8900c7f2..44a33bf3 100644
+--- a/tests/test_multirepo_graph.py
++++ b/tests/test_multirepo_graph.py
+@@ -28,6 +28,24 @@ def test_merge_fleet_graphs_combines_multiple_repos(tmp_path):
+     assert edges[0]["target"] == "repo_a:api_endpoint"
+ 
+ 
++def test_merge_fleet_graphs_namespaces_repository_edges(tmp_path):
++    repo = tmp_path / "repo"
++    graph_dir = repo / ".synlynk" / "graphify-out"
++    graph_dir.mkdir(parents=True)
++    (graph_dir / "graph.json").write_text(json.dumps({
++        "nodes": [{"id": "source"}, {"id": "target"}],
++        "edges": [{"source": "source", "target": "target", "kind": "calls"}],
++    }))
++
++    merged = merge_fleet_graphs([str(repo)])
++
++    assert merged["edges"] == [{
++        "source": "repo:source",
++        "target": "repo:target",
++        "kind": "calls",
++    }]
++
++
+ def test_merge_fleet_graphs_skips_missing_directories(tmp_path):
+     repo_missing = tmp_path / "nonexistent"
+     merged = merge_fleet_graphs([str(repo_missing)])

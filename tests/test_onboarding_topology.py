@@ -93,6 +93,29 @@ services:
     assert str(api_repo.resolve()) in ws["repos"]
 
 
+def test_discover_polyrepo_group_uses_transitive_affinity(tmp_path):
+    app_dir = tmp_path / "app-group"
+    app_dir.mkdir()
+    web_repo = _init_git_repo(app_dir, "myapp-web")
+    api_repo = _init_git_repo(app_dir, "myapp-api")
+    worker_repo = _init_git_repo(app_dir, "myapp-worker")
+
+    # The application graph is connected through relative references, even
+    # though the first repo has no direct signal to the third repo.
+    (web_repo / "package.json").write_text('{"dependencies":{"myapp-api":"../myapp-api"}}')
+    (api_repo / "package.json").write_text('{"dependencies":{"myapp-worker":"../myapp-worker"}}')
+
+    topo = discover_topology(str(app_dir))
+
+    assert topo["archetype"] == ARCHETYPE_POLYREPO
+    assert len(topo["workspaces"]) == 1
+    assert set(topo["workspaces"][0]["repos"]) == {
+        str(web_repo.resolve()),
+        str(api_repo.resolve()),
+        str(worker_repo.resolve()),
+    }
+
+
 def test_topology_manual_override_merge_and_split(tmp_path):
     dev_dir = tmp_path / "dev"
     dev_dir.mkdir()

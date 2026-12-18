@@ -1,0 +1,52 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ab0a56b2..89398287 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+ ## [Unreleased]
+ 
+-## [v0.40.1] - 2026-12-15
++## [v0.41.0] - 2026-12-15
+ 
+ ### Added
+ - **Pipeline Flow Control & `MAINTAINER` Node Health:** `L1/L2/L3` tiered worktree hygiene with zero-loss quarantine bundles (`synlynk/worktree_hygiene.py`), per-stage cycle SLA tracking with quota-exhaustion pause (`synlynk/cycle_sla.py`), disk/log/pytest-tmp node health (`synlynk/node_health.py`), and observe-first worktree prune, review fallback, WIP limit, and stale PR sweep (`#5786`–`#5789`, `#5791`, `#5843`, `#5866`, `#5872`–`#5874`).
+diff --git a/README.md b/README.md
+index 7787871e..82f75d7d 100644
+--- a/README.md
++++ b/README.md
+@@ -6,14 +6,14 @@
+ 
+ <p align="center">
+   <a href="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml"><img src="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml/badge.svg" alt="Tests passing"></a>
+-  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.40.1-blue" alt="Version"></a>
++  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.41.0-blue" alt="Version"></a>
+   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
+   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+ </p>
+ 
+ Synlynk is a neutral control plane for multi-agent development. It keeps project context, dispatches scoped work to Claude, Codex, Agy, Grok, or local models, tracks cost and lifecycle state, and verifies what actually changed.
+ 
+-**v0.40.1:** Catch-up release spanning pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
++**v0.41.0:** Autonomous-pipeline release: pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
+ 
+ 7245 tests collected.
+ 
+diff --git a/VERSION b/VERSION
+index d0a19154..72a8a631 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.40.1
++0.41.0
+diff --git a/website/src/_data/release.json b/website/src/_data/release.json
+index b5110257..b4d111f2 100644
+--- a/website/src/_data/release.json
++++ b/website/src/_data/release.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "0.40.1",
++  "version": "0.41.0",
+   "release_date": "2026-12-15",
+   "released_at": "2026-12-15",
+   "updated_at": "2026-12-15T01:55:00+00:00"

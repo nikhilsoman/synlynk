@@ -1,0 +1,178 @@
+diff --git a/synlynk/viz/__init__.py b/synlynk/viz/__init__.py
+index f081f568..974df8ac 100644
+--- a/synlynk/viz/__init__.py
++++ b/synlynk/viz/__init__.py
+@@ -33,6 +33,7 @@ from synlynk.viz.data import (
+     generate_viz_data,
+ )
+ from synlynk.viz.overview import generate_overview_html
++from synlynk.viz.governs import generate_governs_html
+ from synlynk.viz.activity import generate_activity_stream_html
+ from synlynk.viz.home import generate_index_html
+ from synlynk.viz.gantt import _GANTT_STYLE, generate_gantt_html
+diff --git a/synlynk/viz/cache.py b/synlynk/viz/cache.py
+index 212fd3fb..cfcc1cad 100644
+--- a/synlynk/viz/cache.py
++++ b/synlynk/viz/cache.py
+@@ -18,6 +18,7 @@ from synlynk.viz.overview import generate_overview_html
+ from synlynk.viz.roles import generate_roles_html
+ from synlynk.viz.organogram import generate_organogram_html
+ from synlynk.viz.graphify import _enrich_graphify_html
++from synlynk.viz.governs import generate_governs_html
+ def _pkg():
+     """Package namespace tests and the Vizor daemon rebind."""
+     import synlynk.viz as viz
+@@ -29,6 +30,7 @@ def _write_cache(data: dict, port: int) -> None:
+     views = {
+         "index.html": generate_index_html(data, port),
+         "overview.html": generate_overview_html(data, port),
++        "governs.html": generate_governs_html(data, port),
+         "activity.html": generate_activity_stream_html(data, port),
+         "board.html": generate_board_html(port),
+         "roadmap_studio.html": generate_roadmap_studio_html(port),
+diff --git a/synlynk/viz/home.py b/synlynk/viz/home.py
+index 9f4fa66c..f37966b6 100644
+--- a/synlynk/viz/home.py
++++ b/synlynk/viz/home.py
+@@ -527,6 +527,10 @@ def generate_index_html(data: dict, port: int) -> str:
+                 <span class="nav-icon">📅</span>
+                 <span class="nav-label">Gantt</span>
+               </a>
++              <a class="nav-link governs-link" href="governs.html" data-view="governs" data-cat="GOVERNS" data-label="Master Control Plane">
++                <span class="nav-icon">◈</span>
++                <span class="nav-label">GOVERNS</span>
++              </a>
+               <a class="nav-link" href="roadmap_studio.html" data-view="roadmap_studio" data-cat="STATUS" data-label="Roadmap Studio">
+                 <span class="nav-icon">🗂</span>
+                 <span class="nav-label">Roadmap Studio</span>
+diff --git a/synlynk/viz/nav.py b/synlynk/viz/nav.py
+index c2b1b936..40c15af9 100644
+--- a/synlynk/viz/nav.py
++++ b/synlynk/viz/nav.py
+@@ -5,6 +5,7 @@ from __future__ import annotations
+ # view_id -> (filename, chrome category, chrome label)
+ VIEW_CATALOG = {
+     "overview": ("overview.html", "", "Overview"),
++    "governs": ("governs.html", "GOVERNS", "Master Control Plane"),
+     "board": ("board.html", "STATUS", "Board"),
+     "gantt": ("gantt.html", "STATUS", "Gantt"),
+     "activity": ("activity.html", "Personal", "Activity Stream"),
+diff --git a/tests/test_viz_nav_restructure.py b/tests/test_viz_nav_restructure.py
+index a7c51a64..f0fd8a50 100644
+--- a/tests/test_viz_nav_restructure.py
++++ b/tests/test_viz_nav_restructure.py
+@@ -8,6 +8,7 @@ from synlynk.viz import (
+     _write_cache,
+     VIZ_CACHE_DIR,
+ )
++from synlynk.viz.governs import generate_governs_html
+ 
+ 
+ @pytest.fixture
+@@ -177,6 +178,23 @@ def test_generate_index_html_two_tier_accordion_and_categories(sample_viz_data):
+     assert '<iframe id="view-frame" src="overview.html"' in html
+ 
+ 
++def test_generate_index_html_exposes_governs_as_master_control_plane(sample_viz_data):
++    html = generate_index_html(sample_viz_data, 8721)
++    assert "GOVERNS" in html
++    assert 'href="governs.html"' in html
++    assert 'data-view="governs"' in html
++
++
++def test_generate_governs_html_is_interactive_and_workspace_scoped(sample_viz_data):
++    html = generate_governs_html(sample_viz_data, 8721)
++    assert "GOVERNS Master Control Plane" in html
++    assert "synlynk" in html
++    assert "governs_stage" in html
++    assert "goal_realigned" in html
++    assert "EventSource" in html
++    assert "Advance stage" in html
++
++
+ def test_write_cache_includes_overview_and_activity(tmp_path, monkeypatch, sample_viz_data):
+     monkeypatch.chdir(tmp_path)
+     _write_cache(sample_viz_data, port=8721)
+@@ -191,3 +209,4 @@ def test_write_cache_includes_overview_and_activity(tmp_path, monkeypatch, sampl
+     assert os.path.exists(os.path.join(VIZ_CACHE_DIR, "world.html"))
+     assert os.path.exists(os.path.join(VIZ_CACHE_DIR, "infra.html"))
+     assert os.path.exists(os.path.join(VIZ_CACHE_DIR, "manifest.json"))
++    assert os.path.exists(os.path.join(VIZ_CACHE_DIR, "governs.html"))
+diff --git a/synlynk/viz/governs.py b/synlynk/viz/governs.py
+new file mode 100644
+index 00000000..bfc3c058
+--- /dev/null
++++ b/synlynk/viz/governs.py
+@@ -0,0 +1,72 @@
++"""Workspace-scoped GOVERNS control-plane HUD."""
++
++from __future__ import annotations
++
++import html
++import json
++
++
++def _stories(data: dict) -> list[dict]:
++    stories = []
++    for dream in data.get("dreams") or []:
++        for stage in dream.get("stages") or []:
++            for story in stage.get("tasks") or []:
++                stories.append(story)
++    return stories
++
++
++def generate_governs_html(data: dict, port: int) -> str:
++    """Render the unified, read-first GOVERNS HUD for one workspace."""
++    workspace = data.get("workspace") or {}
++    workspace_name = str(workspace.get("name") or "workspace")
++    goals = data.get("goals") or []
++    stories = _stories(data)
++    stages = ("open", "dream", "plan", "work", "ship", "maintain", "engage")
++    cards = []
++    for story in stories[:40]:
++        story_id = story.get("id") or story.get("story_id") or "story"
++        title = story.get("name") or story.get("title") or story_id
++        stage = story.get("governs_stage") or story.get("stage") or "open"
++        cards.append(
++            '<article class="story-card" data-story-id="%s">'
++            '<strong>%s</strong><span class="stage">%s</span>'
++            '<button type="button" data-action="advance" data-story-id="%s">Advance stage</button>'
++            '</article>' % (html.escape(str(story_id)), html.escape(str(title)),
++                             html.escape(str(stage)), html.escape(str(story_id)))
++        )
++    if not cards:
++        cards.append('<p class="empty">No governed stories in this workspace.</p>')
++    payload = json.dumps({"workspace": workspace_name, "stages": stages}, separators=(",", ":"))
++    return f'''<!DOCTYPE html>
++<html><head><meta charset="UTF-8"><title>GOVERNS Master Control Plane</title>
++<style>
++body{{margin:0;padding:24px;background:#0d1117;color:#e6edf3;font:14px system-ui,sans-serif}}
++header{{display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #30363d;padding-bottom:16px}}
++.eyebrow{{color:#3de0c0;font-size:11px;letter-spacing:.12em}} h1{{margin:4px 0}} .workspace{{color:#8b949e}}
++.grid{{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:12px;margin:20px 0}}
++.metric,.story-card{{background:#161b22;border:1px solid #30363d;border-radius:8px;padding:14px}}
++.metric strong{{display:block;font-size:24px;color:#3de0c0}} .stage{{display:block;color:#8b949e;margin:8px 0}}
++.story-card button{{background:#238636;color:white;border:0;border-radius:5px;padding:7px 10px;cursor:pointer}}
++.empty{{color:#8b949e}} #live{{color:#3de0c0;font-size:12px}}
++</style></head><body>
++<header><div><div class="eyebrow">GOVERNS</div><h1>GOVERNS Master Control Plane</h1>
++<div class="workspace">Workspace: {html.escape(workspace_name)}</div></div><span id="live">live alignment: connecting</span></header>
++<section class="grid"><div class="metric"><strong>{len(goals)}</strong>active goals</div>
++<div class="metric"><strong>{len(stories)}</strong>governed stories</div>
++<div class="metric"><strong>{len([s for s in stories if (s.get("status") or "").lower() in ("done", "completed", "merged")])}</strong>completed</div></section>
++<section id="story-board" data-governs-stages='{html.escape(json.dumps(stages), quote=True)}'>{''.join(cards)}</section>
++<script>
++const GOVERNS_CONTEXT = {payload};
++document.querySelectorAll('[data-action="advance"]').forEach((button) => button.addEventListener('click', () => {{
++  const card = button.closest('[data-story-id]');
++  button.textContent = 'Queued';
++  button.disabled = true;
++  card.dataset.pending = 'true';
++}}));
++if (window.EventSource) {{
++  const stream = new EventSource('/api/events');
++  stream.addEventListener('goal_realigned', () => document.getElementById('live').textContent = 'live alignment: goal realigned');
++  stream.addEventListener('governs_stage_advanced', () => document.getElementById('live').textContent = 'live alignment: stage advanced');
++  stream.onerror = () => document.getElementById('live').textContent = 'live alignment: offline';
++}}
++</script></body></html>'''

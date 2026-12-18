@@ -1,7 +1,50 @@
 import json
 import pytest
 from pathlib import Path
-from synlynk.pack import synthesize_context_pack, _cut_to_token_budget
+from synlynk.pack import pack_body, synthesize_context_pack, synthesize_sub3k_context_pack, _cut_to_token_budget
+
+from test_domain_pack_activation import prepare, workspace
+
+
+def test_dispatch_uses_reviewed_generation_through_rollback(workspace):
+    from synlynk.domain_pack_activation import activate, approve, rollback
+    from synlynk.domain_pack_loader import load_builtin_pack
+    from synlynk.domaingraph import compile_domain_graph
+
+    (workspace / "build.gradle.kts").touch()
+    (workspace / "Main.kt").touch()
+    synlynk = workspace / ".synlynk"
+    graphify = synlynk / "graphify-out"
+    graphify.mkdir(parents=True)
+    (graphify / "graph.json").write_text(json.dumps({
+        "nodes": [{"id": "Main", "label": "Main", "file": "Main.kt"}], "edges": [],
+    }))
+    legacy = synlynk / "domaingraph.json"
+    legacy.write_text(json.dumps({
+        "composition_sha256": "stale",
+        "pack": {"domain": "mobile_applications", "version": "99.0.0"},
+        "task_index": {"ui_layout_implementation": {"tools": ["stale-legacy-tool"]}},
+    }))
+
+    def dispatch():
+        return synthesize_sub3k_context_pack(str(workspace), task_text="Main ui layout implementation")
+
+    _, draft, reviewer = prepare(workspace)
+    assert "Domain Task Slice" not in dispatch()
+    approve(workspace, draft, reviewer)
+    first = activate(workspace, draft)
+    assert "stale-legacy-tool" not in dispatch()
+    assert "Domain Task Slice" in dispatch()
+
+    _, draft, reviewer = prepare(workspace, "3.0.0")
+    approve(workspace, draft, reviewer)
+    activate(workspace, draft)
+    rollback(workspace, first, "restore reviewed baseline")
+    assert "stale-legacy-tool" not in dispatch()
+    assert "Domain Task Slice" in dispatch()
+    graph = compile_domain_graph(str(workspace), load_builtin_pack("mobile_applications"))
+    assert graph["pack"]["version"] == "2.0.0"
+    assert json.loads(legacy.read_text())["pack"]["version"] == "99.0.0"
 
 
 def test_cut_to_token_budget():
@@ -34,7 +77,7 @@ def test_synthesize_context_pack_extracts_target_symbols(tmp_path):
 
 def test_synthesize_context_pack_returns_empty_when_no_graph(tmp_path):
     pack = synthesize_context_pack(str(tmp_path), task_text="Some random task")
-    assert pack == ""
+    assert pack_body(pack) == "" and "unavailable" in pack
 
 
 def test_format_prompt_for_agent_injects_pack_on_turn_1(tmp_path):

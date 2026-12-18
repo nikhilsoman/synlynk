@@ -183,7 +183,7 @@ def test_codex_reads_config_file_and_falls_back_when_absent(monkeypatch, tmp_pat
 
     (codex_home / "config.toml").unlink()
     fallback = run_model_catalog_discovery(conn)
-    assert {row["model_id"] for row in fallback} == {"gpt-5.6-luna"}
+    assert {row["model_id"] for row in fallback} == {"gpt-5.6-luna", "gpt-6.1-terra"}
     assert fallback[0]["discovery_source"] == "curated_fallback"
     assert _row(conn, "codex", "gpt-5.4-mini")["status"] == "stale"
     assert _row(conn, "codex", "gpt-5.6-luna")["status"] == "active"
@@ -218,6 +218,18 @@ def test_catalog_recovery_uses_declarative_project_models_when_probe_is_empty(mo
     assert rows[0]["context_window_tokens"] == 123456
     assert _row(conn, "claude", "claude-project-fast")["status"] == "active"
     conn.close()
+
+
+def test_catalog_recovery_keeps_builtin_models_when_only_tier_mapping_exists(monkeypatch):
+    from synlynk import models
+
+    monkeypatch.setattr(models, "load_model_catalog", lambda: {
+        "models": [], "tiers": {"fast": {"muse": "muse-spark-1.3"}},
+    })
+
+    assert {row["model_id"] for row in models._curated_rows("muse")} == {
+        "muse-spark-1.2", "muse-spark-1.3",
+    }
 
 
 def test_local_runtime_hit_skips_curated_fallback(monkeypatch):
