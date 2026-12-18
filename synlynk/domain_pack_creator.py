@@ -9,8 +9,21 @@ import re
 import shutil
 import tempfile
 from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timezone
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
+from typing import Callable
+
+from synlynk.domain_pack_content import (
+    GoldKey, SpendLedger, build_draft_pack, check_pack_freshness, fact_check_pack,
+    gold_key_ref_for_draft, verify_gold_key,
+)
+from synlynk.domain_pack_eval import (
+    AbMetrics, AbRequest, ArmResponse, GateMetrics, GradeRequest, GradeResult,
+    RetrievalMetrics, evaluate_release_gate, make_pack_retriever, run_release_gate,
+)
+from synlynk.domain_pack_query import query_domain_pack
+from synlynk.domain_pack_schema import GraphNode
 
 from synlynk.domain_pack_composition import canonical_json, compose
 
@@ -235,7 +248,102 @@ def atomic_write(path: Path, data: bytes) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def validate(workspace: str | Path, revision: str) -> dict:
+@dataclass(frozen=True)
+class ReleaseInputs:
+    gold_key: GoldKey
+    fetch: Callable[[GraphNode], bytes | None]
+    supports: Callable[[GraphNode, GraphNode, bytes], bool]
+    command_runner: Callable[[str], tuple[int, str, str]]
+    runner: Callable[[AbRequest], ArmResponse]
+    grader: Callable[[GradeRequest], GradeResult]
+    model: str
+    executor_harness: str
+    grader_harness: str
+    ledger: SpendLedger
+
+
+def draft_v4(source_inputs: object, *, extractor: Callable[[object], dict], gold_key: GoldKey) -> BuildRequest:
+    """Extract from local source inputs and pin the resulting v4 manifest."""
+    if not verify_gold_key(gold_key):
+        raise BuildError("A verified frozen gold key is required")
+    draft = build_draft_pack({}, extractor=extractor, source_inputs=source_inputs,
+                             gold_key=gold_key)
+    pack = draft.pack_dict
+    _check_gold_key(pack, gold_key)
+    return BuildRequest(pack, [{"id": gold_key.pack_id, "version": pack["version"],
+                                "sha256": digest(pack)}])
+
+
+def _check_gold_key(pack: dict, key: GoldKey) -> None:
+    if (not verify_gold_key(key)
+            or key.pack_id != f"{pack['industry']}/{pack['domain']}"
+            or key.pack_version != pack["version"]
+            or pack.get("gold_key_ref") != gold_key_ref_for_draft(key)):
+        raise BuildError("Pack requires a matching verified frozen gold key")
+
+
+def _release_evidence(pack: dict, inputs: ReleaseInputs | None) -> dict:
+    from synlynk.domain_pack_updater import check_citations
+
+    if inputs is None:
+        raise BuildError("V4 validation requires release inputs")
+    if (not inputs.executor_harness.strip() or not inputs.grader_harness.strip()
+            or inputs.executor_harness.strip().lower() == inputs.grader_harness.strip().lower()):
+        raise BuildError("Release evaluation requires distinct executor and grader harnesses")
+    if not all(callable(runner) for runner in (
+        inputs.fetch, inputs.supports, inputs.command_runner, inputs.runner, inputs.grader
+    )):
+        raise BuildError("Release evaluation requires injected runners")
+    key = inputs.gold_key
+    _check_gold_key(pack, key)
+    draft = build_draft_pack(pack, gold_key=key)
+    citations = check_citations(pack, fetch=inputs.fetch, supports=inputs.supports)
+    if not citations["qa_passed"]:
+        raise BuildError(f"Citation QA failed: {citations}")
+    facts = fact_check_pack(pack, command_runner=inputs.command_runner)
+    if not facts.passed:
+        raise BuildError(f"Pack fact-check failed: {facts.failures}")
+    result = run_release_gate(
+        key, retriever=make_pack_retriever(pack), runner=inputs.runner,
+        grader=inputs.grader, model=inputs.model,
+        context_provider=lambda item: query_domain_pack(pack, task=item.prompt),
+        citation_coverage=draft.citation_coverage, probes_passed=facts.passed,
+        executor_harness=inputs.executor_harness, grader_harness=inputs.grader_harness,
+        ledger=inputs.ledger, pack_id=key.pack_id, pack_version=key.pack_version,
+    )
+    if not result.passed:
+        raise BuildError(f"Pack release gate failed: {result.failures}")
+    return {"gold_key_sha256": key.sha256, "metrics": result.metrics.as_dict(),
+            "evaluated": datetime.now(timezone.utc).date().isoformat()}
+
+
+def _recheck_release(pack: dict, evidence: dict) -> None:
+    # The existing independent QA and owner approval bind these metrics to
+    # the exact request and artifact through the validation-record digest.
+    try:
+        ref = pack["gold_key_ref"]
+        if not _is_digest(evidence["gold_key_sha256"]) or ref != {
+            "pack_id": f"{pack['industry']}/{pack['domain']}",
+            "pack_version": pack["version"], "sha256": evidence["gold_key_sha256"],
+        }:
+            raise BuildError("Invalid release gold key binding")
+        evaluated = date.fromisoformat(evidence["evaluated"])
+        today = datetime.now(timezone.utc).date()
+        if evaluated > today or not check_pack_freshness(
+            pack, as_of=today, last_eval_date=evaluated,
+        ).fresh:
+            raise BuildError("Release evidence is stale")
+        metrics = dict(evidence["metrics"])
+        metrics["retrieval"] = RetrievalMetrics(**metrics["retrieval"])
+        metrics["ab"] = AbMetrics(**metrics["ab"])
+        if not evaluate_release_gate(GateMetrics(**metrics)).passed:
+            raise BuildError("Pack release gate failed")
+    except (KeyError, TypeError, ValueError) as exc:
+        raise BuildError(f"Invalid v4 release evidence: {exc}") from exc
+
+
+def validate(workspace: str | Path, revision: str, *,
+             release: ReleaseInputs | None = None) -> dict:
     """Validate and compile the candidate in isolation using fixed local checks."""
     from synlynk.domaingraph import compile_candidate_graph
     from synlynk.domain_pack_activation import _workspace
@@ -245,6 +353,8 @@ def validate(workspace: str | Path, revision: str) -> dict:
     _check_evidence(request.evidence)
     composed = compose(request.core, request.candidate, request.overlays, request.lock)
     artifact = json.loads(composed.to_bytes())
+    evidence = (_release_evidence(artifact["pack"], release)
+                if composed.pack.schema_version == "4.0" else None)
     graph = compile_candidate_graph(_workspace(workspace), composed)
     checks = {
         "schema_and_references": artifact["pack"]["domain"] == graph["pack"]["domain"],
@@ -262,6 +372,8 @@ def validate(workspace: str | Path, revision: str) -> dict:
         "fixtures": checks, "request_sha256": revision,
         "artifact_sha256": digest(artifact), "graph_sha256": digest(graph),
     }
+    if evidence is not None:
+        record["release"] = evidence
     folder = _folder(workspace, "validation")
     folder.mkdir(parents=True, exist_ok=True)
     atomic_write(folder / f"{revision}.json", canonical_json({
@@ -283,4 +395,6 @@ def read_validation(workspace: str | Path, revision: str, request: BuildRequest)
             or record["graph_sha256"] != digest(value["graph"])
             or canonical_json(value["artifact"]) != composed.to_bytes()):
         raise BuildError("Invalid candidate validation record")
+    if composed.pack.schema_version == "4.0":
+        _recheck_release(value["artifact"]["pack"], record.get("release", {}))
     return value

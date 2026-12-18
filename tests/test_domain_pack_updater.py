@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,17 @@ def test_failed_graph_verification_keeps_active_generation(workspace):
     with pytest.raises(gate.GateError, match="current workspace compilation"):
         gate.approve(workspace, revision, reviewer)
     assert gate.resolve(workspace).revision == first
+
+
+def test_v4_citation_drift_reports_review_diff():
+    from synlynk.domain_pack_updater import check_citations
+    from test_domain_pack_content import _sample_v4_pack
+
+    report = check_citations(_sample_v4_pack(expires="2020-01-01"),
+                             fetch=lambda source: b"changed",
+                             supports=lambda claim, source, passage: False,
+                             today=date(2026, 12, 19))
+    assert not report["qa_passed"]
+    assert report["review_diff"]
+    assert report["expired_sources"]
+    assert report["drifted_sources"]

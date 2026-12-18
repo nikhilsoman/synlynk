@@ -16,8 +16,9 @@ from synlynk.domain_pack_composition import (
 from synlynk.domain_pack_creator import (
     BudgetMeter, BuildError, BuildRequest, _reserve, digest, stage,
 )
+from synlynk.domain_pack_content import check_pack_freshness
 from synlynk.domain_pack_loader import load_builtin_pack
-from synlynk.domain_pack_schema import validate_pack_dict
+from synlynk.domain_pack_schema import GraphNode, validate_pack_dict
 from synlynk.domaingraph import compile_candidate_graph
 
 
@@ -191,12 +192,73 @@ def compare(old: dict, new: dict, frozen_workspace: str | Path, *, check_pins: b
     }
 
 
+def check_citations(
+    pack: dict,
+    *,
+    fetch: Callable[[GraphNode], bytes | None] | None = None,
+    supports: Callable[[GraphNode, GraphNode, bytes], bool] | None = None,
+    today: date | None = None,
+) -> dict:
+    """Compare pinned citations with observed bytes and anchored claim evidence."""
+    graph = validate_pack_dict(pack).graph
+    if graph is None:
+        raise BuildError("Citation QA requires a v4 graph")
+    freshness = check_pack_freshness(pack, as_of=today)
+    expired = set(freshness.expired_sources)
+    drifted = set(freshness.drifted_sources)
+    unverified = set()
+    unsupported = []
+    changes = {}
+    passages = {}
+    for source_id, source in sorted(graph.nodes.items()):
+        if source.type != "source":
+            continue
+        try:
+            passage = fetch(source) if fetch else None
+        except OSError:
+            passage = None
+        observed = None
+        if passage is None:
+            unverified.add(source_id)
+        else:
+            observed = hashlib.sha256(passage).hexdigest()
+            if observed != source.content_hash.removeprefix("sha256:"):
+                drifted.add(source_id)
+            else:
+                passages[source_id] = passage
+        if source.status == "unverified" or supports is None:
+            unverified.add(source_id)
+        if source_id in expired or source_id in drifted or source_id in unverified:
+            changes[source_id] = {
+                "pinned_hash": source.content_hash, "observed_hash": observed,
+                "expired": source_id in expired, "drifted": source_id in drifted,
+                "unverified": source_id in unverified,
+            }
+    if supports is not None:
+        for edge in graph.edges:
+            if edge.type != "cites" or edge.target not in passages:
+                continue
+            claim, source = graph.nodes[edge.source], graph.nodes[edge.target]
+            if not supports(claim, source, passages[edge.target]):
+                unsupported.append({"claim": claim.id, "source": source.id})
+    return {
+        "qa_passed": not (changes or unsupported),
+        "expired_sources": sorted(expired), "drifted_sources": sorted(drifted),
+        "unverified_sources": sorted(unverified), "unsupported_claims": unsupported,
+        "offline": fetch is None,
+        "review_diff": {"sources": changes, "unsupported_claims": unsupported}
+        if changes or unsupported else {},
+    }
+
+
 def drift_check(
     workspace: str | Path,
     *,
     evidence: Iterable[dict] | None = None,
     manifests: Iterable[dict] | None = None,
     today: date | None = None,
+    fetch: Callable[[GraphNode], bytes | None] | None = None,
+    supports: Callable[[GraphNode, GraphNode, bytes], bool] | None = None,
 ) -> dict:
     """Check reviewed pins against supplied snapshots, defaulting to the pinned local inputs."""
     active = gate.resolve(workspace)
@@ -211,6 +273,14 @@ def drift_check(
     if "request" not in active.generation:
         result["incompatible_dependencies"].append("This generation predates retained input snapshots")
         return result
+    pack = active.generation["artifact"]["pack"]
+    if pack.get("schema_version") == "4.0":
+        result["citations"] = check_citations(pack, fetch=fetch, supports=supports, today=today)
+        release = active.generation["approval"]["validation"].get("release", {})
+        evaluated = release.get("evaluated")
+        result["needs_reeval"] = check_pack_freshness(
+            pack, as_of=today, last_eval_date=date.fromisoformat(evaluated) if evaluated else None,
+        ).needs_reeval
     request = BuildRequest.from_bytes(canonical_json(active.generation["request"]))
     available = {entry["source_id"]: entry for entry in (request.evidence if evidence is None else evidence)}
     day = today or date.today()
