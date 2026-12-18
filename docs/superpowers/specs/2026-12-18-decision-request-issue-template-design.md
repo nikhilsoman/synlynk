@@ -36,7 +36,7 @@ Every decision request has these sections in this order. The agent-side renderer
 
 **Blocked:** <what cannot proceed, with links>
 **My recommendation:** Option <n>. <one sentence why>
-**Deadline / default:** <date, or "none">; if no answer by then: <default action or "stays blocked">
+**Deadline / default:** <date, or "none">; if no answer by then the recommended option is auto-selected (no deadline means the request stays blocked)
 
 ### Choose one (tick exactly one box)
 - [ ] **1. <option title>** (recommended)
@@ -69,14 +69,14 @@ A new helper `synlynk decision-request create --question ... --blocked-by ... --
 2. Comment `/decide <n>` (also `/decide hold`).
 3. Comment `/revise <text>` to change the options or ask a question; the request stays open.
 
-Authorization: only users with write access on the repository, and in v1 only the issue's assignee or repository owner, may decide. Comments by anyone else get a one-line reply and no effect. This is stricter than `process_proposal_comments`, which today accepts any commenter and treats "lgtm" anywhere in a line as approval; the new parser matches only a command at line start and does not reuse the "lgtm" rule.
+Authorization (owner decision 2026-12-18): any collaborator with write access on the repository may decide. The workflow records who decided in the confirmation comment, and an owner `/reopen` can supersede any decision. Comments by users without write access get a one-line reply and no effect. This is stricter than `process_proposal_comments`, which today accepts any commenter and treats "lgtm" anywhere in a line as approval; the new parser matches only a command at line start and does not reuse the "lgtm" rule.
 
 ### 3.5 Workflow: `.github/workflows/decision-request.yml`
 
 Triggers: `issues: edited`, `issue_comment: created`. Job conditions: issue has `decision-needed` and the marker.
 
 1. **Parse.** From the body, collect ticked options. From a new comment, parse `/decide`, `/hold`, `/revise`.
-2. **Authorize.** Reject unauthorized actors (3.4).
+2. **Authorize.** Reject actors without write access (3.4).
 3. **Single-select.** If two or more boxes are ticked, untick all but the most recently ticked (compare body edit history via the `changes` payload), comment once ("one option only, kept <n>"), and wait.
 4. **Confirm.** Comment: `Recorded: Option <n> (<title>) by @user at <time>. Next: <action line from the body>.` Swap the label to `decided` and add `decided:<n>`. If the comment is `/decide` without a ticked box, tick the matching box so the body shows the choice.
 5. **Hand off.** Dispatch the decision to synlynk through a repository_dispatch or a state-db poll (see 3.6); the workflow itself never edits code or merges.
@@ -114,10 +114,10 @@ The workflow cannot write the local `state.db` (it lives on the owner's host). S
 
 No stories are created or dispatched until this proposal is approved.
 
-## 7. Owner questions
+## 7. Owner decisions (2026-12-18, ticked on PR #6012)
 
-1. **Who may decide:** assignee or repository owner only (proposed), or any collaborator with write access?
-2. **Deadline default:** should a request with a deadline auto-take the recommended option, or stay blocked? Proposed: stay blocked, remind once.
-3. **Single-select:** enforce by auto-unticking (proposed), or accept the first tick and ignore later ones?
-4. **Existing requests:** convert open owner-decision tickets (for example #6011 already follows the layout) in one pass, or only new ones?
-5. **Release placement:** suggest the next patch for D1-D4 and D5 immediately as a standalone fix. Confirm.
+1. **Who may decide:** any collaborator with write access (changed from the proposed assignee/owner-only). Mitigation: the confirmation comment names the decider, and `/reopen` by the owner supersedes.
+2. **Deadline default:** auto-take the recommended option when the deadline passes with no answer (changed from "stay blocked"). Requires a visible deadline on the ticket, one reminder 24 h before it, and a confirmation comment stating "auto-selected, no owner answer". Requests with no deadline stay blocked.
+3. **Single-select:** auto-untick extras and warn.
+4. **Existing requests:** convert in one pass (done 2026-12-18 for nine tickets).
+5. **Release placement:** next patch; D5 (author check and "lgtm" tightening) as a standalone fix.
