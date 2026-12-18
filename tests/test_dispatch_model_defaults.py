@@ -28,10 +28,7 @@ def test_default_models_by_tier_parity_with_catalog():
         assert tier in catalog_tiers, f"Missing tier {tier} in catalog"
 
         # Check agy tier alignment
-        if tier == MODEL_TIER_REASONING:
-            assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == "gemini-4-hydrogen-high"
-        else:
-            assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
+        assert _DEFAULT_MODELS_BY_TIER[tier]["agy"] == catalog_tiers[tier]["agy"]
 
         # Check codex tier alignment
         expected_codex = {
@@ -40,6 +37,7 @@ def test_default_models_by_tier_parity_with_catalog():
             MODEL_TIER_REASONING: "gpt-6.2-sol",
         }[tier]
         assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == expected_codex
+        assert _DEFAULT_MODELS_BY_TIER[tier]["codex"] == catalog_tiers[tier]["codex"]
 
         # Check grok tier alignment
         assert _DEFAULT_MODELS_BY_TIER[tier]["grok"] in ("grok-4.6", "grok-4.7")
@@ -53,8 +51,31 @@ def test_resolve_dispatch_model_agy_resolves_to_2026_models():
     pro_res = resolve_dispatch_model("agy", "multi-file refactor", model_tier="pro")
     assert pro_res["resolved_model"] == "gemini-4-hydrogen-high"
 
-    with pytest.raises(ValueError, match=r"agy.*claude-opus-4-6-thinking"):
-        resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
+    reasoning_res = resolve_dispatch_model("agy", "architecture design", model_tier="reasoning")
+    assert reasoning_res["resolved_model"] == "gemini-4-hydrogen-high"
+
+
+def test_resolve_dispatch_model_reasoning_without_model_flag(tmp_path, monkeypatch):
+    """Calling resolve_dispatch_model without --model resolves reasoning tier to P1 models."""
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "empty_codex_home"))
+
+    agy_res = resolve_dispatch_model(
+        "agy",
+        "write an architecture spec",
+        role="architect",
+        repo_root=str(tmp_path),
+    )
+    assert agy_res["model_tier"] == MODEL_TIER_REASONING
+    assert agy_res["resolved_model"] == "gemini-4-hydrogen-high"
+
+    codex_res = resolve_dispatch_model(
+        "codex",
+        "write an architecture spec",
+        role="architect",
+        repo_root=str(tmp_path),
+    )
+    assert codex_res["model_tier"] == MODEL_TIER_REASONING
+    assert codex_res["resolved_model"] == "gpt-6.2-sol"
 
 
 def test_resolve_dispatch_model_rejects_denied_harness_model_pair(monkeypatch):
