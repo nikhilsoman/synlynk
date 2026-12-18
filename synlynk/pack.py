@@ -109,6 +109,10 @@ def extract_domain_context_slice(
     task_id: str,
     story_title: str = "",
     max_tokens: int = _DOMAIN_SLICE_TOKENS,
+    *,
+    stage: str = "",
+    stack: Optional[str] = None,
+    repo_root: str = ".",
 ) -> str:
     """Render a compact domain-graph prior for one task.
 
@@ -116,6 +120,19 @@ def extract_domain_context_slice(
     domain guidance must never disrupt the existing context-pack path.
     """
     if max_tokens <= 0:
+        return ""
+    if isinstance(domaingraph, DomainPackV2):
+        if domaingraph.graph is not None and domaingraph.graph.nodes:
+            from synlynk.domain_pack_query import query_domain_pack
+
+            return query_domain_pack(
+                domaingraph,
+                stage=stage or task_id,
+                task=story_title or task_id,
+                stack=stack,
+                budget=min(max_tokens, _DOMAIN_SLICE_TOKENS),
+                repo_root=repo_root,
+            )
         return ""
     graph = domaingraph
     if isinstance(domaingraph, (str, Path)):
@@ -125,6 +142,21 @@ def extract_domain_context_slice(
             return ""
     if not isinstance(graph, dict):
         return ""
+
+    v4_candidate = graph.get("v4_pack") if isinstance(graph.get("v4_pack"), dict) else graph
+    if isinstance(v4_candidate.get("graph"), dict) and v4_candidate["graph"].get("nodes"):
+        from synlynk.domain_pack_query import query_domain_pack
+
+        v4_rendered = query_domain_pack(
+            v4_candidate,
+            stage=stage or task_id,
+            task=story_title or task_id,
+            stack=stack,
+            budget=min(max_tokens, _DOMAIN_SLICE_TOKENS),
+            repo_root=repo_root,
+        )
+        if v4_rendered:
+            return v4_rendered
 
     task = _domain_task(graph, task_id, story_title)
     if not task:
@@ -224,6 +256,8 @@ def _with_domain_guidance(graph: Dict[str, Any], pack: DomainPackV2) -> Dict[str
                 }
     enriched["task_index"] = task_index
     enriched["stack_index"] = stack_index
+    if pack.graph is not None and pack.graph.nodes:
+        enriched["v4_pack"] = pack.to_dict()
     return enriched
 
 
@@ -675,12 +709,21 @@ def synthesize_sub3k_context_pack(
 
 
 def cmd_pack(args) -> int:
-    """CLI handler for `synlynk pack <query-or-story>`."""
+    """CLI handler for `synlynk pack <query-or-story>`, `pack query`, and `pack explain`."""
     target = getattr(args, "target", None) or ""
+    if target == "query":
+        from synlynk.domain_pack_query import cmd_pack_query
+
+        return cmd_pack_query(args)
+    if target == "explain":
+        from synlynk.domain_pack_query import cmd_pack_explain
+
+        return cmd_pack_explain(args)
+
     repo_root = getattr(args, "repo_root", ".") or "."
     story_id = target if target.startswith("story-") else None
     task_text = "" if story_id else target
-    budget = getattr(args, "budget", 3000) or 3000
+    budget = getattr(args, "budget", None) or 3000
     inspect_mode = getattr(args, "inspect", False)
 
     pack = synthesize_sub3k_context_pack(
