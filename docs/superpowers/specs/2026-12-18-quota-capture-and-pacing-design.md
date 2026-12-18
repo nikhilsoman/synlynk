@@ -33,7 +33,7 @@ Reading these together:
 - The latest weekly reset (Dec 21, 5:30 AM) implies a window that started Dec 14, so about 62% of it has elapsed. The earlier "Dec 7" reset and 7% reading were stale or from an old window; the parser must reject any reading whose reset time is in the past.
 - Weekly fell from 7% to 0% while session tokens nearly doubled. Either Muse subscription usage does not track session tokens one-to-one (cached and observer tokens may be discounted), or the display lags. Muse percentages cannot be derived from token counts; only the displayed percentage can be trusted, and only when its reset time is in the future.
 - "Current" resets at a different clock time in each sample (12:44 AM, then 12:30 AM), which suggests a rolling window rather than a fixed daily boundary. Treat it as a short rolling window until confirmed.
-- On the latest sample Muse pace is 0.0x (0% used at 62% elapsed), the most headroom of the five harnesses, but with one reading that contradicts the earlier one it is `unverified`, not `known`, until two consecutive readings agree.
+- On the latest sample Muse pace is 0.0x (0% used at 62% elapsed), the most headroom of the five harnesses, but with one reading that contradicts the earlier one it was first marked `unverified`. Owner decision 2026-12-18: trust the latest reading, so Muse is `known` whenever its reset time is in the future (section 4).
 
 ## 3. Proposals
 
@@ -78,13 +78,13 @@ Until Q2 ships, the tick follows a manual rule so the mandate does not burn the 
 - Route reviews to the harness with the most headroom that is not the implementer's harness.
 - Use the per-day allowance (remaining percent divided by days left in the window) as the daily cap, in addition to the existing $60/day cap.
 
-## 4. Open owner questions
+## 4. Owner decisions (2026-12-18, ticked on PR #6009)
 
-1. Thresholds: are 1.2x (warn) and 1.5x (block) right, or should block be stricter for the harness that holds the PM role (Claude)?
-2. Critical override: who may override a block, and does it need a recorded decision?
-3. Muse: confirm whether "Current" is a rolling window (its reset time moved from 12:44 AM to 12:30 AM) and whether cached and observer tokens count toward the weekly percentage. The earlier "Dec 7" reset is treated as a stale display.
-4. Placement: which release should carry Q1 (suggest the next patch) and Q2/Q3 (suggest after the permission registry decision lands).
-5. Scope of Q3: Grok only, or all harnesses with a billing balance.
+1. **Thresholds:** keep warn 1.2x and block 1.5x for all harnesses, introduced in `observe` mode first.
+2. **Override:** owner only, with a decision recorded via `synlynk decide`.
+3. **Muse:** trust the latest reading. A reading is `known` when its reset time is in the future; past-reset readings stay `unknown`. This replaces the "two consecutive agreeing readings" rule. Open risk: Muse percentages may not track session tokens, so Q2 pace for Muse is advisory until a week of data shows agreement with `cost_entries`.
+4. **Placement:** Q1 in the next patch; Q2 and Q3 after the permission registry decision.
+5. **Q3 scope:** all harnesses with a credit balance, not only Grok. The balance check is a per-harness capability flag, off by default, enabled for Grok first.
 
 ## 5. Proposed stories
 
@@ -94,6 +94,6 @@ Until Q2 ships, the tick follows a manual rule so the mandate does not burn the 
 | Q1b. `hc`-based pane refresh, Grok and Muse registry entries and parsers | `synlynk/quota_capture.py`, tests | Q1a |
 | Q1c. Task-boundary reconcile for stale harnesses | `synlynk/quota_capture.py`, `synlynk/dispatch.py`, tests | Q1a |
 | Q2. Pace calculation, policy config (`observe` first), router tiebreaker | `synlynk/quota.py`, `synlynk/dispatch.py`, `.synlynk/policy.json`, tests | Q1a |
-| Q3. Balance preflight and panel reseat on 402 | `synlynk/dispatch.py`, `synlynk/team.py`, tests | none |
+| Q3. Balance preflight (all balance-billed harnesses) and panel reseat on 402 | `synlynk/dispatch.py`, `synlynk/team.py`, tests | none |
 
 No stories are created or dispatched until this proposal is approved.
