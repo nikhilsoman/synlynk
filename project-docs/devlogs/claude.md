@@ -785,3 +785,13 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - **Next:** implementation plan, then GOVERNS-linked stories.
 - **Context:** ceeborg and j8fuel Herdr hosts are provisioned (gh, Agy, synlynk, dev and pm role keys); `synlynk identity join` is tracked as gh:#5883. Muse trust fix merged as #5882 and verified by dispatched canary job-4796f40c.
 
+
+## 2026-12-18: PM session 9c48d081 close-out (release-path fixes, sweep pipeline, recon)
+- **Merged:** #5860 (drift-gate scoping: a PR with no dec-ids no longer inherits all workspace findings; closes #5856), #5861 (release tag parsing/pagination, #5692), #5864 (`--auto-publish` commits release metadata before tagging, fails closed, #5690), #5867 (release-pypi guard PASS/REJECTED/no-op reporting, #5694), #5843 (flow-control spec).
+- **Overtaken:** I proposed lifting the PyPI `publication-hold` behind a required-reviewer Environment. Another session shipped the governed approval gate first (#5701, #5904, #5906, #5933) and v0.41.0 was released 2026-12-16. No spec was written; #5706 carries a superseding comment. Lesson: `git fetch` and check `git log origin/main -- <files>` before proposing work on a shared pipeline.
+- **Pipeline (Grok/Agy out of quota):** Codex fixes and commits locally; Claude headless (`--requires-gh-write --as-agent dev --gh-write-target-kind pr --gh-write-expect pr_open`) pushes and opens PRs via the role token. Job labels `succeeded_gh_write_failed`/`unpushed_branch` can be wrong; verify with `gh pr view`. `merge_one.sh` now waits out `UNKNOWN` merge state and requires SUCCESS checks.
+- **Lost and recovered:** sweep scripts (`review_batch.py`, `fix_brief.py`, `prs.json`, `classification.json`) lived in a cleared scratchpad. Raw copies of the two scripts were recovered from the transcript to `~/.synlynk/sweep/*.recovered.txt`; `prs.json`/`classification.json` are gone. Tracked in gh:#5844.
+- **Filed/open:** #5859 (classifier blocks interactive push+PR-open), #5868-#5871 (auto-publish follow-ups), #5844, #5845 (need specs), #5962 (22 drift findings, triage).
+- **Not done:** flow-control implementation plan + GOVERNS stories; ~102 unmerged no-PR worktrees need archive-then-prune review; parked PRs (#2408, #2533, #5677).
+- **Cost:** native session 9c48d081 captured with `synlynk cost capture-session --final`: 11 rows, claude-sonnet-5-5, 2.6K in / 663K out / 133M cache-read, $35.79 API-equivalent (transcript_derived). `costs.md` is not git-tracked; state.db is authority.
+[@claude]
