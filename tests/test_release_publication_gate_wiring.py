@@ -120,8 +120,8 @@ def test_tpm_reports_publication_denial(release_repo, monkeypatch, mode):
     assert subprocess.check_output(["git", "tag"], cwd=remote, text=True) == ""
 
 
-@pytest.mark.parametrize("failure", ["claim", "collision", "release", "done", None])
-def test_auto_publish_claim_and_completion_order(release_repo, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["claim", "collision", "release", None])
+def test_auto_publish_claim_and_release_order(release_repo, monkeypatch, failure):
     root, remote = release_repo
     subprocess.run(["git", "push", "-u", "origin", "main"], cwd=root, check=True, capture_output=True)
     monkeypatch.setattr(policy, "load_policy", lambda *a, **k: {"release_authority": {
@@ -153,10 +153,7 @@ def test_auto_publish_claim_and_completion_order(release_repo, monkeypatch, fail
         return subprocess.CompletedProcess(args, 1 if failure == "release" else 0, "", "release failed")
 
     def done(*args):
-        assert events == ["claim", "release"]
         events.append("done")
-        if failure == "done":
-            raise RuntimeError("done failed")
 
     monkeypatch.setattr(release_approval_github, "verify_release_approval", verify)
     monkeypatch.setattr(release_approval_github, "create_claim", claim)
@@ -175,4 +172,31 @@ def test_auto_publish_claim_and_completion_order(release_repo, monkeypatch, fail
         release_publish.cmd_release(auto_publish=True)
         assert not pending.exists()
     expected = {"claim": ["claim"], "collision": ["claim"], "release": ["claim", "release"]}
-    assert events == expected.get(failure, ["claim", "release", "done"])
+    assert events == expected.get(failure, ["claim", "release"])
+
+
+@pytest.mark.parametrize("existing_release", [False, True])
+def test_publish_github_release_leaves_completion_to_ci(release_repo, monkeypatch, existing_release):
+    root, remote = release_repo
+    subprocess.run(["git", "push", "-u", "origin", "main"], cwd=root, check=True, capture_output=True)
+    candidate = build_candidate(str(root))
+    subprocess.run(["git", "tag", "-am", "release", "v1.2.3"], cwd=root, check=True)
+    subprocess.run(["git", "push", "origin", "v1.2.3"], cwd=root, check=True, capture_output=True)
+    monkeypatch.setattr(release_sop, "assert_release_publication_enabled", lambda *a, **k: ApprovalResult(True, "approved", 23, "resume"))
+    monkeypatch.setattr(release_sop, "reconcile_latest_release", lambda **kwargs: (True, "ok"))
+    done_refs = []
+    monkeypatch.setattr(release_approval_github, "create_done", lambda *args: done_refs.append(args))
+
+    def api(args):
+        if args[:2] == ["release", "create"]:
+            return subprocess.CompletedProcess(args, 1 if existing_release else 0, "https://example.test/release", "")
+        assert args[:2] == ["release", "view"]
+        return subprocess.CompletedProcess(args, 0, json.dumps({
+            "tagName": "v1.2.3", "isDraft": False, "url": "https://example.test/release",
+        }), "")
+
+    monkeypatch.setattr(release_approval_github, "_run_api", api)
+    assert release_sop.publish_github_release("1.2.3", "notes", str(root), candidate=candidate) == (
+        True, "https://example.test/release",
+    )
+    assert done_refs == []
