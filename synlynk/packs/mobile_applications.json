@@ -19,7 +19,16 @@
             "Pass stable state and event callbacks across composable boundaries."
           ],
           "anti_patterns": [
-            "Passing mutable state holders through unrelated navigation layers.",
+            "Passing mutable state holders through unrelated navigation layers."
+          ]
+        },
+        {
+          "name": "coroutine_main_safety",
+          "description": "Keep main-thread execution responsive by offloading blocking work to background dispatchers.",
+          "rules": [
+            "Dispatch blocking I/O and CPU-intensive work onto Dispatchers.IO or Dispatchers.Default."
+          ],
+          "anti_patterns": [
             "Blocking the main dispatcher with synchronous work."
           ]
         }
@@ -52,11 +61,19 @@
           "tasks": {
             "ui_layout_implementation": {
               "name": "UI Layout Implementation",
-              "description": "Implement the screen UI and its state/event boundary.",
+              "description": "Implement the Android screen UI and its state/event boundary.",
               "default_role": "implement",
-              "required_stacks": ["android_kotlin", "ios_swift"],
+              "required_stacks": ["android_kotlin"],
               "verification_command": "./gradlew test",
-              "tools": ["gradle", "xcodebuild"]
+              "tools": ["gradle"]
+            },
+            "ios_ui_layout_implementation": {
+              "name": "iOS UI Layout Implementation",
+              "description": "Implement the iOS SwiftUI screen UI and its state/event boundary.",
+              "default_role": "implement",
+              "required_stacks": ["ios_swift"],
+              "verification_command": "xcodebuild test",
+              "tools": ["xcodebuild", "xcrun"]
             },
             "instrumented_acceptance_test": {
               "name": "Instrumented Acceptance Test",
@@ -73,6 +90,14 @@
               "required_stacks": ["android_kotlin"],
               "verification_command": "./gradlew test",
               "tools": ["gradle"]
+            },
+            "ios_test_verification": {
+              "name": "iOS Test Verification",
+              "description": "Run unit and UI tests for iOS Swift application behavior.",
+              "default_role": "qa",
+              "required_stacks": ["ios_swift"],
+              "verification_command": "xcodebuild test",
+              "tools": ["xcodebuild", "xcrun"]
             }
           }
         }
