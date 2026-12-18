@@ -1397,6 +1397,17 @@ class SynlynkDaemon(WatchDaemon):
             errors.append(f"tpm_wake: {exc}")
             _traceback.print_exc()
 
+        try:
+            from contextlib import closing
+            from synlynk import _get_db, coordinator
+
+            with closing(_get_db()) as conn:
+                coordinator.recover(conn)
+                coordinator.enforce_deadlines(conn)
+        except Exception as exc:
+            errors.append(f"coordination: {exc}")
+            _traceback.print_exc()
+
         if errors:
             log_telemetry_event({
                 "event": "sre_heartbeat",

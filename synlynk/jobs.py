@@ -4402,6 +4402,13 @@ def acquire_task_lease(
             conn.close()
 
 
+def complete_coordinated_worker(conn, attempt_id, token):
+    """Complete the ledger attempt using the worker's original launch token."""
+    from synlynk import coordinator
+
+    return coordinator.complete(conn, attempt_id, token)
+
+
 def renew_task_lease(
     story_id: str,
     leased_by: str,
@@ -4526,7 +4533,9 @@ def release_task_lease(
     new_status: str = "done",
     conn=None,
 ) -> bool:
-    """Release a task lease and update story status."""
+    """Release a legacy claim or cancel a launch that has not started."""
+    from synlynk.coordinator import _write_transaction
+
     owns_conn = False
     if conn is None:
         try:
@@ -4539,16 +4548,32 @@ def release_task_lease(
         return False
 
     try:
-        conn.execute(
-            "UPDATE task_leases SET status='released' WHERE story_id=? AND leased_by=? AND status='active'",
-            (story_id, leased_by),
-        )
-        if new_status:
+        with _write_transaction(conn):
+            # Serialize with worker-start CAS. A running or parked attempt
+            # requires a fenced yield and effect reconciliation to release.
+            if conn.execute(
+                """SELECT 1 FROM attempts JOIN task_leases ON lease_id=attempt_id
+                   WHERE story_id=? AND leased_by=?
+                     AND attempts.status IN ('running', 'parked', 'revoking', 'yielding')""",
+                (story_id, leased_by),
+            ).fetchone():
+                return False
             conn.execute(
-                "UPDATE stories SET status=?, readiness=? WHERE story_id=?",
-                (new_status, new_status, story_id),
+                """UPDATE attempts SET status='abandoned'
+                   WHERE status IN ('active', 'launching') AND attempt_id IN (
+                       SELECT lease_id FROM task_leases
+                       WHERE story_id=? AND leased_by=? AND status='active')""",
+                (story_id, leased_by),
             )
-        conn.commit()
+            conn.execute(
+                "UPDATE task_leases SET status='released' WHERE story_id=? AND leased_by=? AND status='active'",
+                (story_id, leased_by),
+            )
+            if new_status:
+                conn.execute(
+                    "UPDATE stories SET status=?, readiness=? WHERE story_id=?",
+                    (new_status, new_status, story_id),
+                )
         return True
     finally:
         if owns_conn and conn is not None:
