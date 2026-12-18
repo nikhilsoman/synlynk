@@ -366,3 +366,130 @@ def test_workspace_template_leaves_epic_unset_and_observes(tmp_path, monkeypatch
     from synlynk import coordination_config
     assert coordination_config.get("reservations.mode") == "observe"
     assert coordination_config.get("overlap.mode") == "observe"
+
+
+def test_approve_commission_before_commission_design_does_not_raise(ledger):
+    """Regression for PR #6023 review finding 1: approve_commission must not
+    depend on commission_design having already run in this database."""
+    result = planning_overlap.approve_commission(ledger, "commission-never-created", "rev-x")
+    assert result == {"approved": False, "commission_id": "commission-never-created"}
+
+
+def test_route_ready_story_declines_pre_admission_for_review_task(ledger, monkeypatch):
+    """Regression for PR #6023 review finding 2: a swept architect/review story
+    must not be pre-admitted under purpose="build" — that bypasses the review
+    admission gate (review assignment metadata, head/PR binding) inside
+    dispatch_agent's own gate_dispatch call. route_ready_story must decline to
+    pre-admit for task_type == "review" and let dispatch's own gate handle it.
+    """
+    _story(ledger, "story-review", "Review [gh:#5821]")
+    captured = {}
+
+    def fake_dispatch(*args, **kwargs):
+        captured["admission"] = kwargs.get("admission")
+        return {"status": "spawned", "passed": True}
+
+    monkeypatch.setattr("synlynk.tpm_sweep.dispatch_agent", fake_dispatch)
+    from synlynk.tpm_sweep import route_ready_story
+
+    result = route_ready_story(
+        {"story_id": "story-review", "title": "Review [gh:#5821]", "role": "architect"},
+        "grok", "review", conn=ledger, owner_session="tpm", request_key="review-key",
+    )
+    assert "admission" in captured
+    assert captured["admission"] is None
+    assert result["spawned"] is True
+    count = ledger.execute("SELECT COUNT(*) FROM attempts").fetchone()[0]
+    assert count == 0
+
+
+def test_supplied_admission_abandoned_when_capability_gate_fails(ledger, monkeypatch):
+    """Regression for PR #6023 review finding 3: a supplied admission must be
+    released when dispatch_agent exits via the capability gate, before the
+    verification block that would otherwise abandon it ever runs.
+    """
+    _story(ledger, "story-capgate", "Capgate")
+    admission = coordinator.gate_dispatch(
+        ledger, alias="story-capgate", owner_session="tpm", request_key="capgate",
+        role="dev", purpose="build", harness="grok", legacy_story=True,
+    )
+    assert admission["admitted"] is True
+
+    monkeypatch.setattr(
+        "synlynk._dispatch_capability_preflight",
+        lambda *a, **k: {"passed": False, "status": "blocked", "reason": "no capability"},
+    )
+    from synlynk.dispatch import dispatch_agent
+
+    result = dispatch_agent(
+        "grok", "implement the story", story_id="story-capgate", task_type="implement",
+        skip_permissions=True, admission=admission, db_conn=ledger, job_id="job-capgate",
+    )
+    assert result.get("passed") is False
+    row = ledger.execute(
+        "SELECT status FROM attempts WHERE attempt_id=?", (admission["attempt_id"],)
+    ).fetchone()
+    assert row[0] == "abandoned"
+
+
+def test_supplied_admission_abandoned_when_preflight_fails(ledger, monkeypatch):
+    """Regression for PR #6023 review finding 3: a supplied admission must be
+    released when preflight fails, since the admission block that would
+    otherwise abandon it is skipped entirely when preflight did not pass.
+    """
+    _story(ledger, "story-preflight", "Preflight")
+    admission = coordinator.gate_dispatch(
+        ledger, alias="story-preflight", owner_session="tpm", request_key="preflight",
+        role="dev", purpose="build", harness="grok", legacy_story=True,
+    )
+    assert admission["admitted"] is True
+
+    monkeypatch.setattr(
+        "synlynk._dispatch_capability_preflight",
+        lambda *a, **k: {"passed": True, "status": "ok"},
+    )
+    monkeypatch.setattr(
+        "synlynk._preflight_dispatch",
+        lambda *a, **k: {"passed": False, "sentinel": "HARNESS_PREFLIGHT_FAIL", "reason": "blocked"},
+    )
+    from synlynk.dispatch import dispatch_agent
+
+    with pytest.raises(RuntimeError):
+        dispatch_agent(
+            "grok", "implement the story", story_id="story-preflight", task_type="implement",
+            skip_permissions=True, admission=admission, db_conn=ledger, job_id="job-preflight",
+        )
+    row = ledger.execute(
+        "SELECT status FROM attempts WHERE attempt_id=?", (admission["attempt_id"],)
+    ).fetchone()
+    assert row[0] == "abandoned"
+
+
+def test_stale_admission_releases_capacity_reservation(ledger, monkeypatch):
+    """Regression for PR #6023 review finding 4: the stale_admission exit must
+    release capacity_reservation_id the same way the adjacent not-admitted
+    exit already does.
+    """
+    _story(ledger, "story-stale", "Stale")
+    admission = coordinator.gate_dispatch(
+        ledger, alias="story-stale", owner_session="tpm", request_key="stale",
+        role="dev", purpose="build", harness="grok", legacy_story=True,
+    )
+    assert admission["admitted"] is True
+    # Invalidate the admission so verify_admission fails inside dispatch_agent.
+    coordinator.abandon_dispatch(ledger, admission["token"])
+
+    monkeypatch.setattr("synlynk.dispatch._dispatch_wip_preflight", lambda *a, **k: None)
+    from synlynk.dispatch import dispatch_agent
+
+    result = dispatch_agent(
+        "grok", "implement the story", story_id="story-stale", task_type="implement",
+        skip_preflight=True, skip_permissions=True, admission=admission,
+        db_conn=ledger, job_id="job-stale",
+    )
+    assert result.get("coordination_reason") == "stale_admission"
+    open_reservations = ledger.execute(
+        "SELECT COUNT(*) FROM harness_reservations WHERE job_id=? AND status='open'",
+        ("job-stale",),
+    ).fetchone()[0]
+    assert open_reservations == 0

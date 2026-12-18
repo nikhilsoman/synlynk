@@ -52,7 +52,19 @@ def _ensure_tables(conn: sqlite3.Connection) -> None:
             draft_id TEXT NOT NULL
         )
     """)
-    
+
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS plan_commissions (
+            commission_id TEXT PRIMARY KEY,
+            epic TEXT NOT NULL,
+            architect_role TEXT NOT NULL,
+            status TEXT DEFAULT 'pending',
+            approved_revision TEXT,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            approved_at TIMESTAMP
+        )
+    """)
+
     conn.commit()
 
 
@@ -351,20 +363,7 @@ def commission_design(
         {"commission_id": str, "epic": str, "status": "pending"|"approved", ...}
     """
     _ensure_tables(conn)
-    
-    # Ensure commissions table exists
-    conn.execute("""
-        CREATE TABLE IF NOT EXISTS plan_commissions (
-            commission_id TEXT PRIMARY KEY,
-            epic TEXT NOT NULL,
-            architect_role TEXT NOT NULL,
-            status TEXT DEFAULT 'pending',
-            approved_revision TEXT,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            approved_at TIMESTAMP
-        )
-    """)
-    
+
     # Check for existing commission
     existing = conn.execute("""
         SELECT commission_id, status FROM plan_commissions

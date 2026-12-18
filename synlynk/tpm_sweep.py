@@ -215,7 +215,25 @@ def route_ready_story(story: dict, harness: str, task_type: str, *,
 
     A supplied admission is forwarded into ``dispatch_agent``. Preflight
     verifies that token and request key and does not admit a second time.
+
+    Review work (``task_type == "review"``) is never pre-admitted here under
+    ``purpose="build"`` — that would bypass dispatch_agent's own review
+    admission path (head/PR binding, reviewer assignment metadata). Review
+    stories decline pre-admission and let ``dispatch_agent``'s own
+    ``gate_dispatch`` call admit them under ``purpose="review"`` instead.
     """
+    if task_type == "review":
+        result = dispatch_agent(
+            harness,
+            story["title"],
+            story_id=story["story_id"],
+            task_type=task_type,
+            context_mode="full",
+            role=story.get("role") or "dev",
+            admission=None,
+        )
+        return {"admitted": True, "queued": False, "spawned": True, "admission": None, "result": result}
+
     from synlynk import _get_db, coordinator
 
     owns = conn is None

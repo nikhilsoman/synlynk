@@ -5951,6 +5951,22 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     ):
         flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
+
+    def _abandon_leaked_admission() -> None:
+        """Release a caller-supplied admission on any exit before the
+        verification block (coordination_token assignment) runs — otherwise
+        the story stays owned for the full lease with nothing to release it.
+        """
+        if admission is not None:
+            from synlynk import coordinator as _coordinator
+
+            try:
+                _coordinator.abandon_dispatch(dconn, admission.get("token"))
+            except Exception:
+                logging.getLogger("synlynk").warning(
+                    "Could not abandon supplied admission for dispatch %s", job_id,
+                )
+
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
         try:
@@ -5988,6 +6004,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             requires=declared_requires,
         )
         if not capability_gate.get("passed", False):
+            _abandon_leaked_admission()
             return capability_gate
         if capability_gate.get("status") == "degraded":
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
@@ -6029,6 +6046,15 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 review_repository = f"{owner}/{repo}"
         if admission is not None:
             if not coordinator.verify_admission(dconn, admission):
+                if capacity_reservation_id is not None:
+                    from synlynk.quota import _release_reservation
+
+                    try:
+                        _release_reservation(dconn, capacity_reservation_id)
+                    except sqlite3.Error:
+                        logging.getLogger("synlynk").warning(
+                            "Could not release capacity for stale admission %s", job_id,
+                        )
                 if owns_dconn and dconn is not None:
                     dconn.close()
                 return {
@@ -6073,6 +6099,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
             write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            _abandon_leaked_admission()
             if preflight["sentinel"] == PREFLIGHT_BLOCKED:
                 error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
                 _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
@@ -6082,6 +6109,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         sentinel_path = os.path.join(".synlynk", "sentinel.md")
         write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
         write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        _abandon_leaked_admission()
         raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
