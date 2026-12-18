@@ -1,15 +1,19 @@
 {
-  "schema_version": "2.0",
+  "schema_version": "4.0",
   "industry": "software_technology",
   "domain": "mobile_applications",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "display_name": "Mobile Applications",
-  "description": "Reference guidance for Android/Kotlin and iOS/Swift application delivery.",
+  "description": "Graph-first grounding guidebook for Android/Kotlin and iOS/Swift mobile application delivery.",
   "stacks": {
     "android_kotlin": {
       "name": "Android Kotlin",
       "ecosystem": "jvm",
-      "manifest_patterns": ["build.gradle.kts", "settings.gradle.kts", "libs.versions.toml"],
+      "manifest_patterns": [
+        "build.gradle.kts",
+        "settings.gradle.kts",
+        "libs.versions.toml"
+      ],
       "competencies": [
         {
           "name": "compose_state_hoisting",
@@ -33,21 +37,35 @@
           ]
         }
       ],
-      "tools": ["gradle", "adb"]
+      "tools": [
+        "gradle",
+        "adb"
+      ]
     },
     "ios_swift": {
       "name": "iOS Swift",
       "ecosystem": "apple",
-      "manifest_patterns": ["Package.swift", "Podfile", "*.xcodeproj"],
+      "manifest_patterns": [
+        "Package.swift",
+        "Podfile",
+        "*.xcodeproj"
+      ],
       "competencies": [
         {
           "name": "swiftui_data_flow",
           "description": "Keep SwiftUI state ownership and observation boundaries explicit.",
-          "rules": ["Use the narrowest observable state scope that owns the behavior."],
-          "anti_patterns": ["Creating duplicate observable sources for the same screen state."]
+          "rules": [
+            "Use the narrowest observable state scope that owns the behavior."
+          ],
+          "anti_patterns": [
+            "Creating duplicate observable sources for the same screen state."
+          ]
         }
       ],
-      "tools": ["xcodebuild", "xcrun"]
+      "tools": [
+        "xcodebuild",
+        "xcrun"
+      ]
     }
   },
   "functions": {
@@ -63,45 +81,1777 @@
               "name": "UI Layout Implementation",
               "description": "Implement the Android screen UI and its state/event boundary.",
               "default_role": "implement",
-              "required_stacks": ["android_kotlin"],
+              "required_stacks": [
+                "android_kotlin"
+              ],
               "verification_command": "./gradlew test",
-              "tools": ["gradle"]
+              "tools": [
+                "gradle"
+              ]
             },
             "ios_ui_layout_implementation": {
               "name": "iOS UI Layout Implementation",
               "description": "Implement the iOS SwiftUI screen UI and its state/event boundary.",
               "default_role": "implement",
-              "required_stacks": ["ios_swift"],
+              "required_stacks": [
+                "ios_swift"
+              ],
               "verification_command": "xcodebuild test",
-              "tools": ["xcodebuild", "xcrun"]
+              "tools": [
+                "xcodebuild",
+                "xcrun"
+              ]
             },
             "instrumented_acceptance_test": {
               "name": "Instrumented Acceptance Test",
               "description": "Run device-level acceptance coverage for the delivered screen.",
               "default_role": "qa",
-              "required_stacks": ["android_kotlin"],
+              "required_stacks": [
+                "android_kotlin"
+              ],
               "verification_command": "./gradlew connectedAndroidTest",
-              "tools": ["adb", "gradle"]
+              "tools": [
+                "adb",
+                "gradle"
+              ]
             },
             "unit_test_verification": {
               "name": "Unit Test Verification",
               "description": "Run fast unit tests for mobile application behavior.",
               "default_role": "qa",
-              "required_stacks": ["android_kotlin"],
+              "required_stacks": [
+                "android_kotlin"
+              ],
               "verification_command": "./gradlew test",
-              "tools": ["gradle"]
+              "tools": [
+                "gradle"
+              ]
             },
             "ios_test_verification": {
               "name": "iOS Test Verification",
               "description": "Run unit and UI tests for iOS Swift application behavior.",
               "default_role": "qa",
-              "required_stacks": ["ios_swift"],
+              "required_stacks": [
+                "ios_swift"
+              ],
               "verification_command": "xcodebuild test",
-              "tools": ["xcodebuild", "xcrun"]
+              "tools": [
+                "xcodebuild",
+                "xcrun"
+              ]
             }
           }
         }
       }
+    }
+  },
+  "graph": {
+    "nodes": {
+      "stage:orient": {
+        "type": "stage",
+        "claim": "Orient lifecycle stage"
+      },
+      "stage:design": {
+        "type": "stage",
+        "claim": "Design lifecycle stage"
+      },
+      "stage:build": {
+        "type": "stage",
+        "claim": "Build lifecycle stage"
+      },
+      "stage:test": {
+        "type": "stage",
+        "claim": "Test lifecycle stage"
+      },
+      "stage:ship": {
+        "type": "stage",
+        "claim": "Ship lifecycle stage"
+      },
+      "stage:operate": {
+        "type": "stage",
+        "claim": "Operate lifecycle stage"
+      },
+      "s1": {
+        "type": "source",
+        "title": "Guide to Android App Architecture",
+        "url": "https://developer.android.com/topic/architecture",
+        "publisher": "Google",
+        "anchor": "udf",
+        "applicable_versions": [
+          "API 26+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:e99a74b117798ebca4826e0e6fd1e439"
+      },
+      "s2": {
+        "type": "source",
+        "title": "State and Jetpack Compose",
+        "url": "https://developer.android.com/develop/ui/compose/state",
+        "publisher": "Google",
+        "anchor": "state-hoisting",
+        "applicable_versions": [
+          "Compose 1.6+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:342dfe82570794cdb840433989632a0a"
+      },
+      "s3": {
+        "type": "source",
+        "title": "Dependency Injection with Hilt",
+        "url": "https://developer.android.com/training/dependency-injection/hilt-android",
+        "publisher": "Google",
+        "anchor": "scoping",
+        "applicable_versions": [
+          "Hilt 2.50+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:42e70f5348c36f833afcac107561e0a1"
+      },
+      "s4": {
+        "type": "source",
+        "title": "Best Practices for Coroutines in Android",
+        "url": "https://developer.android.com/kotlin/coroutines/coroutines-best-practices",
+        "publisher": "Google",
+        "anchor": "main-safety",
+        "applicable_versions": [
+          "Kotlin 1.9+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:955ff3f70c174f972768dab23678b8ca"
+      },
+      "s5": {
+        "type": "source",
+        "title": "Build an Offline-First App",
+        "url": "https://developer.android.com/topic/architecture/data-layer/offline-first",
+        "publisher": "Google",
+        "anchor": "3",
+        "applicable_versions": [
+          "API 26+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:25ca805d214bc359ffcb0a05bce6fa84"
+      },
+      "s6": {
+        "type": "source",
+        "title": "Android Testing and Baseline Profiles",
+        "url": "https://developer.android.com/topic/performance/baselineprofiles/overview",
+        "publisher": "Google",
+        "anchor": "baseline-profiles",
+        "applicable_versions": [
+          "API 28+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:2636d5ec4da5b4b1dd56b0d1c07cffaf"
+      },
+      "s7": {
+        "type": "source",
+        "title": "Android App Signing and Retrace",
+        "url": "https://developer.android.com/studio/publish/app-signing",
+        "publisher": "Google",
+        "anchor": "play-signing",
+        "applicable_versions": [
+          "AGP 8.0+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:b4b32dd7275188a611363aec97a67f08"
+      },
+      "s8": {
+        "type": "source",
+        "title": "Managing Model Data in SwiftUI",
+        "url": "https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app",
+        "publisher": "Apple",
+        "anchor": "observation",
+        "applicable_versions": [
+          "iOS 17+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:963806c901cb408f4bd5b2c6f48cce08"
+      },
+      "s9": {
+        "type": "source",
+        "title": "Swift Concurrency and Actors",
+        "url": "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/",
+        "publisher": "Swift.org",
+        "anchor": "actors",
+        "applicable_versions": [
+          "Swift 5.9+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:7115f6b38305e73dddc8611ba3b2a0c3"
+      },
+      "s10": {
+        "type": "source",
+        "title": "XCTest, Accessibility and Instruments",
+        "url": "https://developer.apple.com/documentation/xctest",
+        "publisher": "Apple",
+        "anchor": "ui-testing",
+        "applicable_versions": [
+          "Xcode 15+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:e98f099db999a6e9c6a235cf351a8cd3"
+      },
+      "s11": {
+        "type": "source",
+        "title": "Apple Code Signing, TestFlight and Crash Symbolication",
+        "url": "https://developer.apple.com/documentation/xcode/diagnosing-issues-using-crash-reports-and-device-logs",
+        "publisher": "Apple",
+        "anchor": "symbolication",
+        "applicable_versions": [
+          "Xcode 15+"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:e16b3a566a0d9ce923ae8e7b7eb8b3fe"
+      },
+      "s12": {
+        "type": "source",
+        "title": "OWASP Mobile Application Security Verification Standard",
+        "url": "https://mas.owasp.org/MASVS/",
+        "publisher": "OWASP",
+        "anchor": "masvs-storage-network",
+        "applicable_versions": [
+          "MASVS 2.0"
+        ],
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "sha256:7bdf7d0dba7f4326ce26398e0f86e0d6"
+      },
+      "mobile:c-udf-architecture": {
+        "type": "concept",
+        "claim": "Enforce unidirectional data flow with immutable UI state and explicit intents.",
+        "why": "Prevents split-brain UI state and makes transitions deterministic.",
+        "applies_when": "Interactive screens with async state",
+        "not_when": "Static display-only screens",
+        "tradeoff": "Adds intent boilerplate on trivial views",
+        "stage": "design",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.96,
+        "criticality": 1.0
+      },
+      "mobile:p-compose-state-hoisting": {
+        "type": "practice",
+        "claim": "Hoist Compose state to lowest shared owner; pass event lambdas down.",
+        "why": "Keeps composables stateless, previewable, and decoupled from ViewModels.",
+        "applies_when": "Reusable Compose UI components",
+        "not_when": "Ephemeral scroll or animation state",
+        "tradeoff": "Increases parameter lists when deeply nested",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "mobile:p-swiftui-data-flow": {
+        "type": "practice",
+        "claim": "Use @Observable models with @State at the narrowest SwiftUI boundary.",
+        "why": "Prevents redundant view invalidations and ambiguous lifetimes.",
+        "applies_when": "iOS 17+ SwiftUI view hierarchies",
+        "not_when": "iOS 15/16 targets lacking Observation",
+        "tradeoff": "Needs @Bindable for two-way bindings",
+        "stage": "build",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "mobile:ap-duplicate-observable-state": {
+        "type": "anti_pattern",
+        "claim": "Avoid duplicate observable sources for the same screen state.",
+        "why": "Causes desynchronized UI rendering and leaked subscriptions.",
+        "applies_when": "SwiftUI screens sharing subview state",
+        "not_when": "Intentional modal draft forks",
+        "tradeoff": "Requires parent-to-child binding design",
+        "stage": "build",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.9
+      },
+      "mobile:d-di-graph-choice": {
+        "type": "decision",
+        "claim": "Use compile-time DI (Hilt) on Android and protocol factories on iOS.",
+        "why": "Catches missing bindings early and simplifies test fakes.",
+        "applies_when": "Multi-module apps with shared services",
+        "not_when": "Single-screen prototype scripts",
+        "tradeoff": "Adds annotation or container wiring",
+        "stage": "design",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.9,
+        "criticality": 0.85
+      },
+      "mobile:p-hilt-scoping": {
+        "type": "practice",
+        "claim": "Scope Hilt bindings to Singleton or ViewModelComponent, not Activity.",
+        "why": "Prevents memory leaks across configuration changes.",
+        "applies_when": "Repositories, DAOs, and API clients",
+        "not_when": "Short-lived view helpers",
+        "tradeoff": "Singleton retains memory for process lifetime",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.85
+      },
+      "mobile:pat-typed-navigation": {
+        "type": "pattern",
+        "claim": "Model navigation routes and deep links as type-safe route objects.",
+        "why": "Eliminates fragile string routes and validates deep-link args.",
+        "applies_when": "Compose Navigation or NavigationStack",
+        "not_when": "Single-view utility apps",
+        "tradeoff": "Requires Serializable or Hashable routes",
+        "stage": "design",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.85
+      },
+      "mobile:ap-nav-state-leak": {
+        "type": "anti_pattern",
+        "claim": "Never pass mutable state holders across navigation backstack layers.",
+        "why": "Breaks process-death restoration and leaks coroutines.",
+        "applies_when": "Multi-screen Compose or Fragment flows",
+        "not_when": "Parent-graph scoped ViewModels",
+        "tradeoff": "Pass lightweight IDs and reload state",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.9
+      },
+      "mobile:p-coroutine-main-safety": {
+        "type": "practice",
+        "claim": "Offload blocking I/O and CPU work to Dispatchers.IO or Default.",
+        "why": "Guarantees Main callers never drop frames or trigger ANRs.",
+        "applies_when": "Repository, DB, and file suspend functions",
+        "not_when": "Pure in-memory state reductions",
+        "tradeoff": "Inject CoroutineDispatcher for unit tests",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.96,
+        "criticality": 1.0
+      },
+      "mobile:ap-blocking-main-thread": {
+        "type": "anti_pattern",
+        "claim": "Avoid blocking the main thread or MainActor with synchronous I/O.",
+        "why": "Triggers Android ANRs and iOS watchdog kills (0x8badf00d).",
+        "applies_when": "UI-thread handlers and lifecycle hooks",
+        "not_when": "O(1) main-thread property reads",
+        "tradeoff": "Requires async/await or coroutine boundaries",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.97,
+        "criticality": 1.0
+      },
+      "mobile:p-swift-structured-concurrency": {
+        "type": "practice",
+        "claim": "Isolate mutable state in Swift actors and UI updates on @MainActor.",
+        "why": "Provides compile-time data-race safety under Swift 6.",
+        "applies_when": "iOS async networking and caching",
+        "not_when": "Legacy DispatchQueue ObjC bridges",
+        "tradeoff": "Actor reentrancy needs post-await checks",
+        "stage": "build",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.94,
+        "criticality": 0.95
+      },
+      "mobile:p-offline-queue": {
+        "type": "practice",
+        "claim": "Persist mutations in local outbox before sync.",
+        "why": "Prevents data loss offline.",
+        "applies_when": "Offline writes",
+        "not_when": "Real-time locks",
+        "tradeoff": "Needs idempotency",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 1.0,
+        "verify": {
+          "name": "Offline queue",
+          "default_role": "test",
+          "required_stacks": [
+            "android_kotlin"
+          ],
+          "verification_command": "./gradlew testDebugUnitTest"
+        }
+      },
+      "mobile:t-room-persistence": {
+        "type": "tool",
+        "claim": "Use Room with Kotlin Flow queries and explicit schema migrations.",
+        "why": "Provides compile-time SQL checks and reactive UI streams.",
+        "applies_when": "Structured SQLite data on Android",
+        "not_when": "Small prefs suited for DataStore",
+        "tradeoff": "Requires exported schema JSONs",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.94,
+        "criticality": 0.85
+      },
+      "mobile:pat-swiftdata-repository": {
+        "type": "pattern",
+        "claim": "Wrap SwiftData ModelContext behind an actor-isolated repository.",
+        "why": "Prevents thread-affinity crashes and decouples SwiftUI views.",
+        "applies_when": "iOS 17+ local offline persistence",
+        "not_when": "Credentials belonging in Keychain",
+        "tradeoff": "Adds @Model to domain mapping",
+        "stage": "build",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.9,
+        "criticality": 0.85
+      },
+      "mobile:pat-idempotent-retry": {
+        "type": "pattern",
+        "claim": "Use idempotency keys and jittered exponential backoff for retries.",
+        "why": "Prevents duplicate server writes and thundering herds.",
+        "applies_when": "OkHttp/Retrofit or URLSession clients",
+        "not_when": "Non-idempotent endpoints",
+        "tradeoff": "Needs server Idempotency-Key support",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.93,
+        "criticality": 0.9
+      },
+      "mobile:ap-unbounded-retry": {
+        "type": "anti_pattern",
+        "claim": "Avoid unbounded synchronous retries without backoff or cancellation.",
+        "why": "Drains battery, burns data, and wedges request queues.",
+        "applies_when": "Network interceptors and sync workers",
+        "not_when": "Bounded 3-try jittered backoff",
+        "tradeoff": "Must surface pending/offline UI state",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "mobile:p-android-unit-and-compose-tests": {
+        "type": "practice",
+        "claim": "Run fast JVM unit and Compose UI tests with fakes.",
+        "why": "Catches regressions early.",
+        "applies_when": "Android PRs/CI",
+        "not_when": "Hardware BLE/cam",
+        "tradeoff": "Needs TestDispatcher",
+        "stage": "test",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 1.0,
+        "verify": {
+          "name": "Android tests",
+          "default_role": "qa",
+          "required_stacks": [
+            "android_kotlin"
+          ],
+          "verification_command": "./gradlew testDebugUnitTest"
+        }
+      },
+      "mobile:p-ios-xctest-suite": {
+        "type": "practice",
+        "claim": "Verify SwiftUI flows and domain logic with XCTest.",
+        "why": "Ensures reliable state across iOS versions.",
+        "applies_when": "iOS PRs and releases",
+        "not_when": "Manual-only QA",
+        "tradeoff": "Needs a11y IDs",
+        "stage": "test",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.94,
+        "criticality": 1.0,
+        "verify": {
+          "name": "iOS XCTest",
+          "default_role": "qa",
+          "required_stacks": [
+            "ios_swift"
+          ],
+          "verification_command": "xcodebuild test"
+        }
+      },
+      "mobile:t-xctest-runner": {
+        "type": "tool",
+        "claim": "Run xcodebuild test and xcrun simctl for headless simulator tests.",
+        "why": "Enables reproducible CI test runs without Xcode GUI.",
+        "applies_when": "macOS CI runners and CLI checks",
+        "not_when": "Linux hosts without Apple tools",
+        "tradeoff": "Needs matching Simulator runtime",
+        "stage": "test",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.93,
+        "criticality": 0.85
+      },
+      "mobile:p-mobile-accessibility": {
+        "type": "practice",
+        "claim": "Provide semantic labels, 48dp/44pt targets, and font scaling.",
+        "why": "Ensures TalkBack/VoiceOver access and stable UI test hooks.",
+        "applies_when": "All interactive mobile screens",
+        "not_when": "Decorative background dividers",
+        "tradeoff": "Needs screen-reader and 200% font checks",
+        "stage": "test",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.94,
+        "criticality": 0.9
+      },
+      "mobile:ap-missing-a11y-labels": {
+        "type": "anti_pattern",
+        "claim": "Avoid unlabeled icon buttons or fixed heights that clip scaled text.",
+        "why": "Blocks screen-reader users and fails accessibility scanners.",
+        "applies_when": "Icon buttons and fixed-height cards",
+        "not_when": "Decorative icons hidden from a11y",
+        "tradeoff": "Requires localized label strings",
+        "stage": "test",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.85
+      },
+      "mobile:p-android-baseline-profiles": {
+        "type": "practice",
+        "claim": "Ship Baseline Profiles covering startup and critical scroll paths.",
+        "why": "Pre-compiles hot paths via ART AOT, cutting startup jank.",
+        "applies_when": "Production Android Compose apps",
+        "not_when": "Debuggable local builds",
+        "tradeoff": "Adds Macrobenchmark generation step",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.91,
+        "criticality": 0.85
+      },
+      "mobile:p-ios-instruments-profiling": {
+        "type": "practice",
+        "claim": "Profile startup, SwiftUI body evals, and leaks with Instruments.",
+        "why": "Detects main-thread hangs and retain cycles pre-submission.",
+        "applies_when": "Pre-release iOS performance checks",
+        "not_when": "Unoptimized Debug builds",
+        "tradeoff": "Needs Release build on real device",
+        "stage": "test",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.9,
+        "criticality": 0.85
+      },
+      "mobile:c-masvs-storage-network": {
+        "type": "concept",
+        "claim": "Apply OWASP MASVS-STORAGE and MASVS-NETWORK: encrypted tokens, TLS 1.2+.",
+        "why": "Protects credentials and PII on lost or compromised devices.",
+        "applies_when": "Apps handling auth, PII, or payments",
+        "not_when": "Static public brochures with no data",
+        "tradeoff": "Pinning adds cert-rotation operational risk",
+        "stage": "orient",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.97,
+        "criticality": 1.0
+      },
+      "mobile:p-platform-keystore-keychain": {
+        "type": "practice",
+        "claim": "Store tokens only in Android Keystore or iOS Keychain.",
+        "why": "Uses hardware-backed encryption instead of plaintext preferences.",
+        "applies_when": "Auth tokens, refresh keys, local secrets",
+        "not_when": "Non-sensitive UI theme flags",
+        "tradeoff": "Keychain items persist across uninstall",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.96,
+        "criticality": 1.0
+      },
+      "mobile:ap-hardcoded-secrets": {
+        "type": "anti_pattern",
+        "claim": "Never embed private API keys or signing passwords in binaries.",
+        "why": "APK/IPA strings are trivially extracted via jadx or strings.",
+        "applies_when": "Repositories, Gradle props, Info.plist",
+        "not_when": "Public keys gated by attestation",
+        "tradeoff": "Requires server token exchange or Attest",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.98,
+        "criticality": 1.0
+      },
+      "mobile:p-ci-deterministic-builds": {
+        "type": "practice",
+        "claim": "Pin JDK, Gradle, Xcode, and lockfiles in CI with immutable caches.",
+        "why": "Eliminates release drift and speeds up PR feedback.",
+        "applies_when": "GitHub Actions and Fastlane CI",
+        "not_when": "Ad-hoc laptop release uploads",
+        "tradeoff": "Needs periodic runner image bumps",
+        "stage": "ship",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.93,
+        "criticality": 0.9
+      },
+      "mobile:t-gradle-wrapper": {
+        "type": "tool",
+        "claim": "Invoke ./gradlew rather than global gradle for Android builds.",
+        "why": "Pins exact Gradle version and checksums across dev and CI.",
+        "applies_when": "All Android Kotlin build/test tasks",
+        "not_when": "iOS-only repositories",
+        "tradeoff": "Wrapper jar must stay committed",
+        "stage": "build",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.9
+      },
+      "mobile:d-android-aab-signing": {
+        "type": "decision",
+        "claim": "Build signed AABs; verify with apksigner.",
+        "why": "Cuts size and separates keys.",
+        "applies_when": "Play releases",
+        "not_when": "Sideload APKs",
+        "tradeoff": "Needs CI keystore",
+        "stage": "ship",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 1.0,
+        "verify": {
+          "name": "Android signing",
+          "default_role": "ship",
+          "required_stacks": [
+            "android_kotlin"
+          ],
+          "verification_command": "apksigner verify --print-certs app-internal-release.aab"
+        }
+      },
+      "mobile:p-ios-internal-testflight": {
+        "type": "practice",
+        "claim": "Archive signed internal IPA; verify with codesign.",
+        "why": "Unblocks TestFlight QA cleanly.",
+        "applies_when": "iOS internal",
+        "not_when": "Simulator debug",
+        "tradeoff": "Needs ASC API key",
+        "stage": "ship",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 1.0,
+        "verify": {
+          "name": "iOS signing",
+          "default_role": "ship",
+          "required_stacks": [
+            "ios_swift"
+          ],
+          "verification_command": "codesign --verify --deep --strict AppInternal.ipa"
+        }
+      },
+      "mobile:t-xcrun-codesign": {
+        "type": "tool",
+        "claim": "Use xcrun and codesign to inspect profiles, entitlements, and IPAs.",
+        "why": "Catches entitlement mismatches before App Store upload.",
+        "applies_when": "macOS iOS build and release pipelines",
+        "not_when": "Android-only projects",
+        "tradeoff": "Requires macOS host",
+        "stage": "ship",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.94,
+        "criticality": 0.9
+      },
+      "mobile:p-android-crash-retrace": {
+        "type": "practice",
+        "claim": "Archive R8 mapping.txt per release and symbolicate with retrace.",
+        "why": "Maps minified frames back to exact Kotlin files and lines.",
+        "applies_when": "Minified R8 Android internal/prod builds",
+        "not_when": "Unminified debug builds",
+        "tradeoff": "Lost mapping.txt renders crashes unreadable",
+        "stage": "operate",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "mobile:p-ios-dsym-symbolication": {
+        "type": "practice",
+        "claim": "Archive dSYM bundles per build and symbolicate crashes with atos.",
+        "why": "Resolves hex crash addresses to Swift symbols and line numbers.",
+        "applies_when": "Archived iOS internal and prod builds",
+        "not_when": "Debugger-attached Xcode runs",
+        "tradeoff": "UUID mismatch breaks symbolication",
+        "stage": "operate",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "mobile:t-adb-logcat": {
+        "type": "tool",
+        "claim": "Use adb logcat and dumpsys to capture ANR traces and crash logs.",
+        "why": "Gives immediate device-side evidence for hangs and crashes.",
+        "applies_when": "Android device and emulator triage",
+        "not_when": "iOS simulator triage",
+        "tradeoff": "Requires ADB or emulator connection",
+        "stage": "operate",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.92,
+        "criticality": 0.85
+      },
+      "mobile:ap-legacy-asynctask-observable": {
+        "type": "anti_pattern",
+        "claim": "Avoid deprecated AsyncTask on Android and ObservableObject on iOS 17+.",
+        "why": "AsyncTask leaks Activities; @Observable cuts redundant redraws.",
+        "applies_when": "New features on modern SDK targets",
+        "not_when": "iOS 15-16 compatibility layers",
+        "tradeoff": "Needs migration tests before removal",
+        "stage": "orient",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.94,
+        "criticality": 0.9
+      },
+      "mobile:d-deprecation-migration-gate": {
+        "type": "decision",
+        "claim": "Run deprecation and target-SDK checks before starting new modules.",
+        "why": "Avoids building on APIs facing Play or App Store cutoff.",
+        "applies_when": "Orient stage for new modules/upgrades",
+        "not_when": "Urgent hotfix patches",
+        "tradeoff": "Adds brief SDK matrix check at kickoff",
+        "stage": "orient",
+        "stacks": [
+          "android_kotlin",
+          "ios_swift"
+        ],
+        "confidence": 0.9,
+        "criticality": 0.85
+      }
+    },
+    "edges": [
+      {
+        "source": "mobile:c-udf-architecture",
+        "target": "s1",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:c-udf-architecture",
+        "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-compose-state-hoisting",
+        "target": "s2",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-compose-state-hoisting",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-swiftui-data-flow",
+        "target": "s8",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-swiftui-data-flow",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-duplicate-observable-state",
+        "target": "s8",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-duplicate-observable-state",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:d-di-graph-choice",
+        "target": "s3",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:d-di-graph-choice",
+        "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-hilt-scoping",
+        "target": "s3",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-hilt-scoping",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:pat-typed-navigation",
+        "target": "s1",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:pat-typed-navigation",
+        "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-nav-state-leak",
+        "target": "s2",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-nav-state-leak",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-coroutine-main-safety",
+        "target": "s4",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-coroutine-main-safety",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-blocking-main-thread",
+        "target": "s4",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-blocking-main-thread",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-swift-structured-concurrency",
+        "target": "s9",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-swift-structured-concurrency",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-offline-queue",
+        "target": "s5",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-offline-queue",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:t-room-persistence",
+        "target": "s5",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:t-room-persistence",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:pat-swiftdata-repository",
+        "target": "s8",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:pat-swiftdata-repository",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:pat-idempotent-retry",
+        "target": "s5",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:pat-idempotent-retry",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-unbounded-retry",
+        "target": "s5",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-unbounded-retry",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-android-unit-and-compose-tests",
+        "target": "s6",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android-unit-and-compose-tests",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ios-xctest-suite",
+        "target": "s10",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios-xctest-suite",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:t-xctest-runner",
+        "target": "s10",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:t-xctest-runner",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-mobile-accessibility",
+        "target": "s10",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-mobile-accessibility",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-missing-a11y-labels",
+        "target": "s10",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-missing-a11y-labels",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-android-baseline-profiles",
+        "target": "s6",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android-baseline-profiles",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ios-instruments-profiling",
+        "target": "s10",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios-instruments-profiling",
+        "target": "stage:test",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:c-masvs-storage-network",
+        "target": "s12",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:c-masvs-storage-network",
+        "target": "stage:orient",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-platform-keystore-keychain",
+        "target": "s12",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-platform-keystore-keychain",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-hardcoded-secrets",
+        "target": "s12",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-hardcoded-secrets",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ci-deterministic-builds",
+        "target": "s7",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ci-deterministic-builds",
+        "target": "stage:ship",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:t-gradle-wrapper",
+        "target": "s7",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:t-gradle-wrapper",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:d-android-aab-signing",
+        "target": "s7",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:d-android-aab-signing",
+        "target": "stage:ship",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ios-internal-testflight",
+        "target": "s11",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios-internal-testflight",
+        "target": "stage:ship",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:t-xcrun-codesign",
+        "target": "s11",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:t-xcrun-codesign",
+        "target": "stage:ship",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-android-crash-retrace",
+        "target": "s7",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android-crash-retrace",
+        "target": "stage:operate",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ios-dsym-symbolication",
+        "target": "s11",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios-dsym-symbolication",
+        "target": "stage:operate",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:t-adb-logcat",
+        "target": "s7",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:t-adb-logcat",
+        "target": "stage:operate",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:ap-legacy-asynctask-observable",
+        "target": "s4",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:ap-legacy-asynctask-observable",
+        "target": "stage:orient",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:d-deprecation-migration-gate",
+        "target": "s9",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:d-deprecation-migration-gate",
+        "target": "stage:orient",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-compose-state-hoisting",
+        "target": "mobile:c-udf-architecture",
+        "type": "requires",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-swiftui-data-flow",
+        "target": "mobile:c-udf-architecture",
+        "type": "requires",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-swiftui-data-flow",
+        "target": "mobile:ap-duplicate-observable-state",
+        "type": "mitigates",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-compose-state-hoisting",
+        "target": "mobile:ap-nav-state-leak",
+        "type": "mitigates",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-hilt-scoping",
+        "target": "mobile:d-di-graph-choice",
+        "type": "decided_by",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:pat-typed-navigation",
+        "target": "mobile:ap-nav-state-leak",
+        "type": "mitigates",
+        "weight": 0.85
+      },
+      {
+        "source": "mobile:p-coroutine-main-safety",
+        "target": "mobile:ap-blocking-main-thread",
+        "type": "mitigates",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-swift-structured-concurrency",
+        "target": "mobile:ap-blocking-main-thread",
+        "type": "mitigates",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-offline-queue",
+        "target": "mobile:t-room-persistence",
+        "type": "implemented_by",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-offline-queue",
+        "target": "mobile:pat-idempotent-retry",
+        "type": "requires",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:pat-idempotent-retry",
+        "target": "mobile:ap-unbounded-retry",
+        "type": "mitigates",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-android-unit-and-compose-tests",
+        "target": "mobile:t-gradle-wrapper",
+        "type": "implemented_by",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-ios-xctest-suite",
+        "target": "mobile:t-xctest-runner",
+        "type": "implemented_by",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-mobile-accessibility",
+        "target": "mobile:ap-missing-a11y-labels",
+        "type": "mitigates",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-platform-keystore-keychain",
+        "target": "mobile:c-masvs-storage-network",
+        "type": "requires",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-platform-keystore-keychain",
+        "target": "mobile:ap-hardcoded-secrets",
+        "type": "mitigates",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:d-android-aab-signing",
+        "target": "mobile:t-gradle-wrapper",
+        "type": "implemented_by",
+        "weight": 0.85
+      },
+      {
+        "source": "mobile:d-android-aab-signing",
+        "target": "mobile:p-ci-deterministic-builds",
+        "type": "requires",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-ios-internal-testflight",
+        "target": "mobile:t-xcrun-codesign",
+        "type": "implemented_by",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-ios-internal-testflight",
+        "target": "mobile:p-ci-deterministic-builds",
+        "type": "requires",
+        "weight": 0.9
+      },
+      {
+        "source": "mobile:p-android-crash-retrace",
+        "target": "mobile:t-adb-logcat",
+        "type": "implemented_by",
+        "weight": 0.85
+      },
+      {
+        "source": "mobile:p-android-crash-retrace",
+        "target": "mobile:d-android-aab-signing",
+        "type": "requires",
+        "weight": 0.85
+      },
+      {
+        "source": "mobile:p-ios-dsym-symbolication",
+        "target": "mobile:p-ios-internal-testflight",
+        "type": "requires",
+        "weight": 0.85
+      },
+      {
+        "source": "mobile:d-deprecation-migration-gate",
+        "target": "mobile:ap-legacy-asynctask-observable",
+        "type": "mitigates",
+        "weight": 0.9
+      }
+    ]
+  },
+  "link_blocks": [
+    {
+      "stage": "orient",
+      "links": [
+        {
+          "source_id": "s12",
+          "node_id": "mobile:c-masvs-storage-network",
+          "title": "OWASP Mobile Application Security Verification Standard",
+          "url": "https://mas.owasp.org/MASVS/",
+          "anchor": "masvs-storage-network"
+        },
+        {
+          "source_id": "s4",
+          "node_id": "mobile:ap-legacy-asynctask-observable",
+          "title": "Best Practices for Coroutines in Android",
+          "url": "https://developer.android.com/kotlin/coroutines/coroutines-best-practices",
+          "anchor": "main-safety"
+        },
+        {
+          "source_id": "s9",
+          "node_id": "mobile:d-deprecation-migration-gate",
+          "title": "Swift Concurrency and Actors",
+          "url": "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/",
+          "anchor": "actors"
+        }
+      ]
+    },
+    {
+      "stage": "design",
+      "links": [
+        {
+          "source_id": "s1",
+          "node_id": "mobile:c-udf-architecture",
+          "title": "Guide to Android App Architecture",
+          "url": "https://developer.android.com/topic/architecture",
+          "anchor": "udf"
+        },
+        {
+          "source_id": "s3",
+          "node_id": "mobile:d-di-graph-choice",
+          "title": "Dependency Injection with Hilt",
+          "url": "https://developer.android.com/training/dependency-injection/hilt-android",
+          "anchor": "scoping"
+        },
+        {
+          "source_id": "s1",
+          "node_id": "mobile:pat-typed-navigation",
+          "title": "Guide to Android App Architecture",
+          "url": "https://developer.android.com/topic/architecture",
+          "anchor": "udf"
+        }
+      ]
+    },
+    {
+      "stage": "build",
+      "links": [
+        {
+          "source_id": "s2",
+          "node_id": "mobile:p-compose-state-hoisting",
+          "title": "State and Jetpack Compose",
+          "url": "https://developer.android.com/develop/ui/compose/state",
+          "anchor": "state-hoisting"
+        },
+        {
+          "source_id": "s8",
+          "node_id": "mobile:p-swiftui-data-flow",
+          "title": "Managing Model Data in SwiftUI",
+          "url": "https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app",
+          "anchor": "observation"
+        },
+        {
+          "source_id": "s8",
+          "node_id": "mobile:ap-duplicate-observable-state",
+          "title": "Managing Model Data in SwiftUI",
+          "url": "https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app",
+          "anchor": "observation"
+        },
+        {
+          "source_id": "s3",
+          "node_id": "mobile:p-hilt-scoping",
+          "title": "Dependency Injection with Hilt",
+          "url": "https://developer.android.com/training/dependency-injection/hilt-android",
+          "anchor": "scoping"
+        },
+        {
+          "source_id": "s2",
+          "node_id": "mobile:ap-nav-state-leak",
+          "title": "State and Jetpack Compose",
+          "url": "https://developer.android.com/develop/ui/compose/state",
+          "anchor": "state-hoisting"
+        },
+        {
+          "source_id": "s4",
+          "node_id": "mobile:p-coroutine-main-safety",
+          "title": "Best Practices for Coroutines in Android",
+          "url": "https://developer.android.com/kotlin/coroutines/coroutines-best-practices",
+          "anchor": "main-safety"
+        },
+        {
+          "source_id": "s4",
+          "node_id": "mobile:ap-blocking-main-thread",
+          "title": "Best Practices for Coroutines in Android",
+          "url": "https://developer.android.com/kotlin/coroutines/coroutines-best-practices",
+          "anchor": "main-safety"
+        },
+        {
+          "source_id": "s9",
+          "node_id": "mobile:p-swift-structured-concurrency",
+          "title": "Swift Concurrency and Actors",
+          "url": "https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/",
+          "anchor": "actors"
+        },
+        {
+          "source_id": "s5",
+          "node_id": "mobile:p-offline-queue",
+          "title": "Build an Offline-First App",
+          "url": "https://developer.android.com/topic/architecture/data-layer/offline-first",
+          "anchor": "3"
+        },
+        {
+          "source_id": "s5",
+          "node_id": "mobile:t-room-persistence",
+          "title": "Build an Offline-First App",
+          "url": "https://developer.android.com/topic/architecture/data-layer/offline-first",
+          "anchor": "3"
+        },
+        {
+          "source_id": "s8",
+          "node_id": "mobile:pat-swiftdata-repository",
+          "title": "Managing Model Data in SwiftUI",
+          "url": "https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app",
+          "anchor": "observation"
+        },
+        {
+          "source_id": "s5",
+          "node_id": "mobile:pat-idempotent-retry",
+          "title": "Build an Offline-First App",
+          "url": "https://developer.android.com/topic/architecture/data-layer/offline-first",
+          "anchor": "3"
+        },
+        {
+          "source_id": "s5",
+          "node_id": "mobile:ap-unbounded-retry",
+          "title": "Build an Offline-First App",
+          "url": "https://developer.android.com/topic/architecture/data-layer/offline-first",
+          "anchor": "3"
+        },
+        {
+          "source_id": "s6",
+          "node_id": "mobile:p-android-baseline-profiles",
+          "title": "Android Testing and Baseline Profiles",
+          "url": "https://developer.android.com/topic/performance/baselineprofiles/overview",
+          "anchor": "baseline-profiles"
+        },
+        {
+          "source_id": "s12",
+          "node_id": "mobile:p-platform-keystore-keychain",
+          "title": "OWASP Mobile Application Security Verification Standard",
+          "url": "https://mas.owasp.org/MASVS/",
+          "anchor": "masvs-storage-network"
+        },
+        {
+          "source_id": "s12",
+          "node_id": "mobile:ap-hardcoded-secrets",
+          "title": "OWASP Mobile Application Security Verification Standard",
+          "url": "https://mas.owasp.org/MASVS/",
+          "anchor": "masvs-storage-network"
+        },
+        {
+          "source_id": "s7",
+          "node_id": "mobile:t-gradle-wrapper",
+          "title": "Android App Signing and Retrace",
+          "url": "https://developer.android.com/studio/publish/app-signing",
+          "anchor": "play-signing"
+        }
+      ]
+    },
+    {
+      "stage": "test",
+      "links": [
+        {
+          "source_id": "s6",
+          "node_id": "mobile:p-android-unit-and-compose-tests",
+          "title": "Android Testing and Baseline Profiles",
+          "url": "https://developer.android.com/topic/performance/baselineprofiles/overview",
+          "anchor": "baseline-profiles"
+        },
+        {
+          "source_id": "s10",
+          "node_id": "mobile:p-ios-xctest-suite",
+          "title": "XCTest, Accessibility and Instruments",
+          "url": "https://developer.apple.com/documentation/xctest",
+          "anchor": "ui-testing"
+        },
+        {
+          "source_id": "s10",
+          "node_id": "mobile:t-xctest-runner",
+          "title": "XCTest, Accessibility and Instruments",
+          "url": "https://developer.apple.com/documentation/xctest",
+          "anchor": "ui-testing"
+        },
+        {
+          "source_id": "s10",
+          "node_id": "mobile:p-mobile-accessibility",
+          "title": "XCTest, Accessibility and Instruments",
+          "url": "https://developer.apple.com/documentation/xctest",
+          "anchor": "ui-testing"
+        },
+        {
+          "source_id": "s10",
+          "node_id": "mobile:ap-missing-a11y-labels",
+          "title": "XCTest, Accessibility and Instruments",
+          "url": "https://developer.apple.com/documentation/xctest",
+          "anchor": "ui-testing"
+        },
+        {
+          "source_id": "s10",
+          "node_id": "mobile:p-ios-instruments-profiling",
+          "title": "XCTest, Accessibility and Instruments",
+          "url": "https://developer.apple.com/documentation/xctest",
+          "anchor": "ui-testing"
+        }
+      ]
+    },
+    {
+      "stage": "ship",
+      "links": [
+        {
+          "source_id": "s7",
+          "node_id": "mobile:p-ci-deterministic-builds",
+          "title": "Android App Signing and Retrace",
+          "url": "https://developer.android.com/studio/publish/app-signing",
+          "anchor": "play-signing"
+        },
+        {
+          "source_id": "s7",
+          "node_id": "mobile:d-android-aab-signing",
+          "title": "Android App Signing and Retrace",
+          "url": "https://developer.android.com/studio/publish/app-signing",
+          "anchor": "play-signing"
+        },
+        {
+          "source_id": "s11",
+          "node_id": "mobile:p-ios-internal-testflight",
+          "title": "Apple Code Signing, TestFlight and Crash Symbolication",
+          "url": "https://developer.apple.com/documentation/xcode/diagnosing-issues-using-crash-reports-and-device-logs",
+          "anchor": "symbolication"
+        },
+        {
+          "source_id": "s11",
+          "node_id": "mobile:t-xcrun-codesign",
+          "title": "Apple Code Signing, TestFlight and Crash Symbolication",
+          "url": "https://developer.apple.com/documentation/xcode/diagnosing-issues-using-crash-reports-and-device-logs",
+          "anchor": "symbolication"
+        }
+      ]
+    },
+    {
+      "stage": "operate",
+      "links": [
+        {
+          "source_id": "s7",
+          "node_id": "mobile:p-android-crash-retrace",
+          "title": "Android App Signing and Retrace",
+          "url": "https://developer.android.com/studio/publish/app-signing",
+          "anchor": "play-signing"
+        },
+        {
+          "source_id": "s11",
+          "node_id": "mobile:p-ios-dsym-symbolication",
+          "title": "Apple Code Signing, TestFlight and Crash Symbolication",
+          "url": "https://developer.apple.com/documentation/xcode/diagnosing-issues-using-crash-reports-and-device-logs",
+          "anchor": "symbolication"
+        },
+        {
+          "source_id": "s7",
+          "node_id": "mobile:t-adb-logcat",
+          "title": "Android App Signing and Retrace",
+          "url": "https://developer.android.com/studio/publish/app-signing",
+          "anchor": "play-signing"
+        }
+      ]
+    }
+  ],
+  "tools": {
+    "xcrun": {
+      "name": "Xcode Command Runner",
+      "bin": "xcrun",
+      "install": "Included with Xcode Command Line Tools on macOS",
+      "version_range": ">=15.0.0",
+      "platform": [
+        "macos"
+      ],
+      "commands": [
+        {
+          "template": "xcrun simctl list devices",
+          "working_directory": "."
+        }
+      ],
+      "verify_cmd": "xcrun --version",
+      "expected_exit": 0
+    },
+    "swift": {
+      "name": "Swift Toolchain",
+      "bin": "swift",
+      "install": "Included with Xcode or swift.org toolchain",
+      "version_range": ">=5.9.0",
+      "platform": [
+        "macos",
+        "linux"
+      ],
+      "commands": [
+        {
+          "template": "swift test",
+          "working_directory": "."
+        }
+      ],
+      "verify_cmd": "swift --version",
+      "expected_exit": 0
+    },
+    "xcodebuild": {
+      "name": "Xcode Build Tool",
+      "bin": "xcodebuild",
+      "install": "Install Xcode from Mac App Store",
+      "version_range": ">=15.0.0",
+      "platform": [
+        "macos"
+      ],
+      "commands": [
+        {
+          "template": "xcodebuild test",
+          "working_directory": "."
+        }
+      ],
+      "verify_cmd": "xcodebuild -version",
+      "expected_exit": 0
+    },
+    "gradle": {
+      "name": "Gradle Wrapper",
+      "bin": "./gradlew",
+      "install": "Committed via Gradle wrapper in Android repo",
+      "version_range": ">=8.0.0",
+      "platform": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "commands": [
+        {
+          "template": "./gradlew testDebugUnitTest",
+          "working_directory": "."
+        }
+      ],
+      "verify_cmd": "./gradlew --version",
+      "expected_exit": 0
+    },
+    "adb": {
+      "name": "Android Debug Bridge",
+      "bin": "adb",
+      "install": "Android SDK Platform-Tools",
+      "version_range": ">=34.0.0",
+      "platform": [
+        "linux",
+        "macos",
+        "windows"
+      ],
+      "commands": [
+        {
+          "template": "adb logcat -d",
+          "working_directory": "."
+        }
+      ],
+      "verify_cmd": "adb version",
+      "expected_exit": 0
     }
   }
 }

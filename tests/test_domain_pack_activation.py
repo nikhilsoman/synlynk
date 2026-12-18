@@ -69,13 +69,73 @@ def attested_job(db, job_id, binding, *, role, harness, model, status="completed
 
 def prepare(root, version="2.0.0", *, build=None, **review):
     from synlynk.domain_pack_activation import enroll, review_binding
-    from synlynk.domain_pack_creator import stage, validate
+    from synlynk.domain_pack_content import (
+        FactCheckResult,
+        GoldKeyItem,
+        create_review_record,
+        freeze_gold_key,
+        propose_gold_key,
+    )
+    from synlynk.domain_pack_creator import digest, stage, validate
+    from synlynk.domain_pack_eval import GateResult
 
     db = enroll(root)
     build = build or request(version)
+    candidate = dict(build.candidate)
+    v4_kwargs = {}
+    if str(candidate.get("schema_version")) == "4.0":
+        pack_id = f"{candidate['industry']}/{candidate['domain']}"
+        gk = freeze_gold_key(
+            propose_gold_key(
+                pack_id,
+                candidate["version"],
+                [
+                    GoldKeyItem(
+                        id=f"gk-{i:02d}",
+                        prompt=f"Fixture prompt {i}",
+                        expected_answer=f"Fixture answer {i}",
+                        critical_nodes=["mobile:p-offline-queue"],
+                    )
+                    for i in range(1, 13)
+                ],
+            )
+        )
+        candidate["gold_key_ref"] = {
+            "pack_id": pack_id,
+            "pack_version": candidate["version"],
+            "sha256": gk.sha256,
+        }
+        candidate["migration_guidance"] = "Attach v4 gold_key_ref for activation."
+        lock = [{"id": pack_id, "version": candidate["version"], "sha256": digest(candidate)}]
+        from synlynk.domain_pack_creator import BuildRequest
+
+        build = BuildRequest(
+            candidate=candidate,
+            lock=lock,
+            evidence=build.evidence,
+            core=build.core,
+            overlays=build.overlays,
+            budget=build.budget,
+        )
+        from synlynk.domain_pack_schema import validate_pack_dict
+
+        p_digest = digest(validate_pack_dict(candidate).to_dict())
+        fc = FactCheckResult(passed=True, pack_digest=p_digest, checked_claims=1, executed_commands=1)
+        gr = GateResult(passed=True)
+        rr = create_review_record(
+            candidate,
+            gold_key_sha256=gk.sha256,
+            author_harness="codex",
+            reviewer_harness="claude",
+            owner_signoff="fixture-owner",
+            fact_check_passed=True,
+            eval_gate_passed=True,
+        )
+        v4_kwargs = {"gold_key": gk, "fact_check": fc, "gate_result": gr, "review_record": rr}
+
     draft_job = f"draft-{version}"
     draft = stage(root, build, draft_job)
-    validate(root, draft)
+    validate(root, draft, **v4_kwargs)
     binding = review_binding(root, draft)
     attested_job(db, draft_job, binding, role="dev", harness="codex", model="gpt")
     reviewer = f"review-{version}"
@@ -151,11 +211,11 @@ def test_offline_staged_draft_is_invisible_until_activation(workspace, monkeypat
 
     monkeypatch.setattr(socket, "create_connection", offline)
     _, draft, reviewer = prepare(workspace)
-    assert load_domain_pack("mobile_applications", workspace).version == "1.0.0"
+    assert load_domain_pack("mobile_applications", workspace).version == "1.1.0"
     with pytest.raises(GateError, match="approval"):
         activate(workspace, draft)
-    approve(workspace, draft, reviewer)
-    assert load_domain_pack("mobile_applications", workspace).version == "1.0.0"
+    approve(workspace, draft, reviewer, accept_breaking=True)
+    assert load_domain_pack("mobile_applications", workspace).version == "1.1.0"
     assert activate(workspace, draft) == activate(workspace, draft)
     assert load_domain_pack("mobile_applications", workspace).version == "2.0.0"
 
@@ -177,7 +237,7 @@ def test_ineligible_job_cannot_authorize_review(workspace, review):
 
     _, draft, reviewer = prepare(workspace, **review)
     with pytest.raises(GateError):
-        approve(workspace, draft, reviewer)
+        approve(workspace, draft, reviewer, accept_breaking=True)
 
 
 def test_missing_or_forged_job_cannot_authorize_review(workspace):
@@ -209,7 +269,7 @@ def test_owner_approval_fails_closed(workspace, monkeypatch, boundary):
     else:
         db.parent.chmod(0o720 if boundary == "group-write" else 0o702)
     with pytest.raises(GateError):
-        approve(workspace, draft, reviewer)
+        approve(workspace, draft, reviewer, accept_breaking=True)
 
 
 @pytest.mark.parametrize("target", ["candidate", "lock", "policy"])
@@ -217,7 +277,7 @@ def test_approval_cannot_activate_changed_inputs(workspace, monkeypatch, target)
     from synlynk import domain_pack_activation as activation
 
     _, draft, reviewer = prepare(workspace)
-    activation.approve(workspace, draft, reviewer)
+    activation.approve(workspace, draft, reviewer, accept_breaking=True)
     if target == "policy":
         monkeypatch.setattr(activation, "POLICY_VERSION", 999)
     else:
@@ -238,8 +298,8 @@ def test_concurrent_switch_rejects_a_stale_baseline(workspace):
 
     _, first, qa_first = prepare(workspace)
     _, second, qa_second = prepare(workspace, "3.0.0")
-    approve(workspace, first, qa_first)
-    approve(workspace, second, qa_second)
+    approve(workspace, first, qa_first, accept_breaking=True)
+    approve(workspace, second, qa_second, accept_breaking=True)
 
     def switch(draft):
         try:
@@ -259,7 +319,7 @@ def test_interrupted_pointer_publish_preserves_previous_generation(workspace, mo
     from synlynk import domain_pack_activation as activation
 
     _, draft, reviewer = prepare(workspace)
-    activation.approve(workspace, draft, reviewer)
+    activation.approve(workspace, draft, reviewer, accept_breaking=True)
     replace = os.replace
 
     def interrupt(src, dst):
@@ -271,7 +331,7 @@ def test_interrupted_pointer_publish_preserves_previous_generation(workspace, mo
         patch.setattr(os, "replace", interrupt)
         with pytest.raises(OSError, match="interrupted"):
             activation.activate(workspace, draft)
-    assert load_domain_pack("mobile_applications", workspace).version == "1.0.0"
+    assert load_domain_pack("mobile_applications", workspace).version == "1.1.0"
     activation.activate(workspace, draft)
     assert load_domain_pack("mobile_applications", workspace).version == "2.0.0"
 
@@ -280,7 +340,7 @@ def test_missing_or_invalid_active_approval_fails_closed(workspace):
     from synlynk.domain_pack_activation import activate, approve
 
     db, draft, reviewer = prepare(workspace)
-    approve(workspace, draft, reviewer)
+    approve(workspace, draft, reviewer, accept_breaking=True)
     activate(workspace, draft)
     with sqlite3.connect(db) as conn:
         conn.execute("DELETE FROM domain_pack_approvals")
@@ -291,7 +351,7 @@ def test_policy_change_disables_active_pack_until_fresh_review(workspace, monkey
     from synlynk import domain_pack_activation as gate
 
     db, draft, reviewer = prepare(workspace)
-    gate.approve(workspace, draft, reviewer)
+    gate.approve(workspace, draft, reviewer, accept_breaking=True)
     gate.activate(workspace, draft)
     monkeypatch.setattr(gate, "POLICY_VERSION", gate.POLICY_VERSION + 1)
     assert load_domain_pack("mobile_applications", workspace) is None
@@ -328,10 +388,10 @@ def test_review_cli_handler_records_only_a_bound_running_job(workspace, monkeypa
     monkeypatch.setenv("SYNLYNK_JOB_ID", "running-qa")
     gate.record_review(workspace, draft, "pass")
     with pytest.raises(gate.GateError):
-        gate.approve(workspace, draft, "running-qa")
+        gate.approve(workspace, draft, "running-qa", accept_breaking=True)
     with sqlite3.connect(db) as conn:
         conn.execute("UPDATE daemon_jobs SET status='completed' WHERE job_id='running-qa'")
-    gate.approve(workspace, draft, "running-qa")
+    gate.approve(workspace, draft, "running-qa", accept_breaking=True)
 
 
 def test_permission_boundary_change_requires_attested_architect(workspace):
@@ -344,7 +404,7 @@ def test_permission_boundary_change_requires_attested_architect(workspace):
     build.lock[0]["sha256"] = digest(build.candidate)
     db, draft, reviewer = prepare(workspace, build=build)
     with pytest.raises(gate.GateError, match="architect review"):
-        gate.approve(workspace, draft, reviewer)
+        gate.approve(workspace, draft, reviewer, accept_breaking=True)
     attested_job(db, "architect-review", gate.review_binding(workspace, draft),
                  role="architect", harness="claude", model="sonnet")
     gate.approve(workspace, draft, reviewer, "architect-review", accept_breaking=True)

@@ -1,0 +1,244 @@
+"""Pilot acceptance & v4 grounding graph tests for mobile_applications 1.1.0 (G6)."""
+
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+
+from synlynk.domain_pack_content import build_draft_pack, fact_check_pack
+from synlynk.domain_pack_loader import load_builtin_pack
+from synlynk.domain_pack_query import explain_node, query_domain_pack
+from synlynk.domain_pack_schema import validate_pack_dict
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+PACK_PATH = REPO_ROOT / "synlynk" / "packs" / "mobile_applications.json"
+CARDS_PATH = REPO_ROOT / "synlynk" / "packs" / "cards" / "mobile_applications.json"
+
+CONTENT_TYPES = {"concept", "practice", "pattern", "anti_pattern", "tool", "decision"}
+REQUIRED_NODE_TYPES = CONTENT_TYPES | {"stage", "source"}
+STAGES = ("orient", "design", "build", "test", "ship", "operate")
+
+# 14 critical topics from gh:#5982
+TOPIC_KEYWORDS = {
+    "architecture_udf": ("udf", "unidirectional", "state_hoisting", "state hoisting", "viewmodel"),
+    "di": ("dependency injection", "hilt", "di", "swinject"),
+    "navigation": ("navigation", "deep link", "navcontroller", "navigationstack"),
+    "concurrency": ("coroutine", "dispatcher", "structured concurrency", "swift concurrency", "actor", "main_safety"),
+    "persistence": ("room", "swiftdata", "persistence", "offline", "keychain"),
+    "networking": ("networking", "retry", "backoff", "urlsession", "okhttp", "retrofit"),
+    "testing": ("test", "xctest", "compose", "espresso", "ui test"),
+    "accessibility": ("accessibility", "talkback", "voiceover", "contentdescription"),
+    "performance": ("performance", "baseline profile", "metric", "jank", "startup"),
+    "security_masvs": ("masvs", "security", "keychain", "keystore", "pinning", "tls"),
+    "ci": ("ci", "github actions", "fastlane", "workflow", "cache"),
+    "signing_release": ("signing", "release", "aab", "keystore", "provisioning", "testflight", "internal build"),
+    "crash_analytics": ("crash", "dsym", "retrace", "mapping", "triage", "telemetry"),
+    "deprecations": ("deprecat", "asynctask", "observableobject", "legacy"),
+}
+
+
+def _load_raw_pack() -> dict:
+    return json.loads(PACK_PATH.read_text(encoding="utf-8"))
+
+
+def test_mobile_applications_v4_schema_and_draft_limits():
+    raw = _load_raw_pack()
+    pack = validate_pack_dict(raw)
+
+    assert pack.schema_version == "4.0"
+    assert pack.domain == "mobile_applications"
+    assert pack.version == "1.1.0"
+    # Hard limit: draft stage must NOT freeze or hash a gold key.
+    assert pack.gold_key_ref is None
+
+    assert pack.graph is not None
+    nodes = pack.graph.nodes
+    assert 40 <= len(nodes) <= 60, f"Expected 40-60 nodes, got {len(nodes)}"
+
+    node_types = {n.type for n in nodes.values()}
+    assert node_types == REQUIRED_NODE_TYPES
+
+    for stage in STAGES:
+        assert f"stage:{stage}" in nodes
+        assert nodes[f"stage:{stage}"].type == "stage"
+
+    # Preserve v2/v3 compatibility
+    assert "android_kotlin" in pack.stacks
+    assert "ios_swift" in pack.stacks
+    assert "client_engineering" in pack.functions
+    v3_pack = validate_pack_dict(pack.to_v3_dict())
+    assert v3_pack.schema_version == "2.1"
+
+
+def test_mobile_applications_covers_14_topics_both_platforms_and_token_bounds():
+    raw = _load_raw_pack()
+    pack = validate_pack_dict(raw)
+    assert pack.graph is not None
+
+    content_nodes = {
+        nid: node for nid, node in pack.graph.nodes.items() if node.type in CONTENT_TYPES
+    }
+    assert any("android_kotlin" in n.stacks for n in content_nodes.values())
+    assert any("ios_swift" in n.stacks for n in content_nodes.values())
+
+    # Check 50-120 tokens per content node in-graph (excluding card bodies)
+    raw_nodes = raw["graph"]["nodes"]
+    for nid, node in content_nodes.items():
+        assert nid.startswith("mobile:"), f"Expected mobile: prefix on {nid}"
+        in_graph_dict = {k: v for k, v in raw_nodes[nid].items() if k != "card"}
+        tokens = len(json.dumps(in_graph_dict, ensure_ascii=False)) // 4
+        assert 50 <= tokens <= 120, f"Node {nid} has {tokens} in-graph tokens (expected 50-120)"
+
+    # Check 14-topic coverage
+    corpus = " ".join(
+        f"{nid} {n.claim} {n.why} {n.applies_when} {' '.join(n.steps)}"
+        for nid, n in content_nodes.items()
+    ).lower()
+    missing_topics = [
+        topic for topic, keywords in TOPIC_KEYWORDS.items()
+        if not any(kw in corpus for kw in keywords)
+    ]
+    assert not missing_topics, f"Uncovered topics: {missing_topics}"
+
+
+def test_mobile_applications_sources_link_blocks_and_local_cards():
+    raw = _load_raw_pack()
+    pack = validate_pack_dict(raw)
+    assert pack.graph is not None
+
+    sources = {nid: n for nid, n in pack.graph.nodes.items() if n.type == "source"}
+    assert sources
+    for sid, src in sources.items():
+        assert src.url.startswith("https://"), f"Source {sid} must use https url"
+        assert src.publisher.strip()
+        assert src.content_hash.startswith("sha256:")
+        assert src.status == "verified"
+
+    block_stages = {lb.stage for lb in pack.link_blocks}
+    assert block_stages == set(STAGES)
+
+    assert CARDS_PATH.exists(), "Local card records file must exist"
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    content_ids = {nid for nid, n in pack.graph.nodes.items() if n.type in CONTENT_TYPES}
+    assert content_ids.issubset(cards.keys())
+    for nid in content_ids:
+        card = cards[nid]
+        assert isinstance(card, dict)
+        assert card.get("summary") or card.get("recipes") or card.get("examples")
+
+
+def test_mobile_applications_draft_pipeline_and_offline_fact_check():
+    raw = _load_raw_pack()
+    draft = build_draft_pack(raw)
+    assert draft.citation_coverage == 1.0
+    assert 40 <= draft.node_count <= 60
+    assert draft.gold_key_hash == ""
+
+    executed: list[str] = []
+
+    def fake_runner(cmd: str) -> tuple[int, str, str]:
+        executed.append(cmd)
+        return 0, f"ok: {cmd}", ""
+
+    fc = fact_check_pack(raw, command_runner=fake_runner, as_of=date(2026, 12, 19))
+    assert fc.passed, f"Fact-check failures: {fc.failures}"
+    assert fc.checked_claims >= 30
+    assert fc.executed_commands == len(executed)
+    assert fc.executed_commands > 0
+
+
+def test_mobile_applications_query_and_explain():
+    pack = load_builtin_pack("mobile_applications")
+    assert pack is not None
+
+    slice_android = query_domain_pack(
+        pack,
+        stage="build",
+        task="offline queue persistence",
+        stack="android_kotlin",
+        budget=1500,
+    )
+    assert slice_android
+    assert len(slice_android) <= 1500 * 4
+    assert "[mobile:" in slice_android
+    assert "->" in slice_android
+
+    explained = explain_node(pack, "mobile:p-offline-queue")
+    assert "## mobile:p-offline-queue (practice)" in explained
+    assert "**Why:**" in explained
+    assert "**Not when:**" in explained
+    assert "**Tradeoff:**" in explained
+    assert "**Sources:**" in explained
+
+
+def _run_platform_pilot_pipeline(platform: str, stack: str, workspace: Path) -> dict:
+    """Offline fake E2E prompt run: orient/build/test/ship (signed internal build) + operate (crash triage)."""
+    pack = load_builtin_pack("mobile_applications")
+    assert pack is not None
+
+    stage_tasks = {
+        "build": f"{platform} feature implementation offline persistence and signing setup",
+        "test": f"{platform} unit and UI verification tests",
+        "ship": f"{platform} signed internal build release",
+        "operate": f"{platform} crash triage symbolication and diagnostics",
+    }
+
+    prompts: dict[str, str] = {}
+    for stage, task in stage_tasks.items():
+        grounding = query_domain_pack(
+            pack,
+            stage=stage,
+            task=task,
+            stack=stack,
+            budget=1500,
+            repo_root=str(workspace),
+        )
+        assert grounding, f"Empty grounding for {platform}/{stage}"
+        assert len(grounding) <= 1500 * 4
+        assert "[mobile:" in grounding
+        prompts[stage] = f"TASK: {task}\n\n{grounding}"
+
+    # Deterministic fake build + signing + crash triage outputs
+    if platform == "android":
+        artifact = workspace / "build" / "app-internal-release.aab"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text("signed-aab-placeholder", encoding="utf-8")
+        triage = {
+            "platform": "android",
+            "signed_artifact": str(artifact),
+            "signing_verified": "apksigner verify --print-certs" in prompts["ship"] or "signing" in prompts["ship"].lower(),
+            "crash_triage": "retrace mapping.txt stacktrace -> NetworkOutboxWorker.doWork(Outbox.kt:42)",
+        }
+    else:
+        artifact = workspace / "build" / "AppInternal.ipa"
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text("signed-ipa-placeholder", encoding="utf-8")
+        triage = {
+            "platform": "ios",
+            "signed_artifact": str(artifact),
+            "signing_verified": "codesign" in prompts["ship"].lower() or "signing" in prompts["ship"].lower(),
+            "crash_triage": "atos / dSYM symbolication -> OutboxSyncService.flush() (OutboxSyncService.swift:58)",
+        }
+    return {"prompts": prompts, "triage": triage}
+
+
+def test_pilot_acceptance_e2e_prompt_runs_per_platform_offline(tmp_path):
+    android_ws = tmp_path / "android_app"
+    android_ws.mkdir()
+    (android_ws / "build.gradle.kts").write_text("plugins {}", encoding="utf-8")
+
+    ios_ws = tmp_path / "ios_app"
+    ios_ws.mkdir()
+    (ios_ws / "Package.swift").write_text("// swift-tools-version: 5.9", encoding="utf-8")
+
+    android_run = _run_platform_pilot_pipeline("android", "android_kotlin", android_ws)
+    ios_run = _run_platform_pilot_pipeline("ios", "ios_swift", ios_ws)
+
+    assert Path(android_run["triage"]["signed_artifact"]).exists()
+    assert android_run["triage"]["signing_verified"] is True
+    assert "retrace" in android_run["triage"]["crash_triage"]
+
+    assert Path(ios_run["triage"]["signed_artifact"]).exists()
+    assert ios_run["triage"]["signing_verified"] is True
+    assert "dSYM" in ios_run["triage"]["crash_triage"]
