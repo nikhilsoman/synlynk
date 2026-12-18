@@ -87,3 +87,35 @@ def test_mobile_applications_main_dispatcher_antipattern_not_in_state_hoisting()
         for ap in comp.anti_patterns
     ]
     assert misfiled in other_antipatterns
+
+
+def test_mobile_applications_ios_tasks_do_not_use_gradlew():
+    pack = load_builtin_pack("mobile_applications")
+    ios_tasks = [
+        (fn_name, wf_name, task_name, task)
+        for fn_name, fn in pack.functions.items()
+        for wf_name, wf in fn.workflows.items()
+        for task_name, task in wf.tasks.items()
+        if "ios_swift" in task.required_stacks
+    ]
+    assert ios_tasks, "Expected at least one task requiring ios_swift"
+    for fn_name, wf_name, task_name, task in ios_tasks:
+        assert "gradlew" not in task.verification_command, (
+            f"{fn_name}.{wf_name}.{task_name} requires ios_swift "
+            f"but uses gradlew: {task.verification_command!r}"
+        )
+
+
+def test_mobile_applications_has_per_stack_ui_layout_tasks():
+    pack = load_builtin_pack("mobile_applications")
+    workflow = pack.functions["client_engineering"].workflows["feature_screen_delivery"]
+
+    android_task = workflow.tasks["ui_layout_implementation"]
+    assert android_task.required_stacks == ["android_kotlin"]
+    assert android_task.verification_command == "./gradlew test"
+
+    ios_task = workflow.tasks["ios_ui_layout_implementation"]
+    assert ios_task.default_role == "implement"
+    assert ios_task.required_stacks == ["ios_swift"]
+    assert ios_task.verification_command == "xcodebuild test"
+

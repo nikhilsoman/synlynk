@@ -61,11 +61,19 @@
           "tasks": {
             "ui_layout_implementation": {
               "name": "UI Layout Implementation",
-              "description": "Implement the screen UI and its state/event boundary.",
+              "description": "Implement the Android screen UI and its state/event boundary.",
               "default_role": "implement",
-              "required_stacks": ["android_kotlin", "ios_swift"],
+              "required_stacks": ["android_kotlin"],
               "verification_command": "./gradlew test",
-              "tools": ["gradle", "xcodebuild"]
+              "tools": ["gradle"]
+            },
+            "ios_ui_layout_implementation": {
+              "name": "iOS UI Layout Implementation",
+              "description": "Implement the iOS SwiftUI screen UI and its state/event boundary.",
+              "default_role": "implement",
+              "required_stacks": ["ios_swift"],
+              "verification_command": "xcodebuild test",
+              "tools": ["xcodebuild", "xcrun"]
             },
             "instrumented_acceptance_test": {
               "name": "Instrumented Acceptance Test",
