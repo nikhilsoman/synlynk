@@ -987,3 +987,67 @@ def test_sync_decision_creates_issue_with_decision_label(tmp_path, monkeypatch):
     ).fetchone()
     assert mapped == (12,)
     conn.close()
+
+
+def test_arc_sync_fields_milestone_title_uses_release_anchor(tmp_path):
+    import sqlite3
+
+    from synlynk import gh_sync
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, "
+        "arc_uid TEXT, release_anchor TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS roadmap_phases ("
+        "id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT, status TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cost_entries ("
+        "actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
+    )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
+    conn.execute(
+        "INSERT INTO roadmap_arcs VALUES (1, 'arc-2', 'Second arc', 'planned', NULL, NULL, 1, "
+        "'arc-u2', '0.41.0')"
+    )
+    conn.commit()
+    try:
+        fields = gh_sync._arc_sync_fields(conn, arc_uid="arc-u2")
+        # Post-relabel the milestone title must carry the semver release target,
+        # not the sequential arc-N display label.
+        assert fields["title"] == "0.41.0"
+    finally:
+        conn.close()
+
+
+def test_arc_sync_fields_milestone_title_falls_back_to_version(tmp_path):
+    import sqlite3
+
+    from synlynk import gh_sync
+
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute(
+        "CREATE TABLE roadmap_arcs (id INTEGER PRIMARY KEY, version TEXT, title TEXT, "
+        "status TEXT, target_date TEXT, notes TEXT, is_milestone_eligible BOOLEAN, arc_uid TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS roadmap_phases ("
+        "id INTEGER PRIMARY KEY, arc_version TEXT, phase_title TEXT, status TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS cost_entries ("
+        "actual_usd REAL, estimate_basis TEXT, epic_id INTEGER)"
+    )
+    conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries")
+    conn.execute(
+        "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First release', 'planned', NULL, NULL, 1, 'arc-u1')"
+    )
+    conn.commit()
+    try:
+        fields = gh_sync._arc_sync_fields(conn, arc_uid="arc-u1")
+        assert fields["title"] == "v1.0.0"
+    finally:
+        conn.close()

@@ -1,0 +1,217 @@
+diff --git a/docs/strategy/2026-12-12-autonomy-progress-and-roadmap-reconciliation.md b/docs/strategy/2026-12-12-autonomy-progress-and-roadmap-reconciliation.md
+new file mode 100644
+index 00000000..dd22ea2c
+--- /dev/null
++++ b/docs/strategy/2026-12-12-autonomy-progress-and-roadmap-reconciliation.md
+@@ -0,0 +1,51 @@
++# Autonomy progress and roadmap reconciliation
++
++December 12, 2026. Follow-up to the [commercial diligence review](2026-12-12-shipped-state-and-commercial-diligence.md). Proposed priorities for decision. Source baseline is `aabbe04c`, with newer documentation observed at `eba1362f`. Release baseline is the published 0.40.0 tag. Arc states come from the canonical workspace ledger. Ninety focused source tests passed for the autonomy ladder, TPM, Maintainer node health, SLAs, release candidates, and shadow review.
++
++## Progress since earlier reviews
++
++- **July to August.** The four-POV and Fable reviews centered on context sync, dispatch, and the local-agent opportunity. The August Two Imperatives gave autonomy a repeatable acceptance rule. Widen execution only with trustworthy state, evidence, cleanup, and recovery. This remains the right decision rule.
++- **October.** The five-POV review asked for an adapter contract, staged dispatch, effect verification, state consolidation, safe defaults, and fewer product surfaces. Adapter and pipeline boundaries now exist. Job outcomes distinguish delivery failure. Registry-selected workspace state and recovery procedures are concrete progress. Dispatch remains concentrated, evidence coverage varies, and the external first-run experience remains a qualification problem.
++- **November.** The authoritative reconciliation described local and Muse work stranded across branches. The system added a goal-cohesive TPM proposal mechanism, a deterministic solo-harness review testbed, native cost capture, and a scheduler-wired Maintainer. This is the shift from automating tasks to automating parts of the operating cadence.
++- **December.** Source adds candidate snapshots and publication controls, Maintainer health and SLA actions, and Muse shadow-review isolation. The native skill initiative now has a single goal and a controlling surface specification. Its partial tree on main predates that contract. Use the December 11 initiative authority and revised plan for scope.
++
++## Deduplicated roadmap themes
++
++| Theme | Delivery and remaining proof | Canonical placement |
++|---|---|---|
++| Intent, priority and staffing | TPM wakes ingest and triage work, escalate ambiguity, poll proposals, and drive approved work. Goal-cohesive packaging and dynamic bookends reduce manual release composition. Prove one goal crosses the full lifecycle without manual reclassification. | Consume shipped arcs 5, 7, 8 and 14. Reconcile legacy links through arc-4 and authority through arc-25 where the scenario requires it. |
++| Bounded execution and adaptation | Worktree isolation, role/harness separation, manifest and routing policy, calibrated selection, local-runner work, and Muse eligibility are one execution theme. Muse shadow review adds an observation lane with separate authority. | Reuse arcs 9, 11 and 12. Keep arc-23 and Muse expansion subordinate to workflow evidence. Consolidate burst execution and provider additions under demonstrated capacity demand. |
++| Continuous maintenance | 0.40.0 contains Maintainer actions for sentinel triage, burndown, and mesh sweep, with staged versus promoted action settings. Later source adds tiered worktree hygiene, quota-aware SLAs, disk and log care. Verify scheduled operation, recovery, and operator handoffs on a second deployment. | Consume shipped arc-16. Resume durable operations in arc-3. |
++| Review, release and traceability | The shipped review testbed makes a single-harness failure reproducible. Later source adds a shadow reviewer and immutable candidate drafts, plus publication holds. Keep work-start approval, independent change acceptance, and final release authorization distinct. | Reuse arcs 13 and 15. Connect arcs 1, 17, 18, 20 and 26 through common acceptance evidence. |
++| Adoption and organizational delivery | Personal first-run and receipts, native skills, and multi-repo delivery all expose the same governed lifecycle through different entry points. Tri-Graph and domain packs can scope context. They do not by themselves establish autonomous product operation. | Arc-20, native-skill goal-483f99a3, and arc-24. Consume arc-21; defer broad pack expansion and hosted MAP pending demand. |
++
++Historical placement was reconciled against the August imperative roadmap, October panel/consolidated/preview roadmaps, November authoritative reconciliation and prioritization, December release reconciliation, and December Product OS draft. Keep arc IDs distinct from migrated version anchors. A shipped arc state establishes planning closure. Verify release inclusion and field operation separately.
++
++## Proposed resumption
++
++**Resume arc-3 with arc-18 evidence as the first slice.** Run a scheduled, bounded work cycle from intake through independent review on one established repository. Include quota pause, a failed publication attempt, and a restart. Demonstrate convergence across Git, job state, and the canonical ledger, with a durable owner and cleanup disposition. Measure operator interventions, stale-state duration, reviewer minutes, and cost per accepted change.
++
++**Close a narrow arc-20 milestone on that same workflow.** Provide a clean-install handover and export for the specific candidate. An independent operator reconstructs the approval, work, verification, disposition, and cost on another machine. Fold in arc-17 and arc-26 checks that protect the workflow. Use native skills for a supported entry point when the governing implementation plan is approved.
++
++**Open a bounded arc-24 pilot once both gates pass.** Add one existing repository and a second operator. Reuse policy, receipts, and recovery. Expand execution authority only after both operators reproduce state convergence and independent acceptance. Track scheduled-cycle outcomes separately from founder-interactive outcomes.
++
++The platform direction is sound. The team has repeatedly converted failures into controls and tests. Its effectiveness is established most clearly for internal delivery and individual mechanisms. The next evidence to earn is repeatable, unattended operation inside a bounded policy, with an external operator able to audit and recover it. For a lab, that is an integration qualification workflow. For an investor, it supplies a measurable unit of value. For an enterprise, it is grounds to authorize a second repository.
++
++## Decide panel status
++
++The Claude, Codex and Agy panel exited before synthesis. Claude's auth probe failed and the sandbox prevented the other two CLIs from starting. Automatic approval review rejected the Codex/Agy retry because private repository and roadmap context would be shared without destination-specific authorization. The priorities above are review recommendations. No panel verdict or canonical roadmap change was recorded.
++
++### Completed advisory panel
++
++Grok, Muse, Codex, and Claude all responded in the subsequent Decide run. Grok synthesized. The panel adopted the review's evidence sequence and recommended qualifying a bounded slice of the existing arc charters.
++
++1. Identify one installable candidate by commit, tree, and manifest digest. Verify fail-closed publication. Run a thin first-run probe alongside a scheduled single-repository cycle.
++2. Set thresholds for interventions, stale-state duration, reviewer time, and cost per accepted change before running. Exercise quota pause, failed publication, and restart. Require convergence across Git, job status, and the ledger, with cleanup ownership and distinct approvals for work, acceptance, and release. Repeat without manual reclassification.
++3. Have an independent operator reconstruct the same cycle and its labeled cost gaps on a second machine from a digest-bound receipt.
++4. After those gates, add one repository and a second operator with separate credentials. Cover dispatch authorization paths with contract tests before widening write authority.
++
++The 5×2 matrix remains the public preview gate. Native skill Stage 0 gates a skill-based entry point. The narrow first-run probe and evidence export can proceed independently of Stage 0.
++
++Muse favored holding arc-20 milestones for Stage 0 and the matrix. Codex favored parallel handover and earlier cross-repo work. Grok favored dropping broad arc-3 and arc-18 resumption. Claude favored the original sequence with numeric thresholds, parallel first-run testing, and stronger operator independence. The synthesis kept the activation probe parallel, made reconstruction depend on the completed cycle, and limited early cross-repo activity to read-only observation.
++
++This is an advisory result. No canonical arc status or approval changed.
+diff --git a/docs/strategy/2026-12-12-autonomy-release-operating-proposal.md b/docs/strategy/2026-12-12-autonomy-release-operating-proposal.md
+new file mode 100644
+index 00000000..6f59b5c1
+--- /dev/null
++++ b/docs/strategy/2026-12-12-autonomy-release-operating-proposal.md
+@@ -0,0 +1,91 @@
++# Autonomy release operating proposal
++
++December 12, 2026. Proposed operating sequence following the [four-harness advisory panel](2026-12-12-autonomy-progress-and-roadmap-reconciliation.md). Release names below are working titles. Candidate identity and version are assigned through release governance.
++
++## Execution schedule
++
++### 1. Establish the workspace and run supervised wakes
++
++The workspace operator runs the following from the canonical Synlynk workspace.
++
++```bash
++synlynk status
++synlynk daemon status
++synlynk state inventory --all
++synlynk maintainer burndown --dry-run
++```
++
++Confirm the canonical database and designate one scheduler owner. Set the registered Maintainer actions to `dry_run` and TPM to L1 Advisory for the first wakes. Inspect existing proposal approvals and any pending post-release work. `synlynk tpm wake` is live in Advisory mode and may file a proposal, advance approved stories, or evaluate post-release work. `synlynk maintainer wake` uses the modes of its registered actions.
++
++Run one `synlynk maintainer wake` and resolve findings that would make the release inventory unreliable or prevent safe recovery.
++
++### 2. Prepare and publish Merged Baseline
++
++1. The release owner identifies the last published artifact and pins a candidate commit on `main`. TPM builds the inventory and gives each merged change a disposition.
++2. Stage one Merged Baseline proposal. Run `synlynk tpm wake` and compare the proposal it produces or picks up with the intended inventory. The wake command takes no release identifier. Resolve any mismatch before approval.
++3. The human release owner comments `/approve` on the matching proposal to authorize the work. A subsequent wake consumes the decision. Independent QA verifies the artifact and publication controls. Obtain separate publication authorization for that exact candidate.
++4. Record the published artifact, source revision, and final scope. Use this as the candidate lineage for the proof release.
++
++### 3. Groom and execute Governed Autonomy Proof
++
++Track all six items under one proposal and reuse existing stories with matching acceptance criteria.
++
++| Item | Dependency and completion evidence |
++|---|---|
++| Define the proof | Select the existing repository, candidate, reviewer, and independent operator. Set thresholds for operator interventions, stale-state duration, reviewer time, and cost per accepted change. |
++| Check first run | After definition, run the lightweight install and onboarding check on the named candidate. This runs alongside workflow preparation. |
++| Prepare the scheduled workflow | After definition, establish evidence from intent through independent review, Git disposition, cleanup, and cost. Provide a controlled publication-failure path. |
++| Run and repeat | After workflow preparation, exercise quota pause, failed publication, and restart. Repeat without manual reclassification. Git, job state, and the canonical ledger agree. |
++| Reconstruct on a second machine | After the repeat run, an independent operator reconstructs the same delivery and identifies any missing or estimated costs. |
++| Add one repository | After the repeat and reconstruction pass, a second operator using separate credentials repeats the workflow on one additional repository. |
++
++Review the full dependency graph, budget, and authority, then approve the proof proposal with `/approve`. Run one supervised `synlynk tpm wake` and confirm dispatch is limited to eligible stories. Verify the publication gate and scheduler retry behavior before handing off to the existing autonomous daemon. If no daemon is running and this workspace is the designated owner, use `synlynk daemon start --autonomous`.
++
++The first scheduled wake should pick up ready work, a later wake should reconcile the result, and a restart should avoid duplicate dispatch. TPM continues approved work without per-story approval. The 5×2 first-run matrix remains the public-preview gate.
++
++### 4. Start the parallel tracks
++
++Reconcile the Native Skill plan under `goal-483f99a3`, select one reference domain pack, and scope the capacity sprint to one harness and two authorized profiles. Track these under separate goals from the proof release. Start independent module operation with a reviewable Model Catalog snapshot. Begin modularization with the lifecycle and delivery evidence contract exercised by the proof.
++
++## Merged Baseline
++
++Use Maintainer in staging mode to inventory the scheduler, registered actions, outstanding proposals, stale jobs, worktrees, and release controls. Check that only one scheduler owns each wake cycle and that a restart can resume safely. Use a TPM sweep to reconcile the last published artifact to a fixed candidate on main. Group merged changes by capability, reconcile closed goals and duplicate tags, and record migrations, upgrade impact, gates, docs and artifacts. Give every merged change a disposition and route unfinished work back to its existing goal. Work still gated by configuration gets a release-note entry with its actual availability.
++
++TPM prepares the Merged Baseline proposal and candidate. QA verifies the artifact and independence of credentials. Maintainer reports unresolved operational and evidence findings. The reserved human publication authorization applies to the named candidate. Stable or preview follows qualification evidence and policy.
++
++## Governed Autonomy Proof
++
++Create one release proposal with one outcome and one dependency graph. Reuse the required slices from arcs 3, 18, 20 and 24 and link any supporting checks from arcs 17 and 26. TPM grooms and stages all work under this release, including non-code operations. Reuse already-tracked stories where their acceptance criteria match.
++
++| Workstream | Release scope |
++|---|---|
++| Design | Select repository, workflow, candidate lineage, owners and authority map. Agree intervention and stale-state thresholds, reviewer time and cost accounting, evidence schema, and explicit stop conditions. |
++| Implementation | Close only gaps required to trace intent, dispatch, approval, verification, final Git state, cleanup, and cost. Bind the delivery evidence to the tested candidate. |
++| Operations | Restore bounded sweep cadence, run thin clean-install check in parallel, run scheduled quota-pause, publication-failure and restart drills against a controlled publication path, repeat the cycle, and exercise second-machine reconstruction. |
++| Qualification | Independent QA verifies evidence and disposition. An independent operator reconstructs the delivery. A second operator runs one additional repository only after those gates. The public-preview matrix applies before a public-preview release. |
++
++Once the proposal and execution envelope are approved, TPM moves ready stories through design, implementation, operations, and validation using dependency order and scoped role permissions. Maintainer stages drift, overdue steps, cleanup findings, and recovery actions. Each wake reconciles live outcomes before dispatching additional work. Use a durable release and story identity for deduplication. On missing evidence, invalid authority, or exhausted capacity, pause affected work and retain the current checkpoint. Continue independent authorized work. Human approval is reserved for scope or authority changes and release publication. A known fallback and escalation owner are part of the proposal. Verify scheduler retry behavior and release approval separation on the candidate before enabling the loop.
++
++## Parallel preparation
++
++- **Native Skill.** Continue the existing goal-483f99a3 using its controlling surface contract. Reconcile plan and implementation, develop on isolated branches, and qualify host behavior offline. Release and adoption as the proof workflow's entry point follow the Governed Autonomy Proof.
++- **Domain Packs.** Continue schema and composition work with one real reference pack. Prove versioning, deterministic composition, conflict reporting, and upgrades through fixtures. Keep the proof candidate's pack inputs pinned. Prepare future release scope separately.
++- **Multi-account capacity sprint.** Start with one harness and two explicitly authorized profiles. Associate quota, authentication, and cost with a stable profile ID. Pin each running job to that ID and retry only eligible queued work, preserving role authority, budget, data policy and provenance. Exclude credentials from telemetry. Test exhaustion, revocation, mismatched identity, crash recovery and concurrent assignment. Use documented account and quota policies. Keep this off the proof's critical path unless it is the observed blocker.
++
++## Independently operated modules
++
++| Module | Operating contract |
++|---|---|
++| Domain Pack Creator and Updater | Discover upstream changes, build a versioned candidate pack, verify fixtures and compatibility, and open an approval-ready change. Activate only reviewed versions. |
++| Model Catalog Updater | Read allowlisted provider sources, record timestamps and source evidence, normalize model lifecycle and pricing, and publish a reviewed catalog snapshot. Report uncertain fields and preserve the last known good version during failure. |
++| Harness and Model Capability and Cost Indexes | Consume consented, versioned telemetry with provenance and sample coverage. Separate verified measurements, configured prices, inferred cost, and missing values. Publish versioned advisory snapshots. Route promotion separately. |
++
++Give each module its own cadence, budget, owner, narrow permissions, health signal and idempotent checkpoint. Supply versioned inputs and outputs so maintainers can run or pause it without stopping the workspace. Reuse the Maintainer action registry and TPM approval patterns before introducing another scheduler.
++
++## Modularization order
++
++1. **Lifecycle and evidence.** Consolidate execution outcomes, Git side effects, and review receipts behind one contract shared by dispatch, daemon, TPM and Vizor.
++2. **Harness adapters and account profiles.** Finish moving provider-specific flags, auth, quota and event parsing out of dispatch. Keep account selection in execution and role authorization in policy.
++3. **Release control.** Separate candidate selection, qualification, approval, and publisher adapters so the same artifact can be independently verified and promoted.
++4. **Canonical state.** Give goal, job, and release records explicit transactional interfaces. Generate roadmap and HUD projections from those interfaces.
++5. **Optional surfaces.** Move native skills, pack creation, and visualization toward independently testable clients using versioned contracts. Keep workspace policy, execution, and the ledger available locally.
+diff --git a/docs/strategy/2026-12-12-shipped-state-and-commercial-diligence.md b/docs/strategy/2026-12-12-shipped-state-and-commercial-diligence.md
+new file mode 100644
+index 00000000..11d6d20d
+--- /dev/null
++++ b/docs/strategy/2026-12-12-shipped-state-and-commercial-diligence.md
+@@ -0,0 +1,57 @@
++# Synlynk shipped state and commercial diligence
++
++December 12, 2026. This records the findings and recommendations of the repository review for follow-up discussion.
++
++## Shipped state
++
++Synlynk has shipped a working, locally controlled tool for routing and verifying engineering work across harnesses. The strongest commercial opportunity is helping teams determine which agent acted under which authority, what changed, and who accepted it. The principal open questions are whether external teams can reproduce the workflow unaided, whether routing improves outcomes, and whether the delivery record is complete enough to rely on.
++
++PyPI published the [0.40.0 wheel and source distribution](https://pypi.org/project/synlynk/0.40.0/) on November 30, 2026. The review installed the wheel in a fresh environment and verified the version and scan commands. Scan returned success while reporting that Git churn could not be calculated in the empty repository. Automation needs individual check results as well as process status.
++
++The local 0.40.0 tag points to `8f8f9f62`. The tested checkout was `b7faa3a8`. The locally observed remote-tracking revision at review time, `50f0f606`, still declared 0.40.0 and differed from the tag across 367 files. All 64 focused tests passed across routing, graph provenance, job purpose, and attestation. The review scope covered a package smoke test and focused source tests. Full release qualification, paid live dispatch, and an independent customer rollout remain unverified.
++
++- The [onboarding delivery report](../../project-docs/reports/2026-10-01-unified-onboarding-and-lifecycle-completion-report.md) traces nine internal tasks across four harnesses to jobs, commits, and tests. A subsequent [adopter incident](../rca/2026-11-20-onboarding-incident-5413-rca.md) exposed conflicts between first-run dispatch and planning prerequisites. External activation deserves its own release gate.
++- Local release history records two tags on one commit, historical publication gaps, and distinct Domain Pack/Tri-Graph and Core + Personal GA arcs with similar version labels. Later publication holds and fail-closed checks improve the release path. Independent control of release and QA credentials remains an open diligence item. [Release reconciliation](../../project-docs/reports/2026-12-03-release-roadmap-reconciliation.md) and [control inventory](../../project-docs/reports/2026-12-04-release-safety-inventory.md).
++- Native-session cost capture landed in `c52f4fb3` and is included in 0.40.0. Later source work in `4eb8486b` adds PM-session attribution. Complete cost per accepted change still requires joining retries, review effort, failed publication, and subscription allocation. [Capture implementation](../../synlynk/native_capture.py).
++- The [product OS draft](2026-12-04-autonomous-product-os-roadmap-draft.md) sets out intent, authority, planning, execution, expertise, and accountability. Managed onboarding, data residency, metering, and team tenancy remain open or deferred. Local engineering execution has the stronger delivery record.
++
++## Architecture and provenance
++
++Separating the accountable role from the executing harness lets teams retain authority and approval policy while changing vendors. The staged dispatch design gives partners an integration boundary and reviewers a lifecycle to inspect. The 128-line pipeline still delegates to the roughly 7,000-line dispatch module. Its authorization path returns early for absent task types and treats a caught authority-check ValueError as an absent decision. Other paths may impose additional controls. Contract tests should establish which guarantees apply across supported entry points. [Dispatch pipeline](../../synlynk/dispatch_pipeline.py).
++
++Local SQLite supports inspection and portability. Reports and recovery depend on selecting the canonical workspace database and identifying the snapshot used. The root-level database in the reviewed workspace was empty. [Recovery runbook](../runbooks/state-db-disaster-recovery.md).
++
++| Read-only workspace observation | Diligence implication |
++|---|---|
++| 6,302 jobs, including 2,327 done, 1,258 failed, 802 unpushed branches, and 500 completed executions with a failed GitHub write | Job completion, publication, and acceptance are distinct outcomes. These historical job counts span versions and task types and cannot establish customer success rates. |
++| 4,745 jobs had a resolved model and 4,220 had a role | Report completeness by release cohort and distinguish requested and observed models. |
++| 5,452 capability rows, with all 296 explicitly verified rows marked baseline seed and 81 rows labeled verifier source | Source labels and explicit verification flags convey different facts. Request independently adjudicated field outcomes for ROI claims. |
++| 5,972 cost entries | Instrumentation volume establishes operating history. Unit economics require a join to accepted changes. |
++
++The router explores under-sampled eligible harnesses and scores calibrated ones. Its calibration count excludes baseline seed rows when the schema supports that distinction. Its score component query lacks that source filter and can impute missing signals. Expose the decision inputs before claiming independent field performance. Legacy attestations require identity and rationale, reject conflicts, and support identical retries. Preserve the distinct evidentiary value of retrospective assertions, observed execution, and independently verified artifacts. [Router](../../synlynk/routing.py) and [attestation implementation](../../synlynk/provenance.py).
++
++## Buyer decisions
++
++### Frontier AI lab DevRel
++
++Sponsor a reference integration for harness compatibility and field evaluation. A versioned adapter and reproducible corpus can expose regressions involving CLI changes, reviewer verification, identity, and job finalization that model evaluations miss. Advance acquisition diligence when independent teams repeatedly use the integration. Apache-2.0 makes a partnership feasible today. Acquisition value depends on maintainers' operating knowledge, transferable data rights, and independent distribution. Single-vendor ownership could discourage competing vendors and customers from sharing comparative evidence.
++
++### Developer-productivity investor
++
++Pursue technical diligence and customer references. Lower code generation costs increase the importance of review and acceptance economics. Validate cost per accepted change by task class, including human time and rework. Look for paying, renewing teams and expansion without founder-led onboarding. [GitHub Agent HQ](https://blog.github.com/news-insights/company-news/welcome-home-agents/) already distributes vendor choice and shared governance, so the differentiation to test is customer-controlled execution and portable evidence across vendor and local harnesses. The review did not establish retention, acquisition cost, external cohort size, or permission to aggregate customer telemetry. [METR's randomized study](https://arxiv.org/abs/2507.09089) motivates measuring elapsed work directly.
++
++### Enterprise CTO
++
++Authorize a bounded human-reviewed pilot for an existing team using two approved harnesses. Start with a repeatable change class and retain existing branch protection and merge authority. Require independent onboarding, credential revocation, canonical ledger recovery on another machine, and reconciliation of an incomplete job to actual Git and PR state. Verify what source, prompts, logs, and credentials cross each harness boundary. Distinct app identities help establish accountability when the credentials are independently controlled.
++
++## Go-to-market and roadmap
++
++Sell a time-boxed paid pilot to platform engineering leaders already reconciling the performance, spend, or audit records of multiple agents. Give the customer a baseline comparison and portable evidence for each sampled change. Recruit through founder-led design partnerships and harness maintainers. Keep local operation and evidence export open. Test an annual platform fee for supported upgrades, fleet policy, reporting, and retention. Expand from one workflow to a second repository and then to a second team. Measure unaided activation, repeat usage, reviewer minutes, support hours, conversion, and renewal.
++
++| Order | Work | Decision evidence |
++|---|---|---|
++| Release integrity | Complete stable and preview controls. Tie install instructions, capabilities, source revision, and artifact digest to the actual candidate. | An independent operator verifies the artifact and passes the draft's 5×2 first-run matrix. |
++| Delivery evidence | Export intent, role, model, commit, review, PR disposition, and cost with observed, estimated, attested, and missing values identified. Cover retry and partial publication. | A reviewer on another machine can reconstruct a delivery and its evidence gaps. |
++| Routing and access | Use native skills to reach developers in existing tools. Compare adaptive routing with customer static policy on matched task classes. | External teams show material gains in accepted outcomes or cost. Keep routing optional if customers primarily pay for audit evidence. |
++| Organizational operation | Bring forward a narrow cross-repository reporting and policy slice, plus recovery, revocation, and supported upgrades. | A second team activates without founder help and an owner pays to expand. |
++| Larger bets | Expand enterprise governance in response to paid demand. Evaluate managed product operation, payments, and a pack marketplace once there is evidence of demand and viable operating costs. | Each expansion has its own demand evidence, operating margin, and owner. |

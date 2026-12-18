@@ -86,8 +86,9 @@ def test_pr_mode_still_enforces_count_when_base_ref_is_missing(tmp_path, monkeyp
     assert any(finding.check == "test_count" for finding in findings)
 
 
-def test_pr_mode_rejects_count_drift_when_readme_is_touched(tmp_path):
+def test_pr_mode_rejects_count_drift_when_readme_is_touched(tmp_path, monkeypatch):
     _init_pr_repo(tmp_path, readme_touched=True)
+    monkeypatch.setenv("GITHUB_BASE_REF", "main")
 
     findings = validate_readme_for_release(
         str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True

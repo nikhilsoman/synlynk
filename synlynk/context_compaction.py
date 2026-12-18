@@ -6,8 +6,9 @@ Two distinct artifacts sharing only _gather_snapshot():
     auto_checkpoint_on_pack-triggered)
   - pack()/inject(): proactive task-boundary context-pack injection
 
-There is no 75%-threshold reactive monitor -- no cross-harness context-usage
-signal exists anywhere in synlynk's own data, confirmed during brainstorming.
+``measure_context_window_growth()`` is a standalone telemetry helper; it is
+not wired into the runtime because no cross-harness context-usage signal
+exists in synlynk's own data.  Its callers must supply harness telemetry.
 
 Ships unconditionally in v0.26.8/Dev Preview -- not registered against the
 Configurability Framework, which is deferred to the "Expansion Capabilities"
@@ -15,17 +16,70 @@ goal. CONTEXT_COMPACTION_SETTINGS_SCHEMA is kept here so that framework can
 register this feature retroactively once it exists.
 """
 
+from numbers import Real
+
+
 CONTEXT_COMPACTION_SETTINGS_SCHEMA = {
     "fields": {
         "auto_checkpoint_on_pack": {"type": "boolean", "required": False},
         "pack_token_budget": {"type": "integer", "required": False},
     },
 }
-
 import hashlib
 from pathlib import Path
 import re
 import subprocess
+
+
+def measure_context_window_growth(
+    samples,
+    window_tokens: int,
+    *,
+    warning_ratio: float = 0.75,
+    preempt_ratio: float = 0.85,
+) -> dict:
+    """Measure observed context growth and return a bounded action signal.
+
+    ``samples`` are aggregate context-token observations in chronological
+    order.  The function is deliberately harness-agnostic: callers can feed
+    telemetry from any harness, while the returned ratios provide one shared
+    policy for warning and preemptive compaction decisions.
+    """
+    if window_tokens <= 0:
+        raise ValueError("window_tokens must be positive")
+    if not 0 < warning_ratio <= preempt_ratio <= 1:
+        raise ValueError("ratios must satisfy 0 < warning_ratio <= preempt_ratio <= 1")
+
+    values = []
+    for value in samples:
+        if isinstance(value, bool) or not isinstance(value, Real):
+            raise ValueError("samples must contain numeric, non-boolean values")
+        values.append(max(0, int(value)))
+    current = values[-1] if values else 0
+    peak = max(values, default=0)
+    usage_ratio = round(min(1.0, current / window_tokens), 4)
+    if not values:
+        status = "unknown"
+    elif usage_ratio >= preempt_ratio:
+        status = "preempt"
+    elif usage_ratio >= warning_ratio:
+        status = "warn"
+    else:
+        status = "ok"
+
+    remaining = max(0, window_tokens - current)
+    target_remaining = max(0, int(window_tokens * preempt_ratio) - current)
+    recommended_budget = min(remaining, target_remaining)
+    return {
+        "current_tokens": current,
+        "peak_tokens": peak,
+        "growth_tokens": max(0, peak - values[0]) if values else 0,
+        "window_tokens": window_tokens,
+        "usage_ratio": usage_ratio,
+        "status": status,
+        "remaining_tokens": remaining,
+        "recommended_budget": recommended_budget,
+    }
 
 
 _MARKER_PREFIX = "<!-- SYNLYNK_CONTEXT_COMPACTION_RESUME"

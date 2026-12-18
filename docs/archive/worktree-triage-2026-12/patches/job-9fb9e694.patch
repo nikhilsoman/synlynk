@@ -1,0 +1,350 @@
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index d68eac31..3ad6cb96 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -1195,6 +1195,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
+     swarm_lease.add_argument("--driver", choices=("hetzner", "fly", "local"), default="hetzner")
+     swarm_lease.add_argument("--size", choices=("auto", "small", "medium", "large", "arm_large"), default="auto")
+     swarm_lease.add_argument("--nodes", type=int, default=1, help="Number of nodes for striped queue-drain")
++    swarm_lease.add_argument("--task-count", type=int, default=None, help="Total tasks to stripe across nodes for per-node sizing")
+     swarm_lease.add_argument("--drain-on-empty", action="store_true", help="Auto-destruct node when queue is drained")
+     swarm_lease.add_argument("--relay", action="store_true", help="Dispatch through centralized Synlynk Relay")
+     swarm_lease.add_argument("--watch", action="store_true", help="Stream telemetry until lease completion")
+diff --git a/synlynk/runners/hetzner.py b/synlynk/runners/hetzner.py
+index 6c05448f..39f36bf5 100644
+--- a/synlynk/runners/hetzner.py
++++ b/synlynk/runners/hetzner.py
+@@ -26,6 +26,14 @@ def calculate_vertical_host_size(task_count: int, prefer_arm: bool = False) -> s
+         return "cpx51"  # 16 vCPUs, 32 GB RAM (~€0.045/hr)
+ 
+ 
++def calculate_striped_host_size(task_count: int, node_count: int = 1, prefer_arm: bool = False) -> str:
++    """Size one striped node by its share of tasks (ceiling division)."""
++    if not isinstance(node_count, int) or node_count < 1:
++        raise ValueError(f"node_count must be a positive integer, got {node_count!r}")
++    per_node_tasks = -(-int(task_count) // node_count)
++    return calculate_vertical_host_size(per_node_tasks, prefer_arm=prefer_arm)
++
++
+ class HetznerRunnerDriver(SwarmRunnerDriver):
+     """Provisions, supervises, and tears down ephemeral single-tenant Hetzner Cloud VMs."""
+ 
+@@ -77,6 +85,7 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
+         ttl_seconds: int,
+         env: Optional[dict] = None,
+         command: Any = None,
++        worktree_root: str = "/opt/synlynk/worktrees",
+     ) -> str:
+         """Build self-contained cloud-init user-data for an ephemeral runner."""
+         ttl_minutes = max(1, int(ttl_seconds) // 60)
+@@ -92,7 +101,7 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
+             "  - python3-pip",
+             "runcmd:",
+             f"  - shutdown -h +{ttl_minutes}",  # Layer 1 OS watchdog
+-            "  - mkdir -p /opt/synlynk/worktrees",
++            f"  - mkdir -p {shlex.quote(worktree_root)}",
+             f"  - echo 'runner_id={shlex.quote(str(runner_id))}' > /opt/synlynk/runner.env",
+         ]
+         lines.extend(
+@@ -154,17 +163,19 @@ class HetznerRunnerDriver(SwarmRunnerDriver):
+             ttl_seconds=self.timeout_seconds,
+             env=job_spec.get("env"),
+             command=combined_command,
++            worktree_root=str(job_spec.get("worktree_root", "/opt/synlynk/worktrees")),
+         )
+ 
+     def provision(self, job_spec: dict) -> str:
+         """Create a dedicated single-tenant KVM VM on Hetzner Cloud."""
+         runner_id = job_spec.get("runner_id") or f"synlynk-{uuid.uuid4().hex[:12]}"
+         task_count = job_spec.get("task_count", 1)
++        node_count = job_spec.get("node_count", 1) or 1
+         requested_size = job_spec.get("size")
+         server_type = (
+             job_spec.get("server_type")
+             or self.SERVER_TYPES.get(requested_size)
+-            or calculate_vertical_host_size(task_count)
++            or calculate_striped_host_size(task_count, node_count)
+         )
+ 
+         payload = {
+diff --git a/synlynk/swarm.py b/synlynk/swarm.py
+index 99c1dbb5..38770b6e 100644
+--- a/synlynk/swarm.py
++++ b/synlynk/swarm.py
+@@ -69,34 +69,72 @@ def cmd_swarm_destroy(args):
+     manager = _manager()
+     records = manager.list(include_destroyed=False)
+ 
++    targets = [r["runner_id"] for r in records] if args.all else ([args.runner_id] if args.runner_id else [])
++    destroyed = [runner_id for runner_id in targets if manager.destroy(runner_id)]
++    result = {"destroyed": destroyed}
++    print(json.dumps(result))
++    return result
++
++
++WORKTREE_STRIPE_ROOT = "/opt/synlynk/worktrees"
++
+ 
+ def cmd_swarm_lease(args):
+-    """Lease a dedicated vertical swarm host for an epic (Direct BYOT or Hosted Relay)."""
++    """Lease striped vertical swarm host node(s) for an epic (Direct BYOT or Hosted Relay)."""
+     driver_name = getattr(args, "driver", "hetzner")
+     epic_id = getattr(args, "epic", None)
+     size = getattr(args, "size", "auto")
+     relay_mode = getattr(args, "relay", False)
++    nodes = getattr(args, "nodes", 1)
++    if nodes is None:
++        nodes = 1
++    if not isinstance(nodes, int) or nodes < 1:
++        raise ValueError(f"--nodes must be a positive integer, got {nodes!r}")
++    drain_on_empty = bool(getattr(args, "drain_on_empty", False))
++    task_count = getattr(args, "task_count", None)
+ 
+     manager = _manager()
+-    spec = {
+-        "epic_id": epic_id,
+-        "size": size,
+-        "driver": driver_name,
+-        "relay": relay_mode,
+-        "command": ["synlynk", "swarm", "worker", "--epic", str(epic_id)],
+-    }
+-    runner_id = manager.provision(spec, driver_name)
+-    _publish_progress(runner_id, {"status": "leased", "epic_id": epic_id, "driver": driver_name})
++    runner_ids = []
++    for index in range(nodes):
++        worktree_root = f"{WORKTREE_STRIPE_ROOT}/node-{index}"
++        spec = {
++            "epic_id": epic_id,
++            "size": size,
++            "driver": driver_name,
++            "relay": relay_mode,
++            "node_index": index,
++            "node_count": nodes,
++            "drain_on_empty": drain_on_empty,
++            "worktree_root": worktree_root,
++            "command": ["synlynk", "swarm", "worker", "--epic", str(epic_id)],
++            "env": {
++                "SYNLYNK_NODE_INDEX": str(index),
++                "SYNLYNK_NODE_COUNT": str(nodes),
++                "SYNLYNK_DRAIN_ON_EMPTY": "1" if drain_on_empty else "0",
++                "SYNLYNK_WORKTREE_ROOT": worktree_root,
++            },
++        }
++        if task_count is not None:
++            spec["task_count"] = task_count
++        runner_id = manager.provision(spec, driver_name)
++        runner_ids.append(runner_id)
++        _publish_progress(runner_id, {
++            "status": "leased",
++            "epic_id": epic_id,
++            "driver": driver_name,
++            "node_index": index,
++            "node_count": nodes,
++        })
+     result = {
+-        "lease_id": runner_id,
++        "lease_id": runner_ids[0],
++        "lease_ids": runner_ids,
+         "epic_id": epic_id,
+         "driver": driver_name,
++        "size": size,
++        "node_count": nodes,
++        "drain_on_empty": drain_on_empty,
+         "relay": relay_mode,
+         "status": "active",
+     }
+     print(json.dumps(result, indent=2))
+     return result
+-
+-    targets = [r["runner_id"] for r in records] if args.all else ([args.runner_id] if args.runner_id else [])
+-    destroyed = [runner_id for runner_id in targets if manager.destroy(runner_id)]
+-    print(json.dumps({"destroyed": destroyed}))
+diff --git a/tests/test_runners_hetzner.py b/tests/test_runners_hetzner.py
+index e3f13caa..8e21f6b3 100644
+--- a/tests/test_runners_hetzner.py
++++ b/tests/test_runners_hetzner.py
+@@ -166,6 +166,65 @@ def test_destroy_cancels_watchdog_and_issues_delete():
+     assert deleted_urls == ["https://api.hetzner.cloud/v1/servers/111"]
+ 
+ 
++def test_calculate_striped_host_size_divides_tasks_across_nodes():
++    from synlynk.runners.hetzner import calculate_striped_host_size
++
++    # 9 tasks over 3 nodes -> 3 tasks per node -> cpx21
++    assert calculate_striped_host_size(9, 3) == "cpx21"
++    # 10 tasks over 3 nodes -> 4 tasks per node -> cpx31
++    assert calculate_striped_host_size(10, 3) == "cpx31"
++    # single node matches the unstriped sizing
++    assert calculate_striped_host_size(6, 1) == "cpx31"
++    assert calculate_striped_host_size(1, 1) == "cpx21"
++    # arm preference still wins
++    assert calculate_striped_host_size(24, 4, prefer_arm=True) == "cax41"
++
++
++def test_calculate_striped_host_size_rejects_nonpositive_nodes():
++    from synlynk.runners.hetzner import calculate_striped_host_size
++
++    with pytest.raises(ValueError, match="node_count"):
++        calculate_striped_host_size(9, 0)
++
++
++def test_build_cloud_init_creates_striped_worktree_root():
++    driver = HetznerRunnerDriver(config={"token": "fake-token"})
++
++    user_data = driver.build_cloud_init(
++        {"runner_id": "stripe-node-1", "worktree_root": "/opt/synlynk/worktrees/node-1"}
++    )
++
++    assert "mkdir -p /opt/synlynk/worktrees/node-1" in user_data
++
++
++def test_provision_sizes_node_by_per_node_task_share():
++    captured_requests = []
++
++    def mock_opener(req, timeout=30):
++        captured_requests.append(req)
++        return MockHTTPResponse({"server": {"id": 3579}})
++
++    driver = HetznerRunnerDriver(
++        config={"token": "fake-token", "timeout_seconds": 120},
++        opener=mock_opener,
++    )
++
++    server_id = driver.provision(
++        {
++            "runner_id": "striped-node",
++            "task_count": 9,
++            "node_count": 3,
++            "node_index": 1,
++        }
++    )
++
++    assert server_id == "3579"
++    payload = json.loads(captured_requests[0].data.decode("utf-8"))
++    # 9 tasks striped over 3 nodes -> 3 tasks per node -> cpx21, not cpx51
++    assert payload["server_type"] == "cpx21"
++    driver.destroy(server_id)
++
++
+ def test_api_error_handling():
+     def mock_error_opener(req, timeout=30):
+         fp = BytesIO(b'{"error":{"message":"Rate limit exceeded","code":"rate_limit_exceeded"}}')
+diff --git a/tests/test_swarm_engine.py b/tests/test_swarm_engine.py
+index 3fbdc7bb..6329e8d6 100644
+--- a/tests/test_swarm_engine.py
++++ b/tests/test_swarm_engine.py
+@@ -102,3 +102,114 @@ def test_cmd_swarm_lease_execution(monkeypatch):
+     assert result["status"] == "active"
+ 
+ 
++def test_cmd_swarm_lease_stripes_nodes_across_worktree_roots(monkeypatch):
++    """A multi-node lease provisions one runner per stripe with a distinct worktree root."""
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_lease
++
++    provisioned_specs = []
++
++    class MockManager:
++        def provision(self, spec, driver):
++            provisioned_specs.append(dict(spec))
++            return f"runner-node-{spec['node_index']}"
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
++    monkeypatch.setattr("synlynk.swarm._publish_progress", lambda r_id, p: None)
++
++    args = Namespace(epic="epic-999", driver="hetzner", size="auto", nodes=3,
++                     drain_on_empty=True, relay=False)
++    result = cmd_swarm_lease(args)
++
++    assert result["node_count"] == 3
++    assert result["lease_ids"] == ["runner-node-0", "runner-node-1", "runner-node-2"]
++    assert result["lease_id"] == "runner-node-0"
++    assert result["drain_on_empty"] is True
++
++    assert [spec["node_index"] for spec in provisioned_specs] == [0, 1, 2]
++    assert all(spec["node_count"] == 3 for spec in provisioned_specs)
++    assert all(spec["drain_on_empty"] is True for spec in provisioned_specs)
++    roots = [spec["worktree_root"] for spec in provisioned_specs]
++    assert len(set(roots)) == 3
++    assert all(root.startswith("/opt/synlynk/worktrees/") for root in roots)
++
++
++def test_cmd_swarm_lease_single_node_keeps_lease_id_shape(monkeypatch):
++    """A single-node lease keeps the original single lease_id result shape."""
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_lease
++
++    provisioned_specs = []
++
++    class MockManager:
++        def provision(self, spec, driver):
++            provisioned_specs.append(dict(spec))
++            return "runner-only"
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
++    monkeypatch.setattr("synlynk.swarm._publish_progress", lambda r_id, p: None)
++
++    args = Namespace(epic="epic-999", driver="hetzner", size="auto", nodes=1,
++                     drain_on_empty=False, relay=False)
++    result = cmd_swarm_lease(args)
++
++    assert result["lease_id"] == "runner-only"
++    assert result["lease_ids"] == ["runner-only"]
++    assert result["node_count"] == 1
++    assert len(provisioned_specs) == 1
++    assert provisioned_specs[0]["node_index"] == 0
++
++
++def test_swarm_lease_cli_parser_supports_striping_flags():
++    """CLI parser exposes nodes/drain/task-count for striped leases."""
++    from synlynk.cli import build_parser
++
++    parser = build_parser()
++    args = parser.parse_args(["swarm", "lease", "--epic", "epic-abc", "--nodes", "4",
++                              "--drain-on-empty", "--task-count", "12"])
++    assert args.nodes == 4
++    assert args.drain_on_empty is True
++    assert args.task_count == 12
++
++
++def test_cmd_swarm_lease_rejects_nonpositive_nodes(monkeypatch):
++    """Zero or negative node counts fail fast instead of provisioning nothing."""
++    import pytest
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_lease
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: None)
++    monkeypatch.setattr("synlynk.swarm._publish_progress", lambda r_id, p: None)
++
++    for bad in (0, -2):
++        args = Namespace(epic="epic-999", driver="hetzner", size="auto", nodes=bad,
++                         drain_on_empty=False, relay=False)
++        with pytest.raises(ValueError, match="nodes"):
++            cmd_swarm_lease(args)
++
++
++def test_cmd_swarm_destroy_destroys_targeted_runner(monkeypatch, capsys):
++    """swarm destroy tears down the targeted runner instead of silently no-op'ing."""
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_destroy
++
++    destroyed = []
++
++    class MockManager:
++        def list(self, include_destroyed=False):
++            return [{"runner_id": "runner-1"}, {"runner_id": "runner-2"}]
++
++        def destroy(self, runner_id, driver=None):
++            destroyed.append(runner_id)
++            return True
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
++
++    args = Namespace(runner_id="runner-1", all=False)
++    result = cmd_swarm_destroy(args)
++
++    assert destroyed == ["runner-1"]
++    assert result["destroyed"] == ["runner-1"]
++    assert "runner-1" in capsys.readouterr().out
++
++

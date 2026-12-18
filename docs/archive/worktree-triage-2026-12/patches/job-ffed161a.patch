@@ -1,0 +1,53 @@
+diff --git a/.github/workflows/release-pypi.yml b/.github/workflows/release-pypi.yml
+index c8a3cffa..6abb0466 100644
+--- a/.github/workflows/release-pypi.yml
++++ b/.github/workflows/release-pypi.yml
+@@ -31,6 +31,29 @@ jobs:
+           fetch-depth: 0
+       - name: Run release guard (gh:#5618)
+         run: python3 scripts/release_guard.py "${GITHUB_REF_NAME}"
++      - name: Report guard result (PASS)
++        if: success()
++        run: |
++          echo "## Release guard: PASS" >> "$GITHUB_STEP_SUMMARY"
++          echo "PASS: release guard accepted ${GITHUB_REF_NAME}." >> "$GITHUB_STEP_SUMMARY"
++      - name: Report guard result (REJECTED)
++        if: failure()
++        run: |
++          echo "## Release guard: REJECTED" >> "$GITHUB_STEP_SUMMARY"
++          echo "REJECTED: release guard rejected ${GITHUB_REF_NAME}." >> "$GITHUB_STEP_SUMMARY"
++          echo "::warning::REJECTED: release guard rejected ${GITHUB_REF_NAME}"
++
++  guard-no-op:
++    name: Release guard no-op (non-tag event)
++    needs: publication-hold
++    runs-on: ubuntu-latest
++    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
++    steps:
++      - name: Report guard result (NO-OP/SKIPPED)
++        run: |
++          echo "## Release guard: NO-OP/SKIPPED" >> "$GITHUB_STEP_SUMMARY"
++          echo "NO-OP/SKIPPED: guard only runs for version tags; ref is ${GITHUB_REF}." >> "$GITHUB_STEP_SUMMARY"
++          echo "::notice::NO-OP/SKIPPED: guard only runs for version tags; ref is ${GITHUB_REF}"
+ 
+   pypi-publish:
+     name: Build and publish to PyPI
+diff --git a/tests/test_release_pypi_workflow.py b/tests/test_release_pypi_workflow.py
+index c3c16eea..8a7307ce 100644
+--- a/tests/test_release_pypi_workflow.py
++++ b/tests/test_release_pypi_workflow.py
+@@ -108,3 +108,14 @@ def test_release_pypi_workflow_publication_hold_blocks_every_event_and_job():
+             assert bypass_fn not in job_if, f"{job_name} must not bypass publication-hold via {bypass_fn}"
+ 
+     assert set(_needs_list(jobs["pypi-publish"])) >= {"publication-hold", "guard"}
++
++
++def test_release_pypi_guard_reports_pass_rejection_and_noop_outcomes():
++    workflow = WORKFLOW.read_text(encoding="utf-8")
++    assert "name: Report guard result (PASS)" in workflow
++    assert "PASS: release guard accepted" in workflow
++    assert "name: Report guard result (REJECTED)" in workflow
++    assert "REJECTED: release guard rejected" in workflow
++    assert "name: Report guard result (NO-OP/SKIPPED)" in workflow
++    assert "::notice::NO-OP/SKIPPED" in workflow
++    assert "NO-OP/SKIPPED: guard only runs for version tags" in workflow

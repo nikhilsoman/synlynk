@@ -1,0 +1,12 @@
+{
+  "schema_version": "2.1",
+  "industry": "software_technology",
+  "domain": "core",
+  "version": "1.0.0",
+  "pack_type": "industry_core",
+  "interfaces": {
+    "delivery": {"owner": "software_technology/core", "version": "1.2.0"}
+  },
+  "stacks": {},
+  "functions": {}
+}
