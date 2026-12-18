@@ -72,8 +72,7 @@ def cmd_swarm_status(args):
 
 
 def cmd_swarm_destroy(args):
-    manager = _manager()
-    records = manager.list(include_destroyed=False)
+    return _destroy_leases(_manager(), getattr(args, "runner_id", None), getattr(args, "all", False))
 
 
 def cmd_swarm_lease(args):
@@ -132,17 +131,19 @@ def _destroy_leases(manager, runner_id=None, destroy_all=False):
     destroyed = []
     for record in targets:
         lease_id = record["runner_id"]
-        completion = _emit_lease_completed(manager, record)
+        try:
+            receipt = manager.driver(record.get("driver")).collect_results(lease_id) or {}
+        except Exception:
+            receipt = {}
         if manager.destroy(lease_id, record.get("driver")):
             destroyed.append(lease_id)
-            if completion is not None:
-                completion["destroyed_at"] = _now()
+            _emit_lease_completed(manager, record, receipt)
     result = {"destroyed": destroyed}
     print(json.dumps(result))
     return result
 
 
-def _emit_lease_completed(manager, record):
+def _emit_lease_completed(manager, record, result):
     """Emit the billing seam for a destroyed runner, best-effort on result details."""
     spec = record.get("job_spec") or "{}"
     try:
@@ -150,27 +151,26 @@ def _emit_lease_completed(manager, record):
     except (TypeError, ValueError):
         spec = {}
 
+    server_type = result.get("server_type") or spec.get("server_type") or spec.get("size")
+    location = result.get("location") or spec.get("location")
     try:
-        result = manager.driver(record.get("driver")).collect_results(record["runner_id"]) or {}
-    except Exception:
-        result = {}
-    server = result.get("server") or {}
-    server_type = (server.get("server_type") or {}).get("name") or spec.get("server_type") or spec.get("size")
-    location = ((server.get("datacenter") or {}).get("location") or {}).get("name") or spec.get("location")
-    provisioned = _parse_time(record.get("provisioned_at"))
-    active_seconds = max(0, int((_parse_time(_now()) - provisioned).total_seconds())) if provisioned else 0
+        provisioned = _parse_time(record.get("provisioned_at"))
+        elapsed = max(0, int((_parse_time(_now()) - provisioned).total_seconds())) if provisioned else 0
+    except (TypeError, ValueError, OverflowError):
+        elapsed = 0
+    active_seconds = result.get("active_seconds", elapsed)
     hourly_rates = {"cpx21": 0.010, "cpx31": 0.019, "cpx51": 0.045, "cax41": 0.038}
     payload = {
         "lease_id": record["runner_id"],
         "workspace_id": spec.get("workspace_id", "local"),
         "epic_id": spec.get("epic_id"),
         "provider": record.get("driver"),
-        "server_id": server.get("id", record["runner_id"]),
+        "server_id": result.get("server_id", record["runner_id"]),
         "server_type": server_type,
         "location": location,
         "provisioned_at": record.get("provisioned_at"),
         "active_seconds": active_seconds,
-        "raw_compute_cost_eur": round(active_seconds / 3600 * hourly_rates.get(server_type, 0.0), 4),
+        "raw_compute_cost_eur": result.get("raw_compute_cost_eur", round(active_seconds / 3600 * hourly_rates.get(server_type, 0.0), 4)),
         "exit_code": result.get("exit_code"),
         "tasks_completed": result.get("tasks_completed", spec.get("tasks_completed", 0)),
     }
@@ -179,7 +179,7 @@ def _emit_lease_completed(manager, record):
         from synlynk.events import ActorIdentifier, EventEnvelope
         from synlynk.relay import RelayBroker
 
-        actor = ActorIdentifier("local", str(payload["workspace_id"]), "backend", "synlynk", payload["lease_id"])
+        actor = ActorIdentifier(str(payload["workspace_id"]), "local", "backend", "synlynk", payload["lease_id"])
         RelayBroker().publish(EventEnvelope.create(actor, "milestone_lease_completed", payload))
     except Exception:
         pass

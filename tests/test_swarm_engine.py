@@ -133,15 +133,16 @@ def test_swarm_lease_destroy_emits_finops_completion_event(monkeypatch, capsys):
     from synlynk.swarm import cmd_swarm_lease
 
     events = []
+    destroyed = []
 
     class MockDriver:
         def collect_results(self, runner_id):
             return {
-                "server": {
-                    "id": 4829104,
-                    "server_type": {"name": "cpx51"},
-                    "datacenter": {"location": {"name": "nbg1"}},
-                },
+                "server_id": 4829104,
+                "server_type": "cpx51",
+                "location": "nbg1",
+                "active_seconds": 2712,
+                "raw_compute_cost_eur": 0.0339,
                 "exit_code": 0,
                 "tasks_completed": 8,
             }
@@ -159,11 +160,18 @@ def test_swarm_lease_destroy_emits_finops_completion_event(monkeypatch, capsys):
             return MockDriver()
 
         def destroy(self, runner_id, driver=None):
+            destroyed.append(runner_id)
             return True
 
     monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
-    monkeypatch.setattr("synlynk.swarm.emit_event", lambda event_type, payload, emitted_by: events.append((event_type, payload)))
+    def record_event(event_type, payload, emitted_by):
+        assert destroyed == ["lease-1"]
+        events.append((event_type, payload))
+
+    monkeypatch.setattr("synlynk.swarm.emit_event", record_event)
     monkeypatch.setattr("synlynk.swarm._now", lambda: "2026-11-24T10:45:12+00:00")
+    published = []
+    monkeypatch.setattr("synlynk.relay.RelayBroker.publish", lambda self, event: published.append(event))
 
     cmd_swarm_lease(Namespace(lease_action="destroy", runner_id="lease-1", all=False))
 
@@ -175,7 +183,75 @@ def test_swarm_lease_destroy_emits_finops_completion_event(monkeypatch, capsys):
     assert payload["provider"] == "hetzner"
     assert payload["server_type"] == "cpx51"
     assert payload["location"] == "nbg1"
+    assert payload["server_id"] == 4829104
     assert payload["active_seconds"] == 2712
     assert payload["raw_compute_cost_eur"] == 0.0339
+    assert published[0].sender.workspace_id == "ws-1"
+    assert published[0].sender.member_id == "local"
+
+
+def test_destroy_failure_does_not_emit_completion(monkeypatch):
+    from synlynk.swarm import _destroy_leases
+
+    events = []
+
+    class Manager:
+        def list(self, **kwargs):
+            return [{"runner_id": "r1", "driver": "hetzner"}]
+
+        def driver(self, name):
+            return self
+
+        def collect_results(self, runner_id):
+            return {}
+
+        def destroy(self, runner_id, driver):
+            return False
+
+    monkeypatch.setattr("synlynk.swarm.emit_event", lambda *a, **k: events.append(a))
+    assert _destroy_leases(Manager(), "r1")["destroyed"] == []
+    assert events == []
+
+
+def test_result_collection_failure_still_destroys(monkeypatch):
+    from synlynk.swarm import _destroy_leases
+
+    class Manager:
+        def list(self, **kwargs):
+            return [{"runner_id": "r1", "driver": "hetzner", "provisioned_at": "invalid"}]
+
+        def driver(self, name):
+            return self
+
+        def collect_results(self, runner_id):
+            raise RuntimeError("unavailable")
+
+        def destroy(self, runner_id, driver):
+            return True
+
+    monkeypatch.setattr("synlynk.swarm.emit_event", lambda *a, **k: None)
+    assert _destroy_leases(Manager(), "r1")["destroyed"] == ["r1"]
+
+
+def test_swarm_destroy_destroys_selected_runner(monkeypatch):
+    from argparse import Namespace
+    from synlynk.swarm import cmd_swarm_destroy
+
+    class Manager:
+        def list(self, **kwargs):
+            return [{"runner_id": "r1", "driver": "hetzner"}]
+
+        def driver(self, name):
+            return self
+
+        def collect_results(self, runner_id):
+            return {}
+
+        def destroy(self, runner_id, driver):
+            return True
+
+    monkeypatch.setattr("synlynk.swarm._manager", lambda: Manager())
+    monkeypatch.setattr("synlynk.swarm.emit_event", lambda *a, **k: None)
+    assert cmd_swarm_destroy(Namespace(runner_id="r1", all=False))["destroyed"] == ["r1"]
 
 
