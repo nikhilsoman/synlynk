@@ -5962,12 +5962,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if ((not preflight or isinstance(preflight, dict) and preflight.get("passed"))
             and effective_story and not effective_story.startswith("story-adhoc-")):
         alias = effective_story
+        # Legacy scope declarations can include globs. Keep literal paths and
+        # translate the bounded recursive directory form into a ledger prefix.
+        paths = [path[:-2] if path.endswith("/**") else path for path in scope_paths or ()]
+        reservation_paths = [path for path in paths if not any(ch in path for ch in "*?[")]
+        review_repository = None
+        if task_type == "review":
+            owner, repo = _pkg("detect_remote_owner_repo")()
+            if owner and repo:
+                review_repository = f"{owner}/{repo}"
         admission = coordinator.gate_dispatch(
             dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
             request_key=f"dispatch:{job_id}:{time.time_ns()}",
             role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
-            head_revision=review_dispatch_head or review_head, harness=agent,
+            head_revision=review_dispatch_head or review_head, pr_number=review_pr, harness=agent,
             override=override, legacy_story=True,
+            scope_paths=reservation_paths if task_type != "review" else (),
+            review_repository=review_repository,
         )
         if not admission["admitted"]:
             if capacity_reservation_id is not None:
@@ -6829,6 +6840,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         "local_pilot_receipt": local_pilot_receipt,
         "fence": fence_data,
         "scope_paths": scope_paths or [],
+        "coordination_attempt_id": admission["attempt_id"] if coordination_token else None,
         "requires_gh_write": requires_gh_write,
         "gh_write_target": gh_write_target_value,
         "cross_branch_pr": cross_branch_pr_value,

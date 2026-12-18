@@ -100,6 +100,14 @@ def cmd_gh(role: str, gh_args: list) -> int:
             raise SystemExit(1)
 
     try:
+        from synlynk.gh_shim import _managed_pr_command, _real_gh_path
+
+        env["SYNLYNK_GH_ROLE"] = role
+        binary = _real_gh_path(env, os.path.expanduser("~/.synlynk/gh-shim"))
+        if binary:
+            managed = _managed_pr_command(args, env, binary)
+            if managed is not None:
+                return managed
         result = subprocess.run(["gh"] + args, env=env)
     except FileNotFoundError:
         print("  gh binary not found on PATH", file=sys.stderr)

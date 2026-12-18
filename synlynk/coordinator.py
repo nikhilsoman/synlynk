@@ -1,6 +1,7 @@
 """Atomic ownership and identity resolution for the workspace work ledger."""
 
 import json
+import posixpath
 import re
 import sqlite3
 from contextlib import contextmanager
@@ -224,8 +225,8 @@ def _requires_readiness(conn, item, readiness):
 
 def _admit(
     conn, *, alias, purpose, owner_session, request_key, harness, lease_seconds, override,
-    product_id=None, repository=None, dispatch=False, role=None, head_revision=None,
-    legacy=False, pid=None, legacy_story=False,
+    product_id=None, repository=None, dispatch=False, role=None, head_revision=None, pr_number=None,
+    legacy=False, pid=None, legacy_story=False, scope_paths=(), review_repository=None,
 ):
     if lease_seconds is None:
         lease_seconds = coordination_config.get("lease_seconds")
@@ -319,8 +320,15 @@ def _admit(
                 (attempt_id, item, purpose, incarnation, seq, token, owner_session,
                  request_key, harness, pid, heartbeat, expires, branch, scope_order),
             )
+            if scope_paths:
+                _reserve_paths(conn, attempt_id, scope_paths, coordination_config.get("reservations.mode"))
             if purpose == "review" and dispatch:
-                _set_metadata(conn, f"review:{attempt_id}", {"role": role, "head_revision": head_revision})
+                assignment = {"role": role, "head_revision": head_revision}
+                if pr_number is not None:
+                    assignment["pr_number"] = pr_number
+                if review_repository:
+                    assignment["repository"] = review_repository.lower()
+                _set_metadata(conn, f"review:{attempt_id}", assignment)
             if purpose == "build" and story_id and (legacy or (dispatch and legacy_story)):
                 conn.execute(
                     """INSERT INTO task_leases
@@ -367,8 +375,8 @@ def admit_story_claim(conn, *, alias, owner_session, harness, lease_seconds, ove
 
 
 def gate_dispatch(conn, *, alias, owner_session, request_key, role, purpose="build",
-                  harness=None, head_revision=None, product_id=None, repository=None,
-                  override=False, legacy_story=False):
+                  harness=None, head_revision=None, pr_number=None, product_id=None, repository=None,
+                  override=False, legacy_story=False, scope_paths=(), review_repository=None):
     """Admit before spawning, or queue when ownership or the ledger prevents launch."""
     owned = callable(conn) and not isinstance(conn, sqlite3.Connection)
     try:
@@ -381,6 +389,7 @@ def gate_dispatch(conn, *, alias, owner_session, request_key, role, purpose="bui
             request_key=request_key, harness=harness, lease_seconds=None,
             override=override, dispatch=True, role=role, head_revision=head_revision,
             product_id=product_id, repository=repository, legacy_story=legacy_story,
+            pr_number=pr_number, scope_paths=scope_paths, review_repository=review_repository,
         )
         if result.get("reason") == "already_owned":
             result.update(reason="queued", detail="already owned")
@@ -441,6 +450,203 @@ def _pending_effects(conn, attempt_id):
     ).fetchone() is not None
 
 
+def normalize_path(path):
+    """Keep an explicit trailing slash for directory scopes."""
+    normalized = posixpath.normpath(path)
+    if not path or "\x00" in path or path.startswith("/") or normalized in (".", "..") or normalized.startswith("../"):
+        raise ValueError(f"Invalid repository-relative path: {path!r}")
+    return normalized + ("/" if path.endswith("/") else "")
+
+
+def _covers(scope, path):
+    return scope == path or (scope.endswith("/") and path.startswith(scope))
+
+
+def _paths(conn, attempt_id=None):
+    return conn.execute(
+        """SELECT r.seq, r.attempt_id, r.scope, a.work_item_id, w.repository
+           FROM reservations r JOIN attempts a USING (attempt_id)
+           JOIN work_items w USING (work_item_id)
+           WHERE r.kind='path' AND r.disposition IS NULL
+             AND (? IS NULL OR r.attempt_id=?) ORDER BY r.seq""",
+        (attempt_id, attempt_id),
+    ).fetchall()
+
+
+def _item(conn, attempt_id):
+    row = conn.execute("SELECT work_item_id FROM attempts WHERE attempt_id=?", (attempt_id,)).fetchone()
+    if row is None:
+        raise ValueError("Unknown coordination attempt")
+    return row[0]
+
+
+def _precedence(own, rows):
+    seq, _, path, item, repository = own
+    for earlier, holder, scope, other_item, other_repository in rows:
+        if earlier >= seq:
+            break
+        if item != other_item and repository == other_repository and (
+            _covers(scope, path) or _covers(path, scope)
+        ):
+            yield {"path": path, "precedence_scope": scope, "precedence_seq": earlier,
+                   "precedence_attempt": holder}
+
+
+def overlaps(conn, attempt_id):
+    """Return the earlier reservations that have precedence over this attempt."""
+    item = _item(conn, attempt_id)
+    rows = _paths(conn)
+    handoffs = conn.execute(
+        """SELECT parked.work_item_id FROM reservation_handoffs h
+           JOIN attempts winner ON winner.attempt_id=h.precedence_attempt
+           JOIN attempts parked ON parked.attempt_id=h.parked_attempt
+           WHERE winner.work_item_id=? AND h.mode='enforce' AND parked.status='parked'""",
+        (item,),
+    )
+    delegated = {holder for (holder,) in handoffs}
+    blockers = [row for row in rows if row[3] not in delegated or _pending_effects(conn, row[1])]
+    return [finding for row in rows if row[3] == item for finding in _precedence(row, blockers)]
+
+
+def compare_pr_paths(conn, attempt_id, pr_paths):
+    """Find new paths relative to the work item's held scopes."""
+    item = _item(conn, attempt_id)
+    scopes = [row[2] for row in _paths(conn) if row[3] == item]
+    paths = {normalize_path(raw) for raw in pr_paths}
+    return sorted(path for path in paths if not any(_covers(scope, path) for scope in scopes))
+
+
+def _record_handoffs(conn, seq, mode):
+    rows = _paths(conn)
+    by_seq = {row[0]: row for row in rows}
+    added = by_seq[seq]
+    waits = {}
+    for row in rows:
+        edges = waits.setdefault(row[3], set())
+        edges.update(by_seq[finding["precedence_seq"]][3] for finding in _precedence(row, rows))
+
+    def reaches(start, target):
+        visited = set()
+        remaining = [start]
+        while remaining:
+            item = remaining.pop()
+            if item == target:
+                return True
+            if item not in visited:
+                visited.add(item)
+                remaining.extend(waits.get(item, ()))
+        return False
+
+    if not any(reaches(other, added[3]) for other in waits[added[3]]):
+        return
+    members = {item for item in waits if reaches(item, added[3]) and reaches(added[3], item)}
+    first_scopes = {}
+    for row in rows:
+        if row[3] in members:
+            first_scopes.setdefault(row[3], row)
+    *earlier, last = first_scopes.values()
+    conn.executemany(
+        "INSERT INTO reservation_handoffs VALUES (?, ?, ?, ?)",
+        [(seq, last[1], row[1], mode) for row in earlier],
+    )
+    if mode == "enforce":
+        conn.execute(
+            f"""UPDATE attempts SET status='parked', parked_at=?
+                WHERE work_item_id=? AND status IN {_LIVE}""",
+            (_timestamp(_now()), last[3]),
+        )
+
+
+def _reserve_paths(conn, attempt_id, paths, mode):
+    item = _item(conn, attempt_id)
+    held = {row[2]: row[0] for row in _paths(conn) if row[3] == item}
+    result = {}
+    for path in sorted({normalize_path(raw) for raw in paths}):
+        previous = [seq for scope, seq in held.items() if _covers(scope, path)]
+        if previous:
+            result[path] = min(previous)
+            continue
+        seq = conn.execute(
+            "INSERT INTO reservations (attempt_id, kind, scope) VALUES (?, 'path', ?)",
+            (attempt_id, path),
+        ).lastrowid
+        held[path] = result[path] = seq
+        _record_handoffs(conn, seq, mode)
+    return result
+
+
+def reserve(conn, attempt_id, paths, *, mode=None):
+    """Accept new scopes in ledger order, preserving the order of held scopes."""
+    with _write_transaction(conn):
+        return _reserve_paths(conn, attempt_id, paths, mode or coordination_config.get("reservations.mode"))
+
+
+def _reserve_target(conn, attempt_id, key):
+    if not key or not key.strip():
+        raise ValueError("A target reservation needs a key")
+    cursor = conn.execute(
+        "INSERT OR IGNORE INTO reservations (attempt_id, kind, scope) VALUES (?, 'target', ?)",
+        (attempt_id, key),
+    )
+    return cursor.lastrowid if cursor.rowcount else None
+
+
+def reserve_target(conn, attempt_id, key):
+    """Reserve a target exclusively, independent of path overlap mode."""
+    with _write_transaction(conn):
+        return _reserve_target(conn, attempt_id, key)
+
+
+def _release_paths(conn, attempt_id, disposition, *, work_item=False):
+    conn.execute(
+        """UPDATE reservations SET disposition=? WHERE disposition IS NULL AND kind='path'
+           AND attempt_id IN (SELECT attempt_id FROM attempts WHERE attempt_id=?
+                OR (? AND work_item_id=(SELECT work_item_id FROM attempts WHERE attempt_id=?)))""",
+        (disposition, attempt_id, work_item, attempt_id),
+    )
+
+
+def release_reservations(conn, attempt_id, disposition):
+    """Record a caller-verified disposition without bypassing unresolved effects."""
+    if disposition not in ("verified_merge", "verified_withdrawal"):
+        raise ValueError("Invalid verified disposition")
+    with _write_transaction(conn):
+        item = _item(conn, attempt_id)
+        attempts = conn.execute("SELECT attempt_id FROM attempts WHERE work_item_id=?", (item,))
+        if any(_pending_effects(conn, holder) for (holder,) in attempts):
+            return False
+        conn.execute(
+            """UPDATE reservations SET disposition=? WHERE disposition IS NULL
+               AND attempt_id IN (SELECT attempt_id FROM attempts WHERE work_item_id=?)""",
+            (disposition, item),
+        )
+        return True
+
+
+def check_write_paths(conn, attempt_id, paths, mode=None, *, accept_expansion=True):
+    """Record path evidence. Only enforcement mode blocks on path conflicts."""
+    mode = mode or coordination_config.get("reservations.mode")
+    with _write_transaction(conn):
+        expansion = compare_pr_paths(conn, attempt_id, paths)
+        if accept_expansion:
+            _reserve_paths(conn, attempt_id, expansion, mode)
+        conflicts = overlaps(conn, attempt_id)
+        if expansion and not accept_expansion:
+            item = _item(conn, attempt_id)
+            repository = conn.execute("SELECT repository FROM work_items WHERE work_item_id=?", (item,)).fetchone()[0]
+            rows = _paths(conn)
+            next_seq = rows[-1][0] + 1 if rows else 1
+            for path in expansion:
+                conflicts.extend(_precedence((next_seq, attempt_id, path, item, repository), rows))
+        if expansion or conflicts:
+            conn.execute(
+                "INSERT INTO reservation_findings (attempt_id, mode, details) VALUES (?, ?, ?)",
+                (attempt_id, mode, json.dumps({"expansion": expansion, "overlaps": conflicts})),
+            )
+        return {"allowed": mode != "enforce" or not conflicts,
+                "expansion": expansion, "overlaps": conflicts, "mode": mode}
+
+
 def record_launch_intent(conn, attempt_id, token, request_key, *, branch=None):
     """Persist the exact launch identity before a dispatcher spawns a worker."""
     with _write_transaction(conn):
@@ -463,6 +669,43 @@ def start_worker(conn, attempt_id, token, request_key):
 
 def check_protected_write(conn, attempt_id, token):
     return bool(attempt_id) and _current_token(conn, token, attempt_id=attempt_id, running=True)
+
+
+def claim_publication(conn, build_attempt_id):
+    """Fence the daemon publisher separately from the worker that has exited."""
+    with _write_transaction(conn):
+        incarnation = current_incarnation(conn)
+        build = conn.execute(
+            """SELECT work_item_id, owner_session, branch FROM attempts b
+               WHERE attempt_id=? AND incarnation=? AND purpose='build' AND status='completed'
+                 AND NOT EXISTS (SELECT 1 FROM attempts newer WHERE newer.work_item_id=b.work_item_id
+                     AND newer.purpose='build' AND newer.seq>b.seq)""",
+            (build_attempt_id, incarnation),
+        ).fetchone()
+        if not build or _metadata(conn, "restore_pending"):
+            return None
+        item, owner, branch = build
+        prior = conn.execute(
+            f"""SELECT 1 FROM attempts WHERE work_item_id=? AND purpose='publish'
+                AND status IN {_HELD}""",
+            (item,),
+        ).fetchone()
+        if prior:
+            return None
+        seq = _next_sequence(conn)
+        attempt_id = f"lease-{uuid4().hex}"
+        token = f"{incarnation}:{seq}:{uuid4().hex}"
+        now = _now()
+        expiry = now + timedelta(seconds=coordination_config.get("lease_seconds"))
+        conn.execute(
+            """INSERT INTO attempts
+               (attempt_id, work_item_id, purpose, incarnation, seq, token,
+                owner_session, request_key, status, branch, heartbeat_at, expires_at)
+               VALUES (?, ?, 'publish', ?, ?, ?, ?, ?, 'running', ?, ?, ?)""",
+            (attempt_id, item, incarnation, seq, token, owner, attempt_id, branch,
+             _timestamp(now), _timestamp(expiry)),
+        )
+        return attempt_id, token
 
 
 def renew(conn, attempt_id, token):
@@ -509,7 +752,8 @@ def reconcile_effect(conn, attempt_id, effect_key):
     with _write_transaction(conn):
         return conn.execute(
             """UPDATE attempt_effects SET reconciled_at=?
-               WHERE attempt_id=? AND effect_key=? AND reconciled_at IS NULL""",
+               WHERE attempt_id=? AND effect_key=? AND reconciled_at IS NULL
+                 AND NOT EXISTS (SELECT 1 FROM managed_effects WHERE effect_id=effect_key)""",
             (_timestamp(_now()), attempt_id, effect_key),
         ).rowcount == 1
 
@@ -543,6 +787,10 @@ def yield_attempt(conn, attempt_id, token):
         if _pending_effects(conn, attempt_id):
             return False
         _retire(conn, attempt_id, "yielded")
+        conn.execute(
+            "UPDATE reservations SET disposition='yielded' WHERE attempt_id=? AND disposition IS NULL",
+            (attempt_id,),
+        )
         return True
 
 
@@ -584,6 +832,10 @@ def takeover(conn, attempt_id, new_session, *, now=None):
         review = review_assignment(conn, attempt_id)
         if review:
             _set_metadata(conn, f"review:{replacement}", review)
+        conn.execute(
+            "UPDATE reservations SET attempt_id=? WHERE attempt_id=? AND disposition IS NULL",
+            (replacement, attempt_id),
+        )
         return dict(attempt_id=replacement, token=token, request_key=request_key,
                     seq=seq, branch=branch, scope_order=scope_order)
 
