@@ -4,7 +4,7 @@
 
 Companions: [autonomy progress and roadmap reconciliation (12-12)](2026-12-12-autonomy-progress-and-roadmap-reconciliation.md), [proposed release sequence v0.41.1 to GA (12-16)](2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md), [v0.41.0 retro (12-16)](2026-12-16-v0.41.0-release-retro-and-autonomy-recovery.md), [contributor lanes strategy (12-17)](2026-12-17-contributor-lanes-and-central-lanes-strategy.md). Tracking: #5895 (release), #5886 (PM Sweep), #5986 (owner queue).
 
-Everything marked **verified** was read from GitHub, `state.db` or the repository on 2026-12-18. Everything marked **unverified** was carried from a handoff and not re-checked.
+Snapshot time: 2026-12-18 ~05:00 UTC; later changes: #5987 closed unmerged, #5886 re-closed by the sweep at 05:12 UTC and reopened again (#5989). Everything marked **verified** was read from GitHub, `state.db` or the repository on 2026-12-18. Everything marked **unverified** was carried from a handoff and not re-checked.
 
 ## 1. Quota and dispatch balance
 
@@ -45,7 +45,7 @@ Proposed balancing rule (for the router, observe mode first):
 | Checkpoint claim | Status on 12-18 | Evidence |
 |---|---|---|
 | Sequence: supervised Merged Baseline, Governed Autonomy Proof, independent reconstruction, extra repo and operator | Unchanged. Advisory only. | 12-12 reconciliation doc closes with "No canonical arc status or approval changed". |
-| No recorded proof approval or completed run | **Still true (unverified for new runs).** No approval comment or run record was found in the documents read. | Not re-searched in the proof ledger. |
+| No recorded proof approval or completed run | **Unverified as of 2026-12-18.** Approval and run status were not checked in the proof ledger; the narrower observation is that no approval comment or run record appears in the documents reviewed. | Not re-searched in the proof ledger. |
 | Daemon down though registered | **Superseded.** Daemon is running. | `synlynk daemon status`. |
 | #5877: SUPERVISED mode dispatched implementation from a new issue | **Open, reframed.** Owner comment 12-13: the autonomy loop is intended and stays on; the ticket is now about validating gates, model tier and who started job-43790477. | #5877 comment. Live autonomy mode value: **unverified**, no single CLI field found. |
 | #5876: review jobs intermittently finish without posting a review | **Open.** Recurred as #5984 (circuit breaker killed a Codex review after it posted). | #5876, #5984 as reported by session 3. |
@@ -78,7 +78,7 @@ It is a deterministic code path with a dry-run mode, shipped in observe mode fir
 
 ## 5. Planning, design, implementation, CI, merge and release: the finalized approach
 
-Adopts the three planes from the 12-17 lanes strategy (decision D2 still awaits the owner) and the existing invariants.
+**Proposed:** this would adopt the three planes from the 12-17 lanes strategy (decision D2 still awaits the owner) and keep the existing invariants.
 
 | Stage | Owner | Gate | Notes |
 |---|---|---|---|
@@ -118,7 +118,7 @@ Both epics follow the envelope model in the lanes strategy. **Prerequisites firs
 | | ceeborg: Domain Pack Creator (local) | j8fuel: Native Skill |
 |---|---|---|
 | Existing work | Proposal #5974, plan #5969, implementation PRs #5975 to #5981 merged | Initiative #5371, goal-483f99a3 (29 open, 9 done), plan reconciliation merged (#5959) |
-| Decision of record | Eval gate decision (2026-12-18, #5987) | dec-d8475e8f: Stage 0 is runtime plus universal skill pack; keep the goal in post_launch arc-27 as a parallel, non-gating track; no operating-node-health skill |
+| Decision of record | Pack eval gate decision, `project-docs/decisions/2026-12-18-what-eval-should-gate-whether-a-domain-p.md` on main (owner approval of it: unverified). Earlier PR #5987 was closed unmerged | dec-d8475e8f: Stage 0 is runtime plus universal skill pack; keep the goal in post_launch arc-27 as a parallel, non-gating track; no operating-node-health skill |
 | Footprint | `synlynk/packs/`, taxonomy, scan, repo_classifier, pack schema and loader | `skills/synlynk/`, plus shared files `instruction_sync`, `fencing`, `worktree_sparse`, `roadmap_studio` (shared files take the core path) |
 | Exit criteria | Reference pack passes the eval gate; deterministic composition and upgrade fixtures pass; reviewed before activation | First-run qualification on at least one host; thin MCP qualifies before any net-new surface; skill pack index current |
 | Spend ceiling | Owner to set per lane. Suggested starting point: a fixed share of that contributor's own Agy quota, separate from central budgets | Same |
