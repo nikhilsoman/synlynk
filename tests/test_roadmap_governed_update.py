@@ -82,6 +82,42 @@ def test_cmd_roadmap_update_by_arc_and_title(tmp_path, monkeypatch):
         conn.close()
 
 
+def test_cmd_roadmap_update_sets_arc_release_anchor_and_preserves_goal_link(tmp_path, monkeypatch):
+    import synlynk
+    import synlynk.db as db
+    from synlynk.policy import AuthorityResult
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.setattr(db, "_generate_roadmap_md", lambda: None)
+    monkeypatch.setattr(
+        "synlynk.policy.check_authority",
+        lambda *a, **kw: AuthorityResult(allowed=True, reason="ok"),
+    )
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO roadmap_arcs (goal_id, version, title, status, release_anchor) "
+            "VALUES ('goal-release', 'arc-7', 'Release framework', 'planned', '0.41.0')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.cmd_roadmap_update(arc="arc-7", release_anchor="0.42.0")
+
+    conn = synlynk._get_db()
+    try:
+        row = conn.execute(
+            "SELECT goal_id, version, release_anchor FROM roadmap_arcs WHERE version='arc-7'"
+        ).fetchone()
+        assert row == ("goal-release", "arc-7", "0.42.0")
+    finally:
+        conn.close()
+
+
 def test_cmd_roadmap_reassign_to_new_arc(tmp_path, monkeypatch):
     import synlynk
     import synlynk.db as db
@@ -244,3 +280,13 @@ def test_cmd_roadmap_cli_dispatch(tmp_path, monkeypatch):
     assert args.roadmap_action == "reassign"
     assert args.target_arc == "v0.26.0"
     assert args.status == "deferred"
+
+    add_args = parser.parse_args([
+        "roadmap", "add", "--version", "arc-7", "--release-anchor", "0.41.0",
+    ])
+    assert add_args.release_anchor == "0.41.0"
+
+    update_args = parser.parse_args([
+        "roadmap", "update", "--arc", "arc-7", "--release-anchor", "0.42.0",
+    ])
+    assert update_args.release_anchor == "0.42.0"

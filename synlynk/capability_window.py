@@ -173,6 +173,20 @@ def sync_harness_models_window(
             parsed = parsed.replace(tzinfo=datetime.timezone.utc)
         return parsed.astimezone(datetime.timezone.utc)
 
+    def parse_valid_timestamp(value: Any) -> datetime.datetime | None:
+        text = str(value or "")
+        if not text:
+            return None
+        if text.endswith("Z"):
+            text = text[:-1] + "+00:00"
+        try:
+            parsed = datetime.datetime.fromisoformat(text)
+        except ValueError:
+            return None
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.astimezone(datetime.timezone.utc)
+
     # Keep execution-log discoveries behind authoritative catalog/config/CLI
     # discoveries in the timestamp-based ordering used by older readers. The
     # explicit set also prevents a batch from receiving identical timestamps.
@@ -234,6 +248,9 @@ def sync_harness_models_window(
     )
     conn.commit()
 
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cutoff = now - datetime.timedelta(days=lookback_days)
+
     rows = conn.execute("""
         SELECT harness_name, model_id, first_seen_at, last_seen_at, status
         FROM harness_models
@@ -247,6 +264,9 @@ def sync_harness_models_window(
             "first_seen_at": r[2],
             "last_seen_at": r[3],
             "status": r[4],
+            "sliding_window_eligible": (
+                (last_seen := parse_valid_timestamp(r[3])) is not None and last_seen >= cutoff
+            ),
         }
         for r in rows
     ]

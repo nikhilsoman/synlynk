@@ -1,6 +1,7 @@
 import sys
 import os
 import sqlite3
+import json
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 import synlynk
 from synlynk.taxonomy import entries_for_tier
@@ -85,6 +86,122 @@ def test_cmd_launch_dry_run_prints_tasks_no_dispatch(monkeypatch, capsys, tmp_pa
     out = capsys.readouterr().out
     assert "arch-review" in out or "architecture" in out.lower()
     assert not called
+
+
+def test_cmd_launch_dry_run_surfaces_scan_delta(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "scan-result.json").write_text(
+        '{"tests": {"ratio": 0.50}, "source": [{"typed_pct": 60}], '
+        '"git": {"churn": [{"commits": 5}]}}'
+    )
+
+    monkeypatch.setattr(synlynk, "run_workspace_scan", lambda **kwargs: {
+        "workspace_name": "delta-ws", "repos": [], "test_ratio": 1.0,
+        "tests": {"ratio": 0.58}, "source": [{"typed_pct": 71}],
+        "git": {"churn": [{"commits": 3}]},
+        "readme_word_count": 100, "has_ci": True, "has_docs": True,
+        "has_type_hints": True, "has_orm": False,
+    })
+
+    synlynk.cmd_launch_ftue(dry_run=True)
+
+    out = capsys.readouterr().out
+    assert "coverage +8% since last scan" in out
+    assert "typed 71%" in out
+    assert "git churn trend: down" in out
+
+
+def test_returning_launch_summary_uses_prior_job_and_scan_delta(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir(exist_ok=True)
+    scan_path.write_text(json.dumps({
+        "test_ratio": 0.50,
+        "source": [{"typed_pct": 40}],
+    }))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+
+    summary = synlynk._returning_launch_summary(
+        {"test_ratio": 0.62, "source": [{"typed_pct": 55}]},
+        repo_dir=str(tmp_path),
+        db_path=str(tmp_path / "state.db"),
+    )
+
+    assert summary["last_job"]["status"] == "completed"
+    assert summary["coverage_delta"] == 12
+    assert summary["typed_delta"] == 15
+
+
+def test_scan_metrics_use_real_scan_schema_and_preserve_percentage_units():
+    import synlynk.launch as launch
+
+    assert launch._scan_metric({"tests": {"ratio": 1.5}}, "coverage") == 150
+    assert launch._scan_metric({"source": [{"typed_pct": 1}]}, "typed") == 1
+    assert launch._scan_metric({"source": [{"typed_pct": 0.5}]}, "typed") == 0
+
+
+def test_returning_launch_summary_reads_default_state_db_and_nested_scan_ratio(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir()
+    scan_path.write_text(json.dumps({"tests": {"ratio": 0.50}, "source": [{"typed_pct": 40}]}))
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(synlynk, "open_state_db", lambda read_only=True: sqlite3.connect(tmp_path / "state.db"))
+
+    summary = synlynk._returning_launch_summary(
+        {"tests": {"ratio": 0.75}, "source": [{"typed_pct": 55}]},
+        repo_dir=str(tmp_path),
+    )
+
+    assert summary["coverage"] == 75
+    assert summary["coverage_delta"] == 25
+
+
+def test_returning_launch_summary_ignores_non_mapping_prior_scan(tmp_path):
+    scan_path = tmp_path / ".synlynk" / "scan-result.json"
+    scan_path.parent.mkdir()
+    scan_path.write_text("null")
+    conn = sqlite3.connect(tmp_path / "state.db")
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT, status TEXT, enqueued_at TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-1', 'completed', '2026-12-02T10:00:00')")
+    conn.commit()
+    conn.close()
+
+    assert synlynk._returning_launch_summary(
+        {"tests": {"ratio": 0.75}},
+        repo_dir=str(tmp_path),
+        db_path=str(tmp_path / "state.db"),
+    ) is None
+
+
+def test_cmd_launch_uses_pkg_summary_and_picker_renders_welcome_card_after_clear(monkeypatch, capsys, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    import synlynk.wizard as wizard
+    summary = {"last_job": {"status": "completed"}, "coverage": 62, "typed": 55,
+               "coverage_delta": 12, "typed_delta": 15,
+               "next_template": {"title": "Architecture review"}}
+    monkeypatch.setattr(wizard, "_wiz_clear", lambda: None)
+    monkeypatch.setattr(wizard, "_wiz_read_key", lambda: "q")
+    monkeypatch.setattr(wizard, "_pkg", lambda name: {
+        "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
+        "_select_launch_tasks": lambda scan: [],
+        "_returning_launch_summary": lambda scan, repo_dir=".": summary,
+        "_wiz_read_key": lambda: "q",
+    }.get(name, getattr(synlynk, name)))
+
+    synlynk.cmd_launch_ftue()
+    out = capsys.readouterr().out
+    assert out.index("Welcome back") < out.index("Where do you want to start?")
+    assert "Architecture review" in out
 
 
 def test_cmd_launch_list_prints_only_visible_templates(monkeypatch, capsys, tmp_path):
@@ -309,6 +426,21 @@ def test_launch_screen_tasks_skip_returns_none(monkeypatch):
     monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 's')
     result = synlynk._launch_screen_tasks(tasks, scan)
     assert result is None
+
+
+def test_launch_screen_tasks_does_not_render_scan_delta_after_clear(monkeypatch, capsys, tmp_path):
+    task = synlynk._select_launch_tasks(_minimal_scan())[0]
+    monkeypatch.setattr(synlynk, '_wiz_read_key', lambda: 's')
+    import synlynk.wizard as wizard_module
+    monkeypatch.setattr(wizard_module, '_wiz_clear', lambda: print('SCREEN_CLEAR'))
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / '.synlynk').mkdir()
+    (tmp_path / '.synlynk' / 'scan-result.json').write_text('{"tests": {"ratio": 0.5}}')
+
+    synlynk._launch_screen_tasks([task], _minimal_scan())
+
+    out = capsys.readouterr().out
+    assert 'Scan delta:' not in out
 
 
 def test_launch_screen_cycles_returns_on_any_key(monkeypatch, capsys):

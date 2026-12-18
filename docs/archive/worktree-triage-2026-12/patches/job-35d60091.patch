@@ -1,0 +1,212 @@
+diff --git a/synlynk/merge_oracle.py b/synlynk/merge_oracle.py
+index 1ba8be0d..84d06124 100644
+--- a/synlynk/merge_oracle.py
++++ b/synlynk/merge_oracle.py
+@@ -7,9 +7,15 @@ stale even when the PR's current checks are green.
+ 
+ from __future__ import annotations
+ 
++import json
++import subprocess
++from datetime import datetime, timezone
+ from typing import Any, Callable, Optional
+ 
+ 
++MIN_REVIEW_AGE_SECONDS = 60
++
++
+ def _run_pr_check(pr_number: Optional[int]) -> tuple[bool, str]:
+     """Run the repository's PR check and normalize its exit status."""
+     from synlynk.db import cmd_pr_check
+@@ -33,6 +39,38 @@ def _run_qa_gate(pr_number: Optional[int]) -> dict[str, Any]:
+     return qa_gate_verdict(owner, repo, pr_number=pr_number)
+ 
+ 
++def _run_real_review_check(pr_number: Optional[int]) -> dict[str, Any]:
++    """Require a non-author approval that is not a same-minute rubber stamp."""
++    if pr_number is None:
++        return {"ok": False, "reason": "PR number is required to verify review"}
++    try:
++        result = subprocess.run(
++            ["gh", "pr", "view", str(pr_number), "--json", "author,reviews"],
++            capture_output=True, text=True, check=False, timeout=10,
++        )
++        if result.returncode != 0:
++            return {"ok": False, "reason": "could not verify GitHub review"}
++        payload = json.loads(result.stdout or "{}")
++    except (OSError, subprocess.TimeoutExpired, TypeError, ValueError, json.JSONDecodeError):
++        return {"ok": False, "reason": "could not verify GitHub review"}
++
++    author = ((payload.get("author") or {}).get("login") or "").lower()
++    now = datetime.now(timezone.utc)
++    for review in payload.get("reviews") or []:
++        reviewer = ((review.get("author") or {}).get("login") or "").lower()
++        submitted = review.get("submittedAt")
++        if not reviewer or reviewer == author or review.get("state") != "APPROVED" or not submitted:
++            continue
++        try:
++            reviewed_at = datetime.fromisoformat(submitted.replace("Z", "+00:00"))
++        except (AttributeError, TypeError, ValueError):
++            continue
++        age = (now - reviewed_at).total_seconds()
++        if age >= MIN_REVIEW_AGE_SECONDS:
++            return {"ok": True, "reason": "non-author approval is older than 60 seconds"}
++    return {"ok": False, "reason": "real non-author review must precede merge by 60 seconds"}
++
++
+ def require_merge_oracle(
+     pr_number: Optional[int] = None,
+     *,
+@@ -40,6 +78,7 @@ def require_merge_oracle(
+     hud: Optional[dict[str, Any]] = None,
+     pr_check: Optional[Callable[[Optional[int]], tuple[bool, str]]] = None,
+     qa_gate: Optional[Callable[[Optional[int]], dict[str, Any]]] = None,
++    review: Optional[Callable[[Optional[int]], dict[str, Any]]] = None,
+ ) -> dict[str, Any]:
+     """Return a JSON-ready merge decision after all authoritative preflights.
+ 
+@@ -50,8 +89,10 @@ def require_merge_oracle(
+     """
+     check = pr_check or _run_pr_check
+     gate_check = qa_gate or _run_qa_gate
++    review_check = review or _run_real_review_check
+     check_ok, check_reason = check(pr_number)
+     gate = gate_check(pr_number)
++    review_result = review_check(pr_number)
+ 
+     policy_ok = True
+     policy_reason = "policy check not required"
+@@ -66,7 +107,8 @@ def require_merge_oracle(
+         policy_reason = f"policy check failed: {exc}"
+ 
+     gate_ok = gate.get("verdict") == "green"
+-    allowed = bool(check_ok and gate_ok and policy_ok)
++    review_ok = review_result.get("ok") is True
++    allowed = bool(check_ok and gate_ok and policy_ok and review_ok)
+     reasons = []
+     if not check_ok:
+         reasons.append(check_reason)
+@@ -74,6 +116,8 @@ def require_merge_oracle(
+         reasons.append(gate.get("reason", "qa gate is not green"))
+     if not policy_ok:
+         reasons.append(policy_reason)
++    if not review_ok:
++        reasons.append(review_result.get("reason", "real review is missing"))
+ 
+     return {
+         "merge_allowed": allowed,
+@@ -81,6 +125,7 @@ def require_merge_oracle(
+         "pr_check": {"green": check_ok, "reason": check_reason},
+         "qa_gate": gate,
+         "policy": {"green": policy_ok, "reason": policy_reason},
++        "review": review_result,
+         "hud": hud if isinstance(hud, dict) else None,
+         "reason": "all merge checks green" if allowed else "; ".join(reasons),
+     }
+diff --git a/tests/test_merge_oracle.py b/tests/test_merge_oracle.py
+index eca695d7..63a72d1f 100644
+--- a/tests/test_merge_oracle.py
++++ b/tests/test_merge_oracle.py
+@@ -1,10 +1,56 @@
+-from synlynk.merge_oracle import require_merge_oracle
++import json
++import subprocess
++
++from synlynk.merge_oracle import _run_real_review_check, require_merge_oracle
++
++
++def test_real_review_check_accepts_non_author_approval_older_than_minimum(monkeypatch):
++    monkeypatch.setattr(
++        subprocess,
++        "run",
++        lambda *args, **kwargs: subprocess.CompletedProcess(
++            args[0],
++            0,
++            json.dumps({
++                "author": {"login": "dev"},
++                "reviews": [{
++                    "author": {"login": "qa"},
++                    "state": "APPROVED",
++                    "submittedAt": "2020-01-01T00:00:00Z",
++                }],
++            }),
++            "",
++        ),
++    )
++    assert _run_real_review_check(1592)["ok"] is True
++
++
++def test_real_review_check_rejects_author_approval(monkeypatch):
++    monkeypatch.setattr(
++        subprocess,
++        "run",
++        lambda *args, **kwargs: subprocess.CompletedProcess(
++            args[0],
++            0,
++            json.dumps({
++                "author": {"login": "dev"},
++                "reviews": [{
++                    "author": {"login": "dev"},
++                    "state": "APPROVED",
++                    "submittedAt": "2020-01-01T00:00:00Z",
++                }],
++            }),
++            "",
++        ),
++    )
++    assert _run_real_review_check(1592)["ok"] is False
+ 
+ def test_green_checks_allow_merge():
+     result = require_merge_oracle(
+         1592,
+         pr_check=lambda _: (True, "ok"),
+         qa_gate=lambda _: {"verdict": "green", "reason": "CI green"},
++        review=lambda _: {"ok": True, "reason": "reviewed"},
+         hud={"status": "running"},
+     )
+     assert result["merge_allowed"] is True
+@@ -16,6 +62,7 @@ def test_failed_unverified_hud_does_not_block_green_ci():
+         1592,
+         pr_check=lambda _: (True, "ok"),
+         qa_gate=lambda _: {"verdict": "green", "reason": "CI green"},
++        review=lambda _: {"ok": True, "reason": "reviewed"},
+         hud={"status": "failed_unverified"},
+     )
+     assert result["merge_allowed"] is True
+@@ -27,6 +74,7 @@ def test_red_qa_gate_blocks_merge():
+         1592,
+         pr_check=lambda _: (True, "ok"),
+         qa_gate=lambda _: {"verdict": "red", "reason": "CI matrix is red"},
++        review=lambda _: {"ok": True, "reason": "reviewed"},
+     )
+     assert result["merge_allowed"] is False
+     assert "CI matrix is red" in result["reason"]
+@@ -37,5 +85,28 @@ def test_pr_check_failure_blocks_merge():
+         1592,
+         pr_check=lambda _: (False, "synlynk pr check exited 1"),
+         qa_gate=lambda _: {"verdict": "green", "reason": "CI green"},
++        review=lambda _: {"ok": True, "reason": "reviewed"},
++    )
++    assert result["merge_allowed"] is False
++
++
++def test_missing_real_review_blocks_merge():
++    result = require_merge_oracle(
++        1592,
++        pr_check=lambda _: (True, "ok"),
++        qa_gate=lambda _: {"verdict": "green", "reason": "CI green"},
++        review=lambda _: {"ok": False, "reason": "no non-author approval"},
++    )
++    assert result["merge_allowed"] is False
++    assert "no non-author approval" in result["reason"]
++
++
++def test_same_minute_review_blocks_merge():
++    result = require_merge_oracle(
++        1592,
++        pr_check=lambda _: (True, "ok"),
++        qa_gate=lambda _: {"verdict": "green", "reason": "CI green"},
++        review=lambda _: {"ok": False, "reason": "review must precede merge by 60 seconds"},
+     )
+     assert result["merge_allowed"] is False
++    assert "60 seconds" in result["reason"]

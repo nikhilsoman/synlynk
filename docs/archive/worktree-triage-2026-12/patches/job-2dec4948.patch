@@ -1,0 +1,96 @@
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index f52ad3dd..068299cf 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -1369,6 +1369,12 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
+     )
+     nudges_parser.add_argument("state", choices=["on", "off", "reset"])
+ 
++    companion_parser = subparsers.add_parser(
++        "companion", help="Talk with the local Companion sounding board"
++    )
++    companion_sub = companion_parser.add_subparsers(dest="companion_action")
++    companion_sub.add_parser("chat", help="Start an interactive Companion chat session")
++
+     sentinel_parser = subparsers.add_parser("sentinel",
+                                              help="View and manage sentinel alerts")
+     sentinel_sub = sentinel_parser.add_subparsers(dest="sentinel_action")
+@@ -3119,6 +3125,11 @@ def _dispatch_command(argv=None) -> None:
+             print(f"  ✓ nudges {args.state}")
+         else:
+             config_parser.print_help()
++    elif args.command == "companion":
++        if getattr(args, "companion_action", None) == "chat":
++            from synlynk import companion
++            sys.exit(companion.run_chat())
++        companion_parser.print_help()
+     elif args.command == "sentinel":
+         action = getattr(args, 'sentinel_action', None)
+         if action == "clear":
+diff --git a/synlynk/companion.py b/synlynk/companion.py
+index 35963a31..e31dd553 100644
+--- a/synlynk/companion.py
++++ b/synlynk/companion.py
+@@ -32,6 +32,7 @@ DEVELOPER_SEGMENTS = (
+ _PINNED_STAGE: Optional[str] = None
+ _PINNED_SEGMENT: Optional[str] = None
+ _ENABLED: bool = False
++_CHAT_COMMANDS = {":quit", ":exit", ":q"}
+ 
+ 
+ def is_companion_enabled() -> bool:
+@@ -83,6 +84,28 @@ def format_companion_message(
+     return "\n".join(lines)
+ 
+ 
++def run_chat(input_fn=None, output_fn=print) -> int:
++    """Run a local, side-effect-free Companion sounding-board session."""
++    input_fn = input if input_fn is None else input_fn
++    output_fn("Companion chat - share what you are thinking (type :quit to leave).")
++    while True:
++        try:
++            message = input_fn("you> ").strip()
++        except (EOFError, KeyboardInterrupt):
++            output_fn("Goodbye.")
++            return 0
++        if message.lower() in _CHAT_COMMANDS:
++            output_fn("Goodbye.")
++            return 0
++        if not message:
++            continue
++        output_fn(format_companion_message(
++            signal="I hear you",
++            context=message,
++            nudge="Name the smallest next step, then decide whether to dispatch it",
++        ))
++
++
+ def apply_domain_vocab(text: str, vocab: Dict[str, str]) -> str:
+     """Apply domain vocabulary substitution (longest-key-first, word boundaries, non-recursive)."""
+     if not vocab:
+diff --git a/tests/test_companion_chat.py b/tests/test_companion_chat.py
+new file mode 100644
+index 00000000..3824aff4
+--- /dev/null
++++ b/tests/test_companion_chat.py
+@@ -0,0 +1,20 @@
++from synlynk import companion
++
++
++def test_chat_repl_handles_message_and_quit(monkeypatch, capsys):
++    answers = iter(["I am stuck on the release plan", ":quit"])
++    monkeypatch.setattr("builtins.input", lambda _prompt: next(answers))
++
++    assert companion.run_chat() == 0
++    output = capsys.readouterr().out
++    assert "[Signal]" in output
++    assert "I am stuck on the release plan" in output
++    assert "Goodbye" in output
++
++
++def test_chat_parser_exposes_companion_chat():
++    from synlynk.cli import build_parser
++
++    args = build_parser().parse_args(["companion", "chat"])
++    assert args.command == "companion"
++    assert args.companion_action == "chat"
