@@ -3,7 +3,7 @@
 Status: Proposed, pending owner review (assigned to nikhilsoman)
 Evidence: `docs/strategy/2026-12-18-dispatch-model-fit-audit.md` (last 100 dispatches), `synlynk/dispatch.py` (`resolve_model_tier`, `_DEFAULT_MODELS_BY_TIER`), `.synlynk/policy.json` (`overrides.dev_authority.task_allocation`).
 
-Nothing here changes behaviour until the owner approves. Grok is excluded from every recommendation below per the standing owner rule; where Grok data supports a finding it is cited as evidence only.
+Owner decisions 2026-12-19: P1/P2 approved as a small fix PR; Grok and Muse are NOT excluded (quota exhaustion is a temporary dispatch exclusion, see P8); P3-P5 go to a DECIDE panel; the Codex unpushed-branch gap is ticketed as #6020. Everything else here is still a proposal.
 
 ## 1. What the code does today, and why the audit looks the way it does
 
@@ -56,19 +56,30 @@ Output is a 1-10 integer plus the basis, stored with the job. This replaces the 
 
 `LiveQueryRouter` already ranks by live `capability_ratings` and `cost_entries` once a harness x task_type pair reaches 5 samples. Extend the bucket key to harness x task_type x complexity band (1-3, 4-6, 7-10). Below 5 samples in a band, use the static table below; at 5 or more, use measured median `pr_review_cycles` and `total_cost_usd`. No new thresholds: this reuses the existing sample floor in `capability_policy.min_sample_size`.
 
-Static starting table (replaces the single `review: codex` entry), grounded in the audit and excluding Grok:
+Static starting table (replaces the single `review: codex` entry), grounded in the audit. Grok and Muse stay eligible; each row lists a primary and its fallbacks, and a harness under temporary quota exclusion (P8) is skipped until it recovers.
 
 | Band | Review | Implement |
 | --- | --- | --- |
-| 1-3 (docs, records, spec review) | Agy hydrogen-medium (6 of 7 done, $0.35-0.54) | Agy medium, or Claude Sonnet with a full brief |
-| 4-6 (single-module code) | Agy medium; Claude Sonnet if risk-flagged | Agy medium (3 of 4 done) |
+| 1-3 (docs, records, spec review) | Grok 4.6 (18 of 19 Grok reviews done, about $0.30), then Agy medium (6 of 7, $0.35-0.54) | Agy medium, or Claude Sonnet with a full brief |
+| 4-6 (single-module code) | Grok 4.7, then Agy medium; Claude Sonnet if risk-flagged | Agy medium (3 of 4 done); Muse for calibration runs per policy |
 | 7-10 (cross-module, state, concurrency) | Claude Opus 5 or Codex sol, whichever is not the implementer's harness | Codex sol or Agy high |
 
-Open item: with Grok excluded, review capacity for bands 1-6 rests on Agy alone (the audit's Grok reviews, 18 of 19 done at about $0.30, would otherwise carry this band). That concentrates load on one harness already near 63% weekly quota. Decision for the owner in section 4.
+Muse is not yet measured on review (review excluded in `calibration_overrides`, see the Muse shadow-review hold), so it appears only as an implement/test fallback until its spec rolls out.
 
 ### P5. Escalate on failure instead of re-running the same model
 
 Today a failed or no-op job is re-dispatched by hand, often at the same tier. Add an automatic ladder in the dispatcher: on `failed`, `failed_verification`, or `FAILED_NOOP_DENIED` with zero files touched, retry once at the next tier on a different harness, and stop after one retry (the cost cap per job still applies). This turns the Haiku and Claude-review no-op failures into one retry rather than a manual reroute each time. It would also have handled today's G3 and G0 reroutes without PM intervention.
+
+### P8. Temporary quota exclusion with automatic reinstatement
+
+Quota expiry is routine (Codex was out until Dec 19 00:00, Grok has shown 402/weekly-quota failures). Handle it as a state, not a removal:
+
+- The router reads `quota federated` per harness. A harness that is exhausted, or above the 1.5x pace block threshold for non-critical work, is skipped for new dispatch and carries a `excluded_until` timestamp (from the reset window when known, otherwise a short re-probe interval).
+- Exclusion lifts automatically when the window resets or a probe succeeds; no policy edit is needed in either direction.
+- A job already running is never killed by an exclusion; a job that fails with a quota error is retried once on the next eligible harness (shares the P5 ladder) and does not count against the failed harness's quality ratings.
+- Unknown quota (`codex` and `grok` currently report `unknown`) is treated as available, but a quota error flips the harness to excluded immediately.
+
+This keeps Grok and Muse in every routing table while preventing wasted jobs against an exhausted account.
 
 ### P6. Fix the Codex unpushed-branch gap before judging Codex
 
@@ -84,11 +95,9 @@ Review dispatch should take the artefact kind (docs-only, spec, code) from the P
 - Cost per merged change should fall mainly from P2 and P5 (fewer failed-and-redone jobs). I have not computed a dollar figure and will not quote one until P3 data exists.
 - P1 and the deny list are deterministic fixes; the rest depend on measurement.
 
-## 4. Decisions needed from the owner
+## 4. Owner decisions (answered 2026-12-19)
 
-1. **Approve P1 and P2 as a small fix PR now** (tier-table defects, no Haiku on implement without a full brief)? Recommended: yes. They remove failures the audit shows directly.
-2. **Review capacity in bands 1-6 without Grok**: Agy only (recommended, cheapest of the eligible options), or allow Claude Sonnet as a second reviewer, or reconsider Grok for review-only seats given 18 of 19 done?
-3. **Approve P3-P5 as a spec and plan** (complexity score, band routing, escalation ladder), to be drafted as a proposal PR for review and run through a DECIDE panel? Recommended: yes, after P1/P2 land.
-4. **P6 ticket**: file the Codex unpushed-branch integration gap as a blocker for fair Codex measurement? Recommended: yes.
-
-Per the decision-request format, I will turn these four into a ticketed question with checkboxes once you confirm you want to proceed, and I will act on the ticks on the next tick.
+1. P1 and P2 as a small fix PR now: **approved** (job-078dac55 dispatched).
+2. Grok: **not excluded**; quota expiry handled as temporary exclusion (P8); Muse to be used as well.
+3. P3-P5 (and P8): **approved for a spec and DECIDE panel**, with the audit report shared with the panel.
+4. Codex unpushed-branch gap: **ticketed** as #6020.
