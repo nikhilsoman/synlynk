@@ -1303,6 +1303,41 @@ def _host_gh_auth_allowed() -> bool:
     return _gh_write_allow_host_auth()
 
 
+def _publish_coordinated_pr(build_attempt_id, create_args, gh_env, worktree_path):
+    from contextlib import closing
+
+    from synlynk import coordinator
+    from synlynk.effects_journal import Refused, run_managed_pr
+
+    with closing(_pkg("_get_db")()) as conn:
+        identity = coordinator.claim_publication(conn, build_attempt_id)
+        if identity is None:
+            raise Refused("No current coordinated publication attempt")
+        create_result = None
+
+        def gh(args, *, capture_output):
+            nonlocal create_result
+            result = subprocess.run(
+                ["gh", *args], capture_output=True, text=True, check=False,
+                env=gh_env, cwd=worktree_path, timeout=60,
+            )
+            if not capture_output:
+                create_result = result
+            return result
+
+        def git(args):
+            return subprocess.run(
+                ["git", *args], capture_output=True, text=True, check=True,
+                cwd=worktree_path, timeout=60,
+            ).stdout
+
+        try:
+            run_managed_pr(conn, *identity, create_args[1:], gh, git=git)
+            return create_result
+        finally:
+            coordinator.complete(conn, *identity)
+
+
 def _maybe_open_worktree_pr(job: dict, worktree_path: str, worktree_branch: Optional[str]) -> Optional[int]:
     """Opens a PR for a finalized worktree if one does not already exist."""
     if not worktree_path or not worktree_branch:
@@ -1427,17 +1462,18 @@ def _maybe_open_worktree_pr(job: dict, worktree_path: str, worktree_branch: Opti
         ]
         if host_auth:
             record_host_auth_gh_call(create_args[1:], env=gh_env)
-        create_result = subprocess.run(
-            create_args,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=gh_env,
-        )
+        if build_attempt_id := job.get("coordination_attempt_id"):
+            create_result = _publish_coordinated_pr(build_attempt_id, create_args, gh_env, worktree_path)
+        else:
+            create_result = subprocess.run(
+                create_args, capture_output=True, text=True, check=False, env=gh_env,
+            )
     except FileNotFoundError:
         print(f"  ⚠ gh pr create skipped for {worktree_branch}: gh binary not available")
         return
     except Exception as exc:
+        if job.get("coordination_attempt_id"):
+            job["coordination_publish_error"] = str(exc)
         print(f"  ⚠ gh pr create skipped for {worktree_branch}: {exc}")
         return
 
@@ -1640,6 +1676,8 @@ def _finalize_completed_worktree_job(job: dict, git_state: Optional[dict]) -> No
             )
         else:
             pr_number = _maybe_open_worktree_pr(job, worktree_path, worktree_branch)
+            if job.get("coordination_publish_error"):
+                job["status"] = "coordination_publish_blocked"
             if pr_number is not None:
                 _record_gh_write_pr_effect(job, pr_number)
                 conn = _pkg("_get_db")()
@@ -3024,6 +3062,9 @@ def _reconcile_jobs_unlocked() -> None:
                     _apply_dispatch_gate(job)
                     if job.get("status") == "completed":
                         _finalize_completed_worktree_job(job, git_state)
+                        if job.get("coordination_publish_error"):
+                            summary_status = job["status"]
+                            summary_note = job["coordination_publish_error"]
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
@@ -3295,6 +3336,9 @@ def _reconcile_jobs_unlocked() -> None:
                     _apply_dispatch_gate(job)
                     if job.get("status") == "completed":
                         _finalize_completed_worktree_job(job, git_state)
+                        if job.get("coordination_publish_error"):
+                            summary_status = job["status"]
+                            summary_note = job["coordination_publish_error"]
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE

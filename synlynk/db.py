@@ -6265,6 +6265,48 @@ def _pr_check_degraded(pr_number, exc: BaseException) -> None:
     )
 
 
+def _check_pr_reservations(conn, pr_number):
+    from synlynk import coordination_config, coordinator
+    from synlynk.effects_journal import Refused, pr_target, read_pr, report_drift, report_paths
+
+    attempt = os.environ.get("SYNLYNK_ATTEMPT_ID")
+    owner, repo = detect_remote_owner_repo()
+    if not owner or not repo:
+        return not attempt or coordination_config.get("reservations.mode") != "enforce"
+    slug = f"{owner}/{repo}"
+    tracked = conn.execute(
+        """SELECT attempt_id FROM managed_effects WHERE observed_target=? AND status='confirmed'
+           ORDER BY rowid DESC LIMIT 1""",
+        (pr_target(slug, pr_number),),
+    ).fetchone()
+    if not (attempt or tracked):
+        return True
+
+    def gh(args, *, capture_output):
+        return subprocess.run(["gh", *args], capture_output=capture_output, text=True, check=False)
+
+    try:
+        observed = read_pr(gh, slug, pr_number)
+    except (Refused, ValueError, OSError) as exc:
+        print(f"PR reservation evidence unavailable: {exc}")
+        return not attempt or coordination_config.get("reservations.mode") != "enforce"
+    report_drift(conn, observed)
+    if tracked and observed["state"] == "CLOSED":
+        coordinator.release_reservations(conn, tracked[0], "verified_withdrawal")
+        return True
+    if attempt:
+        try:
+            report_paths(conn, attempt, observed["paths"], accept_expansion=False)
+        except Refused:
+            token = os.environ.get("SYNLYNK_ATTEMPT_TOKEN")
+            if coordinator.check_protected_write(conn, attempt, token):
+                # Accept the expanded scope for the next attempt while this
+                # check remains blocked on its earlier owners.
+                coordinator.reserve(conn, attempt, observed["paths"], mode="enforce")
+            return False
+    return True
+
+
 def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
     """Hard-blocks merge if any capability_ratings row has model_version='unknown'
     or if --impact-attested fails.
@@ -6332,6 +6374,9 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
             raise SystemExit(1)
         changes_requested_count = _extract_pr_review_cycles() or 0
         _apply_review_cycle_multiplier(conn, pr_number, changes_requested_count)
+        if not _check_pr_reservations(conn, pr_number):
+            conn.close()
+            raise SystemExit(1)
 
     from synlynk.governs_gate import pr_governs_linkage_violations
     from synlynk.policy_gates import _evaluate_gate, classify_governs_violations
@@ -6434,10 +6479,17 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
                     if cmd_policy_check_merge(role="qa") != 0:
                         conn.close()
                         raise SystemExit(1)
-                    subprocess.run(
-                        ["gh", "pr", "merge", str(pr_number), "--squash"],
-                        check=False,
-                    )
+                    merge_args = ["pr", "merge", str(pr_number), "--squash"]
+                    if os.environ.get("SYNLYNK_COORDINATION_DB"):
+                        from synlynk.gh_shim import _managed_pr_command, _real_gh_path
+
+                        binary = _real_gh_path(os.environ, os.path.expanduser("~/.synlynk/gh-shim"))
+                        merge_status = _managed_pr_command(merge_args, os.environ, binary) if binary else 127
+                    else:
+                        merge_status = subprocess.run(["gh", *merge_args], check=False).returncode
+                    if merge_status:
+                        conn.close()
+                        raise SystemExit(merge_status)
 
     if pr_number is not None:
         from synlynk.policy_gates import classify_cross_harness_verdict
