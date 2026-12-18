@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -192,3 +193,128 @@ def test_failed_graph_verification_keeps_active_generation(workspace):
     with pytest.raises(gate.GateError, match="current workspace compilation"):
         gate.approve(workspace, revision, reviewer)
     assert gate.resolve(workspace).revision == first
+
+
+def test_v4_updater_qa_checks_reachability_hash_drift_expiry_and_passage_support():
+    from synlynk.domain_pack_updater import SourceFetchResult, updater_qa
+    from test_domain_pack_creator import _v4_pack_dict
+
+    pack = _v4_pack_dict("1.1.0", expires="2027-06-01")
+    expected_hash = pack["graph"]["nodes"]["s12"]["content_hash"]
+
+    # 1. All checks pass when reachable, hash matches, not expired, and passage supports claims.
+    ok_report = updater_qa(
+        pack,
+        fetcher=lambda src: SourceFetchResult(
+            reachable=True,
+            content_hash=expected_hash,
+            passage="Persist mutations in a local queue and avoid unbounded retries on UI thread.",
+        ),
+        passage_verifier=lambda node, src, passage: (True, "supported"),
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert ok_report.passed is True
+    assert ok_report.offline is False
+    assert ok_report.diff_for_review is None
+
+    # 2. Hash drift fails Updater QA and opens a diff for review.
+    drifted_report = updater_qa(
+        pack,
+        fetcher=lambda src: SourceFetchResult(
+            reachable=True,
+            content_hash="sha256:different-hash",
+            passage="Changed content.",
+        ),
+        passage_verifier=lambda node, src, passage: (True, "supported"),
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert drifted_report.passed is False
+    assert drifted_report.drifted_sources == ["s12"]
+    assert drifted_report.diff_for_review is not None
+    assert drifted_report.diff_for_review["requires_gate_rerun"] is True
+    assert drifted_report.diff_for_review["failed_sources"][0]["source_id"] == "s12"
+
+    # 3. Expired source fails Updater QA and opens a diff for review.
+    expired_pack = _v4_pack_dict("1.1.0", expires="2026-12-01")
+    expired_report = updater_qa(
+        expired_pack,
+        fetcher=lambda src: SourceFetchResult(
+            reachable=True,
+            content_hash=expected_hash,
+            passage="Still there.",
+        ),
+        passage_verifier=lambda node, src, passage: (True, "supported"),
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert expired_report.passed is False
+    assert expired_report.expired_sources == ["s12"]
+    assert expired_report.diff_for_review is not None
+
+    # 4. Unsupported passage fails Updater QA and opens a diff for review.
+    unsupported_report = updater_qa(
+        pack,
+        fetcher=lambda src: SourceFetchResult(
+            reachable=True,
+            content_hash=expected_hash,
+            passage="Unrelated text.",
+        ),
+        passage_verifier=lambda node, src, passage: (False, "passage does not support claim"),
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert unsupported_report.passed is False
+    assert len(unsupported_report.unsupported_claims) == 2
+    assert unsupported_report.diff_for_review is not None
+
+    # 5. Unreachable source fails Updater QA and opens a diff for review.
+    unreachable_report = updater_qa(
+        pack,
+        fetcher=lambda src: SourceFetchResult(reachable=False),
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert unreachable_report.passed is False
+    assert unreachable_report.unreachable_sources == ["s12"]
+    assert unreachable_report.diff_for_review is not None
+
+    # 6. Offline mode (no fetcher): marks sources unverified and flags offline without failing on network.
+    offline_report = updater_qa(
+        pack,
+        fetcher=None,
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 18),
+    )
+    assert offline_report.offline is True
+    assert offline_report.unverified_sources == ["s12"]
+
+
+def test_v4_classify_change_supports_graph_nodes_and_tools():
+    from synlynk.domain_pack_updater import classify_change
+    from test_domain_pack_creator import _v4_pack_dict
+
+    old = _v4_pack_dict("1.1.0")
+    new_minor = _v4_pack_dict("1.2.0")
+    new_minor["graph"]["nodes"]["mobile:p-new"] = {
+        "type": "practice",
+        "claim": "Use WorkManager for background sync",
+        "why": "Survives process death",
+        "not_when": "Immediate foreground work",
+        "tradeoff": "Minimum 15m periodic interval",
+        "stage": "build",
+        "stacks": ["android_kotlin"],
+    }
+    new_minor["graph"]["edges"].append(
+        {"source": "mobile:p-new", "target": "s12", "type": "cites", "weight": 1.0}
+    )
+    assert classify_change(old, new_minor) == "minor"
+
+    new_bad = _v4_pack_dict("1.1.1")
+    new_bad["graph"]["nodes"]["mobile:p-new"] = new_minor["graph"]["nodes"]["mobile:p-new"]
+    new_bad["graph"]["edges"].append(
+        {"source": "mobile:p-new", "target": "s12", "type": "cites", "weight": 1.0}
+    )
+    with pytest.raises(ValueError, match="minor SemVer bump"):
+        classify_change(old, new_bad)
