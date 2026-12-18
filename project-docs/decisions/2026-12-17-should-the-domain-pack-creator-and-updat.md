@@ -87,7 +87,3 @@ Decision: Do not proceed to an implementation plan as written. Make a narrow add
 Decision: Do not proceed to an implementation plan as written. Make a narrow addendum to the spec, not a rewrite, that (1) defines the offline approval-authority model, including reviewer independence and rollback eligibility, and (2) requires every managed runtime consumer, including `pack.py`, to resolve one verified generation and fail closed. Then get owner sign-off on Section 7 and write the plan with the amendments above, keeping the v0.44.0 scope and reference pack unchanged.
 
 > Signatures: see 2026-12-17-should-the-domain-pack-creator-and-updat.json
-
-## Owner sign-off (2026-12-17)
-
-The owner accepted all five Section 7 recommended answers as written: reference pack `mobile_applications`; explicit workspace enrollment with local-override review; independent QA reviewer plus workspace owner approval, invalidated on byte/lock/baseline/policy change; zero default paid spend with optional per-run ceiling; explicit local drift check first. Panel preconditions (clarify offline cross-harness review authority, record the cut list) become plan constraints.
