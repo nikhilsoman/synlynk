@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any, Dict, Optional
 
 from synlynk.approval_gate import raise_approval_ticket
@@ -207,6 +208,66 @@ def _resolve_harness(role: str, repo_path: str) -> str:
     return _FALLBACK_HARNESS
 
 
+def route_ready_story(story: dict, harness: str, task_type: str, *,
+                      conn=None, owner_session: str | None = None,
+                      request_key: str | None = None) -> Dict[str, Any]:
+    """Admit through the shared dispatch gate, then spawn at most once.
+
+    A supplied admission is forwarded into ``dispatch_agent``. Preflight
+    verifies that token and request key and does not admit a second time.
+
+    Review work (``task_type == "review"``) is never pre-admitted here under
+    ``purpose="build"`` — that would bypass dispatch_agent's own review
+    admission path (head/PR binding, reviewer assignment metadata). Review
+    stories decline pre-admission and let ``dispatch_agent``'s own
+    ``gate_dispatch`` call admit them under ``purpose="review"`` instead.
+    """
+    if task_type == "review":
+        result = dispatch_agent(
+            harness,
+            story["title"],
+            story_id=story["story_id"],
+            task_type=task_type,
+            context_mode="full",
+            role=story.get("role") or "dev",
+            admission=None,
+        )
+        return {"admitted": True, "queued": False, "spawned": True, "admission": None, "result": result}
+
+    from synlynk import _get_db, coordinator
+
+    owns = conn is None
+    if owns:
+        conn = _get_db()
+    try:
+        request_key = request_key or f"tpm:{story['story_id']}:{time.time_ns()}"
+        admission = coordinator.gate_dispatch(
+            conn,
+            alias=story["story_id"],
+            owner_session=owner_session or f"tpm:{os.getpid()}",
+            request_key=request_key,
+            role=story.get("role") or "dev",
+            purpose="build",
+            harness=harness,
+            legacy_story=True,
+        )
+    finally:
+        if owns:
+            conn.close()
+    if not admission.get("admitted"):
+        return {"admitted": False, "queued": True, "spawned": False, "admission": admission}
+    result = dispatch_agent(
+        harness,
+        story["title"],
+        story_id=story["story_id"],
+        task_type=task_type,
+        context_mode="full",
+        role=story.get("role") or "dev",
+        admission=admission,
+    )
+    return {"admitted": True, "queued": False, "spawned": True, "admission": admission, "result": result}
+
+
 def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
     summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
@@ -279,14 +340,10 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
 
         try:
             harness = _resolve_harness(story_role, repo_path)
-            dispatch_agent(
-                harness,
-                story["title"],
-                story_id=story["story_id"],
-                task_type=task_type,
-                context_mode="full",
-                role=story_role,
-            )
+            routed = route_ready_story(story, harness, task_type)
+            if not routed["admitted"]:
+                summary["parked"] += 1
+                continue
             summary["advanced"] += 1
         except Exception as exc:
             summary["failed"] += 1

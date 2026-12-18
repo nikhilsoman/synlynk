@@ -5240,7 +5240,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    full_context: bool = False,
                    pin_harness: bool = False,
                    review_head: Optional[str] = None,
-                   override_wip: Optional[str] = None) -> dict:
+                   override_wip: Optional[str] = None,
+                   admission: Optional[dict] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5271,6 +5272,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             db_conn=None, _startup_failover=_startup_failover, pr=pr,
             skip_permissions=skip_permissions, container_image=None,
             local_pilot_requested=False, override=override, override_wip=override_wip,
+            admission=admission,
         )
     if local_pilot_receipt:
         if (
@@ -5949,6 +5951,22 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     ):
         flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
+
+    def _abandon_leaked_admission() -> None:
+        """Release a caller-supplied admission on any exit before the
+        verification block (coordination_token assignment) runs — otherwise
+        the story stays owned for the full lease with nothing to release it.
+        """
+        if admission is not None:
+            from synlynk import coordinator as _coordinator
+
+            try:
+                _coordinator.abandon_dispatch(dconn, admission.get("token"))
+            except Exception:
+                logging.getLogger("synlynk").warning(
+                    "Could not abandon supplied admission for dispatch %s", job_id,
+                )
+
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
         try:
@@ -5986,6 +6004,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             requires=declared_requires,
         )
         if not capability_gate.get("passed", False):
+            _abandon_leaked_admission()
             return capability_gate
         if capability_gate.get("status") == "degraded":
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
@@ -6025,15 +6044,33 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             owner, repo = _pkg("detect_remote_owner_repo")()
             if owner and repo:
                 review_repository = f"{owner}/{repo}"
-        admission = coordinator.gate_dispatch(
-            dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
-            request_key=f"dispatch:{job_id}:{time.time_ns()}",
-            role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
-            head_revision=review_dispatch_head or review_head, pr_number=review_pr, harness=agent,
-            override=override, legacy_story=True,
-            scope_paths=reservation_paths if task_type != "review" else (),
-            review_repository=review_repository,
-        )
+        if admission is not None:
+            if not coordinator.verify_admission(dconn, admission):
+                if capacity_reservation_id is not None:
+                    from synlynk.quota import _release_reservation
+
+                    try:
+                        _release_reservation(dconn, capacity_reservation_id)
+                    except sqlite3.Error:
+                        logging.getLogger("synlynk").warning(
+                            "Could not release capacity for stale admission %s", job_id,
+                        )
+                if owns_dconn and dconn is not None:
+                    dconn.close()
+                return {
+                    "passed": False, "status": "blocked", "coordination_reason": "stale_admission",
+                    "reason": "Coordination stale_admission: supplied admission is no longer current",
+                }
+        else:
+            admission = coordinator.gate_dispatch(
+                dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
+                request_key=f"dispatch:{job_id}:{time.time_ns()}",
+                role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
+                head_revision=review_dispatch_head or review_head, pr_number=review_pr, harness=agent,
+                override=override, legacy_story=True,
+                scope_paths=reservation_paths if task_type != "review" else (),
+                review_repository=review_repository,
+            )
         if not admission["admitted"]:
             if capacity_reservation_id is not None:
                 from synlynk.quota import _release_reservation
@@ -6062,6 +6099,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
             write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            _abandon_leaked_admission()
             if preflight["sentinel"] == PREFLIGHT_BLOCKED:
                 error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
                 _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
@@ -6071,6 +6109,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         sentinel_path = os.path.join(".synlynk", "sentinel.md")
         write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
         write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        _abandon_leaked_admission()
         raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
@@ -6809,6 +6848,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 routing_fallback=failover_route,
                 override=override,
                 override_wip=override_wip,
+                admission=admission,
             )
 
     if local_pilot_receipt:

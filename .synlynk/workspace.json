@@ -7,5 +7,9 @@
   },
   "worktree": {
     "mode": "sparse"
+  },
+  "coordination": {
+    "reservations": {"mode": "observe"},
+    "overlap": {"mode": "observe"}
   }
 }
