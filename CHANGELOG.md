@@ -9,6 +9,50 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.1] - 2026-12-18
+### Added
+- feat: domain pack updater and rollback (gh:#5339) (#5979)
+- feat: deterministic locked domain pack composition (gh:#5339) (#5976)
+- feat: domain pack taxonomy and compatibility ranges (gh:#5339) (#5975)
+### Fixed
+- fix: release auto-publish pushes release commit, is resumable and scoped; dry-run read-only (gh:#5868, #5869, #5870) (#5991)
+- fix: Task 5: CLI wiring & FinOps telemetry event emission (job-13ec6df0) (#5497)
+- fix: Roadmap v0.27.2: Marketplace distribution (job-2b26f974) (#5672)
+- fix: Roadmap v0.28.1: Capability crawler, index, and GTM (job-0a47fe62) (#5671)
+- fix: Roadmap v0.25.2: Model catalog recovery (job-4d5e57fd) (#5677)
+- fix: Enterprise team workspace state synchronization and (job-3f2d5b12) (#5682)
+- fix: Track 2: CLI Surface & Taxonomy consolidation into C (job-a902d2b5) (#5669)
+- fix: Implement Task 5 of docs/superpowers/plans/2026-12-1 (job-d5dda85b) (#5980)
+- fix: Implement Task 3 of docs/superpowers/plans/2026-12-1 (job-f5aed260) (#5978)
+- fix: exclude done/historical goals from placement drift (gh:#5962) (#5972)
+- fix: treat post-launch goals as placed in drift check (#5967)
+- fix: daemon status token age, EMFILE handling, progress heartbeat (gh:#5656) (#5957)
+- fix: require published reviews on blocked CI (#5920)
+- fix: restore remote release tag before approval checks (#5954)
+### Changed
+- docs: record DECIDE panel on conformance-gated routing (gh:#5992) (#5993)
+- docs: conductor reconciliation and revised roadmap sequence (gh:#5895, #5886, #5986) (#5990)
+- docs: devlog for PM session 9c48d081 close-out (#5988)
+- docs: pack content eval decision and mobile_applications independent review (gh:#5339) (#5981)
+- docs: Domain Pack Creator and Updater plan (proposal, gh:#5339) (#5969)
+- chore: archive four orphaned job worktrees before removal (#5973)
+- docs: record DECIDE panel for roadmap drift resolution (gh:#5962) (#5970)
+- docs: spec for TPM stage and supersede release proposals (gh:#5950, #5951, #5952) (#5953)
+- docs: archive orphan dispatch investigations before worktree removal (#5963)
+- docs: archive lookup design (gh:#5922) (#5924)
+- docs: record Domain Pack Creator DECIDE panel and owner sign-off (#5965)
+- docs: archive PR #5863 UX trial dispatch output before closing (#5964)
+- docs(decisions): record Muse shadow-guard decide panel and #5826 addendum (#5840)
+- docs: contributor lanes, repo organization and central capacity strategy (#5955)
+- docs: Native Skill plan reconciliation proposal (gh:#5371) (#5959)
+- docs: record DECIDE panel decision on Native Skill surface and arc placement (gh:#5371) (#5956)
+- docs: domain pack creator and updater spec proposal (#5960)
+- docs: velocity retrospective reports and synthesis (gh:#5926) (#5927)
+- docs: continuous eval framework design (Phase 1) (#5929)
+- docs: v0.41.0 release retro and autonomy recovery plan (gh:#5895) (#5949)
+
+---
+
 ## [v0.41.0] - 2026-12-15
 
 ### Added
