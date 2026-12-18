@@ -4366,93 +4366,40 @@ def acquire_task_lease(
     override: bool = False,
     conn=None,
 ) -> dict:
-    """Acquire or extend a rolling lease on a story in state.db.
+    """Acquire a coordinator claim and preserve the task lease response."""
+    from synlynk import _get_db, coordinator
 
-    A live conflicting claim (unexpired TTL) blocks acquisition unless
-    ``override=True``. A claim whose TTL expired is stale and does not block
-    (gh:#2511).
-
-    Staleness here is TTL-based only, not holder-PID-based: the one-shot
-    ``synlynk story claim`` CLI process exits immediately by design, and a
-    later, different-PID process in the same checkout keeps the claim alive
-    across that process boundary via ``heartbeat_claims_by_story_ids``, which
-    renews ``heartbeat_at``/``expires_at`` but never the stored ``pid``. A
-    dead-PID check here would treat every such claim as stale the instant the
-    claiming process exits, defeating conflict detection entirely (found by
-    cross-harness review on PR #2524). Holder-PID liveness is still used, but
-    only as a secondary signal in ``reclaim_stranded_stories``'s maintenance
-    sweep, which is free to be more aggressive than the live conflict gate.
-    """
-    owns_conn = False
-    if conn is None:
-        try:
-            from synlynk import _get_db
-            conn = _get_db()
-            owns_conn = True
-        except Exception:
-            return {"acquired": False, "reason": "db_unavailable"}
-    if conn is None:
-        return {"acquired": False, "reason": "db_unavailable"}
-
-    _ensure_task_leases_columns(conn)
-    now = time.time()
-    expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + duration_seconds))
-    now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    lease_id = f"lease-{hashlib.md5(f'{story_id}:{leased_by}:{now}'.encode()).hexdigest()[:8]}"
-    effective_pid = pid if pid is not None else os.getpid()
-
+    owns_conn = conn is None
     try:
-        row = conn.execute(
-            "SELECT lease_id, leased_by, pid, harness, expires_at FROM task_leases "
-            "WHERE story_id=? AND status='active' ORDER BY rowid DESC LIMIT 1",
-            (story_id,),
-        ).fetchone()
-
-        if row:
-            curr_id, curr_holder, curr_pid, curr_harness, curr_exp = row
-            is_expired = curr_exp < now_str
-            is_same_holder = curr_holder == leased_by
-            is_stale = is_expired or is_same_holder
-
-            if is_stale or override:
-                conn.execute(
-                    "UPDATE task_leases SET status='expired' WHERE lease_id=?",
-                    (curr_id,),
-                )
-            else:
-                return {
-                    "acquired": False,
-                    "reason": "already_leased",
-                    "leased_by": curr_holder,
-                    "harness": curr_harness,
-                    "expires_at": curr_exp,
-                }
-
-        conn.execute(
-            """INSERT INTO task_leases
-               (lease_id, story_id, leased_by, pid, harness, acquired_at, heartbeat_at, expires_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')""",
-            (lease_id, story_id, leased_by, effective_pid, harness, now_str, now_str, expires_at),
+        if owns_conn:
+            try:
+                conn = _get_db()
+            except Exception:
+                return {"acquired": False, "reason": "db_unavailable"}
+        if conn is None:
+            return {"acquired": False, "reason": "db_unavailable"}
+        result = coordinator.admit_story_claim(
+            conn, alias=story_id, owner_session=leased_by, harness=harness,
+            lease_seconds=duration_seconds, override=override,
+            pid=pid if pid is not None else os.getpid(),
         )
-        conn.execute(
-            "UPDATE stories SET status='in_progress', readiness='in_progress' WHERE story_id=?",
-            (story_id,),
-        )
-        conn.commit()
+        if not result["admitted"]:
+            reason = result["reason"]
+            return {
+                "acquired": False,
+                "reason": "already_leased" if reason == "already_owned" else reason,
+                **{key: result[key] for key in ("leased_by", "harness", "expires_at", "detail")
+                   if key in result},
+            }
         return {
-            "acquired": True,
-            "lease_id": lease_id,
-            "story_id": story_id,
-            "leased_by": leased_by,
-            "harness": harness,
-            "expires_at": expires_at,
+            "acquired": True, "lease_id": result["attempt_id"], "story_id": result["story_id"],
+            "leased_by": leased_by, "harness": harness, "expires_at": result["expires_at"],
         }
+    except (OSError, sqlite3.OperationalError):
+        return {"acquired": False, "reason": "db_unavailable"}
     finally:
         if owns_conn and conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            conn.close()
 
 
 def renew_task_lease(
@@ -4688,13 +4635,16 @@ def cmd_story_claim(
     if result["acquired"]:
         from synlynk.session import _add_active_claim
         try:
-            _add_active_claim(story_id, result["lease_id"])
+            _add_active_claim(result["story_id"], result["lease_id"])
         except OSError:
             pass
         print(f"\n  {_BOLD}synlynk story claim{_RESET}  story={story_id}  harness={effective_harness}  session={session_id}")
         print(f"  Claim active until {result['expires_at']}\n")
         return 0
 
+    if result["reason"] != "already_leased":
+        print(f"  Story {story_id} claim refused: {result.get('detail', result['reason'])}")
+        return 1
     print(f"\n  {_BOLD}synlynk story claim{_RESET}  REFUSED — story={story_id} already claimed")
     print(f"  Held by harness={result.get('harness')}  leased_by={result.get('leased_by')}  expires_at={result.get('expires_at')}")
     print("  Pass --override to force-take this claim.\n")
