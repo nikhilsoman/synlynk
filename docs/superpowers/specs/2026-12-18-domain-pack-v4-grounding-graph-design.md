@@ -119,10 +119,9 @@ re-eval.
 The Creator plan's T1-T4 proceed against G1/G5; T5 (reference pack release
 evidence) is replaced by G6.
 
-## 6. Owner questions
-- **Pilot acceptance:** one end-to-end prompt run per platform to a signed
-  internal build plus crash triage. Confirm this is sufficient.
-- **Gold key owner:** you review contested items only. Confirm.
-- **Roadmap placement:** goal-19738500 target release (the Creator spec says
-  v0.44.0).
-- **Dispatch:** approve story creation and dispatch after this spec is approved.
+## 6. Owner decisions (2026-12-18, ticked on PR #6006)
+
+1. **Pilot acceptance:** sufficient. One end-to-end prompt run per platform to a signed internal build plus crash triage is the G6 acceptance test.
+2. **Gold key owner:** confirmed. The owner reviews contested items only; the panel carries the rest.
+3. **Roadmap placement:** goal-19738500 at v0.44.0.
+4. **Dispatch:** approved. After this spec merges, create GOVERNS-linked stories G0-G6 and dispatch in dependency order, within the per-job and per-day cost caps and quota pacing.
