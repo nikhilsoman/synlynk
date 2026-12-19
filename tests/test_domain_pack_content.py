@@ -57,7 +57,7 @@ def _sample_v4_pack(*, expires: str = "2027-06-18", status: str = "verified") ->
                     "applicable_versions": ["API 26+"],
                     "retrieved": "2026-12-18",
                     "expires": expires,
-                    "content_hash": "sha256:abc123",
+                    "content_hash": "sha256:" + "a" * 64,
                     "status": status,
                 },
                 "stage:build": {

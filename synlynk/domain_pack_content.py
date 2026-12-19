@@ -17,6 +17,9 @@ from synlynk.domain_pack_schema import (
     DomainPackV2,
     GraphNode,
     ValidationError,
+    is_genuine_source_hash,
+    is_pending_source_hash,
+    is_valid_source_content_hash,
     validate_pack_dict,
 )
 
@@ -157,6 +160,7 @@ class FreshnessReport:
     expired_sources: list[str] = field(default_factory=list)
     drifted_sources: list[str] = field(default_factory=list)
     needs_reeval: bool = False
+    pending_sources: list[str] = field(default_factory=list)
 
 
 def _gold_key_payload(gold_key: GoldKey) -> dict[str, Any]:
@@ -372,10 +376,23 @@ def _check_source_node(source: GraphNode, as_of: date) -> Optional[str]:
         return f"Source '{source.id}' has non-verified status {source.status!r}"
     if not source.content_hash.strip():
         return f"Source '{source.id}' is missing a pinned content_hash"
+    if not is_valid_source_content_hash(source.content_hash):
+        return f"Source '{source.id}' has invalid content_hash {source.content_hash!r}"
     expires_date = _parse_iso_date(source.expires, f"source '{source.id}' expires")
     if expires_date is not None and expires_date <= as_of:
         return f"Source '{source.id}' expired on {source.expires}"
     return None
+
+
+def find_unready_sources(pack: DomainPackV2) -> list[str]:
+    """Return IDs of source nodes lacking a genuine sha256:<64-hex> content_hash."""
+    if pack.graph is None:
+        return []
+    return [
+        node_id
+        for node_id, node in pack.graph.nodes.items()
+        if node.type == "source" and not is_genuine_source_hash(node.content_hash)
+    ]
 
 
 def fact_check_pack(
@@ -509,6 +526,11 @@ def create_review_record(
         raise ReviewRecordError("Cannot create review record: eval gate did not pass")
     if not gold_key_sha256.strip():
         raise ReviewRecordError("gold_key_sha256 is required")
+    unready = find_unready_sources(pack)
+    if unready:
+        raise ReviewRecordError(
+            f"Cannot create review record: sources have pending or unverified content_hash: {unready}"
+        )
 
     expected_pack_id = f"{pack.industry}/{pack.domain}"
     if isinstance(pack.gold_key_ref, dict):
@@ -568,6 +590,8 @@ def verify_review_record(
     try:
         pack = validate_pack_dict(raw_pack)
     except ValidationError:
+        return False
+    if find_unready_sources(pack):
         return False
     expected_pack_id = f"{pack.industry}/{pack.domain}"
     if isinstance(pack.gold_key_ref, dict):
@@ -656,6 +680,7 @@ def check_pack_freshness(
     check_date = as_of or _utc_today()
     expired_sources: list[str] = []
     drifted_sources: list[str] = []
+    pending_sources: list[str] = []
 
     if pack.graph is not None:
         for node_id, node in pack.graph.nodes.items():
@@ -668,14 +693,17 @@ def check_pack_freshness(
                 expired_sources.append(node_id)
             if node.status == "drifted":
                 drifted_sources.append(node_id)
+            if is_pending_source_hash(node.content_hash):
+                pending_sources.append(node_id)
 
     needs_reeval = (
         last_eval_date is None or (check_date - last_eval_date).days >= QUARTERLY_REEVAL_DAYS
     )
-    fresh = not expired_sources and not drifted_sources and not needs_reeval
+    fresh = not expired_sources and not drifted_sources and not pending_sources and not needs_reeval
     return FreshnessReport(
         fresh=fresh,
         expired_sources=expired_sources,
         drifted_sources=drifted_sources,
         needs_reeval=needs_reeval,
+        pending_sources=pending_sources,
     )

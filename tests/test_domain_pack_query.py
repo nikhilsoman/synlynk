@@ -48,7 +48,7 @@ def _sample_v4_pack_dict():
                     "applicable_versions": ["API 26+"],
                     "retrieved": "2026-12-18",
                     "expires": "2027-06-18",
-                    "content_hash": "sha256:abc123",
+                    "content_hash": "sha256:" + "a" * 64,
                     "status": "verified",
                 },
                 "s15": {

@@ -195,7 +195,8 @@ def test_shipped_packs_keep_the_legacy_format(name):
     data = json.loads(path.read_text(encoding="utf-8"))
     pack = validate_pack_dict(data)
     assert pack.domain == name
-    assert pack.schema_version == "2.0"
+    expected_schema = "4.0" if name == "mobile_applications" else "2.0"
+    assert pack.schema_version == expected_schema
     assert "pack_type" not in pack.to_dict()
     assert validate_pack_dict(pack.to_dict()) == pack
 

@@ -87,8 +87,15 @@ def test_mobile_reference_cli_lifecycle(tmp_path, monkeypatch):
         ]
 
     def publish(verb, snapshot_path):
-        snapshot = snapshot_path.read_bytes()
-        candidate = json.loads(snapshot)
+        from synlynk.domain_pack_schema import validate_pack_dict
+
+        raw_candidate = json.loads(snapshot_path.read_bytes())
+        candidate = (
+            validate_pack_dict(raw_candidate).to_v3_dict()
+            if raw_candidate.get("schema_version") == "4.0"
+            else raw_candidate
+        )
+        snapshot = json.dumps(candidate, sort_keys=True).encode("utf-8")
         evidence = [{
             "source_id": snapshot_path.stem,
             "publisher": "Lifecycle test fixture",
@@ -151,20 +158,29 @@ def test_mobile_reference_cli_lifecycle(tmp_path, monkeypatch):
         before = (state / "active.json").read_bytes()
         cli("activate", revision, error="Missing approval")
         assert (state / "active.json").read_bytes() == before
-        cli("approve", revision, "--review-job", reviewer, confirmation=revision + "\n")
+        cli("approve", revision, "--review-job", reviewer, *(("--accept-breaking",) if verb == "draft" else ()), confirmation=revision + "\n")
         return cli("activate", revision), validation
 
     baseline_path = tmp_path / "mobile-baseline.json"
-    baseline_path.write_bytes(source_path.read_bytes())
+    baseline_raw = json.loads(source_path.read_bytes())
+    from synlynk.domain_pack_schema import validate_pack_dict
+    baseline_v3 = (
+        validate_pack_dict(baseline_raw).to_v3_dict()
+        if baseline_raw.get("schema_version") == "4.0"
+        else baseline_raw
+    )
+    baseline_v3["version"] = "2.0.0"
+    baseline_v3["migration_guidance"] = "v3 compatibility baseline"
+    baseline_path.write_text(json.dumps(baseline_v3), encoding="utf-8")
     first, _ = publish("draft", baseline_path)
     baseline = gate.resolve(workspace).generation
-    assert baseline["artifact"]["pack"]["version"] == source["version"]
+    assert baseline["artifact"]["pack"]["version"] == baseline_v3["version"]
 
     upgrade_path = tmp_path / "mobile-upgrade.json"
     fixture = json.loads((ROOT / "tests/fixtures/domain_packs/upgrades/mobile-additive.json").read_bytes())
-    source["version"] = fixture["version"]
-    source["stacks"][fixture["stack_id"]] = fixture["stack"]
-    upgrade_path.write_text(json.dumps(source), encoding="utf-8")
+    baseline_v3["version"] = "2.1.0"
+    baseline_v3["stacks"][fixture["stack_id"]] = fixture["stack"]
+    upgrade_path.write_text(json.dumps(baseline_v3), encoding="utf-8")
     second, validation = publish("upgrade", upgrade_path)
     assert second != first
     assert validation["comparison"]["classification"] == "minor"

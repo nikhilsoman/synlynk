@@ -41,7 +41,7 @@ from synlynk.domain_pack_eval import (
     run_release_gate,
 )
 from synlynk.domain_pack_query import query_domain_pack
-from synlynk.domain_pack_schema import GraphNode
+from synlynk.domain_pack_schema import GraphNode, is_genuine_source_hash
 
 
 class BuildError(ValueError):
@@ -272,6 +272,21 @@ def _extract_gold_key_hash(ref: Any) -> str:
     return ""
 
 
+def _assert_sources_ready(artifact_pack: dict) -> None:
+    nodes = (artifact_pack.get("graph") or {}).get("nodes") or {}
+    unready = [
+        node_id
+        for node_id, node in nodes.items()
+        if isinstance(node, dict)
+        and node.get("type") == "source"
+        and not is_genuine_source_hash(node.get("content_hash", ""))
+    ]
+    if unready:
+        raise BuildError(
+            f"v4 domain pack sources have pending or unverified content_hash: {unready}"
+        )
+
+
 def _build_v4_gate_bundle(
     artifact_pack: dict,
     *,
@@ -280,6 +295,7 @@ def _build_v4_gate_bundle(
     gate_result: Optional[GateResult],
     review_record: Optional[ReviewRecord],
 ) -> dict[str, Any]:
+    _assert_sources_ready(artifact_pack)
     if gold_key is None or not verify_gold_key(gold_key):
         raise BuildError("v4 domain pack requires a verified, frozen gold key")
     ref_hash = _extract_gold_key_hash(artifact_pack.get("gold_key_ref"))
@@ -305,6 +321,7 @@ def _build_v4_gate_bundle(
 
 
 def _verify_v4_gate_bundle(artifact_pack: dict, v4_gate: Any) -> None:
+    _assert_sources_ready(artifact_pack)
     if not isinstance(v4_gate, dict):
         raise BuildError("v4 domain pack validation is missing v4 gate attestation")
     gold_key_sha256 = v4_gate.get("gold_key_sha256")
@@ -467,6 +484,7 @@ def create_v4_pack(
         raise BuildError(f"v4 pack fact-check failed: {'; '.join(fact_check.failures)}")
 
     pack_dict = draft.pack_dict
+    _assert_sources_ready(pack_dict)
     pack_id = f"{pack_dict['industry']}/{pack_dict['domain']}"
     pack_version = pack_dict["version"]
 
