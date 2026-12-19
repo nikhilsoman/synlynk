@@ -17,6 +17,28 @@ _GOVERNING_GOAL_LINE_RE = re.compile(r"Governing Goals?:", re.IGNORECASE)
 # from goal_id tokens appearing deep in prose or examples later in the file.
 _HEADER_SCAN_LINES = 40
 
+# A goal that is already finished or retired is history, not drift. Both
+# DECISION_GOAL_UNPLACED and ARC_NO_DECISION exempt these statuses, so the
+# predicate lives here rather than being spelled out twice (gh:#5962, #5972).
+_SETTLED_GOAL_STATUSES = ("done", "historical")
+
+# Derived roadmap_arcs.status values that mean the arc is already delivered
+# (see db_schema._ROADMAP_ARCS_VIEW, which computes 'shipped' once every goal
+# under the arc is done/shipped).
+_SETTLED_ARC_STATUSES = ("shipped",)
+
+
+def _settled_goal_status_sql(alias: str = "g") -> str:
+    """Return a SQL predicate that is true only for a non-settled goal row."""
+    values = ",".join(f"'{status}'" for status in _SETTLED_GOAL_STATUSES)
+    return f"{alias}.status NOT IN ({values})"
+
+
+def _settled_arc_status_sql(alias: str = "ra") -> str:
+    """Return a SQL predicate that is true only for a non-delivered arc row."""
+    values = ",".join(f"'{status}'" for status in _SETTLED_ARC_STATUSES)
+    return f"COALESCE({alias}.status, '') NOT IN ({values})"
+
 
 def resolve_decision_files(conn, repo_root: str, paths: list[str]) -> tuple[set[str], list[str]]:
     """Resolve ID-free decision files by topic or their generated filename."""
@@ -138,8 +160,12 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
     - DECISION_GOAL_UNPLACED: an approved decision links a goal whose
       placement_status is neither 'placed' nor 'post_launch' and whose
       status is neither 'done' nor 'historical'
-    - ARC_NO_DECISION: a roadmap arc claims a goal_id with no backing
-      approved decision (the arc's authority is unverifiable)
+    - ARC_NO_DECISION: an active or planned roadmap arc claims a goal_id
+      with no backing approved decision (the arc's authority is
+      unverifiable). Arcs whose derived status is 'shipped' and arcs whose
+      claimed goal is itself 'done' or 'historical' are exempt — settled
+      work predates the gate and is not actionable drift (gh:#5962 Q1,
+      mirroring the exemption DECISION_GOAL_UNPLACED already has in #5972).
     - DECISION_GOAL_MISSING: a decision's goal_id does not resolve in
       goals at all. The decisions.goal_id foreign key normally prevents
       this, but it is checked defensively in case FK enforcement was
@@ -157,7 +183,7 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
         "SELECT d.decision_id, d.goal_id, g.placement_status "
         "FROM decisions d JOIN goals g ON g.goal_id = d.goal_id "
         "WHERE d.goal_id IS NOT NULL AND g.placement_status NOT IN ('placed','post_launch') "
-        "AND g.status NOT IN ('done','historical')"
+        f"AND {_settled_goal_status_sql('g')}"
     ).fetchall()
     for decision_id, goal_id, placement_status in unplaced_rows:
         findings.append(
@@ -172,9 +198,14 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
             }
         )
 
+    # LEFT JOIN, not JOIN: an arc claiming a goal_id that does not resolve in
+    # goals at all is still unverifiable authority and must stay flagged.
     no_decision_rows = conn.execute(
         "SELECT ra.version, ra.goal_id FROM roadmap_arcs ra "
+        "LEFT JOIN goals g ON g.goal_id = ra.goal_id "
         "WHERE ra.goal_id IS NOT NULL "
+        f"AND {_settled_arc_status_sql('ra')} "
+        f"AND (g.goal_id IS NULL OR {_settled_goal_status_sql('g')}) "
         "AND NOT EXISTS ("
         "  SELECT 1 FROM decisions d WHERE d.goal_id = ra.goal_id AND d.status = 'approved'"
         ")"
