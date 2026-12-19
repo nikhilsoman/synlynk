@@ -5570,7 +5570,7 @@ def test_cmd_jobs_watch_handles_render_errors(project_dir, monkeypatch, capsys):
     def fake_sleep(_seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda *a, **kw: None)
     monkeypatch.setattr(sl, "_get_db", lambda: FakeConn())
     monkeypatch.setattr(sl.time, "sleep", fake_sleep)
 

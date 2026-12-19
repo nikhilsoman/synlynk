@@ -1593,6 +1593,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Refresh table every 2 seconds until Ctrl-C")
     jobs_parser.add_argument("--stalled", action="store_true",
         help="List jobs awaiting handoff")
+    jobs_parser.add_argument("--verify", action="store_true",
+        help="Opt into live GitHub verification (spawns gh); default renders from state.db")
     jobs_sub = jobs_parser.add_subparsers(dest="jobs_cmd")
     reconcile_p = jobs_sub.add_parser("reconcile", help="Append evidence and reconcile one job through the canonical oracle")
     reconcile_p.add_argument("job_id")
@@ -3545,7 +3547,8 @@ def _dispatch_command(argv=None) -> None:
                      watch=getattr(args, "watch", False),
                      summary=getattr(args, "summary", None),
                      stalled=getattr(args, "stalled", False),
-                     json_output=getattr(args, "json_output", False))
+                     json_output=getattr(args, "json_output", False),
+                     verify=getattr(args, "verify", False))
     elif args.command == "relay":
         action = getattr(args, "relay_action", None)
         if action == "start":

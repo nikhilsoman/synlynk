@@ -77,6 +77,24 @@ STATUS_UNPUSHED_BRANCH = "unpushed_branch"
 
 _RECONCILE_NOOP_COUNTER = {"count": 0}
 
+# gh:#5930: read-only surfaces (`synlynk jobs`, `synlynk status`) must render
+# from state.db without spawning `gh`. Live GitHub verification belongs to the
+# daemon tick, or behind an explicit opt-in (`synlynk jobs --verify` /
+# `SYNLYNK_JOBS_LIVE_VERIFY=1`).
+_JOBS_LIVE_VERIFY_ENV = "SYNLYNK_JOBS_LIVE_VERIFY"
+
+
+def _jobs_live_verify_requested(explicit: Optional[bool] = None) -> bool:
+    """Return whether live `gh` verification is allowed in this process.
+
+    Explicit callers (e.g. `synlynk jobs --verify`) win; otherwise the
+    `SYNLYNK_JOBS_LIVE_VERIFY=1` env opt-in applies. Defaults to False so
+    read-only render paths never touch the network.
+    """
+    if explicit is not None:
+        return bool(explicit)
+    return os.environ.get(_JOBS_LIVE_VERIFY_ENV) == "1"
+
 # Mandatory Invariant 2 Status Constants
 STATUS_CIRCUIT_BREAKER_TRIPPED = "circuit_breaker_tripped"
 
@@ -4787,7 +4805,7 @@ def _daemon_job_worktree_path(job_id: str, log_path: Optional[str] = None) -> Op
     return None
 
 
-def _reconcile_terminal_jobs_json(conn) -> int:
+def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
     """Apply terminal flat-file events with monotonic evidence strength.
 
     ``jobs.json`` is a legacy event/projection store, while ``daemon_jobs`` is
@@ -4846,10 +4864,11 @@ def _reconcile_terminal_jobs_json(conn) -> int:
             status = _guard_unpushed_branch(
                 conn, job_id, status, preferred_path, preferred_branch, preferred_state,
                 job.get("started_at"),
+                allow_network=allow_network,
             )
             if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                 confirmed = False
-                if preferred_branch:
+                if preferred_branch and allow_network:
                     confirmed = github_branch_effect_verified(
                         preferred_branch, since=job.get("started_at")
                     ) is True
@@ -4875,6 +4894,7 @@ def _reconcile_terminal_jobs_json(conn) -> int:
                 author or job.get("gh_write_author"),
                 expect or job.get("gh_write_expect"),
                 worktree_branch=preferred_branch,
+                allow_network=allow_network,
             )
             if verified == "true" or verified == "false":
                 evidence_strength = "github"
@@ -5160,10 +5180,15 @@ def _apply_gh_write_verification(
     conn, job_id: str, requires_gh_write, gh_write_target: Optional[str], status: str,
     since: Optional[str] = None, expect_author: Optional[str] = None,
     expect: str = "closed", log_text: Optional[str] = None,
+    allow_network: bool = True,
 ) -> tuple:
     """Consult GitHub state for a --requires-gh-write job and return status/outcome."""
     if not requires_gh_write:
         return status, None
+    if not allow_network:
+        # gh:#5930: read-only render path. Never spawn `gh` here; the daemon
+        # tick performs live verification and persists it to state.db.
+        return status, "unknown"
     try:
         attempts = int(conn.execute(
             "SELECT COALESCE(gh_write_verification_attempts, 0) FROM daemon_jobs WHERE job_id=?",
@@ -5442,9 +5467,13 @@ def _verify_daemon_terminal_status(
     gh_write_expect: Optional[str],
     worktree_branch: Optional[str] = None,
     log_text: Optional[str] = None,
+    allow_network: bool = True,
 ) -> tuple:
     """Apply the configured GitHub-write check using daemon job metadata."""
     cross_branch_pr = _load_cross_branch_pr(conn, job_id)
+    if cross_branch_pr and not allow_network:
+        # gh:#5930: read-only render path skips live GitHub checks entirely.
+        cross_branch_pr = None
     if cross_branch_pr:
         evidence = {}
         cross = cross_branch_pr_effect_verified(
@@ -5553,6 +5582,8 @@ def _verify_daemon_terminal_status(
                     pass
     if status == STATUS_UNPUSHED_BRANCH and worktree_branch:
         branch_evidence = {}
+        if not allow_network:
+            return status, "unknown"
         branch_verified = github_branch_effect_verified(
             worktree_branch, since=started_at, evidence=branch_evidence
         )
@@ -5588,6 +5619,7 @@ def _verify_daemon_terminal_status(
         expect_author=gh_write_author,
         expect=resolved_expect,
         log_text=log_text,
+        allow_network=allow_network,
     )
 
 
@@ -5595,11 +5627,15 @@ def _guard_unpushed_branch(
     conn, job_id: str, status: str, worktree_path: Optional[str],
     worktree_branch: Optional[str], git_state: Optional[dict],
     started_at: Optional[str] = None,
+    allow_network: bool = True,
 ) -> str:
     """Prevent terminal success while local commits remain off origin."""
     if not git_state or not git_state.get("commits_ahead"):
         return status
     if local_commits_pushed(worktree_path, worktree_branch, git_state.get("base_commit")):
+        return status
+    if not allow_network:
+        # gh:#5930: read-only render path performs no live GitHub checks.
         return status
     verified = github_branch_effect_verified(worktree_branch, since=started_at)
     if verified is True:
@@ -5636,8 +5672,12 @@ def _promote_merged_pr_result(
     exit_code: Optional[int],
     worktree_branch: Optional[str],
     started_at: Optional[str],
+    allow_network: bool = True,
 ) -> tuple[str, Optional[int], Optional[str]]:
     """Use merged-PR state to correct stale process/local terminal labels."""
+    if not allow_network:
+        # gh:#5930: read-only render path performs no live GitHub checks.
+        return status, exit_code, None
     if status not in {
         "failed", "failed_unverified", "permission_denied",
         STATUS_COMPLETED_WITHOUT_CHANGES, STATUS_FAILED_NOOP_DENIED,
@@ -5723,7 +5763,7 @@ def _reap_zombie_worktree(job_id: str, log_path: Optional[str], conn=None) -> bo
     return reaped
 
 
-def _reconcile_daemon_jobs_once(conn=None) -> None:
+def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
     """Reaps finished daemon_jobs; updates status/exit_code/completed_at in state.db.
 
     Epic A1 / #331: applies ground-truth verification (git worktree evidence)
@@ -5732,6 +5772,11 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
     Also invoked once on SynlynkDaemon child startup (#349) so orphans left
     behind by a prior daemon crash are adopted (still-alive PID) or settled
     through this same path rather than a divergent startup-only rule.
+
+    gh:#5930: ``allow_network=False`` performs local-only settlement (process
+    exit, worktree git state, flat-file events). Live GitHub verification is
+    skipped so read-only surfaces never spawn ``gh``; the daemon tick (which
+    passes ``allow_network=True``) persists verified outcomes to state.db.
     """
     owns_conn = conn is None
     conn = conn if conn is not None else _pkg("_get_db")()
@@ -5750,7 +5795,7 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
         # Repair the split-brain window before selecting running rows.  This is
         # deliberately conditional/idempotent so a late daemon update cannot be
         # clobbered by an older flat-file event.
-        _reconcile_terminal_jobs_json(conn)
+        _reconcile_terminal_jobs_json(conn, allow_network=allow_network)
         rows = conn.execute(
             "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
             "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
@@ -5915,12 +5960,14 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                     status = _guard_unpushed_branch(
                         conn, job_id, status, preferred_path, preferred_branch, preferred_state,
                         started_at,
+                        allow_network=allow_network,
                     )
                     if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                         conn.commit()
                         continue
                     status, exit_code, _merged_note = _promote_merged_pr_result(
-                        status, exit_code, preferred_branch, started_at
+                        status, exit_code, preferred_branch, started_at,
+                        allow_network=allow_network,
                     )
                     if _merged_note:
                         _mark_merged_job_story_done(story_id)
@@ -5930,6 +5977,7 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                         conn, job_id, requires_gh_write, gh_write_target, status,
                         started_at, gh_write_author, gh_write_expect,
                         worktree_branch=preferred_branch,
+                        allow_network=allow_network,
                     )
                     if _gh_write_verification_retry_pending(
                         conn, job_id, requires_gh_write, gh_write_verified_str
@@ -6035,6 +6083,7 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                         zombie_status = _guard_unpushed_branch(
                             conn, job_id, zombie_status, worktree_path, worktree_branch, git_state,
                             started_at,
+                            allow_network=allow_network,
                         )
                         if _unpushed_branch_retry_pending(
                             conn, job_id, pre_guard_zombie_status, zombie_status
@@ -6044,7 +6093,8 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                             )
                             continue
                         zombie_status, zombie_exit_code, _merged_note = _promote_merged_pr_result(
-                            zombie_status, zombie_exit_code, worktree_branch, started_at
+                            zombie_status, zombie_exit_code, worktree_branch, started_at,
+                            allow_network=allow_network,
                         )
                         if _merged_note:
                             _mark_merged_job_story_done(story_id)
@@ -6054,6 +6104,7 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                             conn, job_id, requires_gh_write, gh_write_target, zombie_status,
                             started_at, gh_write_author, gh_write_expect,
                             worktree_branch=worktree_branch,
+                            allow_network=allow_network,
                         )
                         if _gh_write_verification_retry_pending(
                             conn, job_id, requires_gh_write, gh_write_verified_str
@@ -6123,13 +6174,15 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                     )
                 pre_guard_status = status
                 status = _guard_unpushed_branch(
-                    conn, job_id, status, worktree_path, worktree_branch, git_state, started_at
+                    conn, job_id, status, worktree_path, worktree_branch, git_state, started_at,
+                    allow_network=allow_network,
                 )
                 if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                     conn.commit()
                     continue
                 status, exit_code, merged_note = _promote_merged_pr_result(
-                    status, exit_code, worktree_branch, started_at
+                    status, exit_code, worktree_branch, started_at,
+                    allow_network=allow_network,
                 )
                 if merged_note:
                     summary_note = merged_note
@@ -6140,6 +6193,7 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
                     conn, job_id, requires_gh_write, gh_write_target, status,
                     started_at, gh_write_author, gh_write_expect,
                     worktree_branch=worktree_branch,
+                    allow_network=allow_network,
                 )
                 if _gh_write_verification_retry_pending(
                     conn, job_id, requires_gh_write, gh_write_verified_str
@@ -6346,15 +6400,20 @@ def _reconcile_daemon_jobs_once(conn=None) -> None:
             conn.close()
 
 
-def _reconcile_daemon_jobs() -> None:
-    """Run one reconciliation pass and always release its SQLite handle."""
+def _reconcile_daemon_jobs(allow_network: bool = True) -> None:
+    """Run one reconciliation pass and always release its SQLite handle.
+
+    gh:#5930: the daemon tick passes ``allow_network=True`` (live GitHub
+    verification); read-only surfaces pass ``False`` so `synlynk jobs`
+    renders from state.db without spawning ``gh``.
+    """
     conn = None
     original_get_db = _pkg("_get_db")
     try:
         conn = original_get_db()
         # Keep the implementation above responsible for the pass itself while
         # ensuring failures during setup or reconciliation cannot leak a fd.
-        _reconcile_daemon_jobs_once(conn)
+        _reconcile_daemon_jobs_once(conn, allow_network=allow_network)
     finally:
         if conn is not None:
             conn.close()
@@ -6512,9 +6571,16 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
         conn.close()
 
 def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str] = None,
-             stalled: bool = False, json_output: bool = False) -> None:
-    """Prints jobs from daemon_jobs in state.db; --all includes done/failed; --watch refreshes."""
+             stalled: bool = False, json_output: bool = False,
+             verify: bool = False) -> None:
+    """Prints jobs from daemon_jobs in state.db; --all includes done/failed; --watch refreshes.
+
+    gh:#5930: the render path performs local-only reconciliation by default
+    (no `gh` subprocess). Pass ``verify=True`` (``synlynk jobs --verify`` or
+    ``SYNLYNK_JOBS_LIVE_VERIFY=1``) to opt into live GitHub verification.
+    """
     import time as _time
+    live_verify = _jobs_live_verify_requested(explicit=True if verify else None)
 
     if summary:
         if json_output:
@@ -6620,7 +6686,7 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             _reconcile_typed_purpose(conn_for_purpose)
         finally:
             conn_for_purpose.close()
-        _pkg("_reconcile_daemon_jobs")()
+        _pkg("_reconcile_daemon_jobs")(allow_network=live_verify)
         conn = _pkg("_get_db")()
         if json_output:
             try:

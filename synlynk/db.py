@@ -3894,6 +3894,27 @@ def _generate_todo_md() -> None:
             return
 
     conn = _get_db()
+    # gh:#5930: the priority_group EXISTS subqueries scan roadmap_phases,
+    # goals, and goal_contributions once per story. Ensure covering indexes
+    # so the render stays fast as those tables grow. Output is unchanged.
+    for _ddl in (
+        # NB: roadmap_phases/roadmap_arcs are views over goals; index the
+        # underlying goals columns instead (views cannot be indexed).
+        "CREATE INDEX IF NOT EXISTS idx_goals_arc_version ON goals(arc_version)",
+        "CREATE INDEX IF NOT EXISTS idx_goal_contributions_story_id ON goal_contributions(story_id)",
+        "CREATE INDEX IF NOT EXISTS idx_goal_contributions_goal_id ON goal_contributions(goal_id)",
+        "CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status)",
+        "CREATE INDEX IF NOT EXISTS idx_stories_archived_created ON stories(archived_at, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_stories_goal_id ON stories(goal_id)",
+    ):
+        try:
+            conn.execute(_ddl)
+        except Exception:
+            pass
+    try:
+        conn.commit()
+    except Exception:
+        pass
     rows = conn.execute(
         """
         SELECT s.story_id, s.title, s.engg_domain, s.status, s.created_at,
@@ -4776,7 +4797,15 @@ def cmd_story_create(title: str, engg_domain: str = None,
     associate_story(conn, story_id, title=title, emit=False, allow_terminal=allow_terminal)
     conn.commit()
     conn.close()
-    _generate_todo_md()
+    # gh:#5930: todo.md is an untracked generated projection (gh:#2653).
+    # Regenerating it synchronously on every write dominated `story create`
+    # latency at scale. Regenerate on demand unless explicitly deferred
+    # (SYNLYNK_DEFER_TODO_MD=1); `synlynk story sync` re-renders it.
+    # Output is byte-identical when the render does run.
+    if os.environ.get("SYNLYNK_DEFER_TODO_MD") != "1":
+        _generate_todo_md()
+    else:
+        print("  (todo.md render deferred: SYNLYNK_DEFER_TODO_MD=1; run `synlynk story sync`)")
     print(
         f"  {_GREEN}✓{_RESET} Story created: {story_id}  "
         f"[{_taxonomy_label('sfia', engg_domain)} · {_taxonomy_label('apqc', org_domain)} · {_taxonomy_label('naics', industry)}]"
