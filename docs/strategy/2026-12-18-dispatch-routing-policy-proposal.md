@@ -97,7 +97,74 @@ Review dispatch should take the artefact kind (docs-only, spec, code) from the P
 
 ## 4. Owner decisions (answered 2026-12-19)
 
+### Resolved decisions & DECIDE panel outcome
+
+1. **P1 and P2 shipped:** P1 and P2 were approved as a small fix PR (`job-078dac55`) and **shipped via PR #6021**.
+2. **Grok & Muse eligibility:** Grok and Muse are **not excluded**; quota expiry is handled as temporary exclusion with automatic reinstatement (P8).
+3. **Codex unpushed-branch gap:** Ticketed as **#6020**.
+4. **DECIDE panel outcome (`dec-00dfc543`, 2026-12-19, panel `claude`/`agy`/`grok`):** Adopt in staged order:
+   - **Stage 1 (now):** P3 (complexity score at dispatch) and P8 (temporary quota exclusion with automatic reinstatement) — **specced in PR #6028**.
+   - **Stage 2:** P5 (escalate on failure instead of re-running the same model) — after P1/P2 are live and P3/P8 are in.
+   - **Stage 3 (last):** P4 (route by task type + complexity band), in two steps:
+     1. Step 1: static band table plus shadow logging.
+     2. Step 2: live switching for cells with `n >= 5` once **#6020** is fixed.
+
+### Open owner decisions
+
+> **How to answer:** Tick one `- [ ]` box (`- [x]`) for each open decision below. The PM will read the ticked boxes on the next tick and proceed accordingly.
+
+#### (a) Should we write the P5 escalation-retry spec now or after P3/P8 ship?
+
+- **Blocked:** Authoring and dispatch of the P5 (escalate-on-failure) specification.
+- **Recommendation:** Write the P5 spec **after P3/P8 ship**.
+- **Options:**
+  - [ ] **Write P5 spec after P3/P8 ship (Recommended)**
+    - *Pros:* Keeps focus on landing PR #6028 (P3/P8) without spec churn; P5 shares the quota-retry path with P8 and benefits from P3/P8 landing first; matches `dec-00dfc543` staged order.
+    - *Cons:* Delays P5 implementation until P3/P8 are merged.
+  - [ ] **Write P5 spec now (in parallel with P3/P8)**
+    - *Pros:* Reduces calendar wait time before P5 can be implemented.
+    - *Cons:* Risks spec rework if P8's retry/exclusion contract shifts during PR #6028 review; splits review bandwidth.
+- **What happens after:** If "after P3/P8 ship" is ticked, the PM queues the P5 spec task as soon as PR #6028 merges. If "now" is ticked, the PM dispatches P5 spec authoring immediately.
+
+#### (b) Should we approve P4 step 1 (static band table + shadow logging only) as the next spec after P3/P8?
+
+- **Blocked:** Scheduling the P4 step 1 spec after PR #6028 (P3/P8) lands.
+- **Recommendation:** **Yes** — approve P4 step 1 (static band table + shadow logging only) as the next spec after P3/P8.
+- **Options:**
+  - [ ] **Yes — approve P4 step 1 (static band table + shadow logging only) after P3/P8 (Recommended)**
+    - *Pros:* Delivers immediate routing improvement from the static band table and starts collecting per-band shadow telemetry without waiting on #6020; keeps step 2 (live switching at `n >= 5`) safely gated on #6020.
+    - *Cons:* Live `LiveQueryRouter` band switching remains deferred until step 2 and #6020.
+  - [ ] **No — defer all of P4 until #6020 is fixed**
+    - *Pros:* Ships P4 in a single spec/PR later.
+    - *Cons:* Delays shadow logging and the static band table replacements (leaving single-harness defaults in place longer).
+- **What happens after:** If "Yes" is ticked, the PM queues the P4 step 1 spec right after P3/P8 (and alongside P7 if approved below). If "No" is ticked, P4 stays held until #6020 is resolved.
+
+#### (c) Should we approve P7 (review depth matched to artefact kind) as a small follow-up?
+
+- **Blocked:** Routing docs-only and spec PRs away from over-powered reviewers (Opus / Codex sol).
+- **Recommendation:** **Yes, bundled with P4 step 1.**
+- **Options:**
+  - [ ] **Yes — approve P7 bundled with P4 step 1 (Recommended)**
+    - *Pros:* Small footprint (reads PR changed paths and routes docs-only PRs to P4 band 1–3 reviewers); eliminates high-cost/circuit-breaker Opus & Codex sol docs reviews immediately when P4 step 1 lands.
+    - *Cons:* Slightly enlarges the P4 step 1 spec scope.
+  - [ ] **Yes — approve P7 as a separate standalone follow-up**
+    - *Pros:* Keeps P4 step 1 strictly scoped to band routing and shadow logging.
+    - *Cons:* Adds an extra spec/PR cycle for a small rule.
+  - [ ] **No — defer P7**
+    - *Pros:* Zero extra scope now.
+    - *Cons:* Over-powered docs reviews continue until P7 is revisited.
+- **What happens after:** If bundled with P4 step 1 is ticked, the PM includes P7 in the P4 step 1 spec brief. If standalone is ticked, the PM queues a separate small ticket/spec for P7. If deferred, P7 remains proposed.
+
+<details>
+<summary>Original Section 4 text (2026-12-19)</summary>
+
+```markdown
+## 4. Owner decisions (answered 2026-12-19)
+
 1. P1 and P2 as a small fix PR now: **approved** (job-078dac55 dispatched).
 2. Grok: **not excluded**; quota expiry handled as temporary exclusion (P8); Muse to be used as well.
 3. P3-P5 (and P8): **approved for a spec and DECIDE panel**, with the audit report shared with the panel.
 4. Codex unpushed-branch gap: **ticketed** as #6020.
+```
+
+</details>

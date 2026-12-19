@@ -2,6 +2,8 @@
 
 Status: Proposed, pending owner review. Source: `daemon_jobs` joined to `cost_entries` in the workspace `state.db`, newest 100 by `enqueued_at`.
 
+> **NOTE — SUPERSEDED (Owner decision, 2026-12-19):** Any recommendation to exclude Grok from dispatch or panels is **SUPERSEDED** by the 2026-12-19 owner decision. Grok and Muse stay eligible; quota exhaustion is handled as a temporary exclusion with automatic reinstatement (see proposal P8 in `docs/strategy/2026-12-18-dispatch-routing-policy-proposal.md`). Grok's measured review record (18 of 19 done, about $0.30 each) stands as evidence.
+
 Complexity (1-10) is a **heuristic assigned by the PM from the task text, task type and footprint**, not a measured value. 1-2 docs/records, 3-4 small or spec work, 5-6 single-module code, 7-8 cross-module or concurrency/state work. 'Done' counts only terminal `done`; `unpushed_branch` for Codex is mostly the sandbox push gap and may hide good work.
 
 ## Findings
