@@ -13,7 +13,7 @@ Both lanes run on the owner's machine, so a separate GitHub login is not a separ
 For each of `j8fuel` and `cee8org`:
 
 - [ ] Create a standard (non-admin) macOS user account, for example `j8fuel` and `cee8org`.
-- [ ] Log in once to that account. Install the harness CLIs it will use (at minimum Codex; add Claude or Agy only if that handle has its own subscription and quota).
+- [x] Account exists and is reachable as a Herdr machine (`ceeborg`, `j8fuel`). Done by the owner.
 - [ ] In that account, clone the repo into `~/dev/synlynk` and run `synlynk init` (do not copy your `~/.synlynk`).
 - [ ] Authenticate `gh` as that handle (`gh auth login`). This token stays in that account only.
 - [ ] Confirm the handle is a repo collaborator (both already are: `j8fuel`, `cee8org`).
@@ -27,6 +27,17 @@ For each of `j8fuel` and `cee8org`:
 | Domain Pack Creator/Updater | cee8org | goal-19738500 | gh:#5974 | $60, hard stop with owner notice | that account's harness subscriptions |
 
 The ceiling is measured from `cost_entries` per account's own `state.db`. Cost rows written in a separate account are not visible to the central workspace unless the account syncs them; until #5883 (`synlynk identity join`) lands, the lane reports its weekly total in its tracking issue and I check it each tick.
+
+## Harness decision (owner, 2026-12-19)
+
+Both handles run **Agy only**, each with its own independent Google AI Pro subscription and quota, similar in plan to the central Agy account. Plan on that permanently: no Codex, Claude, Grok or Muse on these accounts.
+
+Consequences:
+- Each lane's quota is separate from the central workspace's, so lane work does not consume central Agy quota.
+- Lane PRs are Agy-authored, so reviewers must be a different harness and model. The central workspace reviews them with Codex, Grok, Claude or Muse (cross-harness rule unchanged).
+- Dispatch Gemini models only on Agy (gh:#2592).
+- Agy has a history of "timeout waiting for response"; do not retry the same task on Agy twice, split it or escalate.
+- Weekly ceiling ($60) still applies; track Agy usage from `synlynk quota federated` on that account.
 
 ## Rules that do not relax
 
