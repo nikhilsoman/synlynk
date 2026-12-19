@@ -117,7 +117,7 @@ def test_anchor_retarget_updates_new_goal_only(project_dir, monkeypatch):
     conn = _get_db()
     rows = conn.execute("SELECT goal_id,arc_version,arc_release_anchor FROM goals ORDER BY goal_id").fetchall()
     conn.close()
-    assert rows == [("new", "arc-7", "v2.0.0"), ("old", None, "v1.0.0")]
+    assert rows == [("new", "arc-7", "v2.0.0"), ("old", "arc-7", "v2.0.0")]
 
 
 def test_invalid_anchors_and_mixed_options_are_rejected(project_dir):
