@@ -356,7 +356,7 @@ def test_reconcile_wrapper_closes_connection_once(monkeypatch):
         "_get_db": lambda: conn,
         "_ensure_daemon_job_columns": lambda *_args: None,
     }.get(name, default))
-    monkeypatch.setattr(jobs_mod, "_reconcile_terminal_jobs_json", lambda _conn: None)
+    monkeypatch.setattr(jobs_mod, "_reconcile_terminal_jobs_json", lambda _conn, **_kwargs: None)
     monkeypatch.setattr("synlynk.review_fallback.reconcile_attempts", lambda _conn: None)
     jobs_mod._reconcile_daemon_jobs()
     conn.close.assert_called_once()
