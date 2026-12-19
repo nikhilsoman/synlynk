@@ -35,6 +35,22 @@
           "anti_patterns": [
             "Blocking the main dispatcher with synchronous work."
           ]
+        },
+        {
+          "name": "official_platform_standards",
+          "description": "Apply official platform guidance during mobile feature design and review.",
+          "rules": [
+            "Material Design 3 in Compose: Use Material components and theme color roles and typography consistently.",
+            "Core app quality guidelines: Check applicable user experience, technical quality, and privacy criteria on representative Android configurations.",
+            "Google Play Developer Policy Center: Review applicable User Data and permissions rules before choosing what to collect or request.",
+            "Guide to Android App Architecture: Separate UI and data responsibilities and expose observable state through unidirectional data flow."
+          ],
+          "anti_patterns": [
+            "Hardcoding component colors and text sizes independently of the app theme.",
+            "Treating a successful build or a single emulator run as quality evidence.",
+            "Requesting sensitive permissions without checking the applicable policy and feature need.",
+            "Putting data access directly in UI components."
+          ]
         }
       ],
       "tools": [
@@ -59,6 +75,22 @@
           ],
           "anti_patterns": [
             "Creating duplicate observable sources for the same screen state."
+          ]
+        },
+        {
+          "name": "official_platform_standards",
+          "description": "Apply official platform guidance during mobile feature design and review.",
+          "rules": [
+            "Human Interface Guidelines: Use native controls and navigation patterns, and inspect layouts with Dynamic Type and VoiceOver.",
+            "App Review Guidelines: Identify the review requirements applicable to the feature while designing its permissions and user flows.",
+            "App Store privacy details: Inventory app and integrated partner data collection and reconcile disclosures with observed behavior.",
+            "Swift API Design Guidelines: Review names and argument labels at representative call sites for clarity."
+          ],
+          "anti_patterns": [
+            "Replacing system controls without preserving accessibility behavior.",
+            "Deferring review of applicable safety and privacy requirements until implementation is complete.",
+            "Omitting SDK collection from the privacy inventory.",
+            "Using abbreviations or vague labels that obscure the role of arguments."
           ]
         }
       ],
@@ -897,6 +929,102 @@
         ],
         "confidence": 0.9,
         "criticality": 0.85
+      },
+      "mobile:p-ios_swift-official-standards": {
+        "type": "practice",
+        "claim": "Review iOS features against official design, quality, and policy guidance.",
+        "why": "Find accessibility, design, and policy gaps early.",
+        "applies_when": "New or changed iOS features",
+        "tradeoff": "Requires manual review as guidance changes.",
+        "stage": "design",
+        "stacks": [
+          "ios_swift"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "apple-hig": {
+        "type": "source",
+        "title": "Human Interface Guidelines",
+        "url": "https://developer.apple.com/design/human-interface-guidelines.md",
+        "publisher": "Apple",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "apple-review": {
+        "type": "source",
+        "title": "App Review Guidelines",
+        "url": "https://developer.apple.com/app-store/review/guidelines/",
+        "publisher": "Apple",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "apple-privacy": {
+        "type": "source",
+        "title": "App Store privacy details",
+        "url": "https://developer.apple.com/app-store/app-privacy-details/",
+        "publisher": "Apple",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "swift-api-design": {
+        "type": "source",
+        "title": "Swift API Design Guidelines",
+        "url": "https://www.swift.org/documentation/api-design-guidelines/",
+        "publisher": "Swift.org",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "mobile:p-android_kotlin-official-standards": {
+        "type": "practice",
+        "claim": "Review Android features against official design, quality, and policy guidance.",
+        "why": "Find accessibility, design, and policy gaps early.",
+        "applies_when": "New or changed Android features",
+        "tradeoff": "Requires manual review as guidance changes.",
+        "stage": "design",
+        "stacks": [
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.95
+      },
+      "material-design": {
+        "type": "source",
+        "title": "Material Design 3 in Compose",
+        "url": "https://developer.android.com/develop/ui/compose/designsystems/material3",
+        "publisher": "Google",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "android-quality": {
+        "type": "source",
+        "title": "Core app quality guidelines",
+        "url": "https://developer.android.com/docs/quality-guidelines/core-app-quality",
+        "publisher": "Google",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "play-policy": {
+        "type": "source",
+        "title": "Google Play Developer Policy Center",
+        "url": "https://play.google/developer-content-policy/",
+        "publisher": "Google",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
       }
     },
     "edges": [
@@ -1475,6 +1603,66 @@
         "target": "mobile:ap-legacy-asynctask-observable",
         "type": "mitigates",
         "weight": 0.9
+      },
+      {
+        "source": "mobile:p-ios_swift-official-standards",
+        "target": "apple-hig",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios_swift-official-standards",
+        "target": "apple-review",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios_swift-official-standards",
+        "target": "apple-privacy",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios_swift-official-standards",
+        "target": "swift-api-design",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-ios_swift-official-standards",
+        "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-android_kotlin-official-standards",
+        "target": "material-design",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android_kotlin-official-standards",
+        "target": "android-quality",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android_kotlin-official-standards",
+        "target": "play-policy",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android_kotlin-official-standards",
+        "target": "s1",
+        "type": "cites",
+        "weight": 1.0
+      },
+      {
+        "source": "mobile:p-android_kotlin-official-standards",
+        "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
       }
     ]
   },
