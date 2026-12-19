@@ -681,11 +681,15 @@ def _run_agent_sync(
     _LAST_PANEL_RUNS[agent] = preflight
 
     prompt_file = None
+    started = time.time()
+    attempted = False
+    stdout = ""
     try:
         with _tmp.NamedTemporaryFile(mode="w", suffix=".md", delete=False) as pf:
             pf.write(prompt)
             prompt_file = pf.name
 
+        attempted = True
         if prompt_via_arg:
             if prompt_flag:
                 cmd = [cli] + flags + [prompt_flag, prompt]
@@ -743,6 +747,23 @@ def _run_agent_sync(
         print(f"  ⚠ Agent '{agent}' failed: {e}")
         return ""
     finally:
+        if attempted:
+            duration = time.time() - started
+            extract = _pkg("extract_tokens")
+            counts = extract(stdout, agent=agent) if extract else (0, 0)
+            in_tokens, out_tokens = counts
+            update = _pkg("update_costs")
+            if update:
+                update(f"{agent} decide panel", in_tokens, out_tokens, duration,
+                       cache_read_tokens=getattr(counts, "cache_read_tokens", 0),
+                       model_version=resolved_model, agent=agent,
+                       basis=getattr(counts, "basis", "none"))
+            telemetry = _pkg("log_telemetry_event")
+            if telemetry:
+                telemetry({"type": "exec", "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                           "command": f"{agent} decide panel", "duration": duration,
+                           "exit_code": preflight.get("returncode"),
+                           "in_tokens": in_tokens, "out_tokens": out_tokens})
         if prompt_file:
             try:
                 os.unlink(prompt_file)
@@ -806,6 +827,10 @@ def cmd_decide(
     priority: int | None = None,
 ) -> None:
     """Convene a multi-agent panel on topic and optionally record the Decision."""
+    check_budgets = _pkg("check_budgets")
+    if check_budgets and check_budgets() is False:
+        print("Error: budget limit reached; refusing to convene panel")
+        sys.exit(1)
     if audit:
         _cmd_decide_audit(panel, model=model)
         return

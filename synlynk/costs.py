@@ -1291,7 +1291,7 @@ def _compute_burn_rate() -> tuple:
     return avg, remaining_execs
 
 
-def check_budgets() -> None:
+def check_budgets() -> bool:
     """Warns if cumulative spend from costs.md approaches config limits."""
     config = _pkg("load_config")()
     limit_usd = config["budget"]["limit_usd"]
@@ -1384,6 +1384,8 @@ def check_budgets() -> None:
                     print(f"    {agent:<8}[credit_grant]  balance: ${remaining:.2f} remaining of ${face_value:.2f} granted")
             else:
                 print(f"    {agent:<8}[pay_as_you_go] ${actual:.2f} this run")
+
+    return total_usd < limit_usd and total_reqs < limit_reqs
 
 
 def parse_costs_md() -> tuple:
