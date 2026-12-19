@@ -28,6 +28,19 @@ def _run(args: list) -> str:
     return subprocess.run(args, capture_output=True, text=True, check=True).stdout.strip()
 
 
+def _check_extension_version(tag_name: str, errors: list[str]) -> None:
+    path = "clients/vscode/package.json"
+    try:
+        package = json.loads(_run(["git", "show", f"{tag_name}:{path}"]))
+        extension_version = package["version"]
+    except (subprocess.CalledProcessError, json.JSONDecodeError, KeyError, TypeError):
+        errors.append(f"cannot read version from {path} at tag {tag_name}")
+        return
+    expected = tag_name.removeprefix("v")
+    if extension_version != expected:
+        errors.append(f"{path} version {extension_version!r} does not match tag version {expected!r}")
+
+
 def _workflow_api(args: list[str]) -> subprocess.CompletedProcess[str]:
     token = os.environ["GITHUB_TOKEN"]
     if not token.strip():
@@ -152,6 +165,8 @@ def _check_tag(tag_name: str) -> int:
         errors.append(
             f"tag {tag_name} does not match VERSION file content at that commit ({version_file_contents!r})"
         )
+
+    _check_extension_version(tag_name, errors)
 
     if errors:
         for err in errors:

@@ -1,3 +1,4 @@
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -33,7 +34,10 @@ def _init_repo(tmp_path):
 
 def _commit_version_file(tmp_path, version):
     (tmp_path / "VERSION").write_text(version + "\n")
-    subprocess.run(["git", "add", "VERSION"], cwd=tmp_path, check=True)
+    package = tmp_path / "clients/vscode/package.json"
+    package.parent.mkdir(parents=True, exist_ok=True)
+    package.write_text(json.dumps({"version": version}))
+    subprocess.run(["git", "add", "VERSION", "clients/vscode/package.json"], cwd=tmp_path, check=True)
     subprocess.run(["git", "commit", "-q", "-m", f"bump to {version}"], cwd=tmp_path, check=True)
     return subprocess.run(
         ["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True
@@ -132,3 +136,24 @@ def test_release_guard_fails_when_version_file_mismatch(tmp_path):
     )
     assert result.returncode == 1
     assert "VERSION file" in result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("package_version", ["1.0.0", "0.9.0", None])
+def test_extension_version_parity(tmp_path, package_version):
+    _init_repo(tmp_path)
+    _commit_version_file(tmp_path, "1.0.0")
+    package = tmp_path / "clients/vscode/package.json"
+    if package_version is None:
+        package.unlink()
+    else:
+        package.write_text(json.dumps({"version": package_version}))
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "--allow-empty", "-qm", "extension"], cwd=tmp_path, check=True)
+    sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout.strip()
+    subprocess.run(["git", "tag", "-a", "v1.0.0", "-m", f"synlynk-release: {sha}"], cwd=tmp_path, check=True)
+    result = subprocess.run([sys.executable, str(SCRIPT), "v1.0.0"], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == (0 if package_version == "1.0.0" else 1)
+    if package_version is None:
+        assert "clients/vscode/package.json" in result.stdout
+    elif package_version != "1.0.0":
+        assert "0.9.0" in result.stdout and "1.0.0" in result.stdout
