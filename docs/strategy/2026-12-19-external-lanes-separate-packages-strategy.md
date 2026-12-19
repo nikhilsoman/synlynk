@@ -25,7 +25,7 @@ This document does three things: fixes the package and interface model, fixes th
 - Native Skill: the tree exists at `skills/synlynk/`. Stage 0 task stories are `ready` or marked `in_progress` with nothing running (stale markers). Placement is `post_launch` / `arc-27` per DECIDE runs dec-cb08235f and dec-2f677663. It gates no other roadmap goal.
 - Domain Pack: plan #5974 is approved to dispatch after the v4 graph spec (PR #6006) is decided. The v4 pilot pack `mobile_applications` is in coverage-fix work (#6033).
 - The hosted-services policy and the release approval gate (gh:#5895, owner approves each release) both exist; the first is draft, the second is enforced.
-- I found no per-package publish workflow for `packages/*` in a quick grep. Treat that as unverified until the plan step confirms it.
+- Verified 2026-12-19: `packages/` holds six packages and `.github/workflows/` has no per-package publish workflow. The staging pilot does not need one; production publishing does (section 9, condition 3).
 
 ## 3. Package and interface model
 
@@ -39,7 +39,7 @@ Three kinds of artifact, each with its own cadence, as the December 17 document 
 
 Core depends on the lanes only through three surfaces, so the lanes can move without core releases:
 
-- **Consume:** `synlynk init` and the existing sync/import path resolve a pinned pack id and version, verify digest and signature, stage, then atomically activate. No network means the bundled snapshot is used and the age is shown.
+- **Consume:** `synlynk init` is the only path that installs or changes the active skill version: it resolves a pinned pack id and version, verifies digest and signature, stages, then atomically activates. Sync/import may fetch and stage newer artifacts but never activate them; activation happens only at `synlynk init` or an explicit refresh through it. A rejected artifact (bad digest, bad signature, incompatible range) leaves the active install untouched, and offline use falls back to the bundled snapshot with its age shown. Rollback to the previous or bundled version is offline-capable. These behaviors are acceptance criteria to verify before the interface freeze.
 - **Registry:** the policy's versioned service registry lists each producer with owner, access scope, data class, cadence, cost cap.
 - **Manifest compatibility:** the manifest declares a core range. Core refuses an incompatible pack with a typed error; it never partially installs.
 
@@ -57,7 +57,7 @@ Goal: j8fuel and cee8org behave as independent members of one workspace, which i
 - **Isolation, honestly stated:** both run on the owner's machine. Separate GitHub logins are not separate nodes. For their runs to count as Team-edition evidence, each needs its own OS account (or container) with its own `HOME`, `~/.synlynk`, `state.db`, Herdr host and tokens. Otherwise results prove the mechanism but not isolation, and the shared database path would hide exactly the bugs a second node should expose (compare gh:#1831).
 - **Trust:** the owner has decided these handles are trusted. That decides who may write code. It does not relax any gate: no `--admin`, reviewer differs from implementer in harness and model, only `qa` merges, only `pm` releases, the owner approves every release, every PR links a GOVERNS goal. These are the invariants in the December 17 document, section 5.
 - **Evidence quality:** because both are one person, their reviews test the machinery but not human disagreement. Record that limit when these runs are cited for Team or Enterprise readiness.
-- **Compute and budget:** each lane has its own harness quota and a per-lane spend ceiling, separate from central work. Central review of their PRs uses the shared queue (they have only Agy locally).
+- **Compute and budget:** each lane has its own harness quota and a per-lane spend ceiling, separate from central work. Central review of their PRs uses the shared queue (owner decision 2026-12-19: both lanes run Agy only, each on its own Google AI Pro quota, so their PRs are always reviewed by a different harness centrally).
 - **Pull, not dispatch:** each lane claims stories from its own goal. GitHub issues, milestones and PRs are the shared state, since `state.db` is host-local.
 
 ## 5. Lane envelopes
@@ -81,7 +81,7 @@ An envelope is what the owner approves once per lane: goal, footprint, frozen in
 
 ## 6. Sequencing
 
-1. **Groundwork (central, now):** owner decisions below; issue #5883 prioritized; per-user OS accounts created; kickoff tickets and envelopes posted; parent tracking issue linked to both goals.
+1. **Groundwork (central, now):** owner decisions below; issue #5883 prioritized; per-user OS accounts created (done by the owner; Herdr machines `ceeborg` and `j8fuel`, see the node setup checklist, PR #6057); kickoff tickets and envelopes posted; parent tracking issue linked to both goals.
 2. **Kickoff:** each contributor reads their envelope, claims the first story, opens small PRs behind an `experimental` marker.
 3. **Package split:** first packaged artifacts built, installed in a clean node, and pinned.
 4. **Hosted test mode:** producers publish to a staging channel; core syncs from it with the network denied for the offline check.
@@ -94,7 +94,7 @@ An envelope is what the owner approves once per lane: goal, footprint, frozen in
 - **Same-machine collisions** (ports, `~/.synlynk` paths, Herdr). Mitigated by separate OS accounts. Without them, results are not valid isolation evidence.
 - **Review bottleneck.** Two extra lanes feed the central queue. Review remains the measured constraint, so the pooled review pilot (D4 in the December 17 document) matters more, but it stays observe-only.
 - **Scope creep into core.** The frozen interface and the Track B rule are the guard.
-- **Unverified items.** The quota available to each contributor, and whether `packages/*` have publish workflows, are unknown until checked.
+- **Unverified items.** Each lane's actual Agy quota headroom is not read yet; the owner reports independent Google AI Pro plans. Publish workflows for `packages/*` are verified absent (section 2).
 
 ## 8. Owner decisions
 
@@ -109,4 +109,14 @@ Panel: Agy and Codex, 2 to 0, approve with conditions. Grok sat out on a 402 quo
 3. **Publishing is staging-only first.** `.github/workflows/` has no per-package publish workflow for `packages/*` (confirmed), and the hosted-services policy is a draft that lists pack assembly as second wave. Start with local packaging and staging-mode artifacts. Production publishing on synlynk.com waits for verified install, rejection of incompatible or tampered artifacts, and rollback.
 4. **Isolated pilots, with limits stated.** Separate OS accounts or containers (`HOME`, `~/.synlynk`, `state.db`, tokens, Herdr host) are required. Each lane's budget and its access to central review must be explicit before kickoff, with real quota data. #5883 (`identity join`) and the PM Sweep override are prerequisites.
 
-The panel's reading of the owner's direction is therefore: start both lanes, local packaging first, hosted publishing later. Decisions Q1 to Q6 on gh:#6055 remain the owner's.
+The panel's reading of the owner's direction is therefore: start both lanes, local packaging first, hosted publishing later. 
+### Owner answers (gh:#6055, all option 1, 2026-12-19)
+
+- Q1: two packages, `synlynk-skills` and `synlynk-packs`, plus one hosted producer each (`synlynk-packs` created at the first publishable pack, per condition 2).
+- Q2: amend `dec-977d461f` and `dec-31a9458c`: separate versioned skill package, `synlynk init` sole installer from a pin, bundled offline snapshot in core.
+- Q3: approve the hosted-services policy's service registry and common contract only, for staging; pricing and billing deferred. Pack assembly stays second wave for production.
+- Q4: separate macOS user accounts, each with its own `HOME`, `~/.synlynk`, `state.db`, Herdr host and tokens.
+- Q5: PM Sweep stage-two override: both lanes start now as pull-based builders without sweep hosts.
+- Q6: $60 per week per lane, hard stop with owner notice.
+
+Dependencies stay open: #5883 (`synlynk identity join`, not built) and #6006 (v4 graph decision).
