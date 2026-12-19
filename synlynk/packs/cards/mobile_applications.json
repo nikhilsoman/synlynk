@@ -763,5 +763,71 @@
       "Google Play Developer Policy Center: https://play.google/developer-content-policy/",
       "Guide to Android App Architecture: https://developer.android.com/topic/architecture"
     ]
+  },
+  "mobile:p-react-native": {
+    "node_id": "mobile:p-react-native",
+    "type": "practice",
+    "stage": "build",
+    "stacks": [
+      "ios_swift",
+      "android_kotlin"
+    ],
+    "summary": "React Native: Measure frame rates with a release build and distinguish JavaScript-thread stalls from UI-thread stalls.",
+    "why": "Development mode adds overhead that can distort measurements.",
+    "applies_when": "Mobile apps using React Native",
+    "not_when": "Projects that do not use React Native",
+    "tradeoffs": "Requires review in the context of the app and its supported targets.",
+    "recipes": [
+      "React Native: Measure frame rates with a release build and distinguish JavaScript-thread stalls from UI-thread stalls.",
+      "Avoid: Drawing production performance conclusions from development builds.",
+      "Unverifiable by a standalone command: review the app against the guidance with its framework toolchain."
+    ],
+    "examples": [
+      "React Native performance guidance: https://reactnative.dev/docs/performance"
+    ]
+  },
+  "mobile:p-flutter": {
+    "node_id": "mobile:p-flutter",
+    "type": "practice",
+    "stage": "build",
+    "stacks": [
+      "ios_swift",
+      "android_kotlin"
+    ],
+    "summary": "Flutter: Keep costly work out of build() and localize setState() to the subtree that changes.",
+    "why": "Limiting rebuild scope reduces unnecessary widget work.",
+    "applies_when": "Mobile apps using Flutter",
+    "not_when": "Projects that do not use Flutter",
+    "tradeoffs": "Requires review in the context of the app and its supported targets.",
+    "recipes": [
+      "Flutter: Keep costly work out of build() and localize setState() to the subtree that changes.",
+      "Avoid: Repeating expensive work during widget builds.",
+      "Unverifiable by a standalone command: review the app against the guidance with its framework toolchain."
+    ],
+    "examples": [
+      "Flutter performance guidance: https://docs.flutter.dev/perf/best-practices"
+    ]
+  },
+  "mobile:p-kotlin-multiplatform": {
+    "node_id": "mobile:p-kotlin-multiplatform",
+    "type": "practice",
+    "stage": "build",
+    "stacks": [
+      "ios_swift",
+      "android_kotlin"
+    ],
+    "summary": "Kotlin Multiplatform: Put portable code in commonMain and keep platform-only APIs in target-specific source sets.",
+    "why": "Shared code must compile for every target that consumes it.",
+    "applies_when": "Mobile apps using Kotlin Multiplatform",
+    "not_when": "Projects that do not use Kotlin Multiplatform",
+    "tradeoffs": "Requires review in the context of the app and its supported targets.",
+    "recipes": [
+      "Kotlin Multiplatform: Put portable code in commonMain and keep platform-only APIs in target-specific source sets.",
+      "Avoid: Importing JDK-only APIs in commonMain when targeting iOS.",
+      "Unverifiable by a standalone command: review the app against the guidance with its framework toolchain."
+    ],
+    "examples": [
+      "Kotlin Multiplatform project structure: https://kotlinlang.org/docs/multiplatform/multiplatform-discover-project.html"
+    ]
   }
 }

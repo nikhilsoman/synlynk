@@ -51,6 +51,20 @@
             "Requesting sensitive permissions without checking the applicable policy and feature need.",
             "Putting data access directly in UI components."
           ]
+        },
+        {
+          "name": "cross_platform_frameworks",
+          "description": "Apply framework-specific mobile guidance. Jetpack Compose is covered by compose_state_hoisting (mobile:p-compose-state-hoisting).",
+          "rules": [
+            "React Native: Measure frame rates with a release build and distinguish JavaScript-thread stalls from UI-thread stalls.",
+            "Flutter: Keep costly work out of build() and localize setState() to the subtree that changes.",
+            "Kotlin Multiplatform: Put portable code in commonMain and keep platform-only APIs in target-specific source sets."
+          ],
+          "anti_patterns": [
+            "Drawing production performance conclusions from development builds.",
+            "Repeating expensive work during widget builds.",
+            "Importing JDK-only APIs in commonMain when targeting iOS."
+          ]
         }
       ],
       "tools": [
@@ -91,6 +105,20 @@
             "Deferring review of applicable safety and privacy requirements until implementation is complete.",
             "Omitting SDK collection from the privacy inventory.",
             "Using abbreviations or vague labels that obscure the role of arguments."
+          ]
+        },
+        {
+          "name": "cross_platform_frameworks",
+          "description": "Apply framework-specific mobile guidance. SwiftUI is covered by swiftui_data_flow (mobile:p-swiftui-data-flow).",
+          "rules": [
+            "React Native: Measure frame rates with a release build and distinguish JavaScript-thread stalls from UI-thread stalls.",
+            "Flutter: Keep costly work out of build() and localize setState() to the subtree that changes.",
+            "Kotlin Multiplatform: Put portable code in commonMain and keep platform-only APIs in target-specific source sets."
+          ],
+          "anti_patterns": [
+            "Drawing production performance conclusions from development builds.",
+            "Repeating expensive work during widget builds.",
+            "Importing JDK-only APIs in commonMain when targeting iOS."
           ]
         }
       ],
@@ -1025,6 +1053,78 @@
         "expires": "2027-06-17",
         "status": "verified",
         "content_hash": "pending:unfetched"
+      },
+      "mobile:p-react-native": {
+        "type": "practice",
+        "claim": "React Native: Measure frame rates with a release build and distinguish JavaScript-thread stalls from UI-thread stalls.",
+        "why": "Development mode adds overhead that can distort measurements.",
+        "applies_when": "Mobile apps using React Native",
+        "tradeoff": "Requires review in the context of the app and its supported targets.",
+        "stage": "build",
+        "stacks": [
+          "ios_swift",
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.85
+      },
+      "react-native-docs": {
+        "type": "source",
+        "title": "React Native performance guidance",
+        "url": "https://reactnative.dev/docs/performance",
+        "publisher": "React Native",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "mobile:p-flutter": {
+        "type": "practice",
+        "claim": "Flutter: Keep costly work out of build() and localize setState() to the subtree that changes.",
+        "why": "Limiting rebuild scope reduces unnecessary widget work.",
+        "applies_when": "Mobile apps using Flutter",
+        "tradeoff": "Requires review in the context of the app and its supported targets.",
+        "stage": "build",
+        "stacks": [
+          "ios_swift",
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.85
+      },
+      "flutter-docs": {
+        "type": "source",
+        "title": "Flutter performance guidance",
+        "url": "https://docs.flutter.dev/perf/best-practices",
+        "publisher": "Flutter",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
+      },
+      "mobile:p-kotlin-multiplatform": {
+        "type": "practice",
+        "claim": "Kotlin Multiplatform: Put portable code in commonMain and keep platform-only APIs in target-specific source sets.",
+        "why": "Shared code must compile for every target that consumes it.",
+        "applies_when": "Mobile apps using Kotlin Multiplatform",
+        "tradeoff": "Requires review in the context of the app and its supported targets.",
+        "stage": "build",
+        "stacks": [
+          "ios_swift",
+          "android_kotlin"
+        ],
+        "confidence": 0.95,
+        "criticality": 0.85
+      },
+      "kotlin-multiplatform-docs": {
+        "type": "source",
+        "title": "Kotlin Multiplatform project structure",
+        "url": "https://kotlinlang.org/docs/multiplatform/multiplatform-discover-project.html",
+        "publisher": "JetBrains",
+        "retrieved": "2026-12-19",
+        "expires": "2027-06-17",
+        "status": "verified",
+        "content_hash": "pending:unfetched"
       }
     },
     "edges": [
@@ -1661,6 +1761,42 @@
       {
         "source": "mobile:p-android_kotlin-official-standards",
         "target": "stage:design",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-react-native",
+        "target": "react-native-docs",
+        "type": "cites",
+        "weight": 1
+      },
+      {
+        "source": "mobile:p-react-native",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-flutter",
+        "target": "flutter-docs",
+        "type": "cites",
+        "weight": 1
+      },
+      {
+        "source": "mobile:p-flutter",
+        "target": "stage:build",
+        "type": "applies_at",
+        "weight": 0.95
+      },
+      {
+        "source": "mobile:p-kotlin-multiplatform",
+        "target": "kotlin-multiplatform-docs",
+        "type": "cites",
+        "weight": 1
+      },
+      {
+        "source": "mobile:p-kotlin-multiplatform",
+        "target": "stage:build",
         "type": "applies_at",
         "weight": 0.95
       }

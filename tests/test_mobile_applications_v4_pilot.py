@@ -76,7 +76,7 @@ def test_mobile_applications_v4_schema_and_draft_limits():
 
     assert pack.graph is not None
     nodes = pack.graph.nodes
-    assert 40 <= len(nodes) <= 65, f"Expected 40-65 nodes, got {len(nodes)}"
+    assert 40 <= len(nodes) <= 69, f"Expected 40-69 nodes, got {len(nodes)}"
 
     node_types = {n.type for n in nodes.values()}
     assert node_types == REQUIRED_NODE_TYPES
@@ -159,7 +159,7 @@ def test_mobile_applications_draft_pipeline_and_offline_fact_check():
     raw = _load_raw_pack()
     draft = build_draft_pack(raw)
     assert draft.citation_coverage == 1.0
-    assert 40 <= draft.node_count <= 65
+    assert 40 <= draft.node_count <= 69
     assert draft.gold_key_hash == ""
 
     executed: list[str] = []
@@ -420,3 +420,20 @@ def test_mobile_applications_official_platform_standards():
         for term in terms:
             assert term in " ".join(competency.rules).lower()
             assert term in " ".join(card["recipes"]).lower()
+
+
+def test_mobile_applications_cross_platform_frameworks():
+    pack = validate_pack_dict(_load_raw_pack())
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    frameworks = {
+        "react-native": "React Native",
+        "flutter": "Flutter",
+        "kotlin-multiplatform": "Kotlin Multiplatform",
+    }
+    for stack in ("ios_swift", "android_kotlin"):
+        rules = [rule for item in pack.stacks[stack].competencies for rule in item.rules]
+        for slug, title in frameworks.items():
+            assert any(title in rule for rule in rules), (stack, title)
+            card = cards[f"mobile:p-{slug}"]
+            assert stack in card["stacks"]
+            assert title in card["summary"]
