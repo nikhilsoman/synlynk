@@ -18,9 +18,23 @@ def repin(build):
     return build
 
 
-def publish(root, version="1.0.0", build=None):
+def _v3_request(version="2.0.0", *, migration_guidance=None):
+    from synlynk.domain_pack_creator import BuildRequest
+    from synlynk.domain_pack_loader import load_builtin_pack
+
+    candidate = load_builtin_pack("mobile_applications").to_v3_dict()
+    candidate["version"] = version
+    if migration_guidance is not None:
+        candidate["migration_guidance"] = migration_guidance
+    lock = [{"id": f"{candidate['industry']}/{candidate['domain']}",
+             "version": version, "sha256": digest(candidate)}]
+    return BuildRequest(candidate=candidate, lock=lock)
+
+
+def publish(root, version="2.0.0", build=None):
+    build = build or _v3_request(version, migration_guidance="Baseline v3 fixture")
     _, revision, reviewer = prepare(root, version, build=build)
-    gate.approve(root, revision, reviewer)
+    gate.approve(root, revision, reviewer, accept_breaking=True)
     return gate.activate(root, revision)
 
 
@@ -53,7 +67,7 @@ def test_semver(version, change, minimum):
 def test_drift_preserves_active_bytes(workspace):
     from synlynk.domain_pack_updater import drift_check
 
-    build = request("1.0.0")
+    build = _v3_request("2.0.0", migration_guidance="Baseline v3 fixture")
     for source in ["expired", "missing"]:
         build.evidence.append(dict(source_id=source, publisher="Test", publication_date="2020-01-01",
                                    retrieval_date="2020-02-01",
@@ -82,7 +96,7 @@ def test_additive_upgrade_and_rollback(workspace, monkeypatch):
     previous = gate.resolve(workspace).generation
     fixture = json.loads((Path(__file__).parent /
                           "fixtures/domain_packs/upgrades/mobile-additive.json").read_bytes())
-    build = request(fixture["version"])
+    build = _v3_request("2.1.0")
     def migration(candidate):
         candidate["stacks"][fixture["stack_id"]] = fixture["stack"]
 
@@ -132,13 +146,13 @@ def test_additive_upgrade_and_rollback(workspace, monkeypatch):
 
 def test_breaking_change_needs_guidance_and_owner_acceptance(workspace):
     publish(workspace)
-    build = request("2.0.0")
+    build = _v3_request("3.0.0")
     build.candidate["stacks"]["android_kotlin"]["competencies"].pop()
-    db, revision, reviewer = prepare(workspace, build=repin(build))
+    db, revision, reviewer = prepare(workspace, "3.0.0", build=repin(build))
     with pytest.raises(gate.GateError, match="migration guidance"):
         gate.approve(workspace, revision, reviewer, accept_breaking=True)
     build.candidate["migration_guidance"] = "Replace the removed competency in local guidance."
-    _, revision, reviewer = prepare(workspace, "2.0.1", build=repin(build))
+    _, revision, reviewer = prepare(workspace, "3.0.1", build=repin(build))
     with pytest.raises(gate.GateError, match="explicit owner acceptance"):
         gate.approve(workspace, revision, reviewer)
     gate.approve(workspace, revision, reviewer, accept_breaking=True)
@@ -153,7 +167,7 @@ def test_updater_cli_commands(workspace, capsys, tmp_path):
     add_lifecycle_commands(parser.add_subparsers(dest="domain_action", required=True))
     first = publish(workspace)
     path = tmp_path / "upgrade.json"
-    path.write_bytes(request("1.1.0").to_bytes())
+    path.write_bytes(_v3_request("2.1.0").to_bytes())
     old_pointer = (gate._location(workspace) / "active.json").read_bytes()
     args = parser.parse_args(["upgrade", str(path), "--job", "draft-cli"])
     assert cmd_domain_lifecycle(args, str(workspace)) == 0
@@ -176,7 +190,7 @@ def test_updater_cli_commands(workspace, capsys, tmp_path):
 
 def test_plain_draft_cannot_bypass_same_version_check(workspace):
     first = publish(workspace)
-    build = request("1.0.0")
+    build = _v3_request("2.0.0", migration_guidance="Baseline v3 fixture")
     build.candidate["description"] += " An unversioned change."
     _, revision, reviewer = prepare(workspace, "replacement", build=repin(build))
     with pytest.raises(gate.GateError, match="same version"):
@@ -186,7 +200,7 @@ def test_plain_draft_cannot_bypass_same_version_check(workspace):
 
 def test_failed_graph_verification_keeps_active_generation(workspace):
     first = publish(workspace)
-    _, revision, reviewer = prepare(workspace, "1.1.0")
+    _, revision, reviewer = prepare(workspace, "2.1.0", build=_v3_request("2.1.0"))
     # The compiled source index was reviewed before the Kotlin stack appeared.
     (workspace / "build.gradle.kts").touch()
     (workspace / "Main.kt").touch()

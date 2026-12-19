@@ -34,9 +34,13 @@ def pins(*artifacts):
 
 @pytest.fixture
 def artifacts():
-    return tuple(json.loads(path.read_text()) for path in (
-        FIXTURES / "core.json", REFERENCE, FIXTURES / "overlay.json",
-    ))
+    from synlynk.domain_pack_schema import validate_pack_dict
+
+    core = json.loads((FIXTURES / "core.json").read_text())
+    ref_raw = json.loads(REFERENCE.read_text())
+    ref = validate_pack_dict(ref_raw).to_v3_dict() if ref_raw.get("schema_version") == "4.0" else ref_raw
+    overlay = json.loads((FIXTURES / "overlay.json").read_text())
+    return core, ref, overlay
 
 
 def test_compose_local_pins(artifacts, tmp_path, monkeypatch):

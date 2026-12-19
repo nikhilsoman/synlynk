@@ -34,7 +34,24 @@ _EDGE_TYPES = (
 )
 _STAGES = ("orient", "design", "build", "test", "ship", "operate")
 _SOURCE_STATUSES = ("verified", "unverified", "expired", "drifted")
+_GENUINE_SOURCE_HASH = re.compile(r"^sha256:[0-9a-f]{64}$")
+_PENDING_SOURCE_HASH = re.compile(r"^pending:[a-z0-9][a-z0-9._:-]*$")
 _UNCITED_NODE_TYPES = ("source", "stage")
+
+
+def is_genuine_source_hash(value: Any) -> bool:
+    """Return True if value is a 64-hex lowercase sha256 source digest."""
+    return isinstance(value, str) and _GENUINE_SOURCE_HASH.fullmatch(value) is not None
+
+
+def is_pending_source_hash(value: Any) -> bool:
+    """Return True if value is an explicit pending:<reason> source marker."""
+    return isinstance(value, str) and _PENDING_SOURCE_HASH.fullmatch(value) is not None
+
+
+def is_valid_source_content_hash(value: Any) -> bool:
+    """Return True if value is either a genuine sha256:<64-hex> or a pending: marker."""
+    return is_genuine_source_hash(value) or is_pending_source_hash(value)
 _EDGE_TARGET_TYPES = {
     "cites": "source",
     "applies_at": "stage",
@@ -341,6 +358,13 @@ def _parse_graph_node(node_id: str, raw: Any) -> GraphNode:
             raise ValidationError(f"Source node '{node_id}' requires a non-empty 'url'")
         if status and status not in _SOURCE_STATUSES:
             raise ValidationError(f"Invalid source status {status!r} for node '{node_id}'")
+        if "content_hash" in raw:
+            content_hash_val = raw.get("content_hash")
+            if not is_valid_source_content_hash(content_hash_val):
+                raise ValidationError(
+                    f"Source node '{node_id}' content_hash must be 'sha256:<64 hex>' or "
+                    f"'pending:<marker>', got {content_hash_val!r}"
+                )
 
     verify_raw = raw.get("verify")
     verify_task = (

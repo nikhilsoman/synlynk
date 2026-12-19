@@ -68,7 +68,7 @@ def _sample_v4_pack() -> dict:
                     "anchor": "3",
                     "retrieved": "2026-12-18",
                     "expires": "2027-06-18",
-                    "content_hash": "sha256:abc123",
+                    "content_hash": "sha256:" + "a" * 64,
                     "status": "verified",
                 },
                 "stage:build": {"type": "stage", "claim": "Build stage"},
