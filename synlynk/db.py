@@ -4812,8 +4812,8 @@ def cmd_roadmap_add(
 
     goal_id: link the arc to an existing (or to-be-created) goal_id instead of letting
     the roadmap_arcs view's INSTEAD OF INSERT trigger fabricate a synthetic
-    'arc-goal-<hex>' shadow goal. On an existing arc, retargets it onto goal_id
-    (unplacing whatever other goal previously claimed this arc_version). See gh:#5373.
+    'arc-goal-<hex>' shadow goal. On an existing arc, places goal_id without
+    unplacing peer goals already sharing the same arc_version. See gh:#5373.
     """
     from synlynk import _GREEN, _RESET, _get_db
     from synlynk.policy import check_authority
@@ -4844,11 +4844,6 @@ def cmd_roadmap_add(
                         conn.execute(
                             "INSERT OR IGNORE INTO goals (goal_id, outcome, criterion, kind) VALUES (?, ?, ?, ?)",
                             (goal_id, title or version, "Outcome for " + version, "feature"),
-                        )
-                        conn.execute(
-                            "UPDATE goals SET arc_version=NULL, placement_status='unplaced' "
-                            "WHERE arc_version=? AND goal_id != ?",
-                            (version, goal_id),
                         )
                         conn.execute(
                             "UPDATE goals SET arc_version=?, placement_status='placed' WHERE goal_id=?",

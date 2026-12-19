@@ -236,6 +236,57 @@ def test_cmd_roadmap_update_invalid_status_fails(tmp_path, monkeypatch):
         )
 
 
+def test_cmd_roadmap_add_keeps_multiple_goals_in_one_arc(tmp_path, monkeypatch):
+    import synlynk
+    import synlynk.db as db
+    from synlynk.policy import AuthorityResult
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.setattr(db, "_generate_roadmap_md", lambda: None)
+    monkeypatch.setattr("synlynk.policy.check_authority", lambda *a, **kw: AuthorityResult(allowed=True, reason="ok"))
+
+    conn = synlynk._get_db()
+    try:
+        conn.executemany(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status) "
+            "VALUES (?, ?, 'criterion', 'active', ?, 'placed')",
+            [("goal-one", "First goal", "arc-shared"), ("goal-two", "Second goal", "arc-shared")],
+        )
+        conn.executemany(
+            "INSERT INTO decisions (decision_id, topic, date, panel, status, inputs, synthesis, decision_text, goal_id) "
+            "VALUES (?, ?, '2026-12-19', 'pm', 'approved', '', '', '', ?)",
+            [("decision-one", "First", "goal-one"), ("decision-two", "Second", "goal-two")],
+        )
+        conn.execute(
+            "INSERT INTO roadmap_arcs (version, title, status, goal_id) VALUES ('arc-shared', 'Shared arc', 'planned', 'goal-one')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.cmd_roadmap_add(version="arc-shared", goal_id="goal-two", role="pm")
+
+    conn = synlynk._get_db()
+    try:
+        goals = conn.execute(
+            "SELECT goal_id, arc_version, placement_status FROM goals WHERE arc_version='arc-shared' ORDER BY goal_id"
+        ).fetchall()
+        arc = conn.execute(
+            "SELECT version, goal_id FROM roadmap_arcs WHERE version='arc-shared'"
+        ).fetchone()
+        assert goals == [
+            ("goal-one", "arc-shared", "placed"),
+            ("goal-two", "arc-shared", "placed"),
+        ]
+        assert arc == ("arc-shared", "goal-one")
+        assert find_roadmap_drift(conn) == []
+    finally:
+        conn.close()
+
+
 def test_cmd_roadmap_update_missing_identifier(tmp_path, monkeypatch):
     import synlynk
     import synlynk.db as db
