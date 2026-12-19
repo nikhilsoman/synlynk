@@ -68,7 +68,7 @@ An envelope is what the owner approves once per lane: goal, footprint, frozen in
 
 - **Goal:** goal-483f99a3, issue #5371.
 - **Footprint:** `skills/synlynk/` (moves to its own package directory), the pack builder and manifest, the skills publisher producer. Core files in section 3 are propose-only.
-- **Exit criteria:** pack built, versioned and signed; `synlynk init` installs it from a pin and falls back to the bundled snapshot offline; the existing Stage 0 skill coverage and tests pass unchanged; the first publish goes through the hosted channel in test mode.
+- **Exit criteria:** pack built, versioned and signed; `synlynk init` installs it from a pin and falls back to the bundled snapshot offline; the existing Stage 0 skill coverage and tests pass, with the sparse-cone test repointed at the bundled snapshot as its only change; the pack build gates on the `dec-31a9458c` skill rules (valid frontmatter, `using-synlynk` at most 80 lines, body at most 500 lines, at most 6,000 characters of description budget); the first publish goes through the hosted channel in test mode.
 - **First work:** re-baseline the Stage 0 stories (clear the stale `in_progress` markers), then the packaging story, then the install path.
 
 ### Domain Pack Creator/Updater (cee8org)
@@ -82,10 +82,10 @@ An envelope is what the owner approves once per lane: goal, footprint, frozen in
 ## 6. Sequencing
 
 1. **Groundwork (central, now):** owner decisions below; issue #5883 prioritized; per-user OS accounts created (done by the owner; Herdr machines `ceeborg` and `j8fuel`, see the node setup checklist, PR #6057); kickoff tickets and envelopes posted; parent tracking issue linked to both goals.
-2. **Kickoff:** each contributor reads their envelope, claims the first story, opens small PRs behind an `experimental` marker.
+2. **Kickoff (authorized pull-based start; not yet eligible to cite as Team-edition evidence):** each contributor reads their envelope, claims the first story, opens small PRs behind an `experimental` marker.
 3. **Package split:** first packaged artifacts built, installed in a clean node, and pinned.
-4. **Hosted test mode:** producers publish to a staging channel; core syncs from it with the network denied for the offline check.
-5. **Follow-on hosted services:** Model Catalog and quota reference are the policy's other first-wave producers. They go to whichever lane has capacity, as a new envelope each.
+4. **Hosted test mode:** producers publish to a staging channel; core fetches from staging with connectivity, then the pinned bundle and rollback are tested with networking disabled. Full production gate, all required together: per-package publish workflows, approved hosted-services policy, owner release sign-off, and verified install, rejection of bad artifacts, and offline rollback.
+5. **Follow-on hosted services:** Model Catalog and quota reference are the policy's first-wave producers (Skills and pack assembly are second wave for production; both lanes run first as staging pilots). They go to whichever lane has capacity, as a new envelope each.
 
 ## 7. Risks
 
@@ -118,5 +118,7 @@ The panel's reading of the owner's direction is therefore: start both lanes, loc
 - Q4: separate macOS user accounts, each with its own `HOME`, `~/.synlynk`, `state.db`, Herdr host and tokens.
 - Q5: PM Sweep stage-two override: both lanes start now as pull-based builders without sweep hosts.
 - Q6: $60 per week per lane, hard stop with owner notice.
+
+Clarifications from QA: preparatory toolchain work does not create `synlynk-packs` before the first publishable pack and does not extract schema-dependent loaders or validators before #6006. Results from these two lanes count as Team-edition evidence only after #5883, real quota data and the isolated accounts are all in place, and single-host results cannot establish cross-machine behavior (network partition, clock skew, host-level resource contention).
 
 Dependencies stay open: #5883 (`synlynk identity join`, not built) and #6006 (v4 graph decision).
