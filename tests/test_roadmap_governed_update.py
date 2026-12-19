@@ -282,6 +282,9 @@ def test_cmd_roadmap_add_keeps_multiple_goals_in_one_arc(tmp_path, monkeypatch):
             ("goal-two", "arc-shared", "placed"),
         ]
         assert arc == ("arc-shared", "goal-one")
+        # The drift checker scans specs relative to the working directory.
+        # Keep checkout specs out of this temporary database check.
+        monkeypatch.chdir(tmp_path)
         assert find_roadmap_drift(conn) == []
     finally:
         conn.close()
