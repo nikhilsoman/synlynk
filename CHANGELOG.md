@@ -9,6 +9,45 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.2] - 2026-12-19
+### Added
+- feat(domain-pack): mobile_applications 1.1.0 v4 grounding graph draft (G6) (#6026)
+- feat(coordination): acceptance run and pilot enablement (#6023)
+- feat(domain-pack): rework Creator and Updater onto v4 graph and eval gate (story-fbd99730) (#6025)
+- feat(domain-pack): add v4 release eval gate (story G4) (#6022)
+- feat(domain-pack): add v4 content pipeline and gold-key tooling (G3) (#6019)
+- feat(domain-pack): v4 graph query, explain, and prompt integration (story G2) (#6017)
+- feat(domain-pack): add schema v4 grounding graph, link_blocks, and tools (#6015)
+- feat(coordination): ordered write reservations and effects journal (ledger PR-5) (#6013)
+- feat(coordination): fencing, launch intent and worker-start CAS (ledger PR-4) (#6010)
+- feat: session registry and 60s heartbeat (coordination ledger PR-3) (#6004)
+- feat(coordination): planning overlap evidence and promotion CAS (ledger PR-6) (#6005)
+- feat(coordination): ledger schema, incarnation and pilot config (#5999)
+### Fixed
+- fix(domain-pack): cover cross-platform mobile frameworks (#6054)
+- fix: retain aged weekly quota until reset (#6053)
+- fix: enforce VS Code extension version parity with release tag (gh:#6044) (#6050)
+- fix: gh:#6033 coverage area 1 of 5 for the mobile_applica (job-3ccd5ea2) (#6049)
+- fix: refresh release tag annotation before validation (#6045)
+- fix(domain-pack): document tool prerequisites and verify gaps for mobile_applications 1.1.0 (#6035)
+- fix: exempt shipped arcs and done goals from ARC_NO_DECISION (gh:#5962) (#6027)
+- fix: dispatch tier-table defects and Haiku implement guard (P1/P2) (#6021)
+- fix(domain): resolve four runtime defects in mobile_applications pack (G0) (#6016)
+- fix(coordination): atomic admission with in-transaction alias resolution (PM sweep PR-2) (#6002)
+- fix: leave release completion to CI (#5998)
+### Changed
+- docs: roadmap drift resolution table proposal (gh:#5962) (#6014)
+- docs: Goals v2 proposal (standing goals, ledger, measures, IBPD link) (#6029)
+- docs: proposal - dispatch complexity score and quota exclusion (P3+P8) (#6028)
+- docs: dispatch model-fit audit (last 100 jobs) (#6018)
+- docs: domain pack v4 graph-first grounding spec (proposal) (#6006)
+- docs: decision-request issue template, controls and workflow (proposal) (#6012)
+- docs: quota capture and pace-based throttling proposal (#6009)
+- docs: native skill placement DECIDE records (gh:#5371) (#6008)
+- docs: sweep roles mechanism decision brief and DECIDE records (gh:#6000) (#6001)
+
+---
+
 ## [v0.41.1] - 2026-12-18
 ### Added
 - feat: domain pack updater and rollback (gh:#5339) (#5979)
