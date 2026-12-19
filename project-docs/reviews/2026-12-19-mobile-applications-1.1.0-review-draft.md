@@ -3,7 +3,7 @@
 - **Pack ID:** `software_technology/mobile_applications`
 - **Version:** `1.1.0` (`schema_version: "4.0"`)
 - **Status:** `pending owner` (DRAFT STAGE ONLY — gold key NOT frozen/hashed, paid eval gate NOT run, activation state NOT bumped)
-- **Pack Digest (canonical SHA-256):** `f95d5cbe30ea92edd4f3a2216da0cff680de2c9f08d784b9897a6f065cb676d1`
+- **Pack Digest (canonical SHA-256):** `87c5513530fddc2c4a2df442b529228a8b9e6b6a314396032aae064a237dfe92`
 - **Author Harness:** `agy` (story `story-1fe727f0`)
 - **Reviewer Harness:** `pending owner` (cross-harness review & owner sign-off required before activation)
 - **Pack Artifacts:**
@@ -36,9 +36,9 @@ Host environment: macOS (`arm64-apple-macosx27.0.0`, synlynk worktree without An
 | --- | --- | --- | --- |
 | `tool:xcrun` | `xcrun --version` | `0` | `xcrun version 72.` |
 | `tool:swift` | `swift --version` | `0` | `Apple Swift version 6.4.2` |
-| `tool:xcodebuild` | `xcodebuild -version` | `1` | `xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance` |
-| `tool:gradle` | `./gradlew --version` | `127` | `[Errno 2] No such file or directory: './gradlew'` (expected outside Android project root) |
-| `tool:adb` | `adb version` | `127` | `adb` not installed/permitted in sandbox PATH |
+| `tool:xcodebuild` | `xcodebuild -version` | `1` | `xcode-select: error: tool 'xcodebuild' requires Xcode, but active developer directory '/Library/Developer/CommandLineTools' is a command line tools instance` (prerequisite marked in `tools.xcodebuild.install`: requires full `Xcode.app` + `xcode-select`) |
+| `tool:gradle` | `./gradlew --version` | `127` | `[Errno 2] No such file or directory: './gradlew'` / `zsh: no such file or directory: ./gradlew` (prerequisite marked in `tools.gradle.install`: requires Android Gradle project root with `./gradlew` and JDK) |
+| `tool:adb` | `adb version` | `127` | `adb: command not found` outside sandbox / `PermissionError: [Errno 1] Operation not permitted` in sandbox (prerequisite marked in `tools.adb.install`: requires Android SDK Platform-Tools on `PATH`) |
 | `node:mobile:p-offline-queue` | `./gradlew testDebugUnitTest` | `127` | Verified via offline fake `command_runner` in `test_mobile_applications_draft_pipeline_and_offline_fact_check` |
 | `node:mobile:p-android-unit-and-compose-tests` | `./gradlew testDebugUnitTest` | `127` | Verified via offline fake `command_runner` in `test_mobile_applications_draft_pipeline_and_offline_fact_check` |
 | `node:mobile:p-ios-xctest-suite` | `xcodebuild test` | `1` | Requires full Xcode.app; verified via offline fake `command_runner` |

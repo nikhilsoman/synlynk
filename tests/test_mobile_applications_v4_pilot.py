@@ -361,3 +361,29 @@ def test_pending_source_fails_closed_for_freshness_eval_gate_and_activation():
             gate_result=None,
             review_record=None,
         )
+
+
+def test_mobile_applications_tool_prerequisites_and_unactivated_draft_state():
+    raw = _load_raw_pack()
+    pack = validate_pack_dict(raw)
+
+    assert pack.gold_key_ref is None
+    assert set(pack.tools.keys()) == {"xcrun", "swift", "xcodebuild", "gradle", "adb"}
+
+    xcodebuild_install = pack.tools["xcodebuild"].install.lower()
+    assert "xcode.app" in xcodebuild_install
+    assert "xcode-select" in xcodebuild_install
+
+    gradle_install = pack.tools["gradle"].install.lower()
+    assert "android" in gradle_install
+    assert "./gradlew" in gradle_install
+    assert "jdk" in gradle_install
+
+    adb_install = pack.tools["adb"].install.lower()
+    assert "android sdk platform-tools" in adb_install
+    assert "path" in adb_install
+
+    review_path = REPO_ROOT / "synlynk" / "packs" / "reviews" / "mobile_applications.json"
+    review = json.loads(review_path.read_text(encoding="utf-8"))
+    assert review["status"] == "pending_owner_signoff"
+    assert review["owner_signoff"] is None
