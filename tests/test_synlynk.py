@@ -5272,6 +5272,7 @@ def test_generate_todo_md_writes_only_to_current_worktree(git_worktree_repo, tmp
     monkeypatch.chdir(job / "project-docs")
 
     sl.cmd_story_create("Generated docs stay in the calling worktree")
+    sl._generate_todo_md()
 
     assert "Generated docs stay in the calling worktree" in job_todo.read_text()
     assert main_todo.read_text() == original

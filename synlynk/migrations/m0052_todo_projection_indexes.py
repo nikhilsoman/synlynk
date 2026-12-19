@@ -4,15 +4,29 @@ from synlynk.migrations import Migration
 
 
 def _up(conn):
-    for ddl in (
-        "CREATE INDEX IF NOT EXISTS idx_goals_arc_version ON goals(arc_version)",
-        "CREATE INDEX IF NOT EXISTS idx_goal_contributions_story_id ON goal_contributions(story_id)",
-        "CREATE INDEX IF NOT EXISTS idx_goal_contributions_goal_id ON goal_contributions(goal_id)",
-        "CREATE INDEX IF NOT EXISTS idx_goals_status ON goals(status)",
-        "CREATE INDEX IF NOT EXISTS idx_stories_archived_created ON stories(archived_at, created_at)",
-        "CREATE INDEX IF NOT EXISTS idx_stories_goal_id ON stories(goal_id)",
-    ):
-        conn.execute(ddl)
+    # The migration runner also supports ledger-only and legacy databases
+    # that lack some or all of the application projection columns.
+    indexes_by_table = {
+        "goals": (
+            ("idx_goals_arc_version", ("arc_version",)),
+            ("idx_goals_status", ("status",)),
+        ),
+        "goal_contributions": (
+            ("idx_goal_contributions_story_id", ("story_id",)),
+            ("idx_goal_contributions_goal_id", ("goal_id",)),
+        ),
+        "stories": (
+            ("idx_stories_archived_created", ("archived_at", "created_at")),
+            ("idx_stories_goal_id", ("goal_id",)),
+        ),
+    }
+    for table, indexes in indexes_by_table.items():
+        columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, required in indexes:
+            if columns.issuperset(required):
+                conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS {name} ON {table}({', '.join(required)})"
+                )
 
 
 MIGRATION = Migration(version=52, name="todo_projection_indexes", up=_up)

@@ -1456,7 +1456,7 @@ def test_job_status_daemon_jobs_sqlite_and_jobsjs(project_dir, capsys):
         "ended_at": "2026-09-04T10:01:00",
     }])
 
-    sl.cmd_jobs(all_jobs=True)
+    sl.cmd_jobs(all_jobs=True, verify=True)
     out = capsys.readouterr().out
 
     conn = sl._get_db()
