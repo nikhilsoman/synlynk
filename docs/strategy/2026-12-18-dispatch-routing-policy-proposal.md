@@ -83,7 +83,7 @@ This keeps Grok and Muse in every routing table while preventing wasted jobs aga
 
 ### P6. Fix the Codex unpushed-branch gap before judging Codex
 
-12 of 13 Codex implement jobs ended `unpushed_branch` (sandbox push path), so Codex quality is unmeasured, not poor. Until the push path is fixed, `capability_ratings` should not count `unpushed_branch` as a failure for Codex, and the router should not penalise Codex for it. File as its own ticket; it blocks fair comparison for P4.
+12 of 13 Codex terra/luna implement jobs ended `unpushed_branch` (10 terra + 2 luna; the 13th was a terra `failed_verification`). Across all 19 Codex implement rows including sol, 14 ended `unpushed_branch`, 2 `failed`, 2 `failed_verification`, 1 `done`. Either way the cause is the sandbox push path, so Codex quality is unmeasured, not poor. Until the push path is fixed, `capability_ratings` should not count `unpushed_branch` as a failure for Codex, and the router should not penalise Codex for it. File as its own ticket; it blocks fair comparison for P4.
 
 ### P7. Match review depth to the artefact
 
