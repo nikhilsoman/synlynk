@@ -31,6 +31,9 @@ def release(tmp_path, monkeypatch):
         }}}))
         (tmp_path / "CHANGELOG.md").write_text(CHANGELOG)
         (tmp_path / "VERSION").write_text("0.41.0\n")
+        manifest = tmp_path / "clients" / "vscode" / "package.json"
+        manifest.parent.mkdir(parents=True)
+        manifest.write_text(json.dumps({"version": "0.41.0"}))
         git("add", ".")
         git("commit", "-qm", "Release candidate")
         sha = git("rev-parse", "HEAD")
