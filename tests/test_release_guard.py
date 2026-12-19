@@ -54,6 +54,20 @@ def test_release_guard_passes_for_well_formed_tag(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_release_guard_refetches_annotated_tag(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_repo(repo)
+    sha = _commit_version_file(repo, "1.0.0")
+    subprocess.run(["git", "tag", "-a", "v1.0.0", "-m", f"synlynk-release: {sha}"], cwd=repo, check=True)
+    remote = tmp_path / "remote.git"
+    subprocess.run(["git", "clone", "--bare", str(repo), str(remote)], check=True, capture_output=True)
+    subprocess.run(["git", "remote", "add", "origin", str(remote)], cwd=repo, check=True)
+    subprocess.run(["git", "tag", "-f", "v1.0.0", sha], cwd=repo, check=True, capture_output=True)
+    result = subprocess.run([sys.executable, str(SCRIPT), "v1.0.0"], cwd=repo, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_release_guard_fails_without_provenance_marker(tmp_path):
     _init_repo(tmp_path)
     _commit_version_file(tmp_path, "1.0.0")

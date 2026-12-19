@@ -118,6 +118,8 @@ def _check_tag(tag_name: str) -> int:
         print(f"::error::tag {tag_name!r} is not a vX.Y.Z semver tag")
         return 1
 
+    ref = f"refs/tags/{tag_name}"
+    subprocess.run(["git", "fetch", "--force", "origin", f"{ref}:{ref}"], capture_output=True, text=True)
     tag_sha = _run(["git", "rev-parse", f"{tag_name}^{{commit}}"])
 
     annotation = _run(["git", "tag", "-l", "--format=%(contents)", tag_name])
