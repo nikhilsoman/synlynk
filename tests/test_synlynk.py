@@ -5246,9 +5246,10 @@ def test_generate_todo_md_marks_done_stories(project_dir):
     assert "- [x]" in todo
 
 
-def test_cmd_story_create_generates_todo_md(project_dir):
-    """cmd_story_create automatically regenerates todo.md."""
+def test_cmd_story_create_generates_todo_md_with_opt_in(project_dir, monkeypatch):
     import synlynk as sl
+
+    monkeypatch.setenv("SYNLYNK_DEFER_TODO_MD", "0")
     sl.cmd_story_create("Auto-sync check")
     todo = (project_dir / "project-docs" / "todo.md").read_text()
     assert "Auto-sync check" in todo

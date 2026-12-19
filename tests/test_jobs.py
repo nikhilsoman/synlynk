@@ -3836,6 +3836,14 @@ def test_reconcile_daemon_jobs_settles_unpushed_branch_after_retry_cap(project_d
     monkeypatch.setattr(jobs_mod, "local_commits_pushed", lambda *a, **k: False)
     monkeypatch.setattr(jobs_mod, "github_branch_effect_verified", lambda *a, **k: None)
 
+    monkeypatch.delenv("SYNLYNK_JOBS_LIVE_VERIFY", raising=False)
+    jobs_mod.cmd_jobs(all_jobs=True)
+    conn = sl._get_db()
+    assert conn.execute(
+        "SELECT status FROM daemon_jobs WHERE job_id=?", (job_id,)
+    ).fetchone() == ("running",)
+    conn.close()
+
     jobs_mod._reconcile_daemon_jobs()
 
     conn = sl._get_db()

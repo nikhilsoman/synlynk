@@ -5773,11 +5773,12 @@ def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
     behind by a prior daemon crash are adopted (still-alive PID) or settled
     through this same path rather than a divergent startup-only rule.
 
-    gh:#5930: ``allow_network=False`` performs local-only settlement (process
-    exit, worktree git state, flat-file events). Live GitHub verification is
-    skipped so read-only surfaces never spawn ``gh``; the daemon tick (which
-    passes ``allow_network=True``) persists verified outcomes to state.db.
+    Without network access, leave settlement to the daemon. Even local
+    terminal evidence can be superseded by GitHub branch or write evidence.
     """
+    if not allow_network:
+        return
+
     owns_conn = conn is None
     conn = conn if conn is not None else _pkg("_get_db")()
     try:
@@ -6656,7 +6657,8 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             return "?"
 
     def _render_legacy_jobs() -> None:
-        _pkg("_reconcile_jobs")()
+        if live_verify:
+            _pkg("_reconcile_jobs")()
         jobs = _load_jobs()
         if not jobs:
             print("No jobs found. Use `synlynk dispatch <agent> --task <task>` to start one.")

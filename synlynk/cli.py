@@ -2713,7 +2713,8 @@ def _dispatch_command(argv=None) -> None:
         try:
             from synlynk.upgrade import check_for_updates_background, get_update_notice
 
-            check_for_updates_background()
+            if selected_command not in {"jobs", "status"}:
+                check_for_updates_background()
             notice = get_update_notice()
             if notice and sys.stderr.isatty() and not any(t in cli_tokens for t in ["--json", "pack", "--raw"]):
                 print(f"\n  {notice}\n", file=sys.stderr)
@@ -2841,7 +2842,8 @@ def _dispatch_command(argv=None) -> None:
         and _cmd_name != "report"
         and (_repo_initialized or _cmd_name != "init")
     ):
-        _reconcile_jobs()
+        if _cmd_name not in {"jobs", "status"}:
+            _reconcile_jobs()
         try:
             from synlynk.capability_watch import spawn_staleness_check_thread
             from synlynk import _get_db, load_config
