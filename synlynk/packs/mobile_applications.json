@@ -1801,7 +1801,7 @@
     "xcodebuild": {
       "name": "Xcode Build Tool",
       "bin": "xcodebuild",
-      "install": "Install Xcode from Mac App Store",
+      "install": "Prerequisite: install full Xcode.app from the Mac App Store and select it via 'sudo xcode-select -s /Applications/Xcode.app/Contents/Developer' (Command Line Tools alone exit 1).",
       "version_range": ">=15.0.0",
       "platform": [
         "macos"
@@ -1818,7 +1818,7 @@
     "gradle": {
       "name": "Gradle Wrapper",
       "bin": "./gradlew",
-      "install": "Committed via Gradle wrapper in Android repo",
+      "install": "Prerequisite: run from an Android Gradle project root containing the committed ./gradlew wrapper script and a JDK on PATH (exits 127 / FileNotFoundError outside an Android repo).",
       "version_range": ">=8.0.0",
       "platform": [
         "linux",
@@ -1837,7 +1837,7 @@
     "adb": {
       "name": "Android Debug Bridge",
       "bin": "adb",
-      "install": "Android SDK Platform-Tools",
+      "install": "Prerequisite: install Android SDK Platform-Tools (adb) on PATH (exits 127 when absent; 'adb logcat -d' also requires a connected Android device or emulator).",
       "version_range": ">=34.0.0",
       "platform": [
         "linux",
