@@ -183,7 +183,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:46981a682efca62fb77124a103fa5aa7075a16cc29da42bf389cf10a77dca152"
+        "content_hash": "pending:unfetched"
       },
       "s2": {
         "type": "source",
@@ -197,7 +197,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:d081deea15bb147cfa2b49ce6c988c057f8c43d8f9ccfca396573c8776d7d33e"
+        "content_hash": "pending:unfetched"
       },
       "s3": {
         "type": "source",
@@ -211,7 +211,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:c3df0309e98c6eaf528fb22c335362d70f8dc9c8e1135aa586b0301818528aee"
+        "content_hash": "pending:unfetched"
       },
       "s4": {
         "type": "source",
@@ -225,7 +225,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:324227223298863d3fae1f7fe7663cde357cca3c9b4271b5caf085bfebc23a4c"
+        "content_hash": "pending:unfetched"
       },
       "s5": {
         "type": "source",
@@ -239,7 +239,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:9ad33fb6b9e380602bdbffc0619f5a91f486b792808196c9227098fbd1bc3103"
+        "content_hash": "pending:unfetched"
       },
       "s6": {
         "type": "source",
@@ -253,7 +253,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:74fbc60594dca6c41c9f9938b8b429a8b9293a355c05b5b0eba38d4728a2d540"
+        "content_hash": "pending:unfetched"
       },
       "s7": {
         "type": "source",
@@ -267,7 +267,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:456ba29d207802b6aa5ec67ca529b65fb20f1722fc8c8951dd65cd4d9cdde859"
+        "content_hash": "pending:unfetched"
       },
       "s8": {
         "type": "source",
@@ -281,7 +281,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:2499d18ae7461dc5a557af62d3fc2c5b16024826ae6d8248272060f254bd6562"
+        "content_hash": "pending:unfetched"
       },
       "s9": {
         "type": "source",
@@ -295,7 +295,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:0dc49534d86bc527b283345adba431f584bc3fe80a3f3d4e7688c30db3d590d5"
+        "content_hash": "pending:unfetched"
       },
       "s10": {
         "type": "source",
@@ -309,7 +309,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:19d7776235bddac09dedc605217adf3cb5e810e52c26ab5b76226d9d113827b3"
+        "content_hash": "pending:unfetched"
       },
       "s11": {
         "type": "source",
@@ -323,7 +323,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:81f94f0953f40e9020669fd4828475e0b1d15e4a17ead3dfb20b0e3b882ea636"
+        "content_hash": "pending:unfetched"
       },
       "s12": {
         "type": "source",
@@ -337,7 +337,7 @@
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
         "status": "verified",
-        "content_hash": "sha256:9972be940fe34dd853f3d3df1a9ef24f7c0eeaa6367b65769f9c79e71d0e4142"
+        "content_hash": "pending:unfetched"
       },
       "mobile:c-udf-architecture": {
         "type": "concept",

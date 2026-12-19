@@ -4,13 +4,34 @@ from __future__ import annotations
 
 import json
 import re
+from copy import deepcopy
 from datetime import date
 from pathlib import Path
 
-from synlynk.domain_pack_content import build_draft_pack, fact_check_pack
+import pytest
+
+from synlynk.domain_pack_content import (
+    ContentPipelineError,
+    ReviewRecordError,
+    build_draft_pack,
+    check_pack_freshness,
+    create_review_record,
+    fact_check_pack,
+    freeze_gold_key,
+    gold_key_ref_for_draft,
+    propose_gold_key,
+    GoldKeyItem,
+)
+from synlynk.domain_pack_creator import BuildError, _build_v4_gate_bundle
 from synlynk.domain_pack_loader import load_builtin_pack
 from synlynk.domain_pack_query import explain_node, query_domain_pack
-from synlynk.domain_pack_schema import validate_pack_dict
+from synlynk.domain_pack_schema import (
+    ValidationError,
+    is_genuine_source_hash,
+    is_pending_source_hash,
+    is_valid_source_content_hash,
+    validate_pack_dict,
+)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 PACK_PATH = REPO_ROOT / "synlynk" / "packs" / "mobile_applications.json"
@@ -113,8 +134,11 @@ def test_mobile_applications_sources_link_blocks_and_local_cards():
     for sid, src in sources.items():
         assert src.url.startswith("https://"), f"Source {sid} must use https url"
         assert src.publisher.strip()
-        assert re.fullmatch(r"sha256:[0-9a-f]{64}", src.content_hash), (
-            f"Source {sid} content_hash must be a 64-hex sha256 digest, got {src.content_hash!r}"
+        assert is_valid_source_content_hash(src.content_hash), (
+            f"Source {sid} content_hash must be sha256:<64-hex> or pending:<marker>, got {src.content_hash!r}"
+        )
+        assert src.content_hash == "pending:unfetched", (
+            f"Draft source {sid} must use explicit pending:unfetched marker until fetched, got {src.content_hash!r}"
         )
         assert src.status == "verified"
 
@@ -245,3 +269,95 @@ def test_pilot_acceptance_e2e_prompt_runs_per_platform_offline(tmp_path):
     assert Path(ios_run["triage"]["signed_artifact"]).exists()
     assert ios_run["triage"]["signing_verified"] is True
     assert "dSYM" in ios_run["triage"]["crash_triage"]
+
+
+@pytest.mark.parametrize(
+    "bad_hash",
+    [
+        "",
+        "   ",
+        "sha256:abc123",
+        "sha256:" + "A" * 64,
+        "sha256:" + "0" * 63,
+        "pending:",
+        "pending:   ",
+        "md5:0123456789abcdef0123456789abcdef",
+        "unfetched",
+    ],
+)
+def test_source_content_hash_rejects_invalid_values(bad_hash):
+    assert not is_valid_source_content_hash(bad_hash)
+    raw = deepcopy(_load_raw_pack())
+    raw["graph"]["nodes"]["s1"]["content_hash"] = bad_hash
+    with pytest.raises(ValidationError, match="content_hash"):
+        validate_pack_dict(raw)
+
+
+def test_source_content_hash_accepts_genuine_sha256_and_pending_markers():
+    genuine = "sha256:" + "a" * 64
+    assert is_genuine_source_hash(genuine)
+    assert not is_pending_source_hash(genuine)
+    assert is_valid_source_content_hash(genuine)
+
+    pending = "pending:unfetched"
+    assert is_pending_source_hash(pending)
+    assert not is_genuine_source_hash(pending)
+    assert is_valid_source_content_hash(pending)
+
+    raw = deepcopy(_load_raw_pack())
+    raw["graph"]["nodes"]["s1"]["content_hash"] = genuine
+    raw["graph"]["nodes"]["s2"]["content_hash"] = pending
+    pack = validate_pack_dict(raw)
+    assert pack.graph is not None
+    assert pack.graph.nodes["s1"].content_hash == genuine
+    assert pack.graph.nodes["s2"].content_hash == pending
+
+
+def test_pending_source_fails_closed_for_freshness_eval_gate_and_activation():
+    raw = deepcopy(_load_raw_pack())
+    # Ensure at least one source is pending:unfetched
+    raw["graph"]["nodes"]["s1"]["content_hash"] = "pending:unfetched"
+
+    freshness = check_pack_freshness(
+        raw,
+        as_of=date(2026, 12, 19),
+        last_eval_date=date(2026, 12, 19),
+    )
+    assert freshness.fresh is False
+    assert "s1" in freshness.pending_sources
+
+    gk = freeze_gold_key(
+        propose_gold_key(
+            "software_technology/mobile_applications",
+            "1.1.0",
+            [
+                GoldKeyItem(
+                    id="gk-1",
+                    prompt="How should offline writes be persisted?",
+                    expected_answer="Persist mutations in a local queue before network sync.",
+                    critical_nodes=["mobile:p-offline-queue"],
+                )
+            ],
+        )
+    )
+    raw["gold_key_ref"] = gold_key_ref_for_draft(gk)
+
+    with pytest.raises(ReviewRecordError, match="pending"):
+        create_review_record(
+            raw,
+            gold_key_sha256=gk.sha256,
+            author_harness="agy",
+            reviewer_harness="claude",
+            owner_signoff="nikhilsoman",
+            fact_check_passed=True,
+            eval_gate_passed=True,
+        )
+
+    with pytest.raises(BuildError, match="pending"):
+        _build_v4_gate_bundle(
+            raw,
+            gold_key=gk,
+            fact_check=None,
+            gate_result=None,
+            review_record=None,
+        )

@@ -1,9 +1,11 @@
+import hashlib
 import json
 import os
 import socket
 import sqlite3
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -81,9 +83,12 @@ def prepare(root, version="2.0.0", *, build=None, **review):
 
     db = enroll(root)
     build = build or request(version)
-    candidate = dict(build.candidate)
+    candidate = deepcopy(build.candidate)
     v4_kwargs = {}
     if str(candidate.get("schema_version")) == "4.0":
+        for nid, node in (candidate.get("graph") or {}).get("nodes", {}).items():
+            if isinstance(node, dict) and node.get("type") == "source" and str(node.get("content_hash", "")).startswith("pending:"):
+                node["content_hash"] = "sha256:" + hashlib.sha256(nid.encode("utf-8")).hexdigest()
         pack_id = f"{candidate['industry']}/{candidate['domain']}"
         gk = freeze_gold_key(
             propose_gold_key(

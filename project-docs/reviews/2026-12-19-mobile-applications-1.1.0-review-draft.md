@@ -3,7 +3,7 @@
 - **Pack ID:** `software_technology/mobile_applications`
 - **Version:** `1.1.0` (`schema_version: "4.0"`)
 - **Status:** `pending owner` (DRAFT STAGE ONLY — gold key NOT frozen/hashed, paid eval gate NOT run, activation state NOT bumped)
-- **Pack Digest (canonical SHA-256):** `8a5f82bf1a73bd5b37b08b835bf5c070d516c34dc098989e3719d7983af0f3dd`
+- **Pack Digest (canonical SHA-256):** `f95d5cbe30ea92edd4f3a2216da0cff680de2c9f08d784b9897a6f065cb676d1`
 - **Author Harness:** `agy` (story `story-1fe727f0`)
 - **Reviewer Harness:** `pending owner` (cross-harness review & owner sign-off required before activation)
 - **Pack Artifacts:**
@@ -44,6 +44,24 @@ Host environment: macOS (`arm64-apple-macosx27.0.0`, synlynk worktree without An
 | `node:mobile:p-ios-xctest-suite` | `xcodebuild test` | `1` | Requires full Xcode.app; verified via offline fake `command_runner` |
 | `node:mobile:d-android-aab-signing` | `apksigner verify --print-certs app-internal-release.aab` | `127` | `apksigner` absent in sandbox; verified via offline fake `command_runner` |
 | `node:mobile:p-ios-internal-testflight` | `codesign --verify --deep --strict AppInternal.ipa` | `1` | `AppInternal.ipa: No such file or directory`; verified via offline fake `command_runner` |
+
+## Source Digests (`pending:unfetched`)
+
+Source `content_hash` digests are NOT yet pinned from fetched page bytes; all 12 source nodes carry `"content_hash": "pending:unfetched"` and are pending a network fetch by the owner-gated freshness check (`domain_pack_updater.py`). Activation, review-record attestation, and eval-gate readiness fail closed while any source remains `pending:`.
+
+Pending source URLs (12):
+1. `s1`: https://developer.android.com/topic/architecture
+2. `s2`: https://developer.android.com/develop/ui/compose/state
+3. `s3`: https://developer.android.com/training/dependency-injection/hilt-android
+4. `s4`: https://developer.android.com/kotlin/coroutines/coroutines-best-practices
+5. `s5`: https://developer.android.com/topic/architecture/data-layer/offline-first
+6. `s6`: https://developer.android.com/topic/performance/baselineprofiles/overview
+7. `s7`: https://developer.android.com/studio/publish/app-signing
+8. `s8`: https://developer.apple.com/documentation/swiftui/managing-model-data-in-your-app
+9. `s9`: https://docs.swift.org/swift-book/documentation/the-swift-programming-language/concurrency/
+10. `s10`: https://developer.apple.com/documentation/xctest
+11. `s11`: https://developer.apple.com/documentation/xcode/diagnosing-issues-using-crash-reports-and-device-logs
+12. `s12`: https://mas.owasp.org/MASVS/
 
 ## Contested Gold-Key Items (`pending owner`)
 
