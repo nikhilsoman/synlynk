@@ -59,6 +59,23 @@ def token_valid(conn: sqlite3.Connection, token: str) -> bool:
     return _current_token(conn, token)
 
 
+def verify_admission(conn, admission) -> bool:
+    """True when a previously issued admission token and request key are still current."""
+    if not isinstance(admission, dict) or not admission.get("admitted"):
+        return False
+    attempt_id = admission.get("attempt_id")
+    token = admission.get("token")
+    request_key = admission.get("request_key")
+    if not attempt_id or not token or not request_key or not token_valid(conn, token):
+        return False
+    row = conn.execute(
+        """SELECT request_key FROM attempts
+           WHERE attempt_id=? AND token=? AND status='active'""",
+        (attempt_id, token),
+    ).fetchone()
+    return row is not None and row[0] == request_key
+
+
 @contextmanager
 def _write_transaction(conn):
     # Callers must enter outside any transaction: admission reserves the write

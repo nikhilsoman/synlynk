@@ -20,8 +20,8 @@
     },
     "reasoning": {
       "claude": "claude-opus-5",
-      "agy": "claude-opus-4-6-thinking",
-      "codex": "gpt-5.6-sol",
+      "agy": "gemini-4-hydrogen-high",
+      "codex": "gpt-6.2-sol",
       "grok": "grok-4.7",
       "local": "Ornith-1.0-9B-4bit"
     }
@@ -229,6 +229,18 @@
       "rates": {
         "input_per_1k": 0.0001,
         "output_per_1k": 0.0004
+      },
+      "entitlement_tier": "included_in_base"
+    },
+    {
+      "model_id": "gpt-6.2-sol",
+      "family": "gpt-6",
+      "harness": "codex",
+      "context_window": 128000,
+      "max_output": 16384,
+      "rates": {
+        "input_per_1k": 0.004,
+        "output_per_1k": 0.02
       },
       "entitlement_tier": "included_in_base"
     },

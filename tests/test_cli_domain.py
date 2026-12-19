@@ -149,4 +149,4 @@ def test_domain_enrollment_hides_legacy_sidecar(tmp_path, monkeypatch):
     result = _run_domain(tmp_path, "enroll")
     assert result.returncode == 0, result.stderr + result.stdout
     assert "not compiled" in _run_domain(tmp_path, "status").stdout
-    assert "Version: 1.0.0" in _run_domain(tmp_path, "inspect", "mobile_applications").stdout
+    assert "Version: 1.1.0" in _run_domain(tmp_path, "inspect", "mobile_applications").stdout

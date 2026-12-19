@@ -30,18 +30,18 @@ def test_dispatch_uses_reviewed_generation_through_rollback(workspace):
         return synthesize_sub3k_context_pack(str(workspace), task_text="Main ui layout implementation")
 
     _, draft, reviewer = prepare(workspace)
-    assert "Domain Task Slice" not in dispatch()
-    approve(workspace, draft, reviewer)
+    assert "### Domain Grounding: `mobile_applications`" not in dispatch()
+    approve(workspace, draft, reviewer, accept_breaking=True)
     first = activate(workspace, draft)
     assert "stale-legacy-tool" not in dispatch()
-    assert "Domain Task Slice" in dispatch()
+    assert "### Domain Grounding: `mobile_applications`" in dispatch()
 
     _, draft, reviewer = prepare(workspace, "3.0.0")
-    approve(workspace, draft, reviewer)
+    approve(workspace, draft, reviewer, accept_breaking=True)
     activate(workspace, draft)
     rollback(workspace, first, "restore reviewed baseline")
     assert "stale-legacy-tool" not in dispatch()
-    assert "Domain Task Slice" in dispatch()
+    assert "### Domain Grounding: `mobile_applications`" in dispatch()
     graph = compile_domain_graph(str(workspace), load_builtin_pack("mobile_applications"))
     assert graph["pack"]["version"] == "2.0.0"
     assert json.loads(legacy.read_text())["pack"]["version"] == "99.0.0"

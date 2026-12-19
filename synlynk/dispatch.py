@@ -306,12 +306,40 @@ _DEFAULT_MODELS_BY_TIER = {
     },
     MODEL_TIER_REASONING: {
         "claude": "claude-opus-5-5",
-        "agy": "claude-opus-4-6-thinking",
-        "codex": "gpt-5.6-luna",
+        "agy": "gemini-4-hydrogen-high",
+        "codex": "gpt-6.2-sol",
         "grok": "grok-4.7",
         "local": "deepseek-r1",
     },
 }
+
+_DENIED_HARNESS_MODEL_PAIRS = {
+    ("agy", "claude-opus-4-6-thinking"): (
+        "claude-opus-4-6-thinking is not supported on the agy harness (always fails; #2592). "
+        "Use gemini-4-hydrogen-high or omit --model."
+    ),
+}
+
+_CODE_WRITING_TASK_TYPES = frozenset({
+    "implement",
+    "test",
+    "refactor",
+    "cli-plumbing",
+    "infra",
+    "js",
+    "canvas",
+})
+
+_HAIKU_MIN_IMPLEMENT_BRIEF_CHARS = 300
+
+
+def _is_haiku_model(model_id: Optional[str]) -> bool:
+    """Return True if model_id is a Haiku-class (FAST tier Claude) model."""
+    normalized = (model_id or "").strip().lower()
+    if not normalized:
+        return False
+    fast_claude = _DEFAULT_MODELS_BY_TIER.get(MODEL_TIER_FAST, {}).get("claude", "").lower()
+    return "haiku" in normalized or (bool(fast_claude) and normalized == fast_claude)
 
 
 def _preflight_local_silent(config_path=None) -> bool:
@@ -798,13 +826,17 @@ def resolve_model_tier(
     Tier 3 reserves frontier reasoning for architecture/spec/root-cause work.
     """
     text = (task or "").lower()
+    normalized_task_type = (task_type or "").strip().lower()
     reasoning_terms = ("architecture", "architectural", "spec", "reasoning", "root cause", "forensic")
-    if role in {"architect", "pm", "tpm"} or task_type in {"spec", "architecture", "forensics", "reasoning"}:
+    if role in {"architect", "pm", "tpm"} or normalized_task_type in {"spec", "architecture", "forensics", "reasoning"}:
         return MODEL_TIER_REASONING
     if any(term in text for term in reasoning_terms):
         return MODEL_TIER_REASONING
-    if impact_score > 12 or len(_impact_targets(task)) > 1 or any(
-        term in text for term in ("multi-file", "repo-wide", "refactor")
+    if (
+        impact_score > 12
+        or len(_impact_targets(task)) > 1
+        or any(term in text for term in ("multi-file", "repo-wide", "refactor"))
+        or normalized_task_type in _CODE_WRITING_TASK_TYPES
     ):
         tier = MODEL_TIER_PRO
     else:
@@ -894,6 +926,28 @@ def resolve_dispatch_model(
                 pass
         if not resolved_model:
             resolved_model = resolve_tier_model(tier, harness, repo_path=repo_root)
+
+    pair = ((harness or "").strip().lower(), (resolved_model or "").strip().lower())
+    deny_reason = _DENIED_HARNESS_MODEL_PAIRS.get(pair)
+    if deny_reason is not None:
+        raise ValueError(
+            f"Denied (harness, model) pair ({harness!r}, {resolved_model!r}): {deny_reason}"
+        )
+
+    normalized_task_type = (task_type or "").strip().lower()
+    task_len = len((task or "").strip())
+    if (
+        normalized_task_type in {"implement", "test"}
+        and _is_haiku_model(resolved_model)
+        and task_len < _HAIKU_MIN_IMPLEMENT_BRIEF_CHARS
+    ):
+        raise ValueError(
+            f"Refusing Haiku-class model {resolved_model!r} for task_type={normalized_task_type!r} "
+            f"with a short brief ({task_len} chars < {_HAIKU_MIN_IMPLEMENT_BRIEF_CHARS}): "
+            "Haiku-class models have a high failure rate on underspecified implement/test tasks. "
+            f"Write a fuller brief (at least {_HAIKU_MIN_IMPLEMENT_BRIEF_CHARS} characters) "
+            "or choose another model."
+        )
 
     return {
         "harness": harness,
@@ -5186,7 +5240,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    full_context: bool = False,
                    pin_harness: bool = False,
                    review_head: Optional[str] = None,
-                   override_wip: Optional[str] = None) -> dict:
+                   override_wip: Optional[str] = None,
+                   admission: Optional[dict] = None) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5217,6 +5272,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             db_conn=None, _startup_failover=_startup_failover, pr=pr,
             skip_permissions=skip_permissions, container_image=None,
             local_pilot_requested=False, override=override, override_wip=override_wip,
+            admission=admission,
         )
     if local_pilot_receipt:
         if (
@@ -5895,6 +5951,22 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     ):
         flags = flags + ["--sandbox", DISPATCH_GROK_SANDBOX_PROFILE]
     declared_requires = _normalize_dispatch_requires(requires=requires, requires_gh_write=requires_gh_write)
+
+    def _abandon_leaked_admission() -> None:
+        """Release a caller-supplied admission on any exit before the
+        verification block (coordination_token assignment) runs — otherwise
+        the story stays owned for the full lease with nothing to release it.
+        """
+        if admission is not None:
+            from synlynk import coordinator as _coordinator
+
+            try:
+                _coordinator.abandon_dispatch(dconn, admission.get("token"))
+            except Exception:
+                logging.getLogger("synlynk").warning(
+                    "Could not abandon supplied admission for dispatch %s", job_id,
+                )
+
     if not skip_preflight:
         # Core 4: missing instruction file is a hard preflight fail unless --force-agent
         try:
@@ -5932,6 +6004,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             requires=declared_requires,
         )
         if not capability_gate.get("passed", False):
+            _abandon_leaked_admission()
             return capability_gate
         if capability_gate.get("status") == "degraded":
             print(f"  ⚠ capability gate degraded: {capability_gate.get('reason')}")
@@ -5971,15 +6044,33 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             owner, repo = _pkg("detect_remote_owner_repo")()
             if owner and repo:
                 review_repository = f"{owner}/{repo}"
-        admission = coordinator.gate_dispatch(
-            dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
-            request_key=f"dispatch:{job_id}:{time.time_ns()}",
-            role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
-            head_revision=review_dispatch_head or review_head, pr_number=review_pr, harness=agent,
-            override=override, legacy_story=True,
-            scope_paths=reservation_paths if task_type != "review" else (),
-            review_repository=review_repository,
-        )
+        if admission is not None:
+            if not coordinator.verify_admission(dconn, admission):
+                if capacity_reservation_id is not None:
+                    from synlynk.quota import _release_reservation
+
+                    try:
+                        _release_reservation(dconn, capacity_reservation_id)
+                    except sqlite3.Error:
+                        logging.getLogger("synlynk").warning(
+                            "Could not release capacity for stale admission %s", job_id,
+                        )
+                if owns_dconn and dconn is not None:
+                    dconn.close()
+                return {
+                    "passed": False, "status": "blocked", "coordination_reason": "stale_admission",
+                    "reason": "Coordination stale_admission: supplied admission is no longer current",
+                }
+        else:
+            admission = coordinator.gate_dispatch(
+                dconn, alias=alias, owner_session=f"dispatch:{agent}:{job_id}",
+                request_key=f"dispatch:{job_id}:{time.time_ns()}",
+                role=resolved_agent_role, purpose="review" if task_type == "review" else "build",
+                head_revision=review_dispatch_head or review_head, pr_number=review_pr, harness=agent,
+                override=override, legacy_story=True,
+                scope_paths=reservation_paths if task_type != "review" else (),
+                review_repository=review_repository,
+            )
         if not admission["admitted"]:
             if capacity_reservation_id is not None:
                 from synlynk.quota import _release_reservation
@@ -6008,6 +6099,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             sentinel_path = os.path.join(".synlynk", "sentinel.md")
             write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
             write_alert("CRITICAL", preflight["sentinel"], preflight["reason"], sentinel_path)
+            _abandon_leaked_admission()
             if preflight["sentinel"] == PREFLIGHT_BLOCKED:
                 error = f"{PREFLIGHT_BLOCKED}: {preflight['reason']}"
                 _record_new_preflight_block(dconn, job_id, agent, task, story_id, error)
@@ -6017,6 +6109,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         sentinel_path = os.path.join(".synlynk", "sentinel.md")
         write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
         write_alert("CRITICAL", "HARNESS_PREFLIGHT_FAIL", str(preflight), sentinel_path)
+        _abandon_leaked_admission()
         raise RuntimeError(f"Dispatch blocked — preflight failed: {preflight}")
 
     load_profile = _pkg("_load_agent_profile")
@@ -6755,6 +6848,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 routing_fallback=failover_route,
                 override=override,
                 override_wip=override_wip,
+                admission=admission,
             )
 
     if local_pilot_receipt:

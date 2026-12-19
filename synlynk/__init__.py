@@ -1300,6 +1300,10 @@ def _apply_workspace_defaults(config: dict) -> dict:
         "dr_sync_path": None,
         "mode": "solo",
         "issue_tracking": "state_db_only",
+        "coordination": {
+            "reservations": {"mode": "observe"},
+            "overlap": {"mode": "observe"},
+        },
     }
     if not isinstance(config, dict):
         config = {}
@@ -1331,6 +1335,15 @@ def _apply_workspace_defaults(config: dict) -> dict:
         config["swarm_runners"]["hetzner"] = {}
     for key, val in swarm_defaults["hetzner"].items():
         config["swarm_runners"]["hetzner"].setdefault(key, val)
+    if not isinstance(config.get("coordination"), dict):
+        config["coordination"] = {}
+    # Epic stays unset until the pilot owner records it. Overlap modes start in observe.
+    for section in ("reservations", "overlap"):
+        node = config["coordination"].get(section)
+        if not isinstance(node, dict):
+            node = {}
+            config["coordination"][section] = node
+        node.setdefault("mode", "observe")
     return config
 
 
