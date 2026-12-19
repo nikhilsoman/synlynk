@@ -293,6 +293,8 @@ def test_stale_snapshot_is_unknown_until_calibrate_fallback():
         "source": "calibrate",
         "resets_at": None,
         "captured_at": None,
+        "aged": False,
+        "aged_seconds": None,
     }
 
 
@@ -310,6 +312,35 @@ def test_fresh_poller_row_with_old_log_age_is_unknown():
     status = window_status(conn, "codex", "weekly", now=datetime(2026, 10, 10, 0, 0, tzinfo=timezone.utc))
     assert status["state"] == "unknown"
     assert status["reason"] == "stale"
+
+
+def test_aged_weekly_snapshot_is_visible_and_eligible_until_reset():
+    from synlynk.quota_capture import (
+        WindowReading, federated_rows, format_federated_text, insert_snapshots,
+        prefer_harness_by_weekly_headroom, window_status,
+    )
+
+    conn = _snapshots_db()
+    captured = "2026-10-10T00:00:00Z"
+    reset = "2026-10-10T05:00:00Z"
+    insert_snapshots(
+        conn, "grok", [WindowReading(window, 14.0, reset, captured) for window in ("weekly", "5h")],
+        source="poller", job_id=None, captured_at=captured, staleness_by_window={},
+    )
+    fresh = datetime(2026, 10, 10, tzinfo=timezone.utc)
+    before = fresh.replace(hour=4)
+    after = fresh.replace(hour=5, second=1)
+    weekly, five = federated_rows(conn, now=before, registry={"grok": {}})
+    assert weekly["state"] == "known"
+    assert weekly["used_percent"] == 14.0
+    assert weekly["aged"] is True
+    assert weekly["aged_seconds"] == 14400
+    assert weekly["source"] == "aged"
+    assert "14.0*" in format_federated_text([weekly])
+    assert five["state"] == "unknown"
+    assert window_status(conn, "grok", "weekly", now=after)["state"] == "unknown"
+    assert window_status(conn, "grok", "weekly", now=fresh)["aged"] is False
+    assert prefer_harness_by_weekly_headroom("claude", ["grok"], conn, now=before) == "grok"
 
 
 def test_missing_snapshot_is_unknown_not_zero():
