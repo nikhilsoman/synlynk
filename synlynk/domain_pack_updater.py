@@ -5,24 +5,29 @@ from __future__ import annotations
 import hashlib
 import json
 from copy import deepcopy
-from datetime import date
+from dataclasses import asdict, dataclass, field
+from datetime import date, datetime, timezone
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable, Optional
 
 from synlynk import domain_pack_activation as gate
 from synlynk.domain_pack_composition import (
     ComposedPack, _read, _version_key, canonical_json, compose,
 )
+from synlynk.domain_pack_content import (
+    check_pack_freshness,
+    _parse_iso_date,
+)
 from synlynk.domain_pack_creator import (
     BudgetMeter, BuildError, BuildRequest, _reserve, digest, stage,
 )
 from synlynk.domain_pack_loader import load_builtin_pack
-from synlynk.domain_pack_schema import validate_pack_dict
+from synlynk.domain_pack_schema import GraphNode, ValidationError, validate_pack_dict
 from synlynk.domaingraph import compile_candidate_graph
 
 
 _ADDITIVE_MAPS = {
-    "stacks", "functions", "workflows", "tasks", "interfaces",
+    "stacks", "functions", "workflows", "tasks", "interfaces", "nodes", "tools",
 }
 _EDITORIAL = {"description", "display_name"}
 
@@ -31,6 +36,11 @@ def _change_level(old, new, *, field="", definitions=False) -> int:
     if old == new or field in _EDITORIAL:
         return 0
     if isinstance(old, dict) and isinstance(new, dict) and old.keys() <= new.keys():
+        if field == "graph":
+            return max(
+                _change_level(old[key], new[key], field=key, definitions=(key in _ADDITIVE_MAPS))
+                for key in old
+            )
         if old.keys() != new.keys() and not definitions:
             return 2
         return max(
@@ -39,7 +49,7 @@ def _change_level(old, new, *, field="", definitions=False) -> int:
                              definitions=not definitions and key in _ADDITIVE_MAPS)
                for key in old]
         )
-    if field == "competencies" and new[:len(old)] == old:
+    if field in ("competencies", "edges", "link_blocks") and isinstance(old, list) and isinstance(new, list) and new[:len(old)] == old:
         return 1
     return 2
 
@@ -250,3 +260,213 @@ def drift_check(
 def rollback(workspace: str | Path, target_generation: str, reason: str, actor: int) -> str:
     """Restore a reviewed immutable generation as the authenticated owner."""
     return gate.rollback(workspace, target_generation, reason, actor=actor)
+
+
+@dataclass(frozen=True)
+class SourceFetchResult:
+    """Result from an injectable source fetcher (no network in tests)."""
+
+    reachable: bool = True
+    content_hash: str = ""
+    passage: str = ""
+    content: str = ""
+
+
+@dataclass(frozen=True)
+class SourceCheckResult:
+    """Per-source citation verification outcome."""
+
+    source_id: str
+    url: str
+    reachable: bool
+    hash_drifted: bool
+    expired: bool
+    status: str
+    passage_supported: bool
+    unsupported_claims: list[str] = field(default_factory=list)
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class UpdaterQAReport:
+    """Outcome of v4 Updater QA over citation reachability, hash drift, expiry, and passage support."""
+
+    passed: bool
+    offline: bool
+    expired_sources: list[str] = field(default_factory=list)
+    drifted_sources: list[str] = field(default_factory=list)
+    unreachable_sources: list[str] = field(default_factory=list)
+    unverified_sources: list[str] = field(default_factory=list)
+    unsupported_claims: list[dict[str, str]] = field(default_factory=list)
+    source_checks: list[SourceCheckResult] = field(default_factory=list)
+    needs_reeval: bool = False
+    diff_for_review: Optional[dict[str, Any]] = None
+
+
+def _resolve_fetched_hash(fetched: SourceFetchResult) -> str:
+    if fetched.content_hash.strip():
+        return fetched.content_hash.strip()
+    if fetched.content:
+        return "sha256:" + hashlib.sha256(fetched.content.encode("utf-8")).hexdigest()
+    return ""
+
+
+def updater_qa(
+    raw_pack: dict[str, Any],
+    *,
+    fetcher: Optional[Callable[[GraphNode], SourceFetchResult]] = None,
+    passage_verifier: Optional[Callable[[GraphNode, GraphNode, str], tuple[bool, str]]] = None,
+    as_of: Optional[date] = None,
+    last_eval_date: Optional[date] = None,
+) -> UpdaterQAReport:
+    """Check citation reachability, hash drift, expiry, and passage support for a v4 pack.
+
+    When ``fetcher`` is None (offline mode), sources are marked ``unverified``
+    and the result is flagged ``offline=True`` without blocking local work.
+    Expired, drifted, unreachable, or unsupported sources fail Updater QA and
+    open a ``diff_for_review`` requiring a release-gate rerun.
+    """
+    try:
+        pack = validate_pack_dict(raw_pack)
+    except ValidationError as exc:
+        raise BuildError(f"Updater QA requires a valid pack: {exc}") from exc
+
+    if pack.graph is None:
+        raise BuildError("Updater QA requires a v4 pack with a grounding graph")
+
+    check_date = as_of or datetime.now(timezone.utc).date()
+    freshness = check_pack_freshness(raw_pack, as_of=check_date, last_eval_date=last_eval_date)
+    offline = fetcher is None
+
+    citing_by_source: dict[str, list[GraphNode]] = {}
+    for edge in pack.graph.edges:
+        if edge.type == "cites":
+            src_node = pack.graph.nodes.get(edge.source)
+            if src_node is not None:
+                citing_by_source.setdefault(edge.target, []).append(src_node)
+
+    expired_sources: list[str] = []
+    drifted_sources: list[str] = []
+    unreachable_sources: list[str] = []
+    unverified_sources: list[str] = []
+    unsupported_claims: list[dict[str, str]] = []
+    source_checks: list[SourceCheckResult] = []
+    failed_sources_diff: list[dict[str, Any]] = []
+
+    proposed_pack = pack.to_dict()
+    proposed_nodes = proposed_pack.get("graph", {}).get("nodes", {})
+
+    for source_id in sorted(pack.graph.nodes):
+        node = pack.graph.nodes[source_id]
+        if node.type != "source":
+            continue
+
+        expires_date = _parse_iso_date(node.expires, f"source '{source_id}' expires")
+        is_expired = node.status == "expired" or (
+            expires_date is not None and expires_date <= check_date
+        )
+        if is_expired:
+            expired_sources.append(source_id)
+
+        reachable = not offline
+        hash_drifted = node.status == "drifted"
+        passage_ok = True
+        node_unsupported: list[str] = []
+        new_hash = node.content_hash
+        new_status = "expired" if is_expired else ("drifted" if hash_drifted else node.status or "verified")
+
+        if offline:
+            if not is_expired and not hash_drifted:
+                new_status = "unverified"
+            unverified_sources.append(source_id)
+        else:
+            fetched = fetcher(node)
+            reachable = bool(fetched.reachable)
+            if not reachable:
+                unreachable_sources.append(source_id)
+                if not is_expired:
+                    new_status = "unverified"
+            else:
+                observed_hash = _resolve_fetched_hash(fetched)
+                if observed_hash and node.content_hash and observed_hash != node.content_hash:
+                    hash_drifted = True
+                    new_hash = observed_hash
+                    new_status = "drifted"
+                if passage_verifier is not None:
+                    for claim_node in citing_by_source.get(source_id, []):
+                        supported, reason = passage_verifier(claim_node, node, fetched.passage)
+                        if not supported:
+                            passage_ok = False
+                            node_unsupported.append(claim_node.id)
+                            unsupported_claims.append({
+                                "node_id": claim_node.id,
+                                "source_id": source_id,
+                                "reason": reason,
+                            })
+
+        if hash_drifted and source_id not in drifted_sources:
+            drifted_sources.append(source_id)
+
+        if source_id in proposed_nodes:
+            proposed_nodes[source_id]["status"] = new_status
+            if new_hash:
+                proposed_nodes[source_id]["content_hash"] = new_hash
+
+        source_failed = is_expired or hash_drifted or (not offline and not reachable) or not passage_ok
+        if source_failed:
+            failed_sources_diff.append({
+                "source_id": source_id,
+                "url": node.url,
+                "old_status": node.status,
+                "new_status": new_status,
+                "old_hash": node.content_hash,
+                "new_hash": new_hash,
+                "expired": is_expired,
+                "reachable": reachable,
+                "citing_nodes": sorted(n.id for n in citing_by_source.get(source_id, [])),
+            })
+
+        source_checks.append(
+            SourceCheckResult(
+                source_id=source_id,
+                url=node.url,
+                reachable=reachable,
+                hash_drifted=hash_drifted,
+                expired=is_expired,
+                status=new_status,
+                passage_supported=passage_ok,
+                unsupported_claims=node_unsupported,
+                detail="offline" if offline else ("ok" if not source_failed else new_status),
+            )
+        )
+
+    passed = (
+        not expired_sources
+        and not drifted_sources
+        and not unreachable_sources
+        and not unsupported_claims
+    )
+    diff_for_review: Optional[dict[str, Any]] = None
+    if not passed:
+        diff_for_review = {
+            "pack_id": f"{pack.industry}/{pack.domain}",
+            "pack_version": pack.version,
+            "pack_digest": digest(pack.to_dict()),
+            "failed_sources": failed_sources_diff,
+            "unsupported_claims": unsupported_claims,
+            "proposed_pack": proposed_pack,
+            "requires_gate_rerun": True,
+        }
+
+    return UpdaterQAReport(
+        passed=passed,
+        offline=offline,
+        expired_sources=expired_sources,
+        drifted_sources=drifted_sources,
+        unreachable_sources=unreachable_sources,
+        unverified_sources=unverified_sources,
+        unsupported_claims=unsupported_claims,
+        source_checks=source_checks,
+        needs_reeval=freshness.needs_reeval,
+        diff_for_review=diff_for_review,
+    )

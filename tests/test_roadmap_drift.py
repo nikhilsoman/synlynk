@@ -96,6 +96,106 @@ def test_finds_arc_with_no_backing_decision(tmp_path, monkeypatch):
     assert matches[0]["goal_id"] == "goal-no-dec-1"
 
 
+def test_shipped_arc_exempt_from_arc_no_decision(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        conn.execute(
+            "INSERT INTO roadmap_arcs (version, goal_id, status) "
+            "VALUES ('v9.9.0', 'goal-shipped-arc', 'shipped')"
+        )
+        conn.commit()
+
+        assert conn.execute(
+            "SELECT status FROM roadmap_arcs WHERE version='v9.9.0'"
+        ).fetchone()[0] == "shipped"
+
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert [f for f in findings if f["kind"] == "ARC_NO_DECISION"] == []
+
+
+def test_arc_with_done_goal_exempt_from_arc_no_decision(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        # The arc-level goal is done while a phase goal is still active, so
+        # the arc's derived status is not 'shipped' -- the exemption has to
+        # come from the claimed goal's own status.
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status) "
+            "VALUES ('goal-done-arc', 'ship Y', 'Y ships', 'done', 'v9.9.1', 'placed')"
+        )
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+            "VALUES ('goal-active-phase', 'ship Y1', 'Y1 ships', 'active', 'v9.9.1', 'Phase 1', 'placed')"
+        )
+        conn.commit()
+
+        arc_status, arc_goal_id = conn.execute(
+            "SELECT status, goal_id FROM roadmap_arcs WHERE version='v9.9.1'"
+        ).fetchone()
+        assert arc_status != "shipped"
+        assert arc_goal_id == "goal-done-arc"
+
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert [f for f in findings if f["kind"] == "ARC_NO_DECISION"] == []
+
+
+def test_arc_with_historical_goal_exempt_from_arc_no_decision(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status) "
+            "VALUES ('goal-historical-arc', 'ship Z', 'Z ships', 'historical', 'v9.9.2', 'placed')"
+        )
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+            "VALUES ('goal-active-phase-2', 'ship Z1', 'Z1 ships', 'active', 'v9.9.2', 'Phase 1', 'placed')"
+        )
+        conn.commit()
+
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert [f for f in findings if f["kind"] == "ARC_NO_DECISION"] == []
+
+
+def test_planned_arc_with_active_goal_still_flagged(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        conn.execute(
+            "INSERT INTO roadmap_arcs (version, goal_id, status) "
+            "VALUES ('v9.9.3', 'goal-planned-arc', 'planned')"
+        )
+        conn.execute(
+            "INSERT INTO roadmap_arcs (version, goal_id, status) "
+            "VALUES ('v9.9.4', 'goal-active-arc', 'active')"
+        )
+        conn.commit()
+
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert {f["goal_id"] for f in findings if f["kind"] == "ARC_NO_DECISION"} == {
+        "goal-planned-arc",
+        "goal-active-arc",
+    }
+
+
 def test_finds_decision_with_dangling_goal_id(tmp_path, monkeypatch):
     import sqlite3
 

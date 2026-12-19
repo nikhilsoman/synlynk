@@ -375,7 +375,7 @@ def coordination_write_refusal(args: list, env: Mapping[str, str]) -> Optional[s
         return None
     commands, tokens = _gh_positionals(args)
     writes = {
-        "pr": {"create", "edit", "close", "reopen", "merge", "review", "comment", "update-branch",
+        "pr": {"create", "new", "edit", "close", "reopen", "merge", "review", "comment", "update-branch",
                "ready", "lock", "unlock", "revert"},
         "issue": {"create", "edit", "close", "reopen", "comment", "delete", "transfer", "lock",
                   "unlock", "pin", "unpin"},
@@ -401,6 +401,43 @@ def coordination_write_refusal(args: list, env: Mapping[str, str]) -> Optional[s
         except (sqlite3.Error, ValueError):
             pass
     return "synlynk gh refused: coordination attempt is stale or unavailable"
+
+
+def _managed_pr_command(args, env, binary):
+    """Run coordinated PR writes through the ledger, returning None for other commands."""
+    commands, tokens = _gh_positionals(args)
+    if (not env.get("SYNLYNK_COORDINATION_DB") or len(commands) < 2
+            or commands[0] != "pr" or commands[1] not in ("create", "new", "merge")):
+        return None
+    refusal = (instruction_receipt_merge_refusal(args, env=env)
+               or coordination_write_refusal(args, env)
+               or shadow_harness_refusal(args, env=env))
+    if refusal or not (env.get("GH_TOKEN") or env.get("GITHUB_TOKEN")):
+        print(refusal or REFUSAL, file=sys.stderr)
+        return 1
+    from synlynk.effects_journal import Refused, run_managed_pr
+
+    def gh(command, *, capture_output):
+        return subprocess.run(
+            [binary, *command], env=env, capture_output=capture_output, text=True, check=False,
+        )
+
+    try:
+        database = Path(env["SYNLYNK_COORDINATION_DB"]).as_uri() + "?mode=rw"
+        # gh permits a global repo option before the command as well.
+        index = 0
+        while tokens[index] in ("--repo", "-R") or tokens[index].startswith(("--repo=", "-R=")):
+            index += 1 if "=" in tokens[index] else 2
+        if tokens[index:index + 2] != commands[:2]:
+            raise Refused("Unsupported options before the managed PR command")
+        managed_args = [*commands[:2], *tokens[:index], *tokens[index + 2:]]
+        with closing(sqlite3.connect(database, uri=True, timeout=30)) as conn:
+            return run_managed_pr(conn, env.get("SYNLYNK_ATTEMPT_ID"),
+                                  env.get("SYNLYNK_ATTEMPT_TOKEN"), managed_args, gh,
+                                  role=env.get("SYNLYNK_GH_ROLE", ""))
+    except (Refused, OSError, ValueError, sqlite3.Error, subprocess.SubprocessError) as exc:
+        print(f"synlynk gh refused: {exc}", file=sys.stderr)
+        return 1
 
 
 def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Optional[str] = None) -> int:
@@ -451,6 +488,9 @@ def run_shim(args: list, env: Optional[Mapping[str, str]] = None, shim_dir: Opti
         return 127
     if harness and not has_token and _truthy(child_env.get("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "")):
         record_host_auth_gh_call(args, env=child_env)
+    managed = _managed_pr_command(args, child_env, real_gh)
+    if managed is not None:
+        return managed
     os.execvpe(real_gh, [real_gh] + list(args), child_env)
     return 127
 

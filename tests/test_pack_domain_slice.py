@@ -72,3 +72,81 @@ def test_sub3k_pack_injects_validated_domain_sidecar_slice(tmp_path):
     assert "### Domain Task Slice" in result
     assert "Deliver a scoped software change" in result
     assert len(result) // 4 <= 1500
+
+
+def test_sub3k_pack_passes_repo_root_different_from_cwd(tmp_path, monkeypatch):
+    import json
+
+    repo_dir = tmp_path / "repo"
+    graph_dir = repo_dir / ".synlynk" / "graphify-out"
+    graph_dir.mkdir(parents=True)
+    (graph_dir / "graph.json").write_text(
+        '{"nodes": [{"id": "sync.py::sync_data", "label": "sync_data", "file": "sync.py"}], "edges": []}',
+        encoding="utf-8",
+    )
+    (repo_dir / "build.gradle.kts").write_text("plugins {}\n", encoding="utf-8")
+
+    v4_pack = {
+        "schema_version": "4.0",
+        "industry": "software_technology",
+        "domain": "mobile_applications",
+        "display_name": "Mobile Applications",
+        "version": "1.0.0",
+        "stacks": {
+            "android_kotlin": {
+                "name": "Android Kotlin",
+                "ecosystem": "kotlin",
+                "manifest_patterns": ["build.gradle.kts"],
+            },
+            "ios_swift": {
+                "name": "iOS Swift",
+                "ecosystem": "swift",
+                "manifest_patterns": ["Package.swift"],
+            },
+        },
+        "graph": {
+            "nodes": {
+                "s1": {
+                    "type": "source",
+                    "title": "Android Guide",
+                    "url": "https://example.com/android",
+                    "status": "verified",
+                },
+                "mobile:p-android-sync": {
+                    "type": "practice",
+                    "claim": "Use WorkManager for background sync",
+                    "why": "Respects Android battery limits",
+                    "stage": "build",
+                    "stacks": ["android_kotlin"],
+                    "confidence": 0.9,
+                    "criticality": 0.9,
+                },
+                "mobile:p-ios-sync": {
+                    "type": "practice",
+                    "claim": "Use BGAppRefreshTask for background sync",
+                    "why": "Respects iOS background budget",
+                    "stage": "build",
+                    "stacks": ["ios_swift"],
+                    "confidence": 0.9,
+                    "criticality": 0.9,
+                },
+            },
+            "edges": [
+                {"source": "mobile:p-android-sync", "target": "s1", "type": "cites", "weight": 1.0},
+                {"source": "mobile:p-ios-sync", "target": "s1", "type": "cites", "weight": 1.0},
+            ],
+        },
+    }
+    (repo_dir / ".synlynk" / "domaingraph.json").write_text(json.dumps(v4_pack), encoding="utf-8")
+
+    other_cwd = tmp_path / "other_cwd"
+    other_cwd.mkdir()
+    (other_cwd / "Package.swift").write_text("// swift\n", encoding="utf-8")
+    monkeypatch.chdir(other_cwd)
+
+    result = synthesize_sub3k_context_pack(
+        str(repo_dir), task_text="sync data", max_tokens=1500
+    )
+
+    assert "stacks: `android_kotlin`" in result
+    assert "mobile:p-android-sync" in result
