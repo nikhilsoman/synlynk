@@ -99,3 +99,14 @@ An envelope is what the owner approves once per lane: goal, footprint, frozen in
 ## 8. Owner decisions
 
 See the tracking issue for the checkbox form. In brief: (1) package split shape; (2) amend dec-977d461f/dec-31a9458c; (3) hosted-services policy as a dependency; (4) isolation level for the nodes; (5) PM Sweep stage-two override; (6) per-lane spend ceiling.
+
+## 9. DECIDE panel outcome (dec-13cbaff8, 2026-12-19)
+
+Panel: Agy and Codex, 2 to 0, approve with conditions. Grok sat out on a 402 quota exhaustion, treated as a temporary availability event, not a dissent. These conditions are binding on this proposal and refine sections 3 to 6:
+
+1. **Amendments stay narrow.** `synlynk init` remains the sole installer with provenance-aware refresh, and each core release bundles the exact skill artifact it pins. The sparse-cone CI test is repointed at the bundled snapshot and still enforces the `dec-31a9458c` skill rules. Core keeps runtime loading, verification, composition, activation and typed compatibility errors. The proposal must also say whether sync/import may change the installed skill version.
+2. **`synlynk-packs` is created when the first pack is publishable** (the December 17 panel's D3 trigger), not at kickoff. Schema extraction and schema-dependent pack work wait for the v4 graph decision, PR #6006.
+3. **Publishing is staging-only first.** `.github/workflows/` has no per-package publish workflow for `packages/*` (confirmed), and the hosted-services policy is a draft that lists pack assembly as second wave. Start with local packaging and staging-mode artifacts. Production publishing on synlynk.com waits for verified install, rejection of incompatible or tampered artifacts, and rollback.
+4. **Isolated pilots, with limits stated.** Separate OS accounts or containers (`HOME`, `~/.synlynk`, `state.db`, tokens, Herdr host) are required. Each lane's budget and its access to central review must be explicit before kickoff, with real quota data. #5883 (`identity join`) and the PM Sweep override are prerequisites.
+
+The panel's reading of the owner's direction is therefore: start both lanes, local packaging first, hosted publishing later. Decisions Q1 to Q6 on gh:#6055 remain the owner's.
