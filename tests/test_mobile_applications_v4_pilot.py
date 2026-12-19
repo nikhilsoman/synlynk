@@ -76,7 +76,7 @@ def test_mobile_applications_v4_schema_and_draft_limits():
 
     assert pack.graph is not None
     nodes = pack.graph.nodes
-    assert 40 <= len(nodes) <= 60, f"Expected 40-60 nodes, got {len(nodes)}"
+    assert 40 <= len(nodes) <= 65, f"Expected 40-65 nodes, got {len(nodes)}"
 
     node_types = {n.type for n in nodes.values()}
     assert node_types == REQUIRED_NODE_TYPES
@@ -159,7 +159,7 @@ def test_mobile_applications_draft_pipeline_and_offline_fact_check():
     raw = _load_raw_pack()
     draft = build_draft_pack(raw)
     assert draft.citation_coverage == 1.0
-    assert 40 <= draft.node_count <= 60
+    assert 40 <= draft.node_count <= 65
     assert draft.gold_key_hash == ""
 
     executed: list[str] = []
@@ -387,3 +387,36 @@ def test_mobile_applications_tool_prerequisites_and_unactivated_draft_state():
     review = json.loads(review_path.read_text(encoding="utf-8"))
     assert review["status"] == "pending_owner_signoff"
     assert review["owner_signoff"] is None
+
+
+def test_mobile_applications_official_platform_standards():
+    pack = validate_pack_dict(_load_raw_pack())
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    expected = {
+        "ios_swift": (
+            "human interface guidelines",
+            "app review guidelines",
+            "app store privacy",
+            "swift api design guidelines",
+        ),
+        "android_kotlin": (
+            "material design",
+            "core app quality guidelines",
+            "google play developer policy",
+            "android app architecture",
+        ),
+    }
+    for stack, terms in expected.items():
+        competency = next(
+            (item for item in pack.stacks[stack].competencies
+             if item.name == "official_platform_standards"),
+            None,
+        )
+        assert competency is not None, stack
+        assert competency.rules
+        assert competency.anti_patterns
+        card = cards[f"mobile:p-{stack}-official-standards"]
+        assert card["stacks"] == [stack]
+        for term in terms:
+            assert term in " ".join(competency.rules).lower()
+            assert term in " ".join(card["recipes"]).lower()
