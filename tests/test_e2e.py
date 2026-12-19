@@ -396,13 +396,13 @@ def test_logs_error_for_missing_job(cli):
     assert "not found" in r.stdout.lower() or "no job" in r.stdout.lower()
 
 
-def test_reconcile_runs_on_startup(cli):
+def test_jobs_reconciles_on_explicit_verification(cli):
     jobs = [{"id": "job-stale", "agent": "claude", "pid": 9999999, "status": "running",
               "task": "stale", "story_id": "", "log_file": "", "prompt_file": "",
               "started_at": "2026-06-14T09:00:00", "ended_at": None, "exit_code": None}]
     jobs_path = cli.dir / ".synlynk" / "jobs.json"
     jobs_path.write_text(json.dumps(jobs))
-    r = cli.run("jobs")
+    r = cli.run("jobs", "--verify")
     assert r.returncode == 0
     result = json.loads(jobs_path.read_text())
     assert result[0]["status"] == "unknown"

@@ -4776,7 +4776,9 @@ def cmd_story_create(title: str, engg_domain: str = None,
     associate_story(conn, story_id, title=title, emit=False, allow_terminal=allow_terminal)
     conn.commit()
     conn.close()
-    _generate_todo_md()
+    # Batch the generated projection on demand with `synlynk story sync`.
+    if os.environ.get("SYNLYNK_DEFER_TODO_MD") == "0":
+        _generate_todo_md()
     print(
         f"  {_GREEN}✓{_RESET} Story created: {story_id}  "
         f"[{_taxonomy_label('sfia', engg_domain)} · {_taxonomy_label('apqc', org_domain)} · {_taxonomy_label('naics', industry)}]"

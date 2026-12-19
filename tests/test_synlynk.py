@@ -5246,9 +5246,10 @@ def test_generate_todo_md_marks_done_stories(project_dir):
     assert "- [x]" in todo
 
 
-def test_cmd_story_create_generates_todo_md(project_dir):
-    """cmd_story_create automatically regenerates todo.md."""
+def test_cmd_story_create_generates_todo_md_with_opt_in(project_dir, monkeypatch):
     import synlynk as sl
+
+    monkeypatch.setenv("SYNLYNK_DEFER_TODO_MD", "0")
     sl.cmd_story_create("Auto-sync check")
     todo = (project_dir / "project-docs" / "todo.md").read_text()
     assert "Auto-sync check" in todo
@@ -5271,6 +5272,7 @@ def test_generate_todo_md_writes_only_to_current_worktree(git_worktree_repo, tmp
     monkeypatch.chdir(job / "project-docs")
 
     sl.cmd_story_create("Generated docs stay in the calling worktree")
+    sl._generate_todo_md()
 
     assert "Generated docs stay in the calling worktree" in job_todo.read_text()
     assert main_todo.read_text() == original
@@ -5570,7 +5572,7 @@ def test_cmd_jobs_watch_handles_render_errors(project_dir, monkeypatch, capsys):
     def fake_sleep(_seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda *a, **kw: None)
     monkeypatch.setattr(sl, "_get_db", lambda: FakeConn())
     monkeypatch.setattr(sl.time, "sleep", fake_sleep)
 

@@ -1456,7 +1456,7 @@ def test_job_status_daemon_jobs_sqlite_and_jobsjs(project_dir, capsys):
         "ended_at": "2026-09-04T10:01:00",
     }])
 
-    sl.cmd_jobs(all_jobs=True)
+    sl.cmd_jobs(all_jobs=True, verify=True)
     out = capsys.readouterr().out
 
     conn = sl._get_db()
@@ -1677,7 +1677,8 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     conn.commit()
     conn.close()
 
-    # This is the product surface under test: it reconciles before rendering.
+    # The daemon verifies remote effects before the read-only surface renders.
+    jobs_mod._reconcile_daemon_jobs(allow_network=True)
     sl.cmd_jobs(all_jobs=True)
     output = capsys.readouterr().out
     assert job["id"] in output
@@ -1702,6 +1703,7 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     conn.execute("UPDATE daemon_jobs SET status='running' WHERE job_id=?", (job["id"],))
     conn.commit()
     conn.close()
+    jobs_mod._reconcile_daemon_jobs(allow_network=True)
     sl.cmd_jobs(all_jobs=True)
     conn = sl._get_db()
     assert conn.execute("SELECT status FROM daemon_jobs WHERE job_id=?", (job["id"],)).fetchone()[0] == "done"

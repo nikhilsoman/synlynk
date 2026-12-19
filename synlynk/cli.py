@@ -1593,6 +1593,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Refresh table every 2 seconds until Ctrl-C")
     jobs_parser.add_argument("--stalled", action="store_true",
         help="List jobs awaiting handoff")
+    jobs_parser.add_argument("--verify", action="store_true",
+        help="Opt into live GitHub verification (spawns gh); default renders from state.db")
     jobs_sub = jobs_parser.add_subparsers(dest="jobs_cmd")
     reconcile_p = jobs_sub.add_parser("reconcile", help="Append evidence and reconcile one job through the canonical oracle")
     reconcile_p.add_argument("job_id")
@@ -2711,7 +2713,8 @@ def _dispatch_command(argv=None) -> None:
         try:
             from synlynk.upgrade import check_for_updates_background, get_update_notice
 
-            check_for_updates_background()
+            if selected_command not in {"jobs", "status"}:
+                check_for_updates_background()
             notice = get_update_notice()
             if notice and sys.stderr.isatty() and not any(t in cli_tokens for t in ["--json", "pack", "--raw"]):
                 print(f"\n  {notice}\n", file=sys.stderr)
@@ -2839,7 +2842,8 @@ def _dispatch_command(argv=None) -> None:
         and _cmd_name != "report"
         and (_repo_initialized or _cmd_name != "init")
     ):
-        _reconcile_jobs()
+        if _cmd_name not in {"jobs", "status"}:
+            _reconcile_jobs()
         try:
             from synlynk.capability_watch import spawn_staleness_check_thread
             from synlynk import _get_db, load_config
@@ -3545,7 +3549,8 @@ def _dispatch_command(argv=None) -> None:
                      watch=getattr(args, "watch", False),
                      summary=getattr(args, "summary", None),
                      stalled=getattr(args, "stalled", False),
-                     json_output=getattr(args, "json_output", False))
+                     json_output=getattr(args, "json_output", False),
+                     verify=getattr(args, "verify", False))
     elif args.command == "relay":
         action = getattr(args, "relay_action", None)
         if action == "start":

@@ -705,7 +705,7 @@ def test_queued_preflight_failure_is_visible_in_jobs(git_worktree_repo, monkeypa
 
     monkeypatch.setattr(synlynk, "dispatch_agent", dispatch)
     monkeypatch.setattr(synlynk, "_quota_status_for_agent", lambda *a, **kw: {})
-    monkeypatch.setattr(synlynk, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(synlynk, "_reconcile_daemon_jobs", lambda *a, **kw: None)
     monkeypatch.setattr(cb, "_measure_free_gb", lambda root: 5)
     assert _dispatch_ready_jobs() == 0
     with closing(synlynk._get_db()) as conn:
