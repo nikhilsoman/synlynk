@@ -493,15 +493,25 @@ def window_status(conn, harness: str, window: str, *, now: datetime, registry: d
     del registry
     threshold = DEFAULT_POLL_INTERVAL_SECONDS * STALENESS_MULTIPLIER
     row = _latest_snapshot(conn, harness, window)
-    if row is not None and effective_age_seconds(row, now) <= threshold:
-        return {
-            "state": "known",
-            "used_percent": float(row["used_percent"]),
-            "reason": None,
-            "source": row["source"],
-            "resets_at": row["resets_at"],
-            "captured_at": row["captured_at"],
-        }
+    if row is not None and row["used_percent"] is not None:
+        age = effective_age_seconds(row, now)
+        aged = False
+        if age > threshold and window == "weekly" and row["resets_at"]:
+            try:
+                aged = now < _parse_iso(row["resets_at"])
+            except ValueError:
+                pass
+        if age <= threshold or aged:
+            return {
+                "state": "known",
+                "used_percent": float(row["used_percent"]),
+                "reason": None,
+                "source": "aged" if aged else row["source"],
+                "resets_at": row["resets_at"],
+                "captured_at": row["captured_at"],
+                "aged": aged,
+                "aged_seconds": age if aged else None,
+            }
     calibrated = _calibrate_percent(conn, harness, window)
     if calibrated is not None:
         return {
@@ -511,6 +521,8 @@ def window_status(conn, harness: str, window: str, *, now: datetime, registry: d
             "source": "calibrate",
             "resets_at": None,
             "captured_at": None,
+            "aged": False,
+            "aged_seconds": None,
         }
     reason = "stale" if row is not None else "missing"
     return {
@@ -520,6 +532,8 @@ def window_status(conn, harness: str, window: str, *, now: datetime, registry: d
         "source": None,
         "resets_at": None,
         "captured_at": None,
+        "aged": False,
+        "aged_seconds": None,
     }
 
 
@@ -556,6 +570,8 @@ def federated_rows(conn, *, now: datetime | None = None, registry: dict | None =
                 "source": status["source"],
                 "resets_at": status["resets_at"],
                 "captured_at": status["captured_at"],
+                "aged": status["aged"],
+                "aged_seconds": status["aged_seconds"],
                 "cost_7d_usd": cost,
                 "reason": status["reason"],
             })
@@ -566,6 +582,8 @@ def format_federated_text(rows: list[dict]) -> str:
     lines = ["harness  window  status   used_percent  source  cost_7d_usd  captured_at"]
     for row in rows:
         used = "—" if row["used_percent"] is None else f"{row['used_percent']:.1f}"
+        if row.get("aged"):
+            used += "*"
         source = row["source"] or "—"
         captured = row["captured_at"] or "—"
         lines.append(
