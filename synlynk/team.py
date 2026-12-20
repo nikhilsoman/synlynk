@@ -829,8 +829,10 @@ def cmd_decide(
     """Convene a multi-agent panel on topic and optionally record the Decision."""
     check_budgets = _pkg("check_budgets")
     if check_budgets and check_budgets() is False:
-        print("Error: budget limit reached; refusing to convene panel")
-        sys.exit(1)
+        load_config = _pkg("load_config")
+        if load_config and load_config().get("budget", {}).get("hard_stop", False):
+            print("Error: budget limit reached; refusing to convene panel")
+            sys.exit(1)
     if audit:
         _cmd_decide_audit(panel, model=model)
         return
