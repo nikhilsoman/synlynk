@@ -2,34 +2,34 @@
 
 - **Status:** Draft — pending owner review and editing before publication
 - **Date:** 2026-12-20
-- **Coverage Window:** 2026-05-14 (`v0.1.0`) → 2026-12-19 (`v0.41.2`, `origin/main` @ `3bda8e8b`)
+- **Coverage Window:** 2026-05-16 (earliest git commit `178a83ae` / `v0.1.0` commit `4cc3bba0`; `CHANGELOG.md` line 1838 records `2026-05-14`) → 2026-12-19 (`v0.41.2`, `origin/main` @ `3bda8e8b`)
 - **Type:** Milestone / Year-in-Review Retrospective (per the Milestone Retrospective Blog convention; replaces retired per-PR stubs)
 - **Evidence Baselines:**
-  - **Working tree at drafting:** `39ea4248` (2026-12-17 19:42 +0530)
-  - **`origin/main` & Code-Graph (`.synlynk/graphify-out/graph.json`):** `3bda8e8b` (built 2026-12-20 02:20 +0530; `19,294` AST nodes, `45,413` links, `1,178` files, `394` in `synlynk/`, `744` communities)
-  - **Doc-Graph (`.synlynk/docgraph.json`):** `308317b` (built 2026-12-14 22:51 +0530; `1,787` nodes, `23,698` edges, `552` broken links, `343` orphaned specs)
+  - **Tracked repository counts:** `3bda8e8b` (2026-12-19 22:57 +0530), measured via `git ls-tree`
+  - **Code-Graph (`.synlynk/graphify-out/graph.json`):** `e923aca0` (`19,303` AST nodes, `45,421` links, `1,179` files, `394` in `synlynk/`, `730` communities)
+  - **Doc-Graph (`.synlynk/docgraph.json`):** `308317bd` (built 2026-12-14 22:51 +0530; `1,787` nodes, `23,698` edges, `552` broken links, `343` orphaned specs)
   - **Canonical Ledger (`.synlynk/state.db`):** `90` tables
   - **Primary Sources:** [`CHANGELOG.md`](../../CHANGELOG.md), `git log` / tags, [`docs/strategy/2026-07-12-fable-deep-review-and-strategic-roadmap.md`](../strategy/2026-07-12-fable-deep-review-and-strategic-roadmap.md), [`docs/strategy/2026-10-17-dev-preview-roadmap-and-competitive-synthesis.md`](../strategy/2026-10-17-dev-preview-roadmap-and-competitive-synthesis.md), [`docs/strategy/2026-12-12-autonomy-progress-and-roadmap-reconciliation.md`](../strategy/2026-12-12-autonomy-progress-and-roadmap-reconciliation.md), [`docs/strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md`](../strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md), and [`docs/strategy/2026-12-19-release-sequence-revision.md`](../strategy/2026-12-19-release-sequence-revision.md)
 
 > [!NOTE]
-> Post-`docgraph.json` specs (2026-12-15 through 2026-12-17) were checked directly against `graphify-out/graph.json` rather than `.synlynk/docgraph.json`. Code merged between 2026-12-17 (`39ea4248`) and 2026-12-19 (`3bda8e8b`) was verified via `git log` and the Dec 20 code-graph snapshot.
+> Post-`docgraph.json` specs (2026-12-15 through 2026-12-17) were checked directly against `graphify-out/graph.json` rather than `.synlynk/docgraph.json`. Code merged between 2026-12-17 (`39ea4248`) and 2026-12-19 (`3bda8e8b`) was verified via `git log`. Graph metrics use the pinned live snapshots (`docgraph.json` @ `308317bd` and `graph.json` @ `e923aca0`).
 
 ---
 
 ## 1. Intent & Headline Arc
 
-Synlynk began on **May 14, 2026** as a single-file context switchboard solving a narrow pain: AI coding CLIs forgot project state between sessions. Over the next seven months, it evolved into a **vendor-neutral, host-local control plane for multi-agent software engineering** — coordinating Claude, Codex, Agy/Gemini, Grok, Muse, and local MLX/OpenAI-compatible models under shared state, fail-closed policy, independent verification, and cost provenance.
+Synlynk's earliest commit in git history (`178a83ae`) and `v0.1.0` commit (`4cc3bba0`) are dated **May 16, 2026** (while [`CHANGELOG.md`](../../CHANGELOG.md) line 1838 records `## [0.1.0] - 2026-05-14` for the pre-tag release; the annotated `v0.1.0` tag itself is dated May 17, 2026). Starting as a single-file context switchboard solving context amnesia across AI coding CLIs, it evolved over seven months into a **vendor-neutral, host-local control plane for multi-agent software engineering** — coordinating Claude, Codex, Agy/Gemini, Grok, Muse, and local MLX/OpenAI-compatible models under shared state, fail-closed policy, independent verification, and cost provenance.
 
-| Metric | `v0.1.0`–`v0.2.0` (May 2026) | `v0.41.2` (`3bda8e8b`, Dec 2026) |
+| Metric (Counting Rule) | `v0.1.0`–`v0.2.0` (May 2026) | `v0.41.2` (`3bda8e8b`, Dec 2026) |
 | :--- | ---: | ---: |
-| **Collected tests** | 46 (`v0.2.0`) | 7,833 (`README.md` @ `3bda8e8b`) |
-| **Python files in `synlynk/`** | 1 | 394 (indexed in code-graph; 376 on disk @ `39ea4248`) |
-| **SQLite state tables** | 0 (flat JSON) | 90 (`.synlynk/state.db`) |
-| **Design specs** | — | 376 (`docs/superpowers/specs/`) |
-| **Implementation plans** | — | 315 (`docs/superpowers/plans/`) |
-| **Recorded DECIDE records** | — | 282 (`project-docs/decisions/`) |
-| **Code-graph scale** | — | 19,294 nodes · 45,413 links · 744 communities |
-| **Doc-graph scale** | — | 1,787 nodes · 23,698 edges (`@308317b`) |
+| **Collected tests** (`README.md`) | 46 (`v0.2.0`) | 7,833 (`README.md` @ `3bda8e8b`) |
+| **Python files in `synlynk/`** (`git ls-tree -r` `*.py`) | 1 | 394 (`394` indexed in `graph.json` @ `e923aca0`) |
+| **SQLite state tables** (`.synlynk/state.db`) | 0 (flat JSON) | 90 |
+| **Design specs** (`git ls-tree` top-level `docs/superpowers/specs/*.md`) | — | 383 |
+| **Implementation plans** (`git ls-tree` top-level `docs/superpowers/plans/*.md`) | — | 320 |
+| **Decision records** (`git ls-tree` top-level `project-docs/decisions/*.md`) | — | 149 (+ 136 companion `.json` = 285 tracked files) |
+| **Code-graph scale** (`graph.json` @ `e923aca0`) | — | 19,303 nodes · 45,421 links · 730 communities |
+| **Doc-graph scale** (`docgraph.json` @ `308317bd`) | — | 1,787 nodes · 23,698 edges |
 | **License** | MIT | Apache-2.0 (re-licensed in `v0.29.0`) |
 
 ---
@@ -37,6 +37,7 @@ Synlynk began on **May 14, 2026** as a single-file context switchboard solving a
 ## 2. Chronological Evolution: Seven Eras of Merged Capability
 
 ### Era 1 — Context Switchboard & Watch Loop (`v0.1.0`–`v0.2.2`, May 14–20, 2026)
+*(Note: `CHANGELOG.md` line 1838 dates `v0.1.0` to `2026-05-14`; git commits `178a83ae` and `4cc3bba0` are dated `2026-05-16`.)*
 - **Theme:** Eliminate context amnesia across AI coding CLIs via structured markdown (`project-docs/`).
 - **Seminal code merged:**
   - `synlynk init`, `synlynk exec <cmd>`, `generate_context()`, `check_flatline()` (3 consecutive failure detector), `check_budgets()`, and `synlynk upgrade` (`v0.1.0`).
@@ -90,7 +91,7 @@ Synlynk began on **May 14, 2026** as a single-file context switchboard solving a
 - **Seminal code merged:**
   - `L1/L2/L3` worktree hygiene, 10× sparse-worktree optimization, circuit breaker (`v0.41.0`); **governed release approval gate** replacing unconditional `publication-hold` (`v0.41.0`–`v0.41.1`); auto-publish resumability & tag-annotation validation (`v0.41.1`–`v0.41.2`); stale weekly quota retention (`gh:#6053`), VS Code version parity (`gh:#6050`), DB-only fast CLI (`gh:#6060`).
   - **Multi-session Coordination Ledger** (`m0049_coordinator_ledger.py`, `synlynk/coordinator.py` — **88 AST nodes**: atomic admission, 60s heartbeats, fencing/launch intent/worker-start CAS, ordered write reservations & effects journal; PRs `#5999`–`#6023`).
-  - **Domain Pack v4 Graph-First Grounding** (Dec 18–19: `domain_pack_schema.py`, `domain_pack_query.py`, `domain_pack_content.py`, `domain_pack_eval.py`, `domain_pack_creator.py`, `domain_pack_updater.py`, `domain_pack_composition.py`, `domain_pack_activation.py` — **339 AST nodes**; PRs `#5975`–`#5980`, `#6015`–`#6026`).
+  - **Domain Pack v4 Graph-First Grounding** (Dec 18–19: `domain_pack_schema.py`, `domain_pack_query.py`, `domain_pack_content.py`, `domain_pack_eval.py`, `domain_pack_creator.py`, `domain_pack_updater.py`, `domain_pack_composition.py`, `domain_pack_activation.py` — **329 AST nodes** across those 8 modules in `graph.json` @ `e923aca0`, **375** across all 11 `domain_pack`/`domaingraph` modules; PRs `#5975`–`#5980`, `#6015`–`#6026`).
 
 ---
 
@@ -112,7 +113,7 @@ Mapped strictly to industry shifts and model tiers documented in this repository
 
 1. **Intra-vendor orchestration is absorbed; cross-vendor arbitration is durable.** Single-CLI wrappers lose to vendor-native subagents. Synlynk's defensible seat is neutral measurement, routing, and external verification across competing harnesses and local models.
 2. **Self-reports lie; effects must be verified out-of-band.** The recurring bug class across 2026 — false-negative job verdicts, `succeeded_gh_write_failed`, default `quality=5.0` fallbacks, malformed model names, and ~2× cost estimate error — proved that every autonomous transition needs independent verification (`gh_verify.py`, oracle cross-checks, release-tag verification, provenance tags).
-3. **Architecture outpaced adoption and hygiene.** By `docgraph.json` (`308317b`), **210 of 417** spec/strategy/proposal docs resolved to zero `synlynk/` code nodes and **332 specs** were orphaned under `docs/superpowers/specs/`. The Oct 17 deep reviews and Dec 12–19 reconciliations established a healthier rule: *compress surface area, retire speculative side-quests, and earn autonomy with measured evidence before widening scope.*
+3. **Architecture outpaced adoption and hygiene.** By `docgraph.json` (`308317bd`), **210 of 417** spec/strategy/proposal docs resolved to zero `synlynk/` code nodes and **`343` specs** were flagged as orphaned (**`332`** under `docs/superpowers/specs/`, plus `10` in `docs/archive/worktree-hygiene-2026-10-15/` and `1` in `docs/archive/chore-sdlc-goal-design/`). The Oct 17 deep reviews and Dec 12–19 reconciliations established a healthier rule: *compress surface area, retire speculative side-quests, and earn autonomy with measured evidence before widening scope.*
 4. **Operational reliability is the real bottleneck to autonomy.** In the 14-day window ending 2026-12-16 ([`2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md`](../strategy/2026-12-16-proposed-release-sequence-v0.41.1-to-ga.md)), cost estimates were off by 92–107% MAE, quota snapshots went stale ~65h, calibration hadn't run since 2026-09-07, `capability_incidents` held 0 rows, and 296/301 failed Claude jobs lacked recorded failure reasons. Closing those measurement gaps matters more than adding new leaves.
 5. **Derived state beats duplicated markdown.** Replacing static roadmap tables (Approach C), retiring per-PR blog stubs, enforcing `0o444` locks on projected 4-docs, and generating command docs from `COMMAND_TAXONOMY` eliminated whole classes of drift.
 
@@ -120,9 +121,9 @@ Mapped strictly to industry shifts and model tiers documented in this repository
 
 ## 5. Doc-Graph × Code-Graph Structural Snapshot
 
-Joining `.synlynk/docgraph.json` (`@308317b`) against `.synlynk/graphify-out/graph.json` (`@3bda8e8b`):
+Joining `.synlynk/docgraph.json` (`@308317bd`) against `.synlynk/graphify-out/graph.json` (`@e923aca0`):
 
-- **Code-Graph God Nodes (highest degree coupling):** `_get_db()` in `synlynk/__init__.py` (`deg=443`) · `_dispatch_command()` (`296`) · `dispatch_agent()` (`175`) · `_get_db()` in `synlynk/db.py` (`130`) · `main()` (`121`) · `_migrate_db()` (`105`) · `build_parser()` (`99`) · `validate_pack_dict()` (`87`, propelled into top 10 by v4 Domain Packs) · `SynlynkDaemon` (`73`).
+- **Code-Graph God Nodes (highest degree coupling):** `_get_db()` in `synlynk/__init__.py` (`deg=443`) · `_dispatch_command()` (`296`) · `dispatch_agent()` (`175`) · `_get_db()` in `synlynk/db.py` (`130`) · `main()` (`121`) · `_migrate_db()` (`105`) · `build_parser()` (`99`) · `validate_pack_dict()` (`90`, propelled into top 10 by v4 Domain Packs) · `SynlynkDaemon` (`73`).
 - **Top Doc-Referenced Modules (`reverse_code_index`):** `synlynk/dispatch.py` (`194` docs) · `synlynk/cli.py` (`145`) · `synlynk/__init__.py` (`128`) · `synlynk/db.py` (`117`) · `synlynk/jobs.py` (`84`) · `synlynk/_constants.py` (`79`) · `synlynk/daemon.py` (`55`).
 - **Top Doc-Graph Hub Documents:**
   1. [`2026-12-04-autonomous-product-os-roadmap-draft.md`](../strategy/2026-12-04-autonomous-product-os-roadmap-draft.md) (`in=4`, `out=14`, `107` code refs across `26` communities)
@@ -132,7 +133,7 @@ Joining `.synlynk/docgraph.json` (`@308317b`) against `.synlynk/graphify-out/gra
 
 ### Concept-Cluster Connection Strength Matrix
 
-*(`Docs` / `D-Edg` exclude blog & website mirrors; `C-Fil` / `C-Nod` count `synlynk/` files & AST nodes at `3bda8e8b`.)*
+*(Counting rule: case-insensitive keyword substring match on node paths; `Docs` excludes `docs/blog/` and `website/src/`; `D-Edg` counts `docgraph.json` `@308317bd` edges where either endpoint is in `Docs`; `C-Fil`/`C-Nod` count `synlynk/` files & AST nodes in `graph.json` `@e923aca0`.)*
 
 | Concept / Theme | Docs | Doc Edges | Code Files | Code Nodes | State |
 | :--- | ---: | ---: | ---: | ---: | :--- |
