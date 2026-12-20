@@ -78,6 +78,19 @@
           "anti_patterns": [
             "Submitting incomplete or inaccurate review information."
           ]
+        },
+        {
+          "name": "mobile_marketing",
+          "description": "Improve mobile acquisition and lifecycle measurement.",
+          "rules": [
+            "ASO: Run Google Play store listing experiments on graphics and text.",
+            "Google App campaigns: Measure acquisition using app conversion tracking and document the attribution source.",
+            "Track retention and evaluate lifecycle messaging; verify current metrics and notification permissions.",
+            "For SEO and web-to-app journeys, verify Android App Links and their destinations."
+          ],
+          "anti_patterns": [
+            "Assuming acquisition or retention results without measurement."
+          ]
         }
       ],
       "tools": [
@@ -146,6 +159,19 @@
           ],
           "anti_patterns": [
             "Submitting incomplete or inaccurate review information."
+          ]
+        },
+        {
+          "name": "mobile_marketing",
+          "description": "Improve mobile acquisition and lifecycle measurement.",
+          "rules": [
+            "ASO: Test App Store product page screenshots and previews with product page optimization.",
+            "Apple Search Ads: Review campaign acquisition and attribution in the available reporting; verify current attribution settings.",
+            "Measure retention over time and evaluate lifecycle messaging; verify current metrics and notification permissions.",
+            "For SEO and web-to-app journeys, verify universal links and their destinations."
+          ],
+          "anti_patterns": [
+            "Assuming acquisition or retention results without measurement."
           ]
         }
       ],

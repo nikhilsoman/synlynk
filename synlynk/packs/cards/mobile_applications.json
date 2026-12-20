@@ -883,5 +883,54 @@
       "https://support.google.com/googleplay/android-developer/answer/10787469",
       "https://support.google.com/googleplay/android-developer/answer/9899234"
     ]
+  },
+  "mobile:p-ios_swift-mobile-marketing": {
+    "node_id": "mobile:p-ios_swift-mobile-marketing",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "ios_swift"
+    ],
+    "summary": "Measure and improve mobile marketing.",
+    "why": "Experiments and measurement inform acquisition and lifecycle decisions.",
+    "applies_when": "Promoting and improving a mobile app",
+    "not_when": "No acquisition or lifecycle work is planned",
+    "tradeoffs": "Results and measurement availability vary by campaign and platform.",
+    "recipes": [
+      "ASO: Test App Store product page screenshots and previews with product page optimization.",
+      "Apple Search Ads: Review campaign acquisition and attribution in the available reporting; verify current attribution settings.",
+      "Measure retention over time and evaluate lifecycle messaging; verify current metrics and notification permissions.",
+      "For SEO and web-to-app journeys, verify universal links and their destinations.",
+      "Claims marked for verification require current platform and account checks. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://developer.apple.com/app-store/product-page-optimization/",
+      "https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content"
+    ]
+  },
+  "mobile:p-android_kotlin-mobile-marketing": {
+    "node_id": "mobile:p-android_kotlin-mobile-marketing",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "android_kotlin"
+    ],
+    "summary": "Measure and improve mobile marketing.",
+    "why": "Experiments and measurement inform acquisition and lifecycle decisions.",
+    "applies_when": "Promoting and improving a mobile app",
+    "not_when": "No acquisition or lifecycle work is planned",
+    "tradeoffs": "Results and measurement availability vary by campaign and platform.",
+    "recipes": [
+      "ASO: Run Google Play store listing experiments on graphics and text.",
+      "Google App campaigns: Measure acquisition using app conversion tracking and document the attribution source.",
+      "Track retention and evaluate lifecycle messaging; verify current metrics and notification permissions.",
+      "For SEO and web-to-app journeys, verify Android App Links and their destinations.",
+      "Claims marked for verification require current platform and account checks. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://support.google.com/googleplay/android-developer/answer/12053285",
+      "https://support.google.com/google-ads/answer/6100665",
+      "https://developer.android.com/training/app-links"
+    ]
   }
 }
