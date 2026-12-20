@@ -91,6 +91,19 @@
           "anti_patterns": [
             "Assuming acquisition or retention results without measurement."
           ]
+        },
+        {
+          "name": "monetization",
+          "description": "Plan and operate mobile monetization.",
+          "rules": [
+            "Play Billing: Choose pricing and a business model for subscriptions or an in-app purchase; verify current store rules and regional pricing.",
+            "Review free trials and offers, eligibility and renewal terms; verify current availability and disclosures.",
+            "Plan for refunds and entitlement changes; verify current store procedures and account requirements.",
+            "Consider ads through AdMob and verify current ad policies and revenue reporting."
+          ],
+          "anti_patterns": [
+            "Assuming offer eligibility, pricing, or refund outcomes without verification."
+          ]
         }
       ],
       "tools": [
@@ -172,6 +185,19 @@
           ],
           "anti_patterns": [
             "Assuming acquisition or retention results without measurement."
+          ]
+        },
+        {
+          "name": "monetization",
+          "description": "Plan and operate mobile monetization.",
+          "rules": [
+            "StoreKit: Choose pricing and a business model for subscriptions or an in-app purchase; verify current store rules and regional pricing.",
+            "Review free trials and offers, eligibility and renewal terms; verify current availability and disclosures.",
+            "Plan for refunds and entitlement changes; verify current store procedures and account requirements.",
+            "Consider ads through AdMob and verify current ad policies and revenue reporting."
+          ],
+          "anti_patterns": [
+            "Assuming offer eligibility, pricing, or refund outcomes without verification."
           ]
         }
       ],

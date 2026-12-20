@@ -932,5 +932,53 @@
       "https://support.google.com/google-ads/answer/6100665",
       "https://developer.android.com/training/app-links"
     ]
+  },
+  "mobile:p-ios_swift-monetization": {
+    "node_id": "mobile:p-ios_swift-monetization",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "ios_swift"
+    ],
+    "summary": "Plan mobile monetization.",
+    "why": "Pricing and purchase handling shape the customer experience.",
+    "applies_when": "Offering paid features or ads",
+    "not_when": "No monetization is planned",
+    "tradeoffs": "Eligibility and store rules vary.",
+    "recipes": [
+      "StoreKit: Choose pricing and a business model for subscriptions or an in-app purchase; verify current store rules and regional pricing.",
+      "Review free trials and offers, eligibility and renewal terms; verify current availability and disclosures.",
+      "Plan for refunds and entitlement changes; verify current store procedures and account requirements.",
+      "Consider ads through AdMob and verify current ad policies and revenue reporting.",
+      "Verify current platform and account requirements. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://developer.apple.com/documentation/storekit/handling-subscriptions-billing",
+      "https://support.google.com/admob/answer/7356092"
+    ]
+  },
+  "mobile:p-android_kotlin-monetization": {
+    "node_id": "mobile:p-android_kotlin-monetization",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "android_kotlin"
+    ],
+    "summary": "Plan mobile monetization.",
+    "why": "Pricing and purchase handling shape the customer experience.",
+    "applies_when": "Offering paid features or ads",
+    "not_when": "No monetization is planned",
+    "tradeoffs": "Eligibility and store rules vary.",
+    "recipes": [
+      "Play Billing: Choose pricing and a business model for subscriptions or an in-app purchase; verify current store rules and regional pricing.",
+      "Review free trials and offers, eligibility and renewal terms; verify current availability and disclosures.",
+      "Plan for refunds and entitlement changes; verify current store procedures and account requirements.",
+      "Consider ads through AdMob and verify current ad policies and revenue reporting.",
+      "Verify current platform and account requirements. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://developer.android.com/google/play/billing",
+      "https://support.google.com/admob/answer/7356092"
+    ]
   }
 }

@@ -467,3 +467,15 @@ def test_mobile_applications_marketing_guidance():
         for term in terms:
             assert term in " ".join(competency.rules)
             assert term in " ".join(card["recipes"])
+
+
+def test_mobile_applications_monetization_guidance():
+    pack = validate_pack_dict(_load_raw_pack())
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    for stack, billing in (("ios_swift", "StoreKit"), ("android_kotlin", "Play Billing")):
+        competency = next(item for item in pack.stacks[stack].competencies
+                          if item.name == "monetization")
+        card = cards[f"mobile:p-{stack}-monetization"]
+        for term in (billing, "subscriptions", "in-app purchase"):
+            assert term in " ".join(competency.rules)
+            assert term in " ".join(card["recipes"])
