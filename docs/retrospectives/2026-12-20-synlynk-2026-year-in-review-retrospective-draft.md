@@ -2,7 +2,7 @@
 
 - **Status:** Draft — pending owner review and editing before publication
 - **Date:** 2026-12-20
-- **Coverage Window:** 2026-05-16 (earliest git commit `178a83ae` / `v0.1.0` commit `4cc3bba0`; `CHANGELOG.md` line 1838 records `2026-05-14`) → 2026-12-19 (`v0.41.2`, `origin/main` @ `3bda8e8b`)
+- **Coverage Window:** 2026-05-16 (earliest git commit `178a83ae` / `v0.1.0` commit `4cc3bba0`; `CHANGELOG.md` line 1921 records `2026-05-14`) → 2026-12-19 (`v0.41.2`, `origin/main` @ `3bda8e8b`)
 - **Type:** Milestone / Year-in-Review Retrospective (per the Milestone Retrospective Blog convention; replaces retired per-PR stubs)
 - **Evidence Baselines:**
   - **Tracked repository counts:** `3bda8e8b` (2026-12-19 22:57 +0530), measured via `git ls-tree`
@@ -18,7 +18,7 @@
 
 ## 1. Intent & Headline Arc
 
-Synlynk's earliest commit in git history (`178a83ae`) and `v0.1.0` commit (`4cc3bba0`) are dated **May 16, 2026** (while [`CHANGELOG.md`](../../CHANGELOG.md) line 1838 records `## [0.1.0] - 2026-05-14` for the pre-tag release; the annotated `v0.1.0` tag itself is dated May 17, 2026). Starting as a single-file context switchboard solving context amnesia across AI coding CLIs, it evolved over seven months into a **vendor-neutral, host-local control plane for multi-agent software engineering** — coordinating Claude, Codex, Agy/Gemini, Grok, Muse, and local MLX/OpenAI-compatible models under shared state, fail-closed policy, independent verification, and cost provenance.
+Synlynk's earliest commit in git history (`178a83ae`) and `v0.1.0` commit (`4cc3bba0`) are dated **May 16, 2026** (while [`CHANGELOG.md`](../../CHANGELOG.md) line 1921 records `## [0.1.0] - 2026-05-14` for the pre-tag release; the annotated `v0.1.0` tag itself is dated May 17, 2026). Starting as a single-file context switchboard solving context amnesia across AI coding CLIs, it evolved over seven months into a **vendor-neutral, host-local control plane for multi-agent software engineering** — coordinating Claude, Codex, Agy/Gemini, Grok, Muse, and local MLX/OpenAI-compatible models under shared state, fail-closed policy, independent verification, and cost provenance.
 
 | Metric (Counting Rule) | `v0.1.0`–`v0.2.0` (May 2026) | `v0.41.2` (`3bda8e8b`, Dec 2026) |
 | :--- | ---: | ---: |
@@ -37,7 +37,7 @@ Synlynk's earliest commit in git history (`178a83ae`) and `v0.1.0` commit (`4cc3
 ## 2. Chronological Evolution: Seven Eras of Merged Capability
 
 ### Era 1 — Context Switchboard & Watch Loop (`v0.1.0`–`v0.2.2`, May 14–20, 2026)
-*(Note: `CHANGELOG.md` line 1838 dates `v0.1.0` to `2026-05-14`; git commits `178a83ae` and `4cc3bba0` are dated `2026-05-16`.)*
+*(Note: `CHANGELOG.md` line 1921 dates `v0.1.0` to `2026-05-14`; git commits `178a83ae` and `4cc3bba0` are dated `2026-05-16`.)*
 - **Theme:** Eliminate context amnesia across AI coding CLIs via structured markdown (`project-docs/`).
 - **Seminal code merged:**
   - `synlynk init`, `synlynk exec <cmd>`, `generate_context()`, `check_flatline()` (3 consecutive failure detector), `check_budgets()`, and `synlynk upgrade` (`v0.1.0`).
@@ -157,6 +157,34 @@ Joining `.synlynk/docgraph.json` (`@308317bd`) against `.synlynk/graphify-out/gr
 | **Synaptic AI Capability Index (GTM)** | 3 | 28 | **0** | **0** | Pure concept / GTM spec |
 | **DeepSeek Harness Plugin** | 1 | 12 | **0** | **0** | Parked concept |
 | **SuperAgents Pipeline** | 1 | 1 | **0** | **0** | Isolated orphan concept |
+
+<details>
+<summary>Reproducibility: exact per-row keyword lists</summary>
+
+Doc-graph match: `any(k in p.lower() for k in kws)` over `docgraph.json` `@308317bd` node paths excluding `docs/blog/` and `website/src/`. `D-Edg` counts edges where `source in docs or target in docs`. Code-graph match: `any(k.replace("-", "_") in f.lower() or k in f.lower() for k in kws)` over `synlynk/` `source_file` paths in `graph.json` `@e923aca0`; `C-Nod` counts nodes whose `source_file` matches.
+
+- **Hosted Services / `synlynk.com` / MAPs / Billing:** `hosted`, `synlynk-com`, `synlynk.com`, `relay`, `cloudflare`, `billing`, `account`, `map`
+- **Personal Edition / Receipts / Zero-Friction FTUE:** `receipt`, `handover`, `personal`, `ftue`, `onboarding`
+- **CoW-Sparse Virtualized VCS Workspaces:** `virtualized`, `cow-sparse`, `sparse`, `worktree`
+- **Native Skill Surface (`skills/synlynk/`):** `native-skill`, `native_skill`, `skill`
+- **Local Sovereign Silicon (oMLX / DGX / vLLM):** `omlx`, `dgx`, `sovereign`, `local-agent`, `mlx`, `gemma`, `bonsai`
+- **Code-Graph Release Fidelity (Generations):** `code-graph-release`, `graph_generation`, `graph_reconcile`, `graph_status`
+- **Task-Type Ownership Registry & Flow Control:** `ownership`, `flow-control`, `wip_limit`, `pm-sweep`, `pm_sweep`
+- **Muse Harness Parity & Shadow Review:** `muse`, `shadow_review`, `shadow-review`
+- **Charter v3 / SFIA Archetypes / Wingman:** `charter-v3`, `sfia`, `wingman`, `archetype`
+- **Multi-Repo Autonomous Engine (`rxcc`/`vdowrx`/`hitchcock`):** `rxcc`, `vdowrx`, `hitchcock`, `multirepo`, `multi-repo`
+- **Fly Dev Boost / Hetzner Swarm Burst:** `fly`, `hetzner`, `swarm`, `ephemeral`, `burst`
+- **Speculative Rebase & 3-Way AST Merge:** `speculative`, `ast-merge`, `semantic-merge`, `rebase`
+- **Continuous Eval Framework (RSI Phase 1–3):** `continuous-eval`, `eval_framework`, `benchmark`, `rsi`
+- **Domain Pack Creator/Updater & v4 Graph:** `domain-pack`, `domain_pack`, `domaingraph`
+- **OS-Level Sandboxing & Credential Isolation:** `sandbox`, `credential`, `seatbelt`, `bubblewrap`, `isolation`
+- **SCIP Indexers & Tree-sitter Symbol Graphs:** `scip`, `tree-sitter`, `treesitter`
+- **Distributed `state.db` Sync & Enterprise FinOps:** `distributed`, `crdt`, `rqlite`, `litestream`, `finops`
+- **Synaptic AI Capability Index (GTM):** `capability-index`, `synaptic`
+- **DeepSeek Harness Plugin:** `deepseek`
+- **SuperAgents Pipeline:** `superagent`
+
+</details>
 
 ---
 
