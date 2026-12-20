@@ -479,3 +479,19 @@ def test_mobile_applications_monetization_guidance():
         for term in (billing, "subscriptions", "in-app purchase"):
             assert term in " ".join(competency.rules)
             assert term in " ".join(card["recipes"])
+
+
+@pytest.mark.parametrize("stack", ("ios_swift", "android_kotlin"))
+@pytest.mark.parametrize("name", (
+    "official_platform_standards", "cross_platform_frameworks",
+    "store_submission_review", "mobile_marketing", "monetization",
+))
+def test_mobile_applications_competency_verification_coverage(stack, name):
+    competency = next(item for item in _load_raw_pack()["stacks"][stack]["competencies"]
+                      if item["name"] == name)
+    entries = competency["rule_verification"]
+    assert len(entries) == len(competency["rules"])
+    for entry in entries:
+        assert (entry.get("unverifiable") is True and entry.get("reason")) or (
+            entry.get("sources") and entry.get("verify_cmd")
+        )
