@@ -479,3 +479,16 @@ def test_mobile_applications_monetization_guidance():
         for term in (billing, "subscriptions", "in-app purchase"):
             assert term in " ".join(competency.rules)
             assert term in " ".join(card["recipes"])
+
+
+@pytest.mark.parametrize("area", [
+    "official_platform_standards", "cross_platform_frameworks",
+    "store_submission_review", "mobile_marketing", "monetization",
+])
+def test_mobile_applications_competency_verification_coverage(area):
+    pack = _load_raw_pack()
+    for stack in pack["stacks"].values():
+        competency = next(c for c in stack["competencies"] if c["name"] == area)
+        evidence = competency.get("rule_verification", [])
+        assert len(evidence) == len(competency["rules"])
+        assert all(e.get("unverifiable") is True or (e.get("sources") and e.get("verify_cmd")) for e in evidence)
