@@ -452,3 +452,18 @@ def test_mobile_applications_cross_platform_frameworks():
             card = cards[f"mobile:p-{slug}"]
             assert stack in card["stacks"]
             assert title in card["summary"]
+
+
+def test_mobile_applications_marketing_guidance():
+    pack = validate_pack_dict(_load_raw_pack())
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    for stack, terms in {
+        "ios_swift": ("ASO", "Apple Search Ads", "retention", "attribution"),
+        "android_kotlin": ("ASO", "Google App campaigns", "retention", "attribution"),
+    }.items():
+        competency = next(item for item in pack.stacks[stack].competencies
+                          if item.name == "mobile_marketing")
+        card = cards[f"mobile:p-{stack}-mobile-marketing"]
+        for term in terms:
+            assert term in " ".join(competency.rules)
+            assert term in " ".join(card["recipes"])
