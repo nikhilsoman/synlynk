@@ -65,6 +65,19 @@
             "Repeating expensive work during widget builds.",
             "Importing JDK-only APIs in commonMain when targeting iOS."
           ]
+        },
+        {
+          "name": "store_submission_review",
+          "description": "Prepare store submissions and respond to review outcomes.",
+          "rules": [
+            "Play Console: Prepare the store listing and review publishing status before release.",
+            "Use internal testing before expanding to closed or open testing; check account-specific testing requirements.",
+            "Data safety: Complete accurate disclosures for applicable tracks, including data collected or shared by SDKs.",
+            "For a policy action, review the enforcement notice and its appeal instructions."
+          ],
+          "anti_patterns": [
+            "Submitting incomplete or inaccurate review information."
+          ]
         }
       ],
       "tools": [
@@ -119,6 +132,20 @@
             "Drawing production performance conclusions from development builds.",
             "Repeating expensive work during widget builds.",
             "Importing JDK-only APIs in commonMain when targeting iOS."
+          ]
+        },
+        {
+          "name": "store_submission_review",
+          "description": "Prepare store submissions and respond to review outcomes.",
+          "rules": [
+            "App Store Connect: Provide required metadata, select the build, and submit it for review.",
+            "App Review Guidelines: Review applicable requirements and provide complete review information.",
+            "TestFlight: Check the current tester and review requirements before distributing a build.",
+            "App privacy: Review disclosures against app and third-party data practices.",
+            "After rejection, reply to App Review and clarify the issue before appealing to the App Review Board."
+          ],
+          "anti_patterns": [
+            "Submitting incomplete or inaccurate review information."
           ]
         }
       ],

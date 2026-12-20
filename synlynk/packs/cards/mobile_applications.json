@@ -829,5 +829,59 @@
     "examples": [
       "Kotlin Multiplatform project structure: https://kotlinlang.org/docs/multiplatform/multiplatform-discover-project.html"
     ]
+  },
+  "mobile:p-ios_swift-store-submission-review": {
+    "node_id": "mobile:p-ios_swift-store-submission-review",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "ios_swift"
+    ],
+    "summary": "Prepare and review App Store Connect submissions.",
+    "why": "Complete review information and accurate disclosures support store review.",
+    "applies_when": "Preparing or updating a store submission",
+    "not_when": "Apps not distributed through this store",
+    "tradeoffs": "Policies and account requirements require manual review.",
+    "recipes": [
+      "App Store Connect: Provide required metadata, select the build, and submit it for review.",
+      "App Review Guidelines: Review applicable requirements and provide complete review information.",
+      "TestFlight: Check the current tester and review requirements before distributing a build.",
+      "App privacy: Review disclosures against app and third-party data practices.",
+      "After rejection, reply to App Review and clarify the issue before appealing to the App Review Board.",
+      "Unverifiable by a standalone command: verify current requirements and submission status in the console. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app",
+      "https://developer.apple.com/app-store/review/guidelines/",
+      "https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/",
+      "https://developer.apple.com/app-store/app-privacy-details/",
+      "https://developer.apple.com/help/app-review/after-submitting-for-review/appeal-to-the-app-review-board/"
+    ]
+  },
+  "mobile:p-android_kotlin-store-submission-review": {
+    "node_id": "mobile:p-android_kotlin-store-submission-review",
+    "type": "practice",
+    "stage": "ship",
+    "stacks": [
+      "android_kotlin"
+    ],
+    "summary": "Prepare and review Play Console submissions.",
+    "why": "Complete review information and accurate disclosures support store review.",
+    "applies_when": "Preparing or updating a store submission",
+    "not_when": "Apps not distributed through this store",
+    "tradeoffs": "Policies and account requirements require manual review.",
+    "recipes": [
+      "Play Console: Prepare the store listing and review publishing status before release.",
+      "Use internal testing before expanding to closed or open testing; check account-specific testing requirements.",
+      "Data safety: Complete accurate disclosures for applicable tracks, including data collected or shared by SDKs.",
+      "For a policy action, review the enforcement notice and its appeal instructions.",
+      "Unverifiable by a standalone command: verify current requirements and submission status in the console. Source digests pending:unfetched."
+    ],
+    "examples": [
+      "https://support.google.com/googleplay/android-developer/answer/9859751",
+      "https://support.google.com/googleplay/android-developer/answer/9845334",
+      "https://support.google.com/googleplay/android-developer/answer/10787469",
+      "https://support.google.com/googleplay/android-developer/answer/9899234"
+    ]
   }
 }
