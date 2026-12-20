@@ -50,6 +50,24 @@
             "Treating a successful build or a single emulator run as quality evidence.",
             "Requesting sensitive permissions without checking the applicable policy and feature need.",
             "Putting data access directly in UI components."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -64,6 +82,20 @@
             "Drawing production performance conclusions from development builds.",
             "Repeating expensive work during widget builds.",
             "Importing JDK-only APIs in commonMain when targeting iOS."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -77,6 +109,24 @@
           ],
           "anti_patterns": [
             "Submitting incomplete or inaccurate review information."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -90,6 +140,24 @@
           ],
           "anti_patterns": [
             "Assuming acquisition or retention results without measurement."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -103,6 +171,24 @@
           ],
           "anti_patterns": [
             "Assuming offer eligibility, pricing, or refund outcomes without verification."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         }
       ],
@@ -144,6 +230,24 @@
             "Deferring review of applicable safety and privacy requirements until implementation is complete.",
             "Omitting SDK collection from the privacy inventory.",
             "Using abbreviations or vague labels that obscure the role of arguments."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -158,6 +262,20 @@
             "Drawing production performance conclusions from development builds.",
             "Repeating expensive work during widget builds.",
             "Importing JDK-only APIs in commonMain when targeting iOS."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -172,6 +290,28 @@
           ],
           "anti_patterns": [
             "Submitting incomplete or inaccurate review information."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -185,6 +325,24 @@
           ],
           "anti_patterns": [
             "Assuming acquisition or retention results without measurement."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         },
         {
@@ -198,6 +356,24 @@
           ],
           "anti_patterns": [
             "Assuming offer eligibility, pricing, or refund outcomes without verification."
+          ],
+          "rule_verification": [
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            },
+            {
+              "unverifiable": true,
+              "reason": "Requires contextual assessment of the application and its delivery decisions."
+            }
           ]
         }
       ],
