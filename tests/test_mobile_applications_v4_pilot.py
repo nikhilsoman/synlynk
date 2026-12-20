@@ -422,6 +422,21 @@ def test_mobile_applications_official_platform_standards():
             assert term in " ".join(card["recipes"]).lower()
 
 
+def test_mobile_applications_store_submission_guidance():
+    pack = validate_pack_dict(_load_raw_pack())
+    cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
+    for stack, terms in {
+        "ios_swift": ("App Store Connect", "App Review Guidelines"),
+        "android_kotlin": ("Play Console", "Data safety"),
+    }.items():
+        competency = next(item for item in pack.stacks[stack].competencies
+                          if item.name == "store_submission_review")
+        card = cards[f"mobile:p-{stack}-store-submission-review"]
+        for term in terms:
+            assert term in " ".join(competency.rules)
+            assert term in " ".join(card["recipes"])
+
+
 def test_mobile_applications_cross_platform_frameworks():
     pack = validate_pack_dict(_load_raw_pack())
     cards = json.loads(CARDS_PATH.read_text(encoding="utf-8"))
