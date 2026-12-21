@@ -1068,3 +1068,34 @@ def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
     assert result["burndown"] == {"status": "staged"}
 
 
+
+
+def test_dispatch_supersedes_stale_open_and_held_proposals(isolated_db, project_dir, monkeypatch):
+    from synlynk.tpm_sweep import dispatch_tpm_advisory_proposal
+
+    conn = synlynk._get_db()
+    try:
+        conn.executemany(
+            "INSERT INTO approval_tickets (story_id, action, issue_url, status) "
+            "VALUES (?, 'release_proposal', ?, ?)",
+            [("v0.40.0", "https://example/held", "held"),
+             ("v0.41.0", "https://example/open", "open"),
+             ("v0.45.0", "https://example/current", "held")],
+        )
+        conn.commit()
+        monkeypatch.setattr(
+            "synlynk.tpm_sweep.package_next_release_proposal",
+            lambda **kwargs: {"release_version": "v0.45.0", "proposal": {}},
+        )
+        monkeypatch.setattr("synlynk.gh_role.run_gh_as_role", MagicMock())
+
+        assert dispatch_tpm_advisory_proposal(conn=conn, repo_root=str(project_dir)) == "https://example/current"
+        assert dict(conn.execute(
+            "SELECT story_id, status FROM approval_tickets WHERE action='release_proposal'"
+        ).fetchall()) == {
+            "v0.40.0": "superseded",
+            "v0.41.0": "superseded",
+            "v0.45.0": "held",
+        }
+    finally:
+        conn.close()

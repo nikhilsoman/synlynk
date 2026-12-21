@@ -1718,10 +1718,10 @@ def dispatch_tpm_advisory_proposal(
 
         rel_ver = proposal["release_version"]
 
-        # Auto-reconcile / supersede stale open proposals from older versions
+        # Auto-reconcile / supersede stale proposals (both open and held) from older versions
         try:
             stale_rows = conn.execute(
-                "SELECT id, story_id, issue_url FROM approval_tickets WHERE action='release_proposal' AND status='open'"
+                "SELECT id, story_id, issue_url FROM approval_tickets WHERE action='release_proposal' AND status IN ('open', 'held')"
             ).fetchall()
             for s_id, s_ver, s_url in stale_rows:
                 if s_ver and _is_version_stale(s_ver, rel_ver):
