@@ -259,7 +259,7 @@
           "rule_verification": [
             {
               "sources": [
-                "https://developer.apple.com/design/human-interface-guidelines.md"
+                "https://developer.apple.com/design/human-interface-guidelines/"
               ]
             },
             {
@@ -1280,7 +1280,7 @@
       "apple-hig": {
         "type": "source",
         "title": "Human Interface Guidelines",
-        "url": "https://developer.apple.com/design/human-interface-guidelines.md",
+        "url": "https://developer.apple.com/design/human-interface-guidelines/",
         "publisher": "Apple",
         "retrieved": "2026-12-19",
         "expires": "2027-06-17",
