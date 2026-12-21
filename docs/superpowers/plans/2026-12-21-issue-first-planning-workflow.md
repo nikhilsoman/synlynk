@@ -292,40 +292,81 @@ def test_long_form_app_handle():
 
 ### Task 7b: Act on owner-authored `@role` directives (owner decision 5B, #6078)
 
-**Files:** modify `synlynk/planning/ingest.py` and `synlynk/tpm_sweep.py` (`_observe_role_directives`); test `tests/test_planning_ingest_act.py`. Depends on Task 7 and a goal link for the target ticket.
+**Files:** modify `synlynk/planning/ingest.py`, `synlynk/tpm_sweep.py` (`_observe_role_directives`), `.synlynk/policy.json` (this task owns the `planning.act_on_role_directives_mode` key; Task 10 adds only `planning.require_plan_link_mode`; Task 8 owns `capability_grants`); extend `tests/planning_helpers.py`; test `tests/test_planning_ingest_act.py`. Depends on Task 7 and on the goal-link prerequisite (stories can only be linked to a goal at creation).
 
-Rule (owner-ticked B): act only when `authorized` is true (author equals owner, the same check `/approve` uses). Acting means creating one **proposed** story linked to the ticket's goal, with the directive's role and instruction. It never dispatches, merges, approves or deploys; the normal dispatch gate and cost caps still apply. Behind `.synlynk/policy.json` `planning.act_on_role_directives_mode` (`off` | `observe` | `enforce`, default `observe`, so Task 7 behaviour is unchanged until flipped).
+Rule (owner-ticked B): act only when `authorized` is true (author equals owner, the same check `/approve` uses). Acting means creating one **proposed** story that keeps the ticket's goal link and the directive's role and instruction. It never dispatches, merges, approves or deploys; the normal dispatch gate and cost caps still apply.
 
-- [ ] **Step 1: Failing tests**
+Modes of `planning.act_on_role_directives_mode` (default `observe`):
+- `off`: the comment is ignored entirely (no event, no story).
+- `observe`: Task 7 behaviour, appends `role_directive_observed`, creates no story.
+- `enforce`: authorized directive on a goal-linked ticket creates one proposed story; unauthorized is recorded only; no goal link appends `role_directive_unlinked` and creates no story.
+
+- [ ] **Step 1: Add the fixture** to `tests/planning_helpers.py`. It builds a temp `state.db` (via `make_db()`), a goal `goal-test` with a story linked to issue 6078, issue 9999 with no goal, owner `nikhilsoman`, and exposes `comment(body, author, issue, comment_id)`, `run(mode)` (calls the sweep's comment pass with the mode written to a temp policy file), `stories(issue)`, `jobs()` and `events(kind)`:
 
 ```python
-def test_owner_directive_creates_one_proposed_story(sweep_env):
+class SweepEnv:
+    OWNER = "nikhilsoman"
+    def __init__(self, tmp_path):
+        self.db = make_db(tmp_path)
+        seed_goal_with_story(self.db, goal="goal-test", issue=6078)   # issue 9999 intentionally unlinked
+        self._comments, self._n = [], 0
+    def comment(self, body, author, issue, comment_id=None):
+        self._n += 1
+        self._comments.append(dict(body=body, author=author, issue=issue, id=comment_id or self._n))
+    def run(self, mode):
+        from synlynk import tpm_sweep
+        tpm_sweep.process_comments(self.db, self._comments, owner=self.OWNER, role_directive_mode=mode)
+    def stories(self, issue): return query_proposed_stories(self.db, issue)
+    def jobs(self): return query_jobs(self.db)
+    def events(self, kind): return query_events(self.db, kind)
+
+@pytest.fixture
+def sweep_env(tmp_path): return SweepEnv(tmp_path)
+```
+
+- [ ] **Step 2: Failing tests** in `tests/test_planning_ingest_act.py`
+
+```python
+def test_owner_directive_creates_one_proposed_story_with_goal_and_instruction(sweep_env):
     sweep_env.comment("@qa review the migration", author="nikhilsoman", issue=6078)
     sweep_env.run(mode="enforce")
-    stories = sweep_env.stories(issue=6078)
-    assert len(stories) == 1 and stories[0].status == "proposed" and stories[0].role == "qa"
-    assert sweep_env.jobs() == []          # never dispatches
+    (story,) = sweep_env.stories(issue=6078)
+    assert (story.status, story.role, story.goal_id) == ("proposed", "qa", "goal-test")
+    assert "review the migration" in story.title
+    assert sweep_env.jobs() == []            # never dispatches
 
-def test_non_owner_directive_is_only_recorded(sweep_env):
+def test_non_owner_directive_is_recorded_without_story(sweep_env):
     sweep_env.comment("@dev do it", author="someone", issue=6078)
     sweep_env.run(mode="enforce")
     assert sweep_env.stories(issue=6078) == []
+    assert sweep_env.events("role_directive_observed")
 
 def test_replayed_comment_is_idempotent(sweep_env):
-    sweep_env.comment("@qa x", author="nikhilsoman", issue=6078)
+    sweep_env.comment("@qa x", author="nikhilsoman", issue=6078, comment_id=7)
     sweep_env.run(mode="enforce"); sweep_env.run(mode="enforce")
     assert len(sweep_env.stories(issue=6078)) == 1
 
-def test_no_goal_on_ticket_records_event_without_story(sweep_env):
+def test_unlinked_ticket_creates_zero_stories(sweep_env):
     sweep_env.comment("@qa x", author="nikhilsoman", issue=9999)
     sweep_env.run(mode="enforce")
+    assert sweep_env.stories(issue=9999) == []
     assert sweep_env.events("role_directive_unlinked")
+
+def test_observe_is_default_and_creates_no_story(sweep_env):
+    sweep_env.comment("@qa x", author="nikhilsoman", issue=6078)
+    sweep_env.run(mode="observe")
+    assert sweep_env.events("role_directive_observed") and sweep_env.stories(issue=6078) == []
+
+def test_off_ignores_comment(sweep_env):
+    sweep_env.comment("@qa x", author="nikhilsoman", issue=6078)
+    sweep_env.run(mode="off")
+    assert not sweep_env.events("role_directive_observed") and sweep_env.stories(issue=6078) == []
 ```
 
-- [ ] **Step 2: Run, expect FAIL.**
-- [ ] **Step 3: Implement.** Key the story on `sha256(repo, issue, comment_id)` for idempotency; resolve the goal from the ticket's existing story/goal link; if none, append `role_directive_unlinked` and stop. In `observe` mode keep appending `role_directive_observed` only.
-- [ ] **Step 4: Run, expect PASS,** then `pytest -q tests/test_tpm_sweep*.py tests/test_planning_ingest*.py`.
-- [ ] **Step 5: Commit.** `git commit -m "feat(planning): act on owner-authored @role directives (proposed story only)"`
+- [ ] **Step 3: Run, expect FAIL:** `pytest -q tests/test_planning_ingest_act.py` (red: `process_comments` has no `role_directive_mode` parameter).
+- [ ] **Step 4: Implement.** Key the story on `sha256(repo, issue, comment_id)` for idempotency; resolve the goal from the ticket's existing story link; read the mode from `policy.json` `planning.act_on_role_directives_mode` (default `observe`) and thread it into `process_comments`.
+- [ ] **Step 5: Run, expect PASS:** `pytest -q tests/test_planning_ingest_act.py tests/test_tpm_sweep*.py tests/test_planning_ingest.py`.
+- [ ] **Step 6: Commit.** `git commit -m "feat(planning): act on owner-authored @role directives (proposed story only)"`
 
 ---
 
@@ -391,4 +432,4 @@ Reopened and decided: (3) acting on `@role` directives, owner chose **B**: owner
 
 ## Stories (created when the plan merges and a goal link is available; each GOVERNS-linked)
 
-One per task (11 stories). Order: 1, 2 first; 3 and 4 in parallel on separate harnesses; 5-6 and 7 in parallel; 8, 9, 10 follow; 11 last in its own PR.
+One per task (12 stories, Tasks 1-11 plus 7b). Order: 1, 2 first; 3 and 4 in parallel on separate harnesses; 5-6 and 7 in parallel; 7b after 7 and after the goal-link prerequisite; 8, 9, 10 follow; 11 last in its own PR.
