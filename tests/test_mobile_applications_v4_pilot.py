@@ -481,6 +481,45 @@ def test_mobile_applications_monetization_guidance():
             assert term in " ".join(card["recipes"])
 
 
+def _validate_rule_verification_entry(entry: object) -> None:
+    assert isinstance(entry, dict), "rule_verification entry must be a dict"
+    sources = entry.get("sources")
+    reason = entry.get("reason")
+    has_sources = (
+        isinstance(sources, list)
+        and len(sources) > 0
+        and all(isinstance(u, str) and u.startswith("https://") for u in sources)
+    )
+    if "sources" in entry:
+        assert has_sources, f"Invalid sources field in rule_verification entry: {entry!r}"
+    if "verify_cmd" in entry:
+        verify_cmd = entry.get("verify_cmd")
+        assert isinstance(verify_cmd, str) and bool(verify_cmd.strip()), (
+            f"verify_cmd must be a non-empty string, got {verify_cmd!r}"
+        )
+    has_reason = isinstance(reason, str) and bool(reason.strip())
+    assert has_sources or (entry.get("unverifiable") is True and has_reason), (
+        f"rule_verification entry must provide primary sources or unverifiable=True with a reason: {entry!r}"
+    )
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        {},
+        {"sources": []},
+        {"sources": ["http://example.com"]},
+        {"unverifiable": True},
+        {"unverifiable": True, "reason": "   "},
+        {"reason": "missing unverifiable flag and no sources"},
+        {"sources": ["https://developer.apple.com/"], "verify_cmd": "   "},
+    ],
+)
+def test_mobile_applications_rule_verification_rejects_missing_source_and_reason(bad_entry):
+    with pytest.raises(AssertionError):
+        _validate_rule_verification_entry(bad_entry)
+
+
 @pytest.mark.parametrize("stack", ("ios_swift", "android_kotlin"))
 @pytest.mark.parametrize("name", (
     "official_platform_standards", "cross_platform_frameworks",
@@ -492,6 +531,6 @@ def test_mobile_applications_competency_verification_coverage(stack, name):
     entries = competency["rule_verification"]
     assert len(entries) == len(competency["rules"])
     for entry in entries:
-        assert (entry.get("unverifiable") is True and entry.get("reason")) or (
-            entry.get("sources") and entry.get("verify_cmd")
-        )
+        _validate_rule_verification_entry(entry)
+        assert not entry.get("unverifiable"), f"Expected primary source instead of unverifiable: {entry!r}"
+        assert entry.get("sources"), f"Expected non-empty sources: {entry!r}"

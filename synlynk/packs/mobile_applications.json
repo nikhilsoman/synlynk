@@ -53,20 +53,25 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/develop/ui/compose/designsystems/material3"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/docs/quality-guidelines/core-app-quality"
+              ],
+              "verify_cmd": "./gradlew lint testDebugUnitTest"
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://play.google/developer-content-policy/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/topic/architecture"
+              ]
             }
           ]
         },
@@ -85,16 +90,22 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://reactnative.dev/docs/performance"
+              ],
+              "verify_cmd": "npx react-native build-android --mode=release"
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://docs.flutter.dev/perf/best-practices"
+              ],
+              "verify_cmd": "flutter analyze"
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://kotlinlang.org/docs/multiplatform/multiplatform-discover-project.html"
+              ],
+              "verify_cmd": "./gradlew compileCommonMainKotlinMetadata"
             }
           ]
         },
@@ -112,20 +123,24 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/googleplay/android-developer/answer/9859751"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/googleplay/android-developer/answer/9845334"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/googleplay/android-developer/answer/10787469"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/googleplay/android-developer/answer/9899234"
+              ]
             }
           ]
         },
@@ -143,20 +158,25 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/googleplay/android-developer/answer/12053285"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/google-ads/answer/6100665"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/develop/ui/compose/notifications/notification-permission"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/training/app-links"
+              ],
+              "verify_cmd": "adb shell pm get-app-links"
             }
           ]
         },
@@ -174,20 +194,25 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/google/play/billing"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.android.com/google/play/billing/subscriptions"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developers.google.com/android-publisher/voided-purchases",
+                "https://developer.android.com/google/play/billing/rtdn-reference"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/admob/answer/7356092"
+              ]
             }
           ]
         }
@@ -233,20 +258,24 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/design/human-interface-guidelines.md"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/app-store/review/guidelines/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/app-store/app-privacy-details/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://www.swift.org/documentation/api-design-guidelines/"
+              ]
             }
           ]
         },
@@ -265,16 +294,22 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://reactnative.dev/docs/performance"
+              ],
+              "verify_cmd": "npx react-native build-ios --mode=Release"
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://docs.flutter.dev/perf/best-practices"
+              ],
+              "verify_cmd": "flutter analyze"
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://kotlinlang.org/docs/multiplatform/multiplatform-discover-project.html"
+              ],
+              "verify_cmd": "./gradlew compileCommonMainKotlinMetadata"
             }
           ]
         },
@@ -293,24 +328,29 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/help/app-store-connect/manage-submissions-to-app-review/submit-an-app"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/app-store/review/guidelines/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/help/app-store-connect/test-a-beta-version/testflight-overview/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/app-store/app-privacy-details/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/help/app-review/after-submitting-for-review/appeal-to-the-app-review-board/"
+              ]
             }
           ]
         },
@@ -328,20 +368,25 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/app-store/product-page-optimization/"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/documentation/adservices"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/help/app-store-connect-analytics/engagement/app-retention",
+                "https://developer.apple.com/documentation/usernotifications/asking-permission-to-use-notifications"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/documentation/xcode/allowing-apps-and-websites-to-link-to-your-content"
+              ]
             }
           ]
         },
@@ -359,20 +404,26 @@
           ],
           "rule_verification": [
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/documentation/storekit/handling-subscriptions-billing"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/documentation/storekit/implementing-introductory-offers-in-your-app",
+                "https://developer.apple.com/help/app-store-connect/manage-subscriptions/set-up-introductory-offers-for-auto-renewable-subscriptions"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://developer.apple.com/documentation/storekit/transaction/beginrefundrequest(in:)-9k0pj",
+                "https://developer.apple.com/documentation/appstoreservernotifications"
+              ]
             },
             {
-              "unverifiable": true,
-              "reason": "Requires contextual assessment of the application and its delivery decisions."
+              "sources": [
+                "https://support.google.com/admob/answer/7356092"
+              ]
             }
           ]
         }
