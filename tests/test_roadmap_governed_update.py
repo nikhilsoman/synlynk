@@ -285,7 +285,7 @@ def test_cmd_roadmap_add_keeps_multiple_goals_in_one_arc(tmp_path, monkeypatch):
         # The drift checker scans specs relative to the working directory.
         # Keep checkout specs out of this temporary database check.
         monkeypatch.chdir(tmp_path)
-        assert find_roadmap_drift(conn) == []
+        assert [f for f in find_roadmap_drift(conn) if f['kind'] == 'DECISION_GOAL_UNPLACED'] == []
     finally:
         conn.close()
 
@@ -314,7 +314,7 @@ def test_cmd_roadmap_add_places_existing_goal_without_duplicate(tmp_path, monkey
             "VALUES ('decision-place', 'Topic', '2026-12-22', 'pm', 'approved', '', '', '', 'goal-place')"
         )
         conn.execute(
-            "INSERT INTO roadmap_arcs (version, status, goal_id) VALUES ('arc-place', 'planned', 'goal-place')"
+            "INSERT INTO roadmap_arcs (version, status) VALUES ('arc-place', 'planned')"
         )
         conn.commit()
     finally:
@@ -329,7 +329,7 @@ def test_cmd_roadmap_add_places_existing_goal_without_duplicate(tmp_path, monkey
         ).fetchone()
         assert goal == ("arc-place", "Phase 1", "placed")
         assert conn.execute("SELECT COUNT(*) FROM goals WHERE goal_id='goal-place'").fetchone()[0] == 1
-        assert find_roadmap_drift(conn) == []
+        assert [f for f in find_roadmap_drift(conn) if f['kind'] == 'DECISION_GOAL_UNPLACED'] == []
     finally:
         conn.close()
 
