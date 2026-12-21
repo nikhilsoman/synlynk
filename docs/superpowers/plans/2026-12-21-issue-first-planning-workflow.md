@@ -290,6 +290,45 @@ def test_long_form_app_handle():
 - [ ] **Step 4: Run, expect PASS,** then `pytest -q tests/test_tpm_sweep*.py`.
 - [ ] **Step 5: Commit.** `git commit -m "feat(planning): observe-mode @role comment directives"`
 
+### Task 7b: Act on owner-authored `@role` directives (owner decision 5B, #6078)
+
+**Files:** modify `synlynk/planning/ingest.py` and `synlynk/tpm_sweep.py` (`_observe_role_directives`); test `tests/test_planning_ingest_act.py`. Depends on Task 7 and a goal link for the target ticket.
+
+Rule (owner-ticked B): act only when `authorized` is true (author equals owner, the same check `/approve` uses). Acting means creating one **proposed** story linked to the ticket's goal, with the directive's role and instruction. It never dispatches, merges, approves or deploys; the normal dispatch gate and cost caps still apply. Behind `.synlynk/policy.json` `planning.act_on_role_directives_mode` (`off` | `observe` | `enforce`, default `observe`, so Task 7 behaviour is unchanged until flipped).
+
+- [ ] **Step 1: Failing tests**
+
+```python
+def test_owner_directive_creates_one_proposed_story(sweep_env):
+    sweep_env.comment("@qa review the migration", author="nikhilsoman", issue=6078)
+    sweep_env.run(mode="enforce")
+    stories = sweep_env.stories(issue=6078)
+    assert len(stories) == 1 and stories[0].status == "proposed" and stories[0].role == "qa"
+    assert sweep_env.jobs() == []          # never dispatches
+
+def test_non_owner_directive_is_only_recorded(sweep_env):
+    sweep_env.comment("@dev do it", author="someone", issue=6078)
+    sweep_env.run(mode="enforce")
+    assert sweep_env.stories(issue=6078) == []
+
+def test_replayed_comment_is_idempotent(sweep_env):
+    sweep_env.comment("@qa x", author="nikhilsoman", issue=6078)
+    sweep_env.run(mode="enforce"); sweep_env.run(mode="enforce")
+    assert len(sweep_env.stories(issue=6078)) == 1
+
+def test_no_goal_on_ticket_records_event_without_story(sweep_env):
+    sweep_env.comment("@qa x", author="nikhilsoman", issue=9999)
+    sweep_env.run(mode="enforce")
+    assert sweep_env.events("role_directive_unlinked")
+```
+
+- [ ] **Step 2: Run, expect FAIL.**
+- [ ] **Step 3: Implement.** Key the story on `sha256(repo, issue, comment_id)` for idempotency; resolve the goal from the ticket's existing story/goal link; if none, append `role_directive_unlinked` and stop. In `observe` mode keep appending `role_directive_observed` only.
+- [ ] **Step 4: Run, expect PASS,** then `pytest -q tests/test_tpm_sweep*.py tests/test_planning_ingest*.py`.
+- [ ] **Step 5: Commit.** `git commit -m "feat(planning): act on owner-authored @role directives (proposed story only)"`
+
+---
+
 ### Task 8: `plan:publish` capability and publish writers
 
 **Files:** create `synlynk/planning/publish.py`; modify `synlynk/_constants.py` (permission vocabulary next to `"run:shell": ["Bash"]`, line ~57) and `.synlynk/policy.json` (new `capability_grants` and `planning` blocks); test `tests/test_planning_publish.py`.
@@ -335,14 +374,11 @@ Docs-only; no runtime code (the runtime warning is Task 10). Create `.github/ISS
 
 ---
 
-## Owner-approved deferrals required (each with its dependency)
+## Owner decisions on deferrals (2026-12-21, #6078)
 
-These spec items are not in Tasks 1-11. Each needs an explicit owner tick to defer, or becomes a task:
+Deferred out of v1 by the owner: (1) `eval_stage_event` integration (depends on continuous-eval Phase 1, #5929); (2) domain-pack evidence slots (depends on Domain Pack v4 and #6077); (4) Linear, Jira and Google Workspace transports (depend on Task 4's protocol). Each becomes a follow-up story, not a v1 task.
 
-1. **`eval_stage_event` integration.** Dependency: continuous-eval Phase 1 (design merged in #5929, implementation not started). Interim: the ledger carries the same stage facts.
-2. **Domain-pack evidence slots per domain.** Dependency: Domain Pack v4 and the pack pilot (#6077). Interim: `ground.docs_graph_refs` is free-form.
-3. **Acting on `@role` directives (creating role-scoped tasks).** Dependency: a clean observe-mode streak, per the `require_linked_goal_mode` pattern. Tracked as a follow-up story created with this plan's stories.
-4. **Linear, Jira, Google Workspace transports.** Dependency: the `PlanningTransport` protocol (Task 4).
+Reopened and decided: (3) acting on `@role` directives, owner chose **B**: owner-authored comments only, creating a proposed story, never dispatching or approving. Implemented as Task 7b.
 
 ## Self-review against the spec
 
@@ -351,7 +387,7 @@ These spec items are not in Tasks 1-11. Each needs an explicit owner tick to def
 - Versioning, reconciliation, consolidation, cross-links (owner follow-up): Tasks 5-6.
 - `plan:publish` capability and configurable publish path: Task 8.
 - `PlanningTransport`: Task 4. `@role` ingest: Task 7. `pr check` warning: Task 10. Docs and templates: Task 11.
-- Evals and domain-pack slots, acting on directives, other transports: deferral list above, pending owner tick.
+- Evals, domain-pack slots and other transports: deferred by the owner (above). Acting on directives: Task 7b.
 
 ## Stories (created when the plan merges and a goal link is available; each GOVERNS-linked)
 
