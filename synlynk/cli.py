@@ -333,7 +333,7 @@ def cmd_watch(args) -> None:
 _TOP_LEVEL_COMMANDS = (
     "help", "init", "quickstart", "upgrade", "fleet", "uninstall", "join", "start", "home", "testbed", "tool",
     "pack", "connector", "impact", "mesh", "spike", "team", "decide", "heal",
-    "audit-docs", "goal", "governs", "intent", "local", "models", "domain", "media", "scan", "workspace",
+    "audit-docs", "docs", "goal", "governs", "intent", "local", "models", "domain", "media", "scan", "workspace",
     "migrate", "rollback", "probe", "doctor", "report", "worktree", "tui", "notify", "exit",
     "repair", "sync", "configure", "identity", "type", "whoami", "events", "session",
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
@@ -640,6 +640,18 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     heal_parser.add_argument("--cycles", action="store_true", help="Detect circular imports and generate refactoring stories")
     heal_parser.add_argument("--orphans", action="store_true", help="Report functions and classes with in-degree 0")
     heal_parser.add_argument("--stories", action="store_true", help="With --orphans, file stories without editing todo.md")
+
+    docs_parser = subparsers.add_parser("docs", help="Manage the document status index")
+    docs_subparsers = docs_parser.add_subparsers(dest="docs_action", required=True)
+    docs_index_parser = docs_subparsers.add_parser("index", help="Generate docs/INDEX.md")
+    docs_index_parser.add_argument(
+        "--check", action="store_true", help="Check the index committed in HEAD without writing it"
+    )
+    docs_backfill_parser = docs_subparsers.add_parser("backfill", help="Propose missing document status headers")
+    docs_backfill_parser.add_argument(
+        "--apply", action="store_true", help="Write high-confidence headers (default: dry run)"
+    )
+    docs_backfill_parser.add_argument("--min-confidence", choices=("low", "medium", "high"), default="high")
 
     audit_docs_parser = subparsers.add_parser(
         "audit-docs", help="Detect (and optionally fix) devlog author-identity drift"
@@ -4229,6 +4241,19 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "testbed":
         from synlynk.testbed.cli import run_testbed_cli
         sys.exit(run_testbed_cli(args.testbed_args or []))
+    elif args.command == "docs":
+        from pathlib import Path
+
+        from synlynk import _working_tree_root
+
+        root = Path(_working_tree_root())
+        if args.docs_action == "backfill":
+            from synlynk.docs_backfill import cmd_docs_backfill
+
+            sys.exit(cmd_docs_backfill(root, apply=args.apply, min_confidence=args.min_confidence))
+        from synlynk.docs_index import cmd_docs_index
+
+        sys.exit(cmd_docs_index(root, check=args.check))
     elif args.command == "audit-docs":
         findings = cmd_audit_docs(json_output=args.json, fix=args.fix)
         if findings and not args.fix:
