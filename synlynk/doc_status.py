@@ -62,7 +62,7 @@ def parse(path: str | Path) -> dict[str, str | list[str]]:
                     raise ValueError(error)
                 fields[key] = [_scalar(item.strip()) for item in _LIST_ITEM.findall(value[1:-1])]
             else:
-                fields[key] = _scalar(value)
+                fields[key] = [_scalar(value)] if key == "supersedes" and value else _scalar(value)
 
     raise ValueError("Unterminated front matter")
 
@@ -78,9 +78,12 @@ def validate(path: str | Path) -> list[str]:
     status = fields.get("status")
     if status is None or status == "":
         errors.append("Missing status")
-    elif not isinstance(status, str) or status not in ALLOWED_STATUSES:
+    elif not isinstance(status, str) or status.strip().lower() not in ALLOWED_STATUSES:
         errors.append(f"Invalid status: {status!r}")
-    errors.extend(f"Unknown key: {key}" for key in sorted(fields.keys() - FIELDS))
+    goal = fields.get("goal")
+    if goal is not None and (not isinstance(goal, str) or not re.fullmatch(r"goal-[0-9a-f]{8}", goal)):
+        errors.append(f"Invalid goal: {goal!r} (expected goal- followed by 8 lowercase hex digits)")
+    errors.extend(f"Unknown key: {key[:60]}" for key in sorted(fields.keys() - FIELDS))
     for key in ("supersedes", "code_refs"):
         if key in fields and not isinstance(fields[key], list):
             errors.append(f"{key} must be a list")
