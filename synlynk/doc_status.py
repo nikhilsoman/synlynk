@@ -74,6 +74,11 @@ def validate(path: str | Path) -> list[str]:
     except (OSError, ValueError) as error:
         return [str(error)]
 
+    return validate_fields(fields)
+
+
+def validate_fields(fields: dict[str, str | list[str]]) -> list[str]:
+    """Return schema errors for already parsed front matter."""
     errors = []
     status = fields.get("status")
     if status is None or status == "":
