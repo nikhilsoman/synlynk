@@ -33,6 +33,35 @@ def test_claude_parse_output_populates_lifecycle_and_compatibility_evidence():
     assert parsed.compatibility_evidence["receipt"] == "digest"
 
 
+def test_claude_observe_receipts_is_separate_from_parse_output():
+    """The observation seam must not change parse_output's legacy contract."""
+    digest = "c" * 64
+    adapter = ClaudeAdapter()
+    raw = json.dumps({
+        "type": "result", "subtype": "success", "is_error": False,
+        "result": f"review text\nSYNLYNK_TASK_RECEIVED: {digest}",
+    }) + "\n"
+
+    observation = adapter.observe_receipts(raw.encode(), digest, "0.23.0-dev")
+    parsed = adapter.parse_output(raw)
+
+    assert observation["task_classification"] == "final_only"
+    assert observation["source_shape"] == "claude_terminal_json"
+    assert observation["instruction_observation"] == "absent"
+    # parse_output still reports only presence of a marker in the raw text,
+    # with no knowledge of the expected digest.
+    assert parsed.compatibility_evidence["receipt"] is None
+
+
+def test_claude_observe_receipts_rejects_unsupported_artifact():
+    digest = "c" * 64
+    observation = ClaudeAdapter().observe_receipts(
+        f"SYNLYNK_TASK_RECEIVED: {digest}\n".encode(), digest, None
+    )
+    assert observation["task_classification"] == "unverifiable"
+    assert observation["reason"] == "no_terminal_result"
+
+
 def test_claude_classify_failure_returns_none():
     assert ClaudeAdapter().classify_failure(1, "unrelated error", "") is None
 

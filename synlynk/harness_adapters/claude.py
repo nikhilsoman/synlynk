@@ -33,6 +33,24 @@ class ClaudeAdapter:
                              lifecycle_events=parse_output(raw_text),
                              compatibility_evidence=compatibility_evidence(raw_text))
 
+    def observe_receipts(
+        self,
+        raw,
+        expected_task: Optional[str],
+        expected_instruction: Optional[str] = None,
+    ) -> dict:
+        """Observe-only receipt evidence from Claude's terminal JSON capture.
+
+        This is a separate observation from :meth:`parse_output`, whose
+        presence-only compatibility evidence keeps its legacy meaning
+        unchanged (gh:#4327, spec 2026-12-04).  The observation never claims
+        first-output timing: the current ``--output-format json`` capture is
+        terminal-only.
+        """
+        from synlynk.receipt_evidence import classify_claude_receipts
+
+        return classify_claude_receipts(raw, expected_task, expected_instruction)
+
     def classify_failure(self, exit_code: int, stderr: str, raw_text: str) -> Optional[FailureKind]:
         return None
 
