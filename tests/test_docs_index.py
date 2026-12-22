@@ -64,3 +64,33 @@ def test_check_compares_committed_index_without_writing(tmp_path, monkeypatch):
     _doc(tmp_path, "docs/strategy/new.md", "---\nstatus: proposed\n---\n")
     assert _index_exit_code("--check") == 1
     assert index.read_text() == "Local edit\n"
+
+
+def test_valid_status_with_extra_fields_and_project_link(tmp_path):
+    from synlynk.docs_index import render_index
+
+    _doc(tmp_path, "project-docs/decisions/one.md", "---\nstatus: approved\ndecision_id: d1\ntopic: test\n---\n")
+    index = render_index(tmp_path)
+    assert "### approved" in index
+    assert "(../project-docs/decisions/one.md)" in index
+    assert "Unknown" in index
+    assert "## Invalid or missing headers" not in index
+
+
+def test_empty_index_has_no_empty_sections(tmp_path):
+    from synlynk.docs_index import render_index
+
+    index = render_index(tmp_path)
+    assert "## No goal" not in index
+    assert "## Invalid or missing headers" not in index
+
+
+def test_check_handles_missing_git(tmp_path, monkeypatch, capsys):
+    from synlynk.docs_index import cmd_docs_index
+
+    def missing_git(*args, **kwargs):
+        raise FileNotFoundError("git")
+
+    monkeypatch.setattr(subprocess, "run", missing_git)
+    assert cmd_docs_index(tmp_path, check=True) == 1
+    assert "git" in capsys.readouterr().err.lower()
