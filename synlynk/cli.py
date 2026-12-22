@@ -651,6 +651,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     docs_backfill_parser.add_argument(
         "--apply", action="store_true", help="Write high-confidence headers (default: dry run)"
     )
+    docs_backfill_parser.add_argument("--min-confidence", choices=("low", "medium", "high"), default="high")
 
     audit_docs_parser = subparsers.add_parser(
         "audit-docs", help="Detect (and optionally fix) devlog author-identity drift"
@@ -4249,7 +4250,7 @@ def _dispatch_command(argv=None) -> None:
         if args.docs_action == "backfill":
             from synlynk.docs_backfill import cmd_docs_backfill
 
-            sys.exit(cmd_docs_backfill(root, apply=args.apply))
+            sys.exit(cmd_docs_backfill(root, apply=args.apply, min_confidence=args.min_confidence))
         from synlynk.docs_index import cmd_docs_index
 
         sys.exit(cmd_docs_index(root, check=args.check))

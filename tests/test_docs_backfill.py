@@ -18,10 +18,10 @@ def test_dry_run_reports_evidence_and_leaves_files_unchanged(tmp_path, capsys):
     report = capsys.readouterr().out
     for name, status, reason, confidence in (
         ("old.md", "superseded", "new.md", "high"),
-        ("new.md", "implemented", "v1.2.3", "high"),
-        ("merged.md", "implemented", "#4321", "high"),
-        ("draft.md", "unlabelled", "No clear evidence", "low"),
-        ("pending.md", "unlabelled", "No clear evidence", "low"),
+        ("new.md", "implemented", "v1.2.3", "medium"),
+        ("merged.md", "none", "No clear evidence", "low"),
+        ("draft.md", "none", "No clear evidence", "low"),
+        ("pending.md", "none", "No clear evidence", "low"),
     ):
         row = next(line for line in report.splitlines() if f"docs/strategy/{name}" in line)
         assert all(value in row for value in (status, reason, confidence))
@@ -50,3 +50,22 @@ def test_apply_preserves_body_bytes_and_existing_headers(tmp_path):
     )
     assert cmd_docs_backfill(tmp_path, apply=True) == 0
     assert {name: (tmp_path / name).read_bytes() for name in bodies} == bodies
+
+
+def test_evidence_and_confidence_gating(tmp_path, capsys):
+    directory = tmp_path / 'docs/strategy'
+    directory.mkdir(parents=True)
+    bodies = {'explicit.md': '**Status:** Accepted\n', 'ship.md': 'Shipped via PR #12\n',
+              'draft.md': 'Draft proposal\nShipped via PR #12\n',
+              'table.md': '| Shipped via PR #12 |\n', 'broken.md': '---\ninvalid\n'}
+    for name, body in bodies.items():
+        (directory / name).write_text(body)
+    cmd_docs_backfill(tmp_path, apply=True)
+    report = capsys.readouterr().out
+    assert 'skipped: malformed front matter' in report
+    assert (directory / 'explicit.md').read_text().startswith('---\nstatus: approved')
+    assert (directory / 'ship.md').read_text() == bodies['ship.md']
+    assert (directory / 'draft.md').read_text() == bodies['draft.md']
+    assert (directory / 'table.md').read_text() == bodies['table.md']
+    cmd_docs_backfill(tmp_path, apply=True, min_confidence='medium')
+    assert (directory / 'ship.md').read_text().startswith('---\nstatus: implemented')
