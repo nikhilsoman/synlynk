@@ -57,7 +57,7 @@ def test_reconcile_holds_local_gh_write_failure_as_pending_verification(project_
 
 def test_jobs_all_renders_pending_verification_distinct_from_failure(project_dir, monkeypatch, capsys):
     """A provisional gh-write row is active and colored apart from a real failure."""
-    monkeypatch.setattr(synlynk, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(synlynk, "_reconcile_daemon_jobs", lambda *a, **kw: None)
     conn = synlynk._get_db()
     conn.execute(
         "INSERT INTO daemon_jobs (job_id, agent, story_id, task, status, enqueued_at, exit_code) "

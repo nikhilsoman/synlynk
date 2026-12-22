@@ -26,6 +26,26 @@ def test_run_sweep_pass_advances_authorized_story(isolated_db, project_dir):
     assert summary["parked"] == 0
 
 
+def test_run_sweep_pass_records_failure_reason_and_continues(isolated_db, project_dir):
+    failed_id = cmd_story_create(title="failing story", story_id="story-failing")
+    next_id = cmd_story_create(title="next story", story_id="story-next")
+    cmd_story_ready(failed_id)
+    cmd_story_ready(next_id)
+
+    with patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
+        mock_auth.return_value = MagicMock(allowed=True, requires_approval=False)
+        mock_dispatch.side_effect = [RuntimeError("dispatch exploded"), {"id": "job-2"}]
+
+        summary = run_sweep_pass()
+
+    assert summary["failed"] == 1
+    assert summary["advanced"] == 1
+    assert summary["failure_reasons"] == [
+        {"story_id": "story-failing", "reason": "RuntimeError: dispatch exploded"}
+    ]
+
+
 def test_run_sweep_pass_selects_ready_story_and_dispatches_it(isolated_db, project_dir):
     cmd_story_create(title="not ready", story_id="story-draft")
     ready_story_id = cmd_story_create(title="ready story", story_id="story-ready")
@@ -38,15 +58,25 @@ def test_run_sweep_pass_selects_ready_story_and_dispatches_it(isolated_db, proje
 
         summary = run_sweep_pass()
 
-    assert summary == {"advanced": 1, "parked": 0, "failed": 0}
-    mock_dispatch.assert_called_once_with(
-        "codex",
-        "ready story",
-        story_id="story-ready",
-        task_type="implement",
-        context_mode="full",
-        role="dev",
-    )
+    assert summary == {
+        "advanced": 1,
+        "parked": 0,
+        "failed": 0,
+        "failure_reasons": [],
+    }
+    mock_dispatch.assert_called_once()
+    args, kwargs = mock_dispatch.call_args
+    assert args == ("codex", "ready story")
+    admission = kwargs.pop("admission")
+    assert kwargs == {
+        "story_id": "story-ready",
+        "task_type": "implement",
+        "context_mode": "full",
+        "role": "dev",
+    }
+    assert admission["admitted"] is True
+    assert admission["story_id"] == "story-ready"
+    assert admission["token"] and admission["request_key"]
 
 
 def test_run_sweep_pass_routes_marketing_role_to_agy(isolated_db, project_dir):
@@ -307,7 +337,12 @@ def test_story_done_clears_readiness_and_sweep_does_not_resweep(isolated_db, pro
         mock_dispatch.return_value = {"id": "job-done-2", "agent": "codex"}
         summary = run_sweep_pass()
 
-    assert summary == {"advanced": 0, "parked": 0, "failed": 0}
+    assert summary == {
+        "advanced": 0,
+        "parked": 0,
+        "failed": 0,
+        "failure_reasons": [],
+    }
     mock_dispatch.assert_not_called()
 
 
@@ -1033,3 +1068,34 @@ def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
     assert result["burndown"] == {"status": "staged"}
 
 
+
+
+def test_dispatch_supersedes_stale_open_and_held_proposals(isolated_db, project_dir, monkeypatch):
+    from synlynk.tpm_sweep import dispatch_tpm_advisory_proposal
+
+    conn = synlynk._get_db()
+    try:
+        conn.executemany(
+            "INSERT INTO approval_tickets (story_id, action, issue_url, status) "
+            "VALUES (?, 'release_proposal', ?, ?)",
+            [("v0.40.0", "https://example/held", "held"),
+             ("v0.41.0", "https://example/open", "open"),
+             ("v0.45.0", "https://example/current", "held")],
+        )
+        conn.commit()
+        monkeypatch.setattr(
+            "synlynk.tpm_sweep.package_next_release_proposal",
+            lambda **kwargs: {"release_version": "v0.45.0", "proposal": {}},
+        )
+        monkeypatch.setattr("synlynk.gh_role.run_gh_as_role", MagicMock())
+
+        assert dispatch_tpm_advisory_proposal(conn=conn, repo_root=str(project_dir)) == "https://example/current"
+        assert dict(conn.execute(
+            "SELECT story_id, status FROM approval_tickets WHERE action='release_proposal'"
+        ).fetchall()) == {
+            "v0.40.0": "superseded",
+            "v0.41.0": "superseded",
+            "v0.45.0": "held",
+        }
+    finally:
+        conn.close()

@@ -46,6 +46,15 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `domain list` (secondary) — visualize
 - `domain inspect` (secondary) — visualize
 - `domain status` (secondary) — visualize
+- `domain activate` (secondary) — execute
+- `domain approve` (secondary) — execute
+- `domain draft` (secondary) — execute
+- `domain drift` (secondary) — sustain
+- `domain enroll` (secondary) — execute
+- `domain review` (secondary) — execute
+- `domain rollback` (secondary) — sustain
+- `domain upgrade` (secondary) — execute
+- `domain validate` (secondary) — execute
 - `pack` (primary) — execute
 - `impact` (primary) — execute
 - `mesh` (primary) — open
@@ -147,6 +156,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `governs sweep` (primary) — sustain
 - `spec lint` (primary) — goal
 - `release` (primary) — release
+- `release request-approval` (secondary) — release
 - `release-split approve` (secondary) — release
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
@@ -154,6 +164,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release
+- `pr stale` (secondary) — sustain
 - `policy check-merge` (secondary) — release
 - `policy show` (secondary) — sustain
 - `policy sync-branch-protection` (secondary) — sustain
@@ -163,6 +174,8 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `probe` (secondary) — sustain
 - `worktree audit` (secondary) — sustain
 - `worktree clean` (secondary) — sustain
+- `docs index` (secondary) — sustain
+- `docs backfill` (secondary) — sustain
 - `audit-docs` (secondary) — sustain
 - `exec` (secondary) — execute
 - `tui` (secondary) — execute
@@ -182,7 +195,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `cost audit import` (secondary) — sustain
 - `cost audit report` (secondary) — sustain
 - `cost audit correct` (secondary) — sustain
+- `cost audit repair-muse` (secondary) — sustain
 - `cost capture-session` (secondary) — sustain
+- `cost reprice` (secondary) — sustain
+- `cost session` (secondary) — sustain
 - `cost link-session` (secondary) — sustain
 - `cost backfill-native` (secondary) — sustain
 - `hook` (secondary) — sustain
@@ -199,6 +215,9 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `capability backfill` (secondary) — sustain
 - `capability export-pack` (secondary) — sustain
 - `capability regen` (secondary) — sustain
+- `shadow-review run` (secondary) — sustain
+- `shadow-review resolve` (secondary) — sustain
+- `shadow-review report` (secondary) — sustain
 - `run` (primary) — execute
 - `run --trio` (secondary) — execute
 - `local doctor` (secondary) — sustain

@@ -251,9 +251,9 @@ def _receipt_lines(text: str):
     false positives from ambiguous container parsing.
 
     A fence opened on a container line is closed by a matching closer at the
-    same container depth (``> ``` `` for a ``> ``` `` opener) or at a shallower
-    one — including bare, top-level form — because the enclosing container
-    having ended also ends the fence inside it.  A genuine marker printed after
+    same container path or at an ancestor path, including bare, top-level
+    form. Ending the enclosing container also ends the fence inside it.
+    A genuine marker printed after
     the container is therefore still observable.  A *deeper* delimiter is fence
     content, never a closer (``> > ``` `` inside a ``> ``` `` fence): closing on
     it made the real closer open a second fence that swallowed the rest of the
@@ -292,16 +292,12 @@ def _receipt_lines(text: str):
             if active_fence:
                 # We're inside a fence.  It closes only on a matching delimiter
                 # type, a long-enough run, no info string (closers carry none),
-                # and a container depth no deeper than the opener's.  A deeper
-                # delimiter is content inside the fence, not its closer; a
-                # shallower one means the enclosing container itself ended,
-                # which ends the fence with it.
+                # and a container path that is a prefix of the opener's.
                 closes = (
                     active_fence[0] == delim_char
                     and delim_count >= active_fence[1]
                     and info_string is None
-                    and depth <= active_fence[2]
-                    and (depth < active_fence[2] or path == active_fence[3])
+                    and path == active_fence[3][:depth]
                 )
                 if closes:
                     active_fence = None

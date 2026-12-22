@@ -1,0 +1,180 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index ab0a56b2..dbe82e66 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -9,7 +9,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ 
+ ## [Unreleased]
+ 
+-## [v0.40.1] - 2026-12-15
++## [v0.41.0] - 2026-12-15
+ 
+ ### Added
+ - **Pipeline Flow Control & `MAINTAINER` Node Health:** `L1/L2/L3` tiered worktree hygiene with zero-loss quarantine bundles (`synlynk/worktree_hygiene.py`), per-stage cycle SLA tracking with quota-exhaustion pause (`synlynk/cycle_sla.py`), disk/log/pytest-tmp node health (`synlynk/node_health.py`), and observe-first worktree prune, review fallback, WIP limit, and stale PR sweep (`#5786`–`#5789`, `#5791`, `#5843`, `#5866`, `#5872`–`#5874`).
+@@ -22,7 +22,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+ - Defer `synlynk status` worktree inspection to `synlynk worktree audit` (`#5772`).
+ 
+ ### Fixed
+-- Release-pipeline hardening: commit release metadata before tagging and fail closed (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit release-pypi no-op guard (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
++- **Release-pipeline hardening (in progress — publication held closed by design):** Automated release publication remains held closed by design (`assert_release_publication_enabled()` in `synlynk/release_sop.py` and CI `publication-hold` guards, `#5713`, `#5714`), with PR `#5701` and `gh:#5706` coordinator controls still pending. Merged on `origin/main`: commit release metadata before tagging and gate publication on the release commit (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit `release-pypi` `guard-no-op` outcome (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
+ - Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+ - Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
+ 
+diff --git a/README.md b/README.md
+index 7787871e..82f75d7d 100644
+--- a/README.md
++++ b/README.md
+@@ -6,14 +6,14 @@
+ 
+ <p align="center">
+   <a href="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml"><img src="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml/badge.svg" alt="Tests passing"></a>
+-  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.40.1-blue" alt="Version"></a>
++  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.41.0-blue" alt="Version"></a>
+   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
+   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+ </p>
+ 
+ Synlynk is a neutral control plane for multi-agent development. It keeps project context, dispatches scoped work to Claude, Codex, Agy, Grok, or local models, tracks cost and lifecycle state, and verifies what actually changed.
+ 
+-**v0.40.1:** Catch-up release spanning pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
++**v0.41.0:** Autonomous-pipeline release: pipeline flow control and `MAINTAINER` node health, 10× sparse-worktree footprint reduction and dispatch circuit breakers, Muse par/shadow calibration, and release-pipeline hardening.
+ 
+ 7245 tests collected.
+ 
+diff --git a/VERSION b/VERSION
+index d0a19154..72a8a631 100644
+--- a/VERSION
++++ b/VERSION
+@@ -1 +1 @@
+-0.40.1
++0.41.0
+diff --git a/docs/blog/288-v0.41.0-milestone-retrospective.md b/docs/blog/288-v0.41.0-milestone-retrospective.md
+new file mode 100644
+index 00000000..af7e04ff
+--- /dev/null
++++ b/docs/blog/288-v0.41.0-milestone-retrospective.md
+@@ -0,0 +1,101 @@
++---
++title: "v0.41.0 Milestone Retrospective: Pipeline Flow Control, Node Health & Muse Calibration"
++date: 2026-12-15
++series: "Building the OS for Multi-Agent Development"
++post: 288
++pr: "#5894"
++version: "0.41.0"
++type: "release"
++author: "Synlynk Core Team"
++status: "published"
++tags: ["release", "flow-control", "maintainer", "sparse-worktree", "muse", "skills", "release-pipeline"]
++---
++
++## Release Pitch
++
++Between `v0.40.0` and `v0.41.0`, synlynk shifted from unblocking autonomous planning loops to keeping a continuously running multi-harness fleet healthy, bounded, and verifiable at scale. **Synlynk v0.41.0 introduces observe-first pipeline flow control, tiered `MAINTAINER` node health and worktree hygiene, 10× sparse-worktree footprint reduction with pre-dispatch circuit breakers, and calibrated Muse execution under structural shadow-review guardrails.**
++
++---
++
++## The Broader Goal at the End of v0.40.0
++
++At `v0.40.0` (2026-11-30), synlynk shipped Domain Pack Framework v2.0, Tri-Graph compilation (`synlynk/domaingraph.py`), token-bounded prompt sub-slice injection (`synlynk/pack.py`), and critical TPM sweep fixes (`#5572`, `#5593`, `#5594`, `#5582`) that unblocked autonomous proposal generation.
++
++With the TPM wake loop and multi-harness dispatch pipeline running continuously in early December, the primary bottleneck moved from *generating* work to *sustaining throughput without clogging the host or review queue*:
++
++- **PR backlog & review stalls:** Between 2026-12-06 and 2026-12-11, an 84-PR backlog required a manual sweep (`#5818`) that merged 35 PRs and closed 28. Review dispatches also occasionally exited `0` without posting a review (observed on `#5677`, `#5679`, and `#5818`).
++- **Worktree pile-ups & dispatch stops:** Dispatch hit the 150-worktree ceiling on 2026-12-09 and again on 2026-12-11, requiring manual removal of 59 clean worktrees each time. Inspection of `synlynk/jobs.py` showed `_cleanup_noop_worktree` compared `HEAD` only against `origin/main`—so branch-based review and fix worktrees whose `HEAD` matched their own dispatch base never cleaned up.
++- **Disk & graph cache amplification:** Each sparse worktree duplicated roughly 113 MB of `.synlynk/` graph caches (`graphify-out`, `graph`, `docgraph.json`) and checked out `docs/` unnecessarily.
++- **Harness & release readiness gaps:** Muse lacked calibrated execution evidence, permission profiles, model rates, and workspace trust flags on dispatch, while automated release publication needed explicit safety holds and pipeline hardening before any coordinator could re-enable publishing.
++
++---
++
++## What Changed in v0.41.0
++
++### 1. Pipeline Flow Control (`PR-A` through `PR-D`)
++Guided by the flow-control spec (`#5843`) and implementation plan (`#5862`), `v0.41.0` adds four observe-first controls configured under `flow_control` in `.synlynk/workspace.json` (`#5879`, `synlynk/flow_control.py`), backed by a `flow_control_events` audit table in `state.db` and defaulting to `"observe"` mode with a 7-day minimum observation window:
++
++- **`PR-A` — Worktree Lifecycle Prune (`#5866`, `synlynk/worktree_flow_prune.py`):** Fixes no-op worktree detection to compare `HEAD` against the job's recorded `base_sha` (retaining `origin/main` as a fallback only when main-base provenance holds). Terminal review, implement, and fix worktrees are pruned safely—preserving central logs in `daemon_jobs.log_path`, verifying merged-PR ancestry via `git merge-base --is-ancestor`, honoring `_is_protected_entry`, and never deleting git branches.
++- **`PR-B` — Review Fallback & Attribution (`#5872`, `synlynk/review_fallback.py`, `synlynk/migrations/m0045_review_attempts.py`):** Verifies whether a review job actually posted a review on the target PR head (`review_posted_for_attempt`) and retries on the next eligible cross-harness reviewer (up to `review.max_attempts = 3`) or escalates in `enforce` mode.
++- **`PR-C` — Dispatch WIP Limit (`#5873`, `synlynk/wip_limit.py`):** Counts open non-draft dispatch PRs (`synlynk-synlynk-*` authors, excluding `parked`, `held`, `release`, and `keep-open` labels) with cached snapshots (`flow_control_wip_cache`), applying soft (`15` → defer) and hard (`30` → refuse) thresholds for `implement` tasks.
++- **`PR-D` — Stale PR Classification & Sweep (`#5874`, `synlynk/pr_staleness.py`):** Adds `synlynk pr stale` to classify idle PRs (`stale.days = 14`, `stale.grace_days = 7`), exempting protected labels/paths (`.github/`, `policy.json`, `version`, `pyproject.toml`) and PRs approved on head, closing superseded PRs or posting a `<!-- synlynk:stale-notice -->` marker before closing after the grace period.
++
++### 2. `MAINTAINER` Node Health & `L1/L2/L3` Worktree Hygiene
++Per `#5784`, the `MAINTAINER` role gained user-space node governance wired into `run_maintainer_wake_cycle` (`synlynk/maintainer.py`, `#5791`) and gated by `AutonomyLevel`:
++
++- **Schema & Charter Extensions (`#5786`):** Added `maintainer`, `cycle_sla`, and `node_health` to `WORKSPACE_SCHEMA` in `synlynk/config_schema.py`, along with updated authority definitions in `.synlynk/charters/maintainer.json` and `synlynk/charters.py`.
++- **`L1/L2/L3` Tiered Worktree Hygiene (`#5788`, `synlynk/worktree_hygiene.py`):** Separates agent/cost bookkeeping noise (`GEMINI.md`, `CLAUDE.md`, `AGENTS.md`, `synlynk_costs.md`, `project-docs/archive/costs-*.md`) from unmerged code or docs and generates zero-loss quarantine git bundles before `L3` worktree removal.
++- **Per-Stage Cycle SLA Tracking (`#5787`, `synlynk/cycle_sla.py`):** Evaluates 24-hour default stage budgets (`goal`, `spec`, `plan`, `implement`, `review`, `merge`) while subtracting merged quota-exhaustion pause intervals (`pause_on_quota_exhaustion`), capping breach actions (`alert_only`, `auto_nudge`, `reroute_or_park`) to the agent's `AutonomyLevel`.
++- **User-Space Node Health (`#5789`, `synlynk/node_health.py`):** Enforces disk-free thresholds (`warn < 20%`, `cleanup < 15%`, `emergency < 10%`), prunes old backups and oversized daemon logs, guards `$TMPDIR/pytest-of-*` cleanup with active-`pytest` process checks, and integrates into `synlynk doctor`.
++
++### 3. 10× Sparse-Worktree Optimization & Dispatch Circuit Breaker
++- **Shared Graph Caches & Narrowed Cones (`#5778` / `#5790`, `synlynk/worktree_sparse.py`):** `link_shared_graph_caches` symlinks `.synlynk/graphify-out`, `.synlynk/graph`, and `.synlynk/docgraph.json` from the repo root instead of copying ~113 MB into every dispatch worktree, while `MANDATORY_SPARSE_CONE_DIRS` excludes `docs/` from default sparse cones unless scoped.
++- **Pre-Dispatch Circuit Breaker (`#5778` / `#5790`, `synlynk/dispatch_circuit_breaker.py`):** `check_dispatch_worktree_circuit_breaker` blocks new dispatch worktree creation with `PREFLIGHT_BLOCKED` when free disk drops below `20.0 GB` or active git worktrees reach the configured limit (`150` default, or `flow_control.worktrees.max` in `enforce` mode after preflight pruning).
++- **Related Performance & Reliability Fixes:** Deferred heavy worktree inspection out of `synlynk status` into `synlynk worktree audit` (`#5772`), checked dispatch capacity against the assembled prompt rather than a stale global context snapshot (`#5599` / `tests/test_dispatch.py`), and cached AST source segments in `tests/test_db_isolation_hygiene.py` (`#5609` / `#3079`).
++
++### 4. Muse Par/Shadow Calibration
++- **Par Activation & Dispatch Contract (`#5826`, `#5828`, `#5853`):** Activated Muse at par for `implement`, `test`, and `gh_write` under scoped policy overrides while keeping review and merge shadow-only, and added permission profiles, routing allowlists, and `SYNLYNK_HARNESS_NAME` identity headers.
++- **Shadow Review & Structural Guardrails (`#5830`, `#5831`, `#5832`, `#5849`):** Added the `shadow_reviews` schema, `shadow-review` command, structural blocks preventing shadow-only harnesses from approving or merging PRs, and harness-neutral `AGENTS.md` identity enforcement outside the prompt.
++- **Instruction Delivery Settled (`#5881`, `#5882`):** Canary tests established that Muse Code ignores project `AGENTS.md` and skills in untrusted workspaces and never loads `MUSE.md`. Amendment 2 (`#5881`) and `#5882` settled on shared harness-neutral `AGENTS.md` + `.agents/skills`/`.claude/skills`, retired `MUSE.md`, and wired `--trust-workspace` into Muse dispatch.
++- **Cost Attribution & P4 Ladder (`#5852`, `#5857`, `#5858`, `#5865`):** Added published Meta Muse model rates in `synlynk/model_rates.json`, repaired resolved model attribution (`cost_entries.model`) and estimated costs, and documented the 7-job P4 calibration ladder in `docs/benchmarks/2026-12-12-muse-par-calibration-p4.md`.
++
++### 5. Skills Tree & Trigger Registry
++- **Salvaged Skill Tree (`#5766`):** Recovered 19 entries under `skills/synlynk/` (`README.md` plus 18 `SKILL.md` skills covering brainstorming, planning, TDD, debugging, worktrees, GitHub workflows, Agent Studio, memory/devlogs, and code review) along with verification tests.
++- **Trigger Registry & Drift Hook (`#5769`, `#5770`, `#5841`):** Added tier-scoped agent-context phrases (`synlynk/taxonomy.py`, `synlynk/instructions.py`), a persistent pre-commit instruction drift gate (`#5770`), and revised the native skill plan (`docs/superpowers/plans/2026-11-18-synlynk-native-skill.md`) to match the Native Skill Surface design (`#5841`).
++
++### 6. Release-Pipeline Hardening (In Progress — Publication Held Closed by Design)
++Several targeted release-pipeline fixes landed on `origin/main` in this cycle:
++- **Phase-0 explicit publication holds (`#5713`, `#5714`):** Added `ReleasePublicationBlocked` and `assert_release_publication_enabled()` in `synlynk/release_sop.py`, plus explicit `publication-hold` jobs in `.github/workflows/release-pypi.yml` and `.github/workflows/release-vscode.yml` pending `gh:#5706`.
++- **Metadata & workflow guards (`#5860`, `#5861`, `#5864`, `#5867`):** Committed release metadata before tagging in `cmd_release` (`_commit_release_files`), tightened release tag parsing and release-list pagination, made `release-pypi` `guard-no-op` outcomes explicit, and scoped roadmap drift checks to touched decisions.
++- **Additional runtime fixes:** Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
++
++> **Status transparency:** Unlike the shorthand wording in the `v0.41.0` changelog, full end-to-end "fail closed" release-pipeline completion is **in progress, not shipped**. **PR `#5701` remains open**, and automated release publication stays **disabled by design** (`assert_release_publication_enabled()` raises `ReleasePublicationBlocked` pending `gh:#5706`, and CI release workflows block on `publication-hold`).
++
++---
++
++## Key Technical Decisions
++
++1. **Observe-first flow control in `.synlynk/workspace.json`:** Every new pipeline limiter (`worktrees`, `wip`, `review`, `stale`) defaults to `"observe"` mode for a 7-day observation window and logs to `flow_control_events` before any enforcement is flipped on.
++2. **Preserve branches & quarantine before removal:** Neither `synlynk/worktree_flow_prune.py` nor `synlynk/worktree_hygiene.py` deletes git branches during cleanup; `L3` cleanup writes a recoverable git bundle first, and `PR-A` checks `base_sha` and `git merge-base --is-ancestor` before removing clean worktrees.
++3. **Symlink graph caches instead of duplicating per worktree:** Linking `.synlynk/graphify-out`, `.synlynk/graph`, and `.synlynk/docgraph.json` eliminates ~113 MB of per-worktree duplication without losing graph context.
++4. **Retire `MUSE.md` and pass `--trust-workspace`:** Rather than maintaining a parallel `MUSE.md` that Muse Code never reads, dispatch passes `--trust-workspace` and uses the shared harness-neutral `AGENTS.md` surface.
++5. **Hold release publication closed until coordinator controls are ready:** Keeping `assert_release_publication_enabled()` and `publication-hold` active prevents premature PyPI/VS Code/GitHub releases while PR `#5701` and coordinator governance (`gh:#5706`) are finalized.
++
++---
++
++## Learnings
++
++- **Silent cleanup mismatches compound into hard stops:** Comparing branch-based review/fix worktrees only against `origin/main` left 100% of clean review worktrees unpruned until `base_sha` comparison was added.
++- **Empirical canary tests beat assumed harness behavior:** Canary testing Muse Code (`#5881`, `#5882`) caught that untrusted workspaces silently ignored project rules and skills, and that `MUSE.md` was never loaded—saving ongoing instruction-sync drift.
++- **Hand-run calibration surfaces cost gaps early:** The 7-job Muse P4 ladder (`#5852`) confirmed functional parity on `#5848` fixes and role-token `gh-write`, while exposing 60× low pre-flight cost estimates (2–6M input tokens per ~200-line fix) and dropped `resolved_model` attribution (`#5857`, `#5865`).
++- **Distinguishing shipped hardening from open holds prevents overclaiming:** Landing `#5861`, `#5864`, and `#5867` improved tag parsing, metadata ordering, and workflow clarity, while `#5701` and `#5706` remain the real gates before publication can reopen.
++
++---
++
++## Strategic Note: The New Goalpost
++
++With `v0.41.0`, the pipeline can observe its own worktree churn, WIP queue depth, review posting fidelity, stale PR backlog, and disk health—and run Muse at par for `implement`, `test`, and `gh_write` behind structural review/merge guards. The next goalpost is clear:
++
++1. **Move flow control from `observe` to `enforce`** once the 7-day `flow_control_events` telemetry confirms zero false-positive prunes or escalations.
++2. **Close the release-pipeline gap:** Land PR `#5701` and satisfy the `gh:#5706` coordinator requirements before lifting `assert_release_publication_enabled()` and `publication-hold`.
++3. **Complete Muse empirical routing samples (`n ≥ 5`)** and finish Stage 0 execution of the Native Skill Surface (`goal-483f99a3`) and PM Sweep staged coordination (`#5884`, `#5885`).
+diff --git a/docs/blog/README.md b/docs/blog/README.md
+index bba8b805..75a3c3df 100644
+--- a/docs/blog/README.md
++++ b/docs/blog/README.md
+@@ -334,6 +334,7 @@ A post-mortem / build diary documenting the design choices, strategic pivots, an
+ | [285](./285-v0.31.0-milestone-retrospective.md) | v0.31.0 Milestone Retrospective: Autonomous Fleet Governance & Universal Archetypes | [#5195](https://github.com/nikhilsoman/synlynk/pull/5195) | 2026-11-10 |
+ | [286](./286-prTBD-v0.38.2.md) | Milestone v0.38.2: Intent Capture Primitive & Remote DR Operations | [#5382](https://github.com/nikhilsoman/synlynk/pull/5382) | 2026-11-19 |
+ | [287](./287-prTBD-v0.38.3.md) | Milestone v0.38.3: Harness Parity Phase 3: Live Routing & Manifest Mechanics | [#5395](https://github.com/nikhilsoman/synlynk/pull/5395) | 2026-11-20 |
++| [288](./288-v0.41.0-milestone-retrospective.md) | v0.41.0 Milestone Retrospective: Pipeline Flow Control, Node Health & Muse Calibration | [#5894](https://github.com/nikhilsoman/synlynk/pull/5894) | 2026-12-15 |
+ 
+ ## Per-PR Post Template
+ 
+diff --git a/website/src/_data/release.json b/website/src/_data/release.json
+index b5110257..b4d111f2 100644
+--- a/website/src/_data/release.json
++++ b/website/src/_data/release.json
+@@ -1,5 +1,5 @@
+ {
+-  "version": "0.40.1",
++  "version": "0.41.0",
+   "release_date": "2026-12-15",
+   "released_at": "2026-12-15",
+   "updated_at": "2026-12-15T01:55:00+00:00"

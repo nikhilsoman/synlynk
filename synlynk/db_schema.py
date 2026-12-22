@@ -42,6 +42,43 @@ CREATE TABLE IF NOT EXISTS greenfield_sessions (
 CREATE INDEX IF NOT EXISTS idx_greenfield_project ON greenfield_sessions(project_name);
 """
 
+COORDINATOR_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS coordinator_meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS work_items (
+        work_item_id TEXT PRIMARY KEY NOT NULL,
+        product_id TEXT,
+        repository TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS work_item_aliases (
+        alias TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        work_item_id TEXT NOT NULL REFERENCES work_items(work_item_id),
+        PRIMARY KEY (alias, kind, work_item_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS attempts (
+        attempt_id TEXT PRIMARY KEY NOT NULL,
+        work_item_id TEXT NOT NULL REFERENCES work_items(work_item_id),
+        purpose TEXT NOT NULL,
+        incarnation TEXT NOT NULL,
+        seq INTEGER NOT NULL UNIQUE,
+        token TEXT NOT NULL UNIQUE,
+        owner_session TEXT NOT NULL,
+        request_key TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        branch TEXT,
+        harness TEXT,
+        pid INTEGER,
+        heartbeat_at TEXT,
+        expires_at TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS ux_attempts_active
+        ON attempts(work_item_id, purpose) WHERE status = 'active'""",
+)
+
+
 _DB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS stories (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,7 +292,7 @@ CREATE TABLE IF NOT EXISTS daemon_jobs (
     resolved_model TEXT,
     task_type TEXT,
     task_type_explicit INTEGER,
-    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other')),
+    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other', 'shadow_review')),
     requested_harness TEXT,
     actual_harness TEXT,
     fallback_reason TEXT,

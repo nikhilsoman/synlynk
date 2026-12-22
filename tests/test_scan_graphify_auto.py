@@ -18,6 +18,64 @@ def test_run_graphify_extract_skips_subprocess_when_opted_out(tmp_path, monkeypa
     mock_available.assert_not_called()
     mock_install.assert_not_called()
     mock_run.assert_not_called()
+    assert (tmp_path / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_for_greenfield(tmp_path):
+    from synlynk.scan import ensure_graph_for_head
+
+    assert ensure_graph_for_head(str(tmp_path)) is True
+    assert (tmp_path / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_for_skip_in_production_flow(tmp_path, monkeypatch):
+    from synlynk.scan import ensure_graph_for_head
+
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.setenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", "1")
+
+    assert ensure_graph_for_head(str(repo)) is True
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_exists_when_graphify_is_missing(tmp_path, monkeypatch):
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan.is_tool_available", return_value=False), \
+         patch("synlynk.scan.install_tool", return_value=False):
+        assert _run_graphify_extract(str(repo)) is False
+
+    assert (repo / ".synlynk" / "docgraph.json").is_file()
+
+
+def test_legacy_docgraph_sidecar_failure_warns_and_remains_non_fatal(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", "1")
+
+    def fail_build(*args, **kwargs):
+        raise RuntimeError("sidecar exploded")
+
+    monkeypatch.setattr("synlynk.docgraph.build_docgraph", fail_build)
+    assert _run_graphify_extract(str(tmp_path)) is True
+
+    assert not (tmp_path / ".synlynk" / "docgraph.json").exists()
+    warning = capsys.readouterr().err
+    assert "RuntimeError" in warning
+    assert "sidecar exploded" in warning
+
+
+def test_run_graphify_extract_logs_programming_error_type(tmp_path, monkeypatch, capsys):
+    repo = make_fixture_repo(tmp_path)
+    monkeypatch.delenv("SYNLYNK_SKIP_GRAPHIFY_EXTRACT", raising=False)
+
+    with patch("synlynk.scan.is_tool_available", return_value=True), \
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("synlynk.scan._extract_and_publish_locked", side_effect=RuntimeError("broken invariant")):
+        assert _run_graphify_extract(str(repo)) is False
+
+    warning = capsys.readouterr().err
+    assert "RuntimeError" in warning
+    assert "broken invariant" in warning
 
 
 def _fake_extract(cmd, **kwargs):

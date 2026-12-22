@@ -8,12 +8,15 @@ Graphify AST graph, and markdown documents supply the local coordinates.
 from __future__ import annotations
 
 import fnmatch
+import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set
 
+from synlynk.domain_pack_composition import ComposedPack
 from synlynk.domain_pack_schema import DomainPackV2, StackDefinition
 from synlynk.docgraph import build_docgraph
 
@@ -35,6 +38,13 @@ def _workspace_files(root: Path) -> Iterable[Path]:
             yield Path(directory) / filename
 
 
+def _workspace_dirs(root: Path) -> Iterable[Path]:
+    for directory, dirs, _files in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS and not d.startswith("."))
+        for dirname in dirs:
+            yield Path(directory) / dirname
+
+
 def _matches(path: str, pattern: str) -> bool:
     path = _normalise(path)
     pattern = _normalise(pattern)
@@ -43,33 +53,38 @@ def _matches(path: str, pattern: str) -> bool:
 
 def _active_stacks(root: Path, pack: DomainPackV2) -> Dict[str, List[str]]:
     """Return stack ids and the manifest markers that activated each stack."""
-    files = [_normalise(str(path.relative_to(root))) for path in _workspace_files(root)]
+    entries = [
+        _normalise(str(path.relative_to(root)))
+        for path in (*_workspace_files(root), *_workspace_dirs(root))
+    ]
     active: Dict[str, List[str]] = {}
     for stack_id, stack in pack.stacks.items():
-        matches = sorted(
-            path for path in files
+        matches = sorted({
+            path for path in entries
             if any(_matches(path, pattern) for pattern in stack.manifest_patterns)
-        )
+        })
         if matches:
             active[stack_id] = matches
     return active
 
 
 def _code_extensions(stack: StackDefinition) -> Set[str]:
-    ecosystem = stack.ecosystem.lower()
+    target = f"{stack.ecosystem} {stack.name}".lower()
     extensions: Set[str] = set()
     mapping = {
         "python": {".py"},
         "typescript": {".ts", ".tsx"},
         "javascript": {".js", ".jsx"},
         "kotlin": {".kt", ".kts"},
+        "jvm": {".kt", ".kts"},
         "swift": {".swift"},
+        "apple": {".swift"},
         "rust": {".rs"},
         "go": {".go"},
         "terraform": {".tf"},
     }
     for key, values in mapping.items():
-        if key in ecosystem:
+        if key in target:
             extensions.update(values)
     return extensions
 
@@ -145,10 +160,13 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
     for stack_id, manifest_paths in active.items():
         stack = pack.stacks[stack_id]
         extensions = _code_extensions(stack)
-        candidates = [
-            path for path in all_files
-            if path.suffix.lower() in extensions or any(_matches(str(path.relative_to(root)), p) for p in stack.manifest_patterns)
-        ]
+        candidates = list(dict.fromkeys([
+            *[
+                path for path in all_files
+                if path.suffix.lower() in extensions or any(_matches(str(path.relative_to(root)), p) for p in stack.manifest_patterns)
+            ],
+            *[root / manifest_path for manifest_path in manifest_paths],
+        ]))
         matched_by = "manifest:" + ",".join(manifest_paths)
         function_id = _first_function(pack, stack_id)
         for path in candidates:
@@ -174,20 +192,41 @@ def _build_code_index(root: Path, pack: DomainPackV2, active: Dict[str, List[str
     return result
 
 
-def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
+def compile_domain_graph(workspace_root: str, pack: DomainPackV2 | ComposedPack) -> dict:
     """Compile or load a fresh ``.synlynk/domaingraph.json`` sidecar."""
+    from synlynk.domain_pack_activation import resolve
+
+    active = resolve(workspace_root)
+    if active.managed:
+        return active.generation["graph"] if active.generation else {}
+    return _compile_domain_graph(workspace_root, pack)
+
+
+def compile_candidate_graph(workspace_root: str, pack: ComposedPack) -> dict:
+    """Compile a staged composition without reading or publishing active sidecars."""
+    with tempfile.TemporaryDirectory() as temp:
+        return _compile_domain_graph(workspace_root, pack, draft_docgraph=Path(temp) / "docgraph.json")
+
+
+def _compile_domain_graph(
+    workspace_root: str, pack: DomainPackV2 | ComposedPack, *, draft_docgraph: Path | None = None,
+) -> dict:
     root = Path(workspace_root).resolve()
     output = root / ".synlynk" / "domaingraph.json"
-    active = _active_stacks(root, pack)
-    mtimes = _input_mtimes(root, pack, active)
-    fresh = _load_fresh(output, mtimes)
-    if fresh is not None:
-        from synlynk.graph_generation import graph_provenance
+    composition = pack if isinstance(pack, ComposedPack) else None
+    resolved = composition.pack if composition is not None else pack
+    active = _active_stacks(root, resolved)
+    if composition is None:
+        mtimes = _input_mtimes(root, resolved, active)
+        fresh = _load_fresh(output, mtimes)
+        if fresh is not None:
+            from synlynk.graph_generation import graph_provenance
 
-        return dict(fresh, graph=graph_provenance(str(root)))
+            return dict(fresh, graph=graph_provenance(str(root)))
 
+    pack = resolved
     code_index = _build_code_index(root, pack, active)
-    doc_graph = build_docgraph(str(root))
+    doc_graph = build_docgraph(str(root), output_path=draft_docgraph)
     task_index, task_tools = _task_metadata(pack)
     doc_index: Dict[str, dict] = {}
     domain_to_code: Dict[str, List[str]] = {}
@@ -221,9 +260,7 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
 
     graph = {
         "schema_version": "1.0",
-        "built_at": datetime.now(timezone.utc).isoformat(),
         "pack": {"industry": pack.industry, "domain": pack.domain, "version": pack.version},
-        "input_mtimes": mtimes,
         "code_to_domain_index": code_index,
         "doc_to_domain_index": doc_index,
         "domain_to_code_index": {key: sorted(set(values)) for key, values in domain_to_code.items()},
@@ -231,6 +268,26 @@ def compile_domain_graph(workspace_root: str, pack: DomainPackV2) -> dict:
         "task_index": task_index,
         "task_tools_index": task_tools,
     }
+    if composition is None:
+        graph["built_at"] = datetime.now(timezone.utc).isoformat()
+        graph["input_mtimes"] = mtimes
+    else:
+        from synlynk.pack import _with_domain_guidance
+
+        graph["composition_sha256"] = hashlib.sha256(composition.to_bytes()).hexdigest()
+        graph = _with_domain_guidance(graph, pack)
+        for task_id, metadata in task_index.items():
+            task = graph["task_index"][task_id]
+            tools = list(task["tools"])
+            for stack_id in task["required_stacks"]:
+                if stack_id in pack.stacks:
+                    tools.extend(pack.stacks[stack_id].tools)
+            task.update(
+                function=metadata["function"], workflow=metadata["workflow"],
+                tools=list(dict.fromkeys(tools)),
+            )
+    if draft_docgraph is not None:
+        return graph
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
     from synlynk.graph_generation import graph_provenance

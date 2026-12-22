@@ -517,6 +517,7 @@ def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_req
     assert "second output line" in text
     assert "SYNLYNK_INSTRUCTION_VERSION: <version>" in text
     assert "SYNLYNK_INSTRUCTION_VERSION: none" in text
+    assert "`$SYNLYNK_INSTRUCTION_RECEIPT_FILE`" in text
     assert "final" in text.lower()
 
 
@@ -552,7 +553,14 @@ def test_instruction_receipt_prompt_for_other_harnesses_is_the_legacy_text(harne
 
     assert "final response" not in text
     assert "structured capture" not in text
-    assert text.endswith("SYNLYNK_INSTRUCTION_VERSION: none\n\n")
+    assert text.endswith(
+        "SYNLYNK_INSTRUCTION_VERSION: none\n"
+        "Before any `gh pr review --approve` or `gh pr merge`, write that same "
+        "SYNLYNK_INSTRUCTION_VERSION line and nothing else to "
+        "`$SYNLYNK_INSTRUCTION_RECEIPT_FILE` when that variable is set. "
+        "Those GitHub commands are refused while the receipt is missing, `none`, "
+        "or a version other than the instruction file's version.\n\n"
+    )
 
 
 def test_prompt_default_harness_is_unchanged_from_legacy():
@@ -1496,11 +1504,13 @@ def test_qa_nested_container_depth_instruction_evidence(
     "result_text",
     [
         f"> ```\n- ```\n{MARKER} {GOOD}\n",
+        f"> - ```\n- ```\n{MARKER} {GOOD}\n",
+        f"> > ```\n- ```\n{MARKER} {GOOD}\n",
         f"> - ```\n> > ```\n{MARKER} {GOOD}\n> - ```\n",
     ],
 )
-def test_equal_depth_different_container_prefixes_hide_task_marker(result_text):
-    """Different equal-depth containers must not close one another's fences."""
+def test_different_container_prefixes_hide_task_marker(result_text):
+    """A delimiter outside the opener's container ancestry leaves it open."""
     obs = observe(envelope(result_text))
     assert obs["task_classification"] == "absent"
 
@@ -1509,10 +1519,12 @@ def test_equal_depth_different_container_prefixes_hide_task_marker(result_text):
     "result_text",
     [
         f"> ```\n- ```\n{IMARKER} {VERSION}\n",
+        f"> - ```\n- ```\n{IMARKER} {VERSION}\n",
+        f"> > ```\n- ```\n{IMARKER} {VERSION}\n",
         f"> - ```\n> > ```\n{IMARKER} {VERSION}\n> - ```\n",
     ],
 )
-def test_equal_depth_different_container_prefixes_hide_instruction_marker(result_text):
+def test_different_container_prefixes_hide_instruction_marker(result_text):
     """Instruction evidence follows the same conservative fence boundary."""
     obs = observe(envelope(result_text), expected_instruction=VERSION)
     assert obs["instruction_observation"] == "absent"

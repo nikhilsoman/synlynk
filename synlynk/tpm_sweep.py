@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from typing import Any, Dict, Optional
 
 from synlynk.approval_gate import raise_approval_ticket
@@ -207,10 +208,75 @@ def _resolve_harness(role: str, repo_path: str) -> str:
     return _FALLBACK_HARNESS
 
 
-def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
+def route_ready_story(story: dict, harness: str, task_type: str, *,
+                      conn=None, owner_session: str | None = None,
+                      request_key: str | None = None) -> Dict[str, Any]:
+    """Admit through the shared dispatch gate, then spawn at most once.
+
+    A supplied admission is forwarded into ``dispatch_agent``. Preflight
+    verifies that token and request key and does not admit a second time.
+
+    Review work (``task_type == "review"``) is never pre-admitted here under
+    ``purpose="build"`` — that would bypass dispatch_agent's own review
+    admission path (head/PR binding, reviewer assignment metadata). Review
+    stories decline pre-admission and let ``dispatch_agent``'s own
+    ``gate_dispatch`` call admit them under ``purpose="review"`` instead.
+    """
+    if task_type == "review":
+        result = dispatch_agent(
+            harness,
+            story["title"],
+            story_id=story["story_id"],
+            task_type=task_type,
+            context_mode="full",
+            role=story.get("role") or "dev",
+            admission=None,
+        )
+        return {"admitted": True, "queued": False, "spawned": True, "admission": None, "result": result}
+
+    from synlynk import _get_db, coordinator
+
+    owns = conn is None
+    if owns:
+        conn = _get_db()
+    try:
+        request_key = request_key or f"tpm:{story['story_id']}:{time.time_ns()}"
+        admission = coordinator.gate_dispatch(
+            conn,
+            alias=story["story_id"],
+            owner_session=owner_session or f"tpm:{os.getpid()}",
+            request_key=request_key,
+            role=story.get("role") or "dev",
+            purpose="build",
+            harness=harness,
+            legacy_story=True,
+        )
+    finally:
+        if owns:
+            conn.close()
+    if not admission.get("admitted"):
+        return {"admitted": False, "queued": True, "spawned": False, "admission": admission}
+    result = dispatch_agent(
+        harness,
+        story["title"],
+        story_id=story["story_id"],
+        task_type=task_type,
+        context_mode="full",
+        role=story.get("role") or "dev",
+        admission=admission,
+    )
+    return {"admitted": True, "queued": False, "spawned": True, "admission": admission, "result": result}
+
+
+def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
-    summary = {"advanced": 0, "parked": 0, "failed": 0}
+    summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
     repo_path = os.getcwd()
+
+    def record_failure(story_id: str, reason: str) -> None:
+        reason = reason[:500]
+        summary["failure_reasons"].append({"story_id": story_id, "reason": reason})
+        logger.warning("TPM sweep failed story %s: %s", story_id, reason)
 
     try:
         from synlynk.backlog import auto_promote_backlog
@@ -228,17 +294,20 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
                 role=story_role,
                 repo_path=repo_path,
             )
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
             continue
         if not authority.allowed:
             summary["failed"] += 1
+            record_failure(story["story_id"], authority.reason or "authority denied")
             continue
 
         # Evaluate Asimov's Laws & Synlynk Invariants before dispatch
         asimov_ok, asimov_reason = evaluate_asimov_invariants(story, repo_path=repo_path)
         if not asimov_ok:
             summary["failed"] += 1
+            record_failure(story["story_id"], asimov_reason or "Asimov invariant denied")
             continue
 
         if authority.requires_approval:
@@ -271,17 +340,14 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, int]:
 
         try:
             harness = _resolve_harness(story_role, repo_path)
-            dispatch_agent(
-                harness,
-                story["title"],
-                story_id=story["story_id"],
-                task_type=task_type,
-                context_mode="full",
-                role=story_role,
-            )
+            routed = route_ready_story(story, harness, task_type)
+            if not routed["admitted"]:
+                summary["parked"] += 1
+                continue
             summary["advanced"] += 1
-        except Exception:
+        except Exception as exc:
             summary["failed"] += 1
+            record_failure(story["story_id"], f"{type(exc).__name__}: {exc}")
 
     return summary
 
@@ -382,8 +448,8 @@ def run_tpm_wake_cycle() -> dict:
     conn = _get_db()
     try:
         archive_superseded_stories(conn=conn)
-        ingest_backlog(db_conn=conn, mine_specs=True)
-        triaged_items = triage_backlog(auto_promote=False, db_conn=conn)
+        ingest_backlog(db_conn=conn)
+        triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
 
         decide_resolved = 0
         for item in triaged_items:
@@ -558,7 +624,25 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
             return None
 
         ticket_id, release_ver, constituent_json, ticket_status = row[0], row[1], row[2], row[3]
-        if not constituent_json:
+
+        if not isinstance(release_ver, str) or not release_ver.strip() or not _is_release_version(release_ver) or not constituent_json:
+            return None
+
+        from synlynk.release_sop import get_current_repo_version
+
+        current_ver = get_current_repo_version(repo_root)
+        if _is_version_stale(release_ver, current_ver):
+            logger.info(
+                "Superseding release ticket %s for %s; repository VERSION is %s",
+                ticket_id,
+                release_ver,
+                current_ver,
+            )
+            conn.execute(
+                "UPDATE approval_tickets SET status='superseded' WHERE id=?",
+                (ticket_id,),
+            )
+            conn.commit()
             return None
 
         try:
@@ -580,14 +664,29 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
         if pending == 0:
             from synlynk.release_sop import (
                 ReleasePublicationBlocked,
+                _publication_candidate,
                 assert_release_publication_enabled,
                 execute_post_release_sop,
             )
 
             try:
-                assert_release_publication_enabled()
+                candidate = _publication_candidate(repo_root, release_ver)
+                assert_release_publication_enabled(candidate, repo_root=repo_root)
+                if candidate is None and _release_commit_exists(release_ver, repo_root):
+                    logger.info(
+                        "Release commit already exists for %s; skipping post-release SOP",
+                        release_ver,
+                    )
+                    conn.execute(
+                        "UPDATE approval_tickets SET status='shipped' WHERE id=?",
+                        (ticket_id,),
+                    )
+                    conn.commit()
+                    return None
                 logger.info("All constituent stories done for %s; triggering autonomous post-release SOP", release_ver)
-                res = execute_post_release_sop(version=release_ver, repo_root=repo_root, dry_run=False)
+                res = execute_post_release_sop(
+                    version=release_ver, repo_root=repo_root, dry_run=False, candidate=candidate,
+                )
                 return {"release_version": release_ver, "sop_result": res}
             except ReleasePublicationBlocked as exc:
                 logger.warning("Post-release publication blocked for %s: %s", release_ver, exc)
@@ -604,6 +703,47 @@ def check_and_trigger_post_release(conn=None, repo_root: str = ".") -> Optional[
     finally:
         if own_conn:
             conn.close()
+
+
+def _release_commit_exists(version: str, repo_root: str) -> bool:
+    """Return whether git history contains the exact release commit for version."""
+    import re
+    import subprocess
+
+    clean_ver = version.lstrip("v").strip()
+    try:
+        result = subprocess.run(
+            [
+                "git", "-C", repo_root, "log", "--format=%s",
+                "--grep=^chore(release):", "--regexp-ignore-case",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return False
+
+    release_subject = re.compile(
+        rf"(?<![\w.-])v?{re.escape(clean_ver)}(?![\w.-])",
+        re.IGNORECASE,
+    )
+    return any(
+        subject.lower().startswith("chore(release):")
+        and release_subject.search(subject.split(" (", 1)[0]) is not None
+        for subject in result.stdout.splitlines()
+    )
+
+
+def _is_release_version(version: str) -> bool:
+    """Return whether a release ticket identifier is a valid PEP 440 version."""
+    try:
+        from packaging.version import parse as parse_version
+
+        return not parse_version(version.lstrip("v")).__class__.__name__ == "LegacyVersion"
+    except (ImportError, TypeError, ValueError):
+        parts = version.lstrip("v").split(".")
+        return bool(parts) and all(part.isdigit() for part in parts)
 
 
 def poll_and_process_proposal_comments(conn=None) -> Optional[dict]:
@@ -1578,10 +1718,10 @@ def dispatch_tpm_advisory_proposal(
 
         rel_ver = proposal["release_version"]
 
-        # Auto-reconcile / supersede stale open proposals from older versions
+        # Auto-reconcile / supersede stale proposals (both open and held) from older versions
         try:
             stale_rows = conn.execute(
-                "SELECT id, story_id, issue_url FROM approval_tickets WHERE action='release_proposal' AND status='open'"
+                "SELECT id, story_id, issue_url FROM approval_tickets WHERE action='release_proposal' AND status IN ('open', 'held')"
             ).fetchall()
             for s_id, s_ver, s_url in stale_rows:
                 if s_ver and _is_version_stale(s_ver, rel_ver):

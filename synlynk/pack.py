@@ -4,10 +4,15 @@ import ast
 import json
 import os
 import re
+import sys
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Set
 
 from synlynk.graph_schema import CALL_RELATIONS, edges_with_relation, load_repo_graph
+from synlynk.domain_pack_schema import DomainPackV2
+
+
+_DOMAIN_SLICE_TOKENS = 1500
 
 
 def pack_body(pack: str) -> str:
@@ -104,7 +109,11 @@ def extract_domain_context_slice(
     domaingraph: Any,
     task_id: str,
     story_title: str = "",
-    max_tokens: int = 1500,
+    max_tokens: int = _DOMAIN_SLICE_TOKENS,
+    *,
+    stage: str = "",
+    stack: Optional[str] = None,
+    repo_root: str = ".",
 ) -> str:
     """Render a compact domain-graph prior for one task.
 
@@ -112,6 +121,19 @@ def extract_domain_context_slice(
     domain guidance must never disrupt the existing context-pack path.
     """
     if max_tokens <= 0:
+        return ""
+    if isinstance(domaingraph, DomainPackV2):
+        if domaingraph.graph is not None and domaingraph.graph.nodes:
+            from synlynk.domain_pack_query import query_domain_pack
+
+            return query_domain_pack(
+                domaingraph,
+                stage=stage or task_id,
+                task=story_title or task_id,
+                stack=stack,
+                budget=min(max_tokens, _DOMAIN_SLICE_TOKENS),
+                repo_root=repo_root,
+            )
         return ""
     graph = domaingraph
     if isinstance(domaingraph, (str, Path)):
@@ -121,6 +143,21 @@ def extract_domain_context_slice(
             return ""
     if not isinstance(graph, dict):
         return ""
+
+    v4_candidate = graph.get("v4_pack") if isinstance(graph.get("v4_pack"), dict) else graph
+    if isinstance(v4_candidate.get("graph"), dict) and v4_candidate["graph"].get("nodes"):
+        from synlynk.domain_pack_query import query_domain_pack
+
+        v4_rendered = query_domain_pack(
+            v4_candidate,
+            stage=stage or task_id,
+            task=story_title or task_id,
+            stack=stack,
+            budget=min(max_tokens, _DOMAIN_SLICE_TOKENS),
+            repo_root=repo_root,
+        )
+        if v4_rendered:
+            return v4_rendered
 
     task = _domain_task(graph, task_id, story_title)
     if not task:
@@ -152,24 +189,45 @@ def extract_domain_context_slice(
         for anti_pattern in competency.get("anti_patterns") or []:
             lines.append(f"  - Anti-pattern: {anti_pattern}")
 
+    if "composition_sha256" in graph:
+        max_tokens = min(max_tokens, _DOMAIN_SLICE_TOKENS)
+        rendered = "\n".join(lines)
+        if len(json.dumps(rendered, ensure_ascii=False)) <= max_tokens * 4:
+            return rendered
+        marker = f"[Context truncated to {max_tokens} token budget]"
+        remaining = max_tokens * 4 - len(marker) - 6  # Quotes and two escaped newlines.
+        kept = []
+        for line in lines:
+            remaining -= len(json.dumps(line, ensure_ascii=False))
+            if remaining < 0:
+                break
+            kept.append(line)
+        return "\n\n".join(("\n".join(kept), marker)) if kept else marker[:max_tokens * 4]
     return _cut_to_token_budget("\n".join(lines), token_budget=max_tokens)
 
 
 def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any]:
     """Add validated pack task and stack guidance to a compact graph sidecar."""
+    if "composition_sha256" in graph:
+        return graph
     pack_meta = graph.get("pack") or {}
     domain_id = pack_meta.get("domain") if isinstance(pack_meta, dict) else None
     if not domain_id:
         return graph
     try:
-        from synlynk.domain_pack_loader import load_domain_pack
+        from synlynk.domain_pack_loader import _load_legacy_pack
 
-        pack = load_domain_pack(str(domain_id), workspace_root=repo_root)
+        pack = _load_legacy_pack(str(domain_id), repo_root)
     except Exception:
         return graph
     if pack is None:
         return graph
 
+    return _with_domain_guidance(graph, pack)
+
+
+def _with_domain_guidance(graph: Dict[str, Any], pack: DomainPackV2) -> Dict[str, Any]:
+    """Attach renderable task and stack guidance from an already resolved pack."""
     enriched = dict(graph)
     stack_index: Dict[str, Any] = {}
     for stack_id, stack in pack.stacks.items():
@@ -199,6 +257,8 @@ def _enrich_domain_graph(graph: Dict[str, Any], repo_root: str) -> Dict[str, Any
                 }
     enriched["task_index"] = task_index
     enriched["stack_index"] = stack_index
+    if pack.graph is not None and pack.graph.nodes:
+        enriched["v4_pack"] = pack.to_dict()
     return enriched
 
 
@@ -535,18 +595,25 @@ def synthesize_sub3k_context_pack(
 
     # Domain guidance is an optional sidecar.  It is rendered before the
     # final envelope cut so the overall sub-3k ceiling remains authoritative.
-    domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
-    try:
-        domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        domain_graph = None
-    if isinstance(domain_graph, dict):
-        domain_graph = _enrich_domain_graph(domain_graph, repo_root)
+    from synlynk.domain_pack_activation import resolve
+
+    active = resolve(repo_root)
+    if active.managed:
+        domain_graph = active.generation["graph"] if active.generation else None
+    else:
+        domain_graph_path = Path(repo_root) / ".synlynk" / "domaingraph.json"
+        try:
+            domain_graph = json.loads(domain_graph_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            domain_graph = None
+        if isinstance(domain_graph, dict):
+            domain_graph = _enrich_domain_graph(domain_graph, repo_root)
     domain_slice = extract_domain_context_slice(
         domain_graph,
         task_id="",
         story_title=task_text,
-        max_tokens=1500,
+        max_tokens=_DOMAIN_SLICE_TOKENS,
+        repo_root=repo_root,
     ) if domain_graph else ""
 
     # Extract primary communities / subsystems
@@ -644,12 +711,24 @@ def synthesize_sub3k_context_pack(
 
 
 def cmd_pack(args) -> int:
-    """CLI handler for `synlynk pack <query-or-story>`."""
-    target = getattr(args, "target", None) or ""
+    """CLI handler for `synlynk pack <query-or-story>`, `pack query`, and `pack explain`."""
+    target = (getattr(args, "target", None) or "").strip()
+    if not target:
+        print("Error: target is required (task description, story ID, 'query', or 'explain')", file=sys.stderr)
+        return 2
+    if target == "query":
+        from synlynk.domain_pack_query import cmd_pack_query
+
+        return cmd_pack_query(args)
+    if target == "explain":
+        from synlynk.domain_pack_query import cmd_pack_explain
+
+        return cmd_pack_explain(args)
+
     repo_root = getattr(args, "repo_root", ".") or "."
     story_id = target if target.startswith("story-") else None
     task_text = "" if story_id else target
-    budget = getattr(args, "budget", 3000) or 3000
+    budget = getattr(args, "budget", None) or 3000
     inspect_mode = getattr(args, "inspect", False)
 
     pack = synthesize_sub3k_context_pack(

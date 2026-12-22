@@ -24,6 +24,8 @@ def _read_pack(path: Path) -> Optional[DomainPackV2]:
 
 def load_builtin_pack(domain_id: str) -> Optional[DomainPackV2]:
     """Load a validated pack shipped with Synlynk."""
+    if domain_id in ("", ".", "..") or any(char in domain_id for char in ("/", "\\", "\0")):
+        return None
     return _read_pack(_BUILTIN_PACKS_DIR / f"{domain_id}.json")
 
 
@@ -44,7 +46,23 @@ def load_cached_pack(domain_id: str) -> Optional[DomainPackV2]:
 def load_domain_pack(
     domain_id: str, workspace_root: str = "."
 ) -> Optional[DomainPackV2]:
-    """Resolve a pack using workspace, user cache, then built-in precedence."""
+    """Resolve an approved generation or use legacy precedence when unenrolled."""
+    from synlynk.domain_pack_activation import BUILTINS, resolve
+
+    active = resolve(workspace_root)
+    if active.managed:
+        if active.revision == BUILTINS:
+            return load_builtin_pack(domain_id)
+        if active.generation:
+            payload = active.generation["artifact"]["pack"]
+            if payload["domain"] == domain_id:
+                return validate_pack_dict(payload)
+        return None
+    return _load_legacy_pack(domain_id, workspace_root)
+
+
+def _load_legacy_pack(domain_id: str, workspace_root: str) -> Optional[DomainPackV2]:
+    """Resolve legacy precedence after the caller has checked enrollment."""
     for candidate in (
         load_workspace_pack(workspace_root, domain_id),
         load_cached_pack(domain_id),

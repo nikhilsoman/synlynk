@@ -1,0 +1,375 @@
+From d87e4bde3fec778332598b6d85219b171e95f9c0 Mon Sep 17 00:00:00 2001
+From: Test User <test@example.com>
+Date: Sat, 12 Dec 2026 21:02:37 +0530
+Subject: [PATCH] =?UTF-8?q?fix:=20UX=201.0=20Field=20Trial=20Readiness=20?=
+ =?UTF-8?q?=E2=80=94=20design=20spec=20(test=20pla=20(job-c49af717)?=
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>
+---
+ synlynk/ux_trial.py    | 172 +++++++++++++++++++++++++++++++++++++++++
+ tests/test_ux_trial.py | 171 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 343 insertions(+)
+ create mode 100644 synlynk/ux_trial.py
+ create mode 100644 tests/test_ux_trial.py
+
+diff --git a/synlynk/ux_trial.py b/synlynk/ux_trial.py
+new file mode 100644
+index 00000000..93349232
+--- /dev/null
++++ b/synlynk/ux_trial.py
+@@ -0,0 +1,172 @@
++"""UX 1.0 field-trial readiness: test plan, journey simulator, nudges, release gate.
++
++Each check returns a structured verdict instead of asserting so the trial
++release gate can report *which* readiness input is missing (including a sparse
++checkout that simply did not materialize an asset directory).
++"""
++from __future__ import annotations
++
++import dataclasses
++from pathlib import Path
++from typing import Optional
++
++REPO_ROOT = Path(__file__).resolve().parents[1]
++
++#: Trial test plan: pytest files exercising the trial surfaces (TUI tips,
++#: journey simulator, uxcore reads/writes, scan delta, dispatch nudges,
++#: Companion sounding board).
++TRIAL_TEST_FILES = (
++    "tests/test_ux_journey_map.py",
++    "tests/test_ux_nudges.py",
++    "tests/test_uxcore_reads.py",
++    "tests/test_uxcore_writes.py",
++    "tests/test_scan_delta_ux.py",
++    "tests/test_dispatch_nudges.py",
++    "tests/test_companion_v21.py",
++)
++
++JOURNEY_TITLES = (
++    "Install / upgrade / migrate",
++    "synlynk concepts",
++    "Repo onboarding",
++    "SDLC-stage governance",
++    "Dispatch a task",
++    "Approve / kill a running job",
++    "Get notified & react",
++)
++
++JOURNEY_SURFACES = ("TUI", "Vizor", "Slack")
++
++#: Re-exported so the gate honors the same dismissal id as the producer.
++try:
++    from synlynk.ux_nudges import TUI_TIP_ID
++except Exception:
++    TUI_TIP_ID = "ux-tip-tui-watch-live"
++
++
++@dataclasses.dataclass(frozen=True)
++class ReadinessCheck:
++    name: str
++    ok: bool
++    detail: str
++
++
++@dataclasses.dataclass(frozen=True)
++class TrialGateResult:
++    ready: bool
++    checks: tuple
++    summary: str
++
++
++def _repo_root(repo_root: Optional[Path]) -> Path:
++    return Path(repo_root) if repo_root is not None else REPO_ROOT
++
++
++def check_test_plan(
++    repo_root: Optional[Path] = None,
++    plan_files: Optional[tuple] = None,
++) -> ReadinessCheck:
++    """Verify every trial test-plan file exists and defines at least one test."""
++    root = _repo_root(repo_root)
++    files = plan_files if plan_files is not None else TRIAL_TEST_FILES
++    problems = []
++    for rel in files:
++        path = root / rel
++        if not path.is_file():
++            problems.append(f"{rel} does not exist")
++            continue
++        try:
++            content = path.read_text(encoding="utf-8")
++        except OSError:
++            problems.append(f"{rel} is unreadable")
++            continue
++        if "def test_" not in content:
++            problems.append(f"{rel} defines no tests")
++    if problems:
++        return ReadinessCheck("test plan", False, "; ".join(problems))
++    return ReadinessCheck("test plan", True, f"{len(files)} plan files present with tests")
++
++
++def check_journey_simulator(base_dir: Optional[Path] = None) -> ReadinessCheck:
++    """Verify the journey-map simulator assets cover all 7 journeys and 3 surfaces."""
++    base = Path(base_dir) if base_dir is not None else REPO_ROOT / "docs" / "brainstorm" / "ux-journey-map"
++    map_file = base / "journey-map.html"
++    index_file = base / "index.html"
++    if not base.is_dir():
++        return ReadinessCheck("journey simulator", False, f"{base} does not exist")
++    missing_files = [p.name for p in (map_file, index_file) if not p.is_file()]
++    if missing_files:
++        return ReadinessCheck("journey simulator", False, f"missing: {', '.join(missing_files)}")
++    try:
++        map_content = map_file.read_text(encoding="utf-8")
++        index_content = index_file.read_text(encoding="utf-8")
++    except OSError:
++        return ReadinessCheck("journey simulator", False, "simulator assets are unreadable")
++    problems = []
++    for title in JOURNEY_TITLES:
++        if title not in map_content:
++            problems.append(f"journey '{title}' missing from journey-map.html")
++        if title not in index_content:
++            problems.append(f"journey '{title}' missing from index.html")
++    for surface in JOURNEY_SURFACES:
++        if surface not in map_content:
++            problems.append(f"surface '{surface}' missing from journey-map.html")
++    for token in ("https://cdn.tailwindcss.com", "Space Grotesk", "Plus Jakarta Sans", "Fira Code"):
++        if token not in map_content:
++            problems.append(f"'{token}' missing from journey-map.html")
++    if "journey-map.html" not in index_content:
++        problems.append("index.html does not link journey-map.html")
++    if problems:
++        return ReadinessCheck("journey simulator", False, "; ".join(problems))
++    return ReadinessCheck("journey simulator", True, f"{len(JOURNEY_TITLES)} journeys x {len(JOURNEY_SURFACES)} surfaces verified")
++
++
++def _live_nudges_config() -> Optional[dict]:
++    try:
++        from synlynk import load_config
++
++        config = load_config()
++    except Exception:
++        return None
++    if not isinstance(config, dict):
++        return None
++    nudges = config.get("nudges", {})
++    return nudges if isinstance(nudges, dict) else None
++
++
++def check_nudges(nudges_config: Optional[dict] = None) -> ReadinessCheck:
++    """Verify the nudge engine is wired and enabled (dismissal is a user choice, not unreadiness)."""
++    try:
++        from synlynk.ux_nudges import pending_ux_tip
++        from synlynk import companion as _companion
++
++        wired = callable(pending_ux_tip) and bool(_companion.RELATIONSHIP_STAGES)
++    except Exception as exc:
++        return ReadinessCheck("nudges", False, f"nudge engine not importable: {exc}")
++    if not wired:
++        return ReadinessCheck("nudges", False, "nudge engine is not wired")
++    config = nudges_config if nudges_config is not None else _live_nudges_config()
++    if config is None:
++        return ReadinessCheck("nudges", False, "could not determine nudge config")
++    enabled = config.get("enabled", True)
++    if enabled is not True:
++        return ReadinessCheck("nudges", False, "nudges disabled in config")
++    return ReadinessCheck("nudges", True, "nudge engine wired and enabled")
++
++
++def trial_gate(
++    repo_root: Optional[Path] = None,
++    journey_dir: Optional[Path] = None,
++    nudges_config: Optional[dict] = None,
++) -> TrialGateResult:
++    """Combine the trial readiness checks into a go/no-go release verdict."""
++    checks = (
++        check_test_plan(repo_root=repo_root),
++        check_journey_simulator(base_dir=journey_dir),
++        check_nudges(nudges_config=nudges_config),
++    )
++    failed = [check for check in checks if not check.ok]
++    if failed:
++        summary = "NO-GO: " + "; ".join(f"{check.name}: {check.detail}" for check in failed)
++        return TrialGateResult(False, checks, summary)
++    return TrialGateResult(True, checks, "GO: test plan, journey simulator, and nudges all ready")
+diff --git a/tests/test_ux_trial.py b/tests/test_ux_trial.py
+new file mode 100644
+index 00000000..0e6790cd
+--- /dev/null
++++ b/tests/test_ux_trial.py
+@@ -0,0 +1,171 @@
++"""UX 1.0 field-trial readiness gate: test plan, journey simulator, nudges, release gate."""
++from pathlib import Path
++
++
++def _write_tests(tests_dir: Path, names) -> None:
++    for name in names:
++        target = tests_dir / name
++        target.parent.mkdir(parents=True, exist_ok=True)
++        target.write_text("def test_placeholder():\n    assert True\n", encoding="utf-8")
++
++
++def _write_journey(base_dir: Path, *, titles=None, index_links=True) -> None:
++    from synlynk.ux_trial import JOURNEY_TITLES
++
++    base_dir.mkdir(parents=True, exist_ok=True)
++    body = "\n".join(f"<h2>{t}</h2>" for t in (titles if titles is not None else JOURNEY_TITLES))
++    (base_dir / "journey-map.html").write_text(
++        "<html><head>"
++        '<script src="https://cdn.tailwindcss.com"></script>'
++        "<style>/* Space Grotesk Plus Jakarta Sans Fira Code */</style>"
++        "</head><body>"
++        "<p>TUI Vizor Slack</p>"
++        "<p>transition: opacity 0.3s</p>"
++        "<p>format_message -> payload</p>"
++        f"{body}</body></html>",
++        encoding="utf-8",
++    )
++    link = '<a href="journey-map.html">simulator</a>' if index_links else "<p>no link</p>"
++    (base_dir / "index.html").write_text(
++        "<html><head>"
++        '<script src="https://cdn.tailwindcss.com"></script>'
++        "<style>/* Space Grotesk Plus Jakarta Sans Fira Code */</style>"
++        "</head><body>"
++        f"{body}{link}</body></html>",
++        encoding="utf-8",
++    )
++
++
++def test_trial_test_plan_passes_when_all_plan_files_present(tmp_path):
++    from synlynk.ux_trial import TRIAL_TEST_FILES, check_test_plan
++
++    _write_tests(tmp_path, TRIAL_TEST_FILES)
++    check = check_test_plan(repo_root=tmp_path)
++
++    assert check.ok
++    assert check.name == "test plan"
++
++
++def test_trial_test_plan_fails_naming_missing_file(tmp_path):
++    from synlynk.ux_trial import TRIAL_TEST_FILES, check_test_plan
++
++    _write_tests(tmp_path, [n for n in TRIAL_TEST_FILES if "journey" not in n])
++    check = check_test_plan(repo_root=tmp_path)
++
++    assert not check.ok
++    assert "test_ux_journey_map.py" in check.detail
++
++
++def test_trial_test_plan_fails_when_plan_file_has_no_tests(tmp_path):
++    from synlynk.ux_trial import check_test_plan
++
++    (tmp_path / "tests").mkdir()
++    (tmp_path / "tests" / "test_empty.py").write_text("VALUE = 1\n", encoding="utf-8")
++    check = check_test_plan(repo_root=tmp_path, plan_files=("tests/test_empty.py",))
++
++    assert not check.ok
++    assert "test_empty.py" in check.detail
++
++
++def test_trial_test_plan_covers_real_repo_tests():
++    from synlynk.ux_trial import check_test_plan
++
++    assert check_test_plan().ok
++
++
++def test_journey_simulator_passes_on_complete_assets(tmp_path):
++    from synlynk.ux_trial import check_journey_simulator
++
++    base = tmp_path / "ux-journey-map"
++    _write_journey(base)
++
++    assert check_journey_simulator(base_dir=base).ok
++
++
++def test_journey_simulator_reports_missing_checkout(tmp_path):
++    from synlynk.ux_trial import check_journey_simulator
++
++    check = check_journey_simulator(base_dir=tmp_path / "not-checked-out")
++
++    assert not check.ok
++    assert "does not exist" in check.detail
++
++
++def test_journey_simulator_names_missing_journey(tmp_path):
++    from synlynk.ux_trial import JOURNEY_TITLES, check_journey_simulator
++
++    base = tmp_path / "ux-journey-map"
++    _write_journey(base, titles=[t for t in JOURNEY_TITLES if "Dispatch" not in t])
++    check = check_journey_simulator(base_dir=base)
++
++    assert not check.ok
++    assert "Dispatch a task" in check.detail
++
++
++def test_journey_simulator_rejects_index_without_link(tmp_path):
++    from synlynk.ux_trial import check_journey_simulator
++
++    base = tmp_path / "ux-journey-map"
++    _write_journey(base, index_links=False)
++
++    assert not check_journey_simulator(base_dir=base).ok
++
++
++def test_nudges_ready_when_enabled(project_dir):
++    from synlynk.ux_trial import check_nudges
++
++    assert check_nudges(nudges_config={"enabled": True, "dismissed_ids": []}).ok
++
++
++def test_nudges_not_ready_when_disabled():
++    from synlynk.ux_trial import check_nudges
++
++    check = check_nudges(nudges_config={"enabled": False, "dismissed_ids": []})
++
++    assert not check.ok
++    assert "disabled" in check.detail
++
++
++def test_nudges_tolerates_dismissed_tip_id():
++    from synlynk.ux_trial import TUI_TIP_ID, check_nudges
++
++    check = check_nudges(nudges_config={"enabled": True, "dismissed_ids": [TUI_TIP_ID]})
++
++    assert check.ok
++
++
++def test_nudges_rejects_malformed_config():
++    from synlynk.ux_trial import check_nudges
++
++    assert not check_nudges(nudges_config={"enabled": "maybe"}).ok
++
++
++def test_trial_gate_go_when_all_checks_pass(tmp_path):
++    from synlynk.ux_trial import TRIAL_TEST_FILES, trial_gate
++
++    _write_tests(tmp_path, TRIAL_TEST_FILES)
++    base = tmp_path / "ux-journey-map"
++    _write_journey(base)
++    result = trial_gate(
++        repo_root=tmp_path,
++        journey_dir=base,
++        nudges_config={"enabled": True, "dismissed_ids": []},
++    )
++
++    assert result.ready
++    assert "GO" in result.summary
++
++
++def test_trial_gate_no_go_names_failing_check(tmp_path):
++    from synlynk.ux_trial import TRIAL_TEST_FILES, trial_gate
++
++    _write_tests(tmp_path, TRIAL_TEST_FILES)
++    result = trial_gate(
++        repo_root=tmp_path,
++        journey_dir=tmp_path / "missing-simulator",
++        nudges_config={"enabled": True, "dismissed_ids": []},
++    )
++
++    assert not result.ready
++    assert "journey simulator" in result.summary
++    assert any(not check.ok for check in result.checks)
+-- 
+2.54.0
+

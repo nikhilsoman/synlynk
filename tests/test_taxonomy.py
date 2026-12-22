@@ -8,6 +8,7 @@ from synlynk.taxonomy import (
     COMMAND_TAXONOMY,
     CORE_COMMANDS,
     EXPERIMENTAL_COMMANDS,
+    PACK_COMMANDS,
     entries_for_tier,
     entries_up_to_tier,
     entries_for_help,
@@ -74,6 +75,18 @@ def test_entries_up_to_tier_includes_lower_tiers_only():
     assert "relay start" not in commands
 
 
+def test_entries_up_to_tier_always_includes_orientation_gateway():
+    from synlynk.taxonomy import COMMAND_TAXONOMY
+
+    expected_gateways = {
+        entry["command"] for entry in COMMAND_TAXONOMY if entry["orientation_gateway"]
+    }
+    commands = {entry["command"] for entry in entries_up_to_tier(-1)}
+    assert commands == expected_gateways
+    assert {"status", "watch", "viz"} <= commands
+    assert "dispatch" not in commands
+
+
 def test_tiered_help_uses_core_taxonomy_entries():
     commands = {entry["command"] for entry in entries_for_help()}
     assert commands == {"init", "scan", "dispatch", "jobs", "status", "doctor", "heal", "probe"}
@@ -104,6 +117,16 @@ def test_taxonomy_three_tiers_classification():
         root = cmd.split()[0]
         assert root not in CORE_COMMANDS
         assert root not in EXPERIMENTAL_COMMANDS
+
+
+def test_taxonomy_has_explicit_core_and_packs_split():
+    assert set(CORE_COMMANDS).isdisjoint(PACK_COMMANDS)
+    assert {"domain", "models", "pack"} <= set(PACK_COMMANDS)
+
+    pack_entries = entries_for_help("packs")
+    pack_roots = {entry["command"].split()[0] for entry in pack_entries}
+    assert {"domain", "models", "pack"} <= pack_roots
+    assert not pack_roots & set(CORE_COMMANDS)
 
 
 def test_tiered_help_all_includes_every_taxonomy_entry():

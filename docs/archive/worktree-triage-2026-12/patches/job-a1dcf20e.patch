@@ -1,0 +1,144 @@
+diff --git a/tests/test_git_ref_lock.py b/tests/test_git_ref_lock.py
+new file mode 100644
+index 00000000..442565c1
+--- /dev/null
++++ b/tests/test_git_ref_lock.py
+@@ -0,0 +1,138 @@
++"""Unit tests for synlynk.git_ref_lock (fake repo layouts, no git binary)."""
++
++import fcntl
++import os
++
++import pytest
++
++from synlynk.git_ref_lock import _common_git_dir, git_ref_operation_lock
++
++
++def test_common_git_dir_returns_dot_git_directory(tmp_path):
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    git_dir = repo / ".git"
++    git_dir.mkdir()
++    assert _common_git_dir(str(repo)) == str(git_dir)
++
++
++def test_common_git_dir_absolute_gitdir_without_commondir(tmp_path):
++    gitdir = tmp_path / "elsewhere" / "actual.git"
++    gitdir.mkdir(parents=True)
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    (repo / ".git").write_text(f"gitdir: {gitdir}\n", encoding="utf-8")
++    assert _common_git_dir(str(repo)) == os.path.realpath(str(gitdir))
++
++
++def test_common_git_dir_relative_gitdir_resolves_against_repo(tmp_path):
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    inner = repo / "my.git"
++    inner.mkdir()
++    (repo / ".git").write_text("gitdir: my.git\n", encoding="utf-8")
++    assert _common_git_dir(str(repo)) == os.path.realpath(str(inner))
++
++
++def test_common_git_dir_linked_worktree_uses_commondir(tmp_path):
++    common_git = tmp_path / "main" / ".git"
++    common_git.mkdir(parents=True)
++    wt_gitdir = common_git / "worktrees" / "wt1"
++    wt_gitdir.mkdir(parents=True)
++    (wt_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
++    repo = tmp_path / "wt1-checkout"
++    repo.mkdir()
++    (repo / ".git").write_text(f"gitdir: {wt_gitdir}\n", encoding="utf-8")
++    assert _common_git_dir(str(repo)) == os.path.realpath(str(common_git))
++
++
++def test_common_git_dir_invalid_git_file_raises_with_repo_path(tmp_path):
++    repo = tmp_path / "repo"
++    repo.mkdir()
++    (repo / ".git").write_text("not a gitdir at all\n", encoding="utf-8")
++    with pytest.raises(RuntimeError) as excinfo:
++        _common_git_dir(str(repo))
++    assert str(repo) in str(excinfo.value)
++
++
++def _lock_path_for(repo_str):
++    return os.path.join(
++        _common_git_dir(os.path.realpath(repo_str)),
++        "synlynk-ref-operations.lock",
++    )
++
++
++def _try_nonblocking_exclusive(lock_path):
++    fd = open(lock_path, "a+", encoding="utf-8")
++    try:
++        fcntl.flock(fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
++    except BlockingIOError:
++        fd.close()
++        raise
++    return fd
++
++
++def test_lock_is_exclusive_while_held(tmp_path):
++    repo = tmp_path / "repo"
++    (repo / ".git").mkdir(parents=True)
++    with git_ref_operation_lock(str(repo)):
++        lock_path = _lock_path_for(str(repo))
++        assert os.path.isfile(lock_path)
++        with pytest.raises(BlockingIOError):
++            _try_nonblocking_exclusive(lock_path)
++
++
++def test_lock_released_after_normal_exit(tmp_path):
++    repo = tmp_path / "repo"
++    (repo / ".git").mkdir(parents=True)
++    with git_ref_operation_lock(str(repo)):
++        pass
++    lock_path = _lock_path_for(str(repo))
++    fd = _try_nonblocking_exclusive(lock_path)
++    try:
++        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
++    finally:
++        fd.close()
++
++
++def test_lock_released_when_body_raises(tmp_path):
++    repo = tmp_path / "repo"
++    (repo / ".git").mkdir(parents=True)
++    with pytest.raises(ValueError, match="boom"):
++        with git_ref_operation_lock(str(repo)):
++            raise ValueError("boom")
++    lock_path = _lock_path_for(str(repo))
++    fd = _try_nonblocking_exclusive(lock_path)
++    try:
++        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
++    finally:
++        fd.close()
++
++
++def test_linked_worktrees_contend_for_same_lock_file(tmp_path):
++    common_git = tmp_path / "main" / ".git"
++    wt1_gitdir = common_git / "worktrees" / "wt1"
++    wt2_gitdir = common_git / "worktrees" / "wt2"
++    wt1_gitdir.mkdir(parents=True)
++    wt2_gitdir.mkdir(parents=True)
++    (wt1_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
++    (wt2_gitdir / "commondir").write_text("../..\n", encoding="utf-8")
++    repo1 = tmp_path / "checkout1"
++    repo2 = tmp_path / "checkout2"
++    repo1.mkdir()
++    repo2.mkdir()
++    (repo1 / ".git").write_text(f"gitdir: {wt1_gitdir}\n", encoding="utf-8")
++    (repo2 / ".git").write_text(f"gitdir: {wt2_gitdir}\n", encoding="utf-8")
++
++    assert _common_git_dir(str(repo1)) == _common_git_dir(str(repo2))
++    assert _lock_path_for(str(repo1)) == _lock_path_for(str(repo2))
++
++    with git_ref_operation_lock(str(repo1)):
++        with pytest.raises(BlockingIOError):
++            _try_nonblocking_exclusive(_lock_path_for(str(repo2)))
++    # After release, the sibling worktree can lock it.
++    fd = _try_nonblocking_exclusive(_lock_path_for(str(repo2)))
++    try:
++        fcntl.flock(fd.fileno(), fcntl.LOCK_UN)
++    finally:
++        fd.close()
