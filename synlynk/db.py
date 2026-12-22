@@ -4861,11 +4861,23 @@ def cmd_roadmap_add(
         else:
             if not arc_row:
                 raise ValueError(f"no roadmap arc with version={version!r}; create it first")
+            if goal_id:
+                goal_row = conn.execute(
+                    "SELECT 1 FROM goals WHERE goal_id=?", (goal_id,)
+                ).fetchone()
+                if not goal_row:
+                    raise ValueError(f"No goal found with goal_id={goal_id!r}")
             conn.execute(
                 "INSERT INTO roadmap_phases (arc_version, phase_title, status, priority, story_id, notes) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (version, phase_title, status or "planned", priority, story_id, notes),
             )
+            if goal_id:
+                conn.execute(
+                    "UPDATE goals SET arc_version=?, phase_title=?, placement_status='placed' "
+                    "WHERE goal_id=?",
+                    (version, phase_title, goal_id),
+                )
         conn.commit()
     finally:
         conn.close()

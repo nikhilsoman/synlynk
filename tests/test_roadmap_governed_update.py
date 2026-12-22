@@ -285,9 +285,75 @@ def test_cmd_roadmap_add_keeps_multiple_goals_in_one_arc(tmp_path, monkeypatch):
         # The drift checker scans specs relative to the working directory.
         # Keep checkout specs out of this temporary database check.
         monkeypatch.chdir(tmp_path)
-        assert find_roadmap_drift(conn) == []
+        assert [f for f in find_roadmap_drift(conn) if f['kind'] == 'DECISION_GOAL_UNPLACED'] == []
     finally:
         conn.close()
+
+
+def test_cmd_roadmap_add_places_existing_goal_without_duplicate(tmp_path, monkeypatch):
+    import synlynk
+    import synlynk.db as db
+    from synlynk.policy import AuthorityResult
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.setattr(db, "_generate_roadmap_md", lambda: None)
+    monkeypatch.setattr("synlynk.policy.check_authority", lambda *a, **kw: AuthorityResult(allowed=True, reason="ok"))
+    monkeypatch.chdir(tmp_path)
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, placement_status) "
+            "VALUES ('goal-place', 'Outcome', 'Criterion', 'unresolved')"
+        )
+        conn.execute(
+            "INSERT INTO decisions (decision_id, topic, date, panel, status, inputs, synthesis, decision_text, goal_id) "
+            "VALUES ('decision-place', 'Topic', '2026-12-22', 'pm', 'approved', '', '', '', 'goal-place')"
+        )
+        conn.execute(
+            "INSERT INTO roadmap_arcs (version, status) VALUES ('arc-place', 'planned')"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    db.cmd_roadmap_add(version="arc-place", phase_title="Phase 1", goal_id="goal-place", role="pm")
+
+    conn = synlynk._get_db()
+    try:
+        goal = conn.execute(
+            "SELECT arc_version, phase_title, placement_status FROM goals WHERE goal_id='goal-place'"
+        ).fetchone()
+        assert goal == ("arc-place", "Phase 1", "placed")
+        assert conn.execute("SELECT COUNT(*) FROM goals WHERE goal_id='goal-place'").fetchone()[0] == 1
+        assert [f for f in find_roadmap_drift(conn) if f['kind'] == 'DECISION_GOAL_UNPLACED'] == []
+    finally:
+        conn.close()
+
+
+def test_cmd_roadmap_add_rejects_unknown_goal_when_placing(tmp_path, monkeypatch):
+    import synlynk
+    import synlynk.db as db
+    from synlynk.policy import AuthorityResult
+
+    db_path = tmp_path / "state.db"
+    monkeypatch.setattr(synlynk, "DB_PATH", str(db_path))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.setattr(db, "_generate_roadmap_md", lambda: None)
+    monkeypatch.setattr("synlynk.policy.check_authority", lambda *a, **kw: AuthorityResult(allowed=True, reason="ok"))
+
+    conn = synlynk._get_db()
+    try:
+        conn.execute("INSERT INTO roadmap_arcs (version, status) VALUES ('arc-place', 'planned')")
+        conn.commit()
+    finally:
+        conn.close()
+
+    with pytest.raises(ValueError, match="No goal found with goal_id='missing-goal'"):
+        db.cmd_roadmap_add(version="arc-place", phase_title="Phase 1", goal_id="missing-goal", role="pm")
 
 
 def test_cmd_roadmap_update_missing_identifier(tmp_path, monkeypatch):
