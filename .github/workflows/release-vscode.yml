@@ -9,9 +9,31 @@ on:
   workflow_dispatch:
 
 jobs:
+  approval-check:
+    name: Verify human release approval
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check live release approval
+        run: python3 scripts/release_guard.py --require-approval "${GITHUB_REF_NAME}"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .
+          SYNLYNK_CLI_ENTRYPOINT: "1"
+
   publish:
     name: Package and publish extension
+    needs: approval-check
     runs-on: ubuntu-latest
+    env:
+      VSCE_PAT: ${{ secrets.VSCE_PAT }}
+      OVSX_PAT: ${{ secrets.OVSX_PAT }}
 
     steps:
       - name: Checkout repository
@@ -45,26 +67,27 @@ jobs:
         working-directory: clients/vscode
 
       - name: Publish to Visual Studio Marketplace
-        if: env.VSCE_PAT != ''
-        continue-on-error: true
+        id: publish_vsce
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Visual Studio Marketplace..."
           npx @vscode/vsce publish --packagePath "$vsix_file" --skip-license
         working-directory: clients/vscode
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
 
       - name: Publish to Open VSX Registry
-        if: env.OVSX_PAT != ''
-        continue-on-error: true
+        id: publish_ovsx
         run: |
           vsix_file=$(find . -maxdepth 1 -name 'synlynk-vscode-*.vsix' -print -quit)
           echo "Publishing $vsix_file to Open VSX Registry..."
           npx ovsx publish "$vsix_file"
         working-directory: clients/vscode
-        env:
-          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+
+      - name: Require successful publication
+        run: |
+          if [ "${{ steps.publish_vsce.outcome }}" != "success" ] || [ "${{ steps.publish_ovsx.outcome }}" != "success" ]; then
+            echo "Both registry publications must succeed" >&2
+            exit 1
+          fi
 
       - name: Upload VSIX release artifact
         if: always()
@@ -72,3 +95,21 @@ jobs:
         with:
           name: synlynk-vscode-release-vsix
           path: clients/vscode/*.vsix
+
+  mark-complete:
+    name: Record release completion
+    needs: [approval-check, publish]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Create release done ref
+        run: python3 scripts/release_guard.py --mark-complete "${GITHUB_REF_NAME}"
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: .
+          SYNLYNK_CLI_ENTRYPOINT: "1"

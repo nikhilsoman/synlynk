@@ -1,0 +1,56 @@
+diff --git a/synlynk/taxonomy.py b/synlynk/taxonomy.py
+index c745b833..25ff8b4a 100644
+--- a/synlynk/taxonomy.py
++++ b/synlynk/taxonomy.py
+@@ -834,6 +834,14 @@ def entries_for_tier(tier) -> list:
+     return [entry for entry in COMMAND_TAXONOMY if entry["maturity_tier"] == tier]
+ 
+ 
++def entries_for_stage(stage: str) -> list:
++    """Return commands routed through one GOVERNS lifecycle stage."""
++    valid_stages = {entry["governs_stage"] for entry in COMMAND_TAXONOMY}
++    if stage not in valid_stages:
++        raise ValueError(f"unknown GOVERNS stage: {stage!r}")
++    return [entry for entry in COMMAND_TAXONOMY if entry["governs_stage"] == stage]
++
++
+ def entries_up_to_tier(tier: int) -> list:
+     return [
+         entry for entry in COMMAND_TAXONOMY
+diff --git a/tests/test_taxonomy.py b/tests/test_taxonomy.py
+index dfe9c64b..ce0fc1f1 100644
+--- a/tests/test_taxonomy.py
++++ b/tests/test_taxonomy.py
+@@ -1,5 +1,6 @@
+ import synlynk.cli as synlynk_cli
+ import synlynk
++import pytest
+ 
+ synlynk.build_parser = synlynk_cli.build_parser
+ 
+@@ -11,6 +12,7 @@ from synlynk.taxonomy import (
+     entries_for_tier,
+     entries_up_to_tier,
+     entries_for_help,
++    entries_for_stage,
+     format_tiered_help,
+     get_entry,
+     iter_leaf_commands,
+@@ -66,6 +68,17 @@ def test_entries_for_tier_filters_exact_matches():
+     assert "dispatch" not in tier_1_commands
+ 
+ 
++def test_entries_for_stage_returns_governs_routed_commands():
++    commands = {entry["command"] for entry in entries_for_stage("execute")}
++    assert {"dispatch", "jobs"} <= commands
++    assert "status" not in commands
++
++
++def test_entries_for_stage_rejects_unknown_governs_stage():
++    with pytest.raises(ValueError, match="unknown GOVERNS stage"):
++        entries_for_stage("not-a-stage")
++
++
+ def test_entries_up_to_tier_includes_lower_tiers_only():
+     commands = [entry["command"] for entry in entries_up_to_tier(1)]
+     assert "init" in commands

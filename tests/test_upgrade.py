@@ -284,6 +284,91 @@ def test_upgrade_installs_vizor_daemon_on_success(monkeypatch, capsys):
     assert calls == [1]
 
 
+def test_resolve_max_semver_release_tag_fetches_all_pages(monkeypatch):
+    import json
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    pages = [[{"tag_name": f"v1.0.{i}", "draft": False, "prerelease": False} for i in range(100)],
+             [{"tag_name": "v9.0.0", "draft": False, "prerelease": False}]]
+
+    def fake_run(args, **kwargs):
+        data = pages if "--paginate" in args and "--slurp" in args else pages[:1]
+        return subprocess.CompletedProcess(args, 0, stdout=json.dumps(data), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() == "9.0.0"
+
+
+def test_resolve_max_semver_release_tag_picks_highest_not_most_recent(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    list_output = (
+        '[[{"tag_name":"v0.40.0","draft":false,"prerelease":false},'
+        '{"tag_name":"v0.39.7","draft":false,"prerelease":false}]]'
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:2] == ["gh", "api"]:
+            return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+        raise AssertionError(f"unexpected subprocess call: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() == "0.40.0"
+
+
+def test_resolve_max_semver_release_tag_excludes_prereleases_and_drafts(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    list_output = (
+        '[[{"tag_name":"v0.41.0-rc1","draft":false,"prerelease":true},'
+        '{"tag_name":"v0.41.0","draft":true,"prerelease":false},'
+        '{"tag_name":"v0.40.0","draft":false,"prerelease":false}]]'
+    )
+
+    def fake_run(args, **kwargs):
+        if args[:2] == ["gh", "api"]:
+            return subprocess.CompletedProcess(args, 0, stdout=list_output, stderr="")
+        raise AssertionError(f"unexpected subprocess call: {args}")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() == "0.40.0"
+
+
+def test_fetch_latest_remote_version_uses_max_semver_resolver(monkeypatch):
+    import importlib
+
+    # synlynk/__init__.py binds the name `upgrade` to the function, so
+    # `import synlynk.upgrade as upgrade_mod` yields that function. Load the
+    # module explicitly; fetch_latest_remote_version looks up the resolver there.
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "0.40.0")
+    assert upgrade_mod.fetch_latest_remote_version() == "0.40.0"
+
+
+def test_resolve_max_semver_release_tag_returns_none_when_gh_fails(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    def fake_run(args, **kwargs):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="not authenticated")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert resolve_max_semver_release_tag() is None
+
+
+def test_resolve_max_semver_release_tag_handles_unexpected_response_shape(monkeypatch):
+    import subprocess
+    from synlynk.upgrade import resolve_max_semver_release_tag
+
+    monkeypatch.setattr(subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(
+        args, 0, stdout='[{"tag_name":"v1.0.0"}]', stderr=""))
+    assert resolve_max_semver_release_tag() is None
+
+
 def test_upgrade_dry_run_skips_daemon_install(monkeypatch):
     import importlib
 

@@ -12,7 +12,9 @@ from synlynk.dispatch import (
     _isolated_gh_config_dir,
     _resolve_dispatch_gh_token,
 )
-from synlynk.gh_shim import record_host_auth_gh_call
+from synlynk.gh_shim import (
+    coordination_write_refusal, instruction_receipt_merge_refusal, record_host_auth_gh_call,
+)
 
 
 def get_role_gh_env(role: str) -> dict[str, str]:
@@ -37,6 +39,11 @@ def run_gh_as_role(
     cwd: str | None = None,
 ) -> subprocess.CompletedProcess:
     """Run a gh CLI command under the specified role's GitHub App token."""
+    refusal = coordination_write_refusal(args, os.environ)
+    if refusal:
+        stderr = refusal + "\n"
+        return subprocess.CompletedProcess(["gh", *args], 1, "" if text else b"",
+                                           stderr if text else stderr.encode())
     env = get_role_gh_env(role)
     return subprocess.run(
         ["gh"] + list(args),
@@ -67,6 +74,12 @@ def cmd_gh(role: str, gh_args: list) -> int:
         print("  usage: synlynk gh --role <role> -- <gh-args>", file=sys.stderr)
         raise SystemExit(1)
 
+    refusal = (instruction_receipt_merge_refusal(args, env=os.environ)
+               or coordination_write_refusal(args, os.environ))
+    if refusal:
+        print(refusal, file=sys.stderr)
+        return 1
+
     env = get_role_gh_env(role)
     if not env.get("GH_TOKEN"):
         if _gh_write_allow_host_auth():
@@ -87,6 +100,14 @@ def cmd_gh(role: str, gh_args: list) -> int:
             raise SystemExit(1)
 
     try:
+        from synlynk.gh_shim import _managed_pr_command, _real_gh_path
+
+        env["SYNLYNK_GH_ROLE"] = role
+        binary = _real_gh_path(env, os.path.expanduser("~/.synlynk/gh-shim"))
+        if binary:
+            managed = _managed_pr_command(args, env, binary)
+            if managed is not None:
+                return managed
         result = subprocess.run(["gh"] + args, env=env)
     except FileNotFoundError:
         print("  gh binary not found on PATH", file=sys.stderr)

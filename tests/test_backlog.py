@@ -301,6 +301,29 @@ def test_ingest_backlog_pipeline(test_db):
             }
 
 
+def test_ingest_skips_existing_issue_at_insert(test_db, monkeypatch):
+    test_db.executemany(
+        "INSERT INTO backlog_items (item_id, title, gh_issue) VALUES (?, ?, ?)",
+        [("legacy-issue", "Previous import", "#4001"),
+         ("backlog-issue-4002", "First writer", "4002")],
+    )
+    test_db.commit()
+    monkeypatch.setattr("synlynk.backlog.fetch_open_github_issues", lambda **_: [
+        {"number": 4001, "title": "Renamed legacy issue"},
+        {"number": 4002, "title": "Concurrent writer"},
+    ])
+    # Model both inserts reaching the write after a stale duplicate precheck.
+    monkeypatch.setattr("synlynk.backlog.is_duplicate_issue", lambda *_, **__: (False, ""))
+
+    result = ingest_backlog(db_conn=test_db)
+
+    assert result["duplicates"] == 2
+    assert result["items"] == []
+    assert test_db.execute(
+        "SELECT title FROM backlog_items ORDER BY id"
+    ).fetchall() == [("Previous import",), ("First writer",)]
+
+
 def test_triage_and_auto_promote_backlog(test_db):
     # Ingest mock item
     mock_issues = [

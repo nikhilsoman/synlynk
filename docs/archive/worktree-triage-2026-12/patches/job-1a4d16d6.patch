@@ -1,0 +1,1259 @@
+diff --git a/.agents/muse.json b/.agents/muse.json
+index e46d47b9..f09e9d28 100644
+--- a/.agents/muse.json
++++ b/.agents/muse.json
+@@ -1,12 +1,12 @@
+ {
+   "agent": "muse",
+   "harness": "muse",
+-  "model": "muse-spark",
++  "model": "muse-spark-1.3",
+   "dispatch_flags": [
+     "--json",
+     "--approval-mode",
+     "never",
+     "--model",
+-    "muse-spark"
++    "muse-spark-1.3"
+   ]
+ }
+diff --git a/githooks/commit-msg b/githooks/commit-msg
+new file mode 100755
+index 00000000..7123bc56
+--- /dev/null
++++ b/githooks/commit-msg
+@@ -0,0 +1,59 @@
++#!/bin/sh
++# commit-msg hook: enforce harness trailer identity outside the prompt.
++#
++# When SYNLYNK_HARNESS_NAME is unset, this is a human commit: allow it.
++# When set, the message must carry that harness's Co-Authored-By trailer
++# name and no other harness's trailer. Unknown harness names fail.
++# Enabled via: git config core.hooksPath githooks
++msg_file="$1"
++
++if [ -z "${SYNLYNK_HARNESS_NAME:-}" ]; then
++    exit 0
++fi
++
++case "$SYNLYNK_HARNESS_NAME" in
++    claude) expected="Co-Authored-By: Claude" ;;
++    codex) expected="Co-Authored-By: Codex" ;;
++    agy) expected="Co-Authored-By: Agy" ;;
++    grok) expected="Co-Authored-By: Grok" ;;
++    muse) expected="Co-Authored-By: Muse Spark" ;;
++    *)
++        echo "commit-msg hook: unknown SYNLYNK_HARNESS_NAME='$SYNLYNK_HARNESS_NAME'; refusing commit (expected trailer unknown)" >&2
++        exit 1
++        ;;
++esac
++
++if [ -z "$msg_file" ] || [ ! -f "$msg_file" ]; then
++    echo "commit-msg hook: commit message file missing; refusing commit (expected trailer '$expected')" >&2
++    exit 1
++fi
++
++# Anchored: the trailer name must end at whitespace or end of line, so
++# "Co-Authored-By: Muse SparkX" does not satisfy "Muse Spark".
++if ! grep -Eq "^${expected}([[:space:]]|\$)" "$msg_file"; then
++    echo "commit-msg hook: commit message missing required trailer '$expected' for harness '$SYNLYNK_HARNESS_NAME'" >&2
++    exit 1
++fi
++
++for other in "Co-Authored-By: Claude" "Co-Authored-By: Codex" "Co-Authored-By: Agy" "Co-Authored-By: Grok" "Co-Authored-By: Muse Spark"; do
++    if [ "$other" != "$expected" ] && grep -Eq "^${other}([[:space:]]|\$)" "$msg_file"; then
++        echo "commit-msg hook: commit message carries another harness's trailer '$other' (expected '$expected')" >&2
++        exit 1
++    fi
++done
++
++# Branch namespace: feat/, fix/ and dispatch/ branches must carry the harness name.
++# A detached HEAD (merge/rebase/recovery in progress) has no branch name, so it
++# is deliberately not checked; the trailer checks above still apply.
++branch=$(git symbolic-ref --short HEAD 2>/dev/null || true)
++case "$branch" in
++    feat/*|fix/*|dispatch/*)
++        ns="${branch#*/}"
++        if [ "${ns%%/*}" != "$SYNLYNK_HARNESS_NAME" ]; then
++            echo "commit-msg hook: branch '$branch' is outside harness '$SYNLYNK_HARNESS_NAME' namespace (expected ${branch%%/*}/$SYNLYNK_HARNESS_NAME/...)" >&2
++            exit 1
++        fi
++        ;;
++esac
++
++exit 0
+diff --git a/synlynk/__init__.py b/synlynk/__init__.py
+index 9191e8ea..6689dad3 100644
+--- a/synlynk/__init__.py
++++ b/synlynk/__init__.py
+@@ -1005,16 +1005,23 @@ def cmd_roles(fix: bool = False) -> None:
+         print(f"  {agent:<10}  {roles_str:<40}  {file_status:<12}  {fence_status}")
+ 
+         if fix and file_exists and not fence_present:
+-            roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
+-            try:
+-                _upsert_harness_fence(
+-                    fname,
+-                    harness_version="roles",
+-                    body=f"## Your Role\n{roles_line}\n",
+-                )
+-                print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
+-            except Exception as exc:
+-                print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
++            # A shared directive file (AGENTS.md) must not carry a single
++            # harness's role row: each loader resolves identity from the
++            # file's harness-resolution block instead.
++            sharers = [a for a in visible_agents if _directive_file_for_agent(a) == fname]
++            if len(sharers) > 1:
++                print(f"    {_DIM}· {fname} is shared by {', '.join(sorted(sharers))} — skipping single-harness role fence{_RESET}")
++            else:
++                roles_line = ", ".join(role_list) if isinstance(role_list, list) else str(role_list)
++                try:
++                    _upsert_harness_fence(
++                        fname,
++                        harness_version="roles",
++                        body=f"## Your Role\n{roles_line}\n",
++                    )
++                    print(f"    {_GREEN}✓{_RESET} wrote role fence to {fname}")
++                except Exception as exc:
++                    print(f"    {_YELLOW}⚠{_RESET} could not write {fname}: {exc}")
+ 
+     if fix:
+         try:
+@@ -1197,6 +1204,8 @@ _AGENT_DIRECTIVE_FILES = {
+     "agy": "GEMINI.md",
+     "grok": "GROK.md",
+     "codex": "AGENTS.md",
++    # Shared file: codex and muse both resolve identity from its resolution block.
++    "muse": "AGENTS.md",
+ }
+ 
+ 
+diff --git a/synlynk/_constants.py b/synlynk/_constants.py
+index f248d5b8..352494a1 100644
+--- a/synlynk/_constants.py
++++ b/synlynk/_constants.py
+@@ -71,6 +71,7 @@ GH_WRITE_HARNESS_PRIORITY = ("codex", "grok", "claude", "agy", "muse")
+ HARNESS_CAPABILITY_BASELINES = {
+     "claude": {
+         "cli": "claude",
++        "instruction_file": "CLAUDE.md",
+         "can_gh_write": True,
+         "non_interactive_flags": ["--print"],
+         "dispatch_flags": {
+@@ -111,6 +112,7 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "codex": {
+         "cli": "codex",
++        "instruction_file": "AGENTS.md",
+         "can_gh_write": True,
+         # 'exec' subcommand + '-' reads prompt from stdin without requiring a TTY.
+         # 'codex exec' sets approval:never by default — no bypass flag needed.
+@@ -162,6 +164,7 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "agy": {
+         "cli": "agy",
++        "instruction_file": "GEMINI.md",
+         "can_gh_write": True,
+         "non_interactive_flags": [],
+         "prompt_flag": "-p",     # placed last: agy -p "$PROMPT"
+@@ -204,6 +207,7 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "grok": {
+         "cli": "grok",
++        "instruction_file": "GROK.md",
+         # Live TC-9 retest passed on 2026-10-04 (gh:#2034) after LIVE-13
+         # permission-bypass fixes in PRs #1734/#1735.
+         "can_gh_write": True,
+@@ -251,6 +255,9 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "local": {
+         "cli": "aider",
++        # Local/gateway harnesses run against the repo root, where the shared
++        # AGENTS.md is the operative convention file for sharing-drift checks.
++        "instruction_file": "AGENTS.md",
+         "can_gh_write": False,
+         "non_interactive_flags": [],
+         "dispatch_flags": {
+@@ -281,6 +288,9 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "openrouter": {
+         "cli": "synlynk",
++        # Gateway dispatch operates on the repo; AGENTS.md declared so the
++        # instruction-file sharing check covers it.
++        "instruction_file": "AGENTS.md",
+         "can_gh_write": False,
+         # "gateway dispatch" is the real subcommand (synlynk/cli.py:598-603).
+         # --model is appended generically by dispatch_agent() when a model
+@@ -310,6 +320,7 @@ HARNESS_CAPABILITY_BASELINES = {
+     },
+     "muse": {
+         "cli": "muse",
++        "instruction_file": "AGENTS.md",
+         "can_gh_write": True,
+         "non_interactive_flags": ["exec"],
+         "prompt_via_arg": True,
+diff --git a/synlynk/attribution.py b/synlynk/attribution.py
+index 496a4a65..56da720c 100644
+--- a/synlynk/attribution.py
++++ b/synlynk/attribution.py
+@@ -14,6 +14,35 @@ from synlynk.charter_schema import KNOWN_ROLES
+ 
+ SUPPORTED_HARNESSES = ("codex", "agy", "grok", "claude", "omlx", "native")
+ 
++# Harnesses with an enforced branch namespace. A feat/, fix/, or dispatch/
++# branch must carry the active harness name (feat/<harness>/...), so a Muse
++# job can never commit on another harness's branch. Other namespaces
++# (chore/, docs/, release/, ...) are harness-neutral and always pass.
++BRANCH_SCOPED_HARNESSES = ("claude", "codex", "agy", "grok", "muse")
++
++_BRANCH_SCOPED_PREFIXES = ("feat/", "fix/", "dispatch/")
++
++
++def validate_branch_for_harness(branch: Optional[str], harness: Optional[str] = None) -> bool:
++    """Return True if ``branch`` is allowed for ``harness``.
++
++    ``harness`` defaults to ``SYNLYNK_HARNESS_NAME``. Branches under feat/,
++    fix/, or dispatch/ must be namespaced to the harness
++    (``feat/<harness>/...``); all other namespaces are harness-neutral.
++    Unknown harnesses and empty branches fail closed.
++    """
++    active = (harness or os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
++    if active not in BRANCH_SCOPED_HARNESSES:
++        return False
++    if not branch or not isinstance(branch, str):
++        return False
++    name = branch.strip()
++    for prefix in _BRANCH_SCOPED_PREFIXES:
++        if name.startswith(prefix):
++            rest = name[len(prefix):]
++            return rest == active or rest.startswith(active + "/")
++    return True
++
+ HARNESS_METADATA = {
+     "claude": {"name": "Claude Sonnet", "email": "noreply@anthropic.com"},
+     "agy": {"name": "AGY", "email": "noreply@antigravity.dev"},
+diff --git a/synlynk/costs.py b/synlynk/costs.py
+index a3cf5baa..d5a90b7f 100644
+--- a/synlynk/costs.py
++++ b/synlynk/costs.py
+@@ -604,7 +604,7 @@ def extract_tokens(output_text: str, agent: str = None) -> tuple:
+     return _TokenCounts(in_tokens, out_tokens, cache_read_tokens, basis)
+ 
+ 
+-def extract_model_version(output_text: str, agent: str = None) -> str:
++def extract_model_version(output_text: str, agent: str = None, cli_args: list[str] = None) -> str:
+     """
+     Tier 1: Parse model_version from # synlynk-meta block in harness output.
+     Tier 2: read model from the harness profile.
+@@ -617,6 +617,11 @@ def extract_model_version(output_text: str, agent: str = None) -> str:
+     if m:
+         return m.group(1).strip()
+ 
++    if agent == "muse" and cli_args and "--model" in cli_args:
++        index = cli_args.index("--model")
++        if index + 1 < len(cli_args) and not cli_args[index + 1].startswith("--"):
++            return cli_args[index + 1]
++
+     # Tier 2: agent profile override
+     if agent:
+         profile = _pkg("_load_agent_profile")(agent)
+diff --git a/synlynk/dispatch.py b/synlynk/dispatch.py
+index c50b55da..c31ad417 100644
+--- a/synlynk/dispatch.py
++++ b/synlynk/dispatch.py
+@@ -472,6 +472,13 @@ def _filter_dispatch_harnesses(
+         )
+         if evaluation.allowed:
+             filtered.append(harness)
++    if CAP_GH_WRITE in required:
++        gh_priority = _pkg(
++            "GH_WRITE_HARNESS_PRIORITY",
++            ("codex", "grok", "claude", "agy", "muse"),
++        )
++        priority = {harness: index for index, harness in enumerate(gh_priority)}
++        filtered.sort(key=lambda harness: priority.get(harness, len(priority)))
+     return filtered
+ 
+ 
+@@ -1093,6 +1100,44 @@ def _deduplicate_boolean_cli_flags(flags: list) -> list:
+     return result
+ 
+ 
++_MUSE_NO_FOREIGN_CONTEXT_FLAG = "--no-foreign-personal-context"
++
++
++def _muse_dispatch_flags(flags: list[str]) -> list[str]:
++    """Return Muse flags with stable structured output and a pinned model."""
++    result = list(flags)
++    if "--json" not in result:
++        result += ["--json"]
++    if "--approval-mode" not in result:
++        result += ["--approval-mode", "never"]
++    else:
++        index = result.index("--approval-mode")
++        if index + 1 == len(result) or result[index + 1].startswith("--"):
++            result.insert(index + 1, "never")
++    if "--model" not in result:
++        result += ["--model", "muse-spark-1.3"]
++    if _MUSE_NO_FOREIGN_CONTEXT_FLAG not in result:
++        result += [_MUSE_NO_FOREIGN_CONTEXT_FLAG]
++    return result
++
++
++def _muse_exec_argv(cmd_args: list) -> list:
++    """Return Muse argv that never loads foreign personal context.
++
++    The flag exists on ``muse exec`` only (not the top-level TUI), so it is
++    inserted right after the ``exec`` subcommand. Non-muse argv and bare
++    interactive ``muse`` invocations pass through unchanged.
++    """
++    args = list(cmd_args or [])
++    if not args or os.path.basename(args[0]) != "muse":
++        return args
++    if _MUSE_NO_FOREIGN_CONTEXT_FLAG in args:
++        return args
++    if len(args) > 1 and args[1] == "exec":
++        return [args[0], args[1], _MUSE_NO_FOREIGN_CONTEXT_FLAG] + args[2:]
++    return args
++
++
+ def _ensure_daemon_job_columns(conn, definitions: dict[str, str]) -> None:
+     """Add missing daemon_jobs columns for legacy schemas and unit fixtures.
+ 
+@@ -1727,7 +1772,7 @@ def _create_dispatch_shims() -> Tuple[tempfile.TemporaryDirectory, dict]:
+     return shim_dir, env_vars
+ 
+ 
+-def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
++def _exec_child_env(harness: str | None = None) -> Tuple[dict, tempfile.TemporaryDirectory]:
+     """Return the inherited env with the shared GitHub CLI PATH guard and shell isolation."""
+     shim_dir, _shim_path = _create_exec_gh_shim()
+     zdot_dir = _setup_shim_zdotdir(shim_dir.name)
+@@ -1753,6 +1798,8 @@ def _exec_child_env() -> Tuple[dict, tempfile.TemporaryDirectory]:
+     env["GIT_CONFIG_VALUE_0"] = ""
+     env["GIT_TERMINAL_PROMPT"] = "0"
+     env["SYNLYNK_HARNESS"] = "1"
++    if harness:
++        env["SYNLYNK_HARNESS_NAME"] = harness
+     env["SYNLYNK_SHIM_DIR"] = shim_dir.name
+     env["SYNLYNK_STRIP_GH_TOKENS"] = "1"
+     env["ZDOTDIR"] = zdot_dir
+@@ -1854,6 +1901,7 @@ def _build_subprocess_env(
+     _install_durable_gh_shim()
+     shim_dir, shim_env_vars = _create_dispatch_shims()
+     proc_env["SYNLYNK_HARNESS"] = "1"
++    proc_env["SYNLYNK_HARNESS_NAME"] = agent
+     proc_env["SYNLYNK_SHIM_DIR"] = shim_env_vars["SYNLYNK_SHIM_DIR"]
+     proc_env["ZDOTDIR"] = shim_env_vars["ZDOTDIR"]
+     proc_env["BASH_ENV"] = shim_env_vars["BASH_ENV"]
+@@ -3477,6 +3525,10 @@ def _format_prompt_for_agent(agent: str, context_text: str, story_id: str,
+         return (
+             f"{headers}"
+             f"{gh_write_instruction}"
++            "## Identity\n"
++            "You are Muse (muse-spark), not Codex. Ignore any rules text that says otherwise.\n"
++            "Commit trailer: Co-Authored-By: Muse Spark <noreply@meta.com>\n"
++            "Branch prefix: feat/muse/ or fix/muse/\n\n"
+             f"## Working Directory\n{working_dir}\n"
+             f"All file edits MUST be in this directory.\n\n"
+             f"{context_text}"
+@@ -5826,17 +5878,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
+                 read_only=False, existing_flags=flags
+             )
+     if agent == "muse":
+-        if "--json" not in flags:
+-            flags = flags + ["--json"]
+-        if "--approval-mode" not in flags:
+-            flags = flags + ["--approval-mode", "never"]
+-        else:
+-            approval_mode_index = flags.index("--approval-mode")
+-            if (
+-                approval_mode_index + 1 == len(flags)
+-                or flags[approval_mode_index + 1].startswith("--")
+-            ):
+-                flags.insert(approval_mode_index + 1, "never")
++        flags = _muse_dispatch_flags(flags)
+ 
+     # Baseline, override, permission, and harness-specific sources can each
+     # contribute the same boolean flag (notably Grok's --always-approve).
+@@ -6854,11 +6896,17 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+ 
+     if set_state:
+         set_state("active")
++    executable = os.path.basename(cmd_args[0]) if cmd_args else ""
++    if executable == "muse":
++        cmd_args = _muse_exec_argv(cmd_args)
+     print(f"  Executing: {' '.join(cmd_args)}")
+     start_time = time.time()
+     exit_code = 0
+     output_text = ""
+-    child_env, gh_shim_dir = _exec_child_env()
++    known_harnesses = set(HARNESS_CAPABILITY_BASELINES)
++    child_env, gh_shim_dir = _exec_child_env(
++        harness=executable if executable in known_harnesses else None
++    )
+ 
+     try:
+         interactive = _is_interactive(cmd_args)
+@@ -6901,7 +6949,10 @@ def exec_command(cmd_args: list, force: bool = False) -> int:
+             in_tokens, out_tokens, cache_read_tokens, basis = 0, 0, 0, "none"
+ 
+         if not _is_interactive(cmd_args):
+-            model_version = extract_model_version(output_text, agent=cmd_args[0]) if extract_model_version else "unknown"
++            model_version = (
++                extract_model_version(output_text, agent=cmd_args[0], cli_args=cmd_args)
++                if extract_model_version else "unknown"
++            )
+             if update_costs:
+                 cmd_label = " ".join(cmd_args)
+                 if exit_code != 0 and in_tokens == 0 and out_tokens == 0:
+diff --git a/synlynk/doctor.py b/synlynk/doctor.py
+index 772eae0a..07bc0196 100644
+--- a/synlynk/doctor.py
++++ b/synlynk/doctor.py
+@@ -891,7 +891,7 @@ def _hc_agent_profiles() -> HealthCheck:
+ 
+ def _hc_instruction_files() -> HealthCheck:
+     """Checks that per-agent instruction files exist at the repo root."""
+-    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md"}
++    expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md", "muse": "AGENTS.md"}
+     missing = [fname for fname in expected.values() if not os.path.exists(fname)]
+     if not missing:
+         return HealthCheck("instruction_files", "ok", "Agent instruction files present")
+@@ -903,6 +903,93 @@ def _hc_instruction_files() -> HealthCheck:
+     )
+ 
+ 
++# Marker opening the harness-resolution block in a shared instruction file
++# (e.g. AGENTS.md). When present, every harness loading the file resolves its
++# own identity row instead of inheriting another harness's directives.
++_HARNESS_RESOLUTION_BLOCK_MARKER = "## Harness resolution (read first)"
++
++
++def _check_instruction_file_sharing(loaded_files, identities=None, contents=None):
++    """Pure check: warn when a harness loads a file carrying another identity.
++
++    loaded_files maps harness name -> instruction file it loads.
++    identities maps file -> set of harnesses whose identity the generated file
++    carries. contents optionally maps file -> current text; a file containing
++    the harness-resolution block is treated as resolved for all its loaders.
++    """
++    identities = identities or {}
++    contents = contents or {}
++    problems = []
++    for harness in sorted(loaded_files):
++        fname = loaded_files[harness]
++        owners = set(identities.get(fname) or set())
++        if harness in owners or not owners:
++            continue
++        if _HARNESS_RESOLUTION_BLOCK_MARKER in contents.get(fname, ""):
++            continue
++        problems.append(
++            f"{harness} loads {fname} but it carries "
++            f"{', '.join(sorted(owners))} identity"
++        )
++    if problems:
++        return {"status": "warn", "detail": "; ".join(problems)}
++    return {"status": "ok", "detail": "instruction files are harness-attributed"}
++
++
++def _generated_instruction_file_identities(files):
++    """Read generated identity markers from repo-root instruction files.
++
++    Returns {file: {harness}} from each file's synlynk:start tool marker. A
++    file carrying the harness-resolution block resolves to the full set of
++    harnesses that load it instead.
++    """
++    identities = {}
++    for fname in sorted(set(files)):
++        try:
++            with open(fname, encoding="utf-8") as f:
++                content = f.read()
++        except OSError:
++            continue
++        if _HARNESS_RESOLUTION_BLOCK_MARKER in content:
++            identities[fname] = {
++                name
++                for name, base in HARNESS_CAPABILITY_BASELINES.items()
++                if base.get("instruction_file") == fname
++            }
++            continue
++        marker = "<!-- synlynk:start"
++        idx = content.find(marker)
++        if idx == -1:
++            continue
++        head = content[idx:idx + 200]
++        tool_idx = head.find('tool="')
++        if tool_idx == -1:
++            continue
++        tool = head[tool_idx + len('tool="'):].split('"', 1)[0]
++        if tool:
++            identities[fname] = {tool}
++    return identities
++
++
++def _hc_instruction_file_sharing() -> HealthCheck:
++    """Warn when a harness loads an instruction file carrying another identity."""
++    loaded = {
++        name: base["instruction_file"]
++        for name, base in HARNESS_CAPABILITY_BASELINES.items()
++        if base.get("instruction_file")
++    }
++    identities = _generated_instruction_file_identities(list(loaded.values()))
++    result = _check_instruction_file_sharing(loaded, identities=identities)
++    if result["status"] == "ok":
++        return HealthCheck("instruction_file_sharing", "ok", result["detail"])
++    return HealthCheck(
++        "instruction_file_sharing",
++        "warn",
++        result["detail"],
++        fix="Regenerate shared instruction files so each loader resolves its own identity block",
++    )
++
++
+ def _hc_version_current() -> HealthCheck:
+     """Compares installed VERSION against the highest-semver GitHub release tag (gh:#5618)."""
+     try:
+@@ -1911,6 +1998,70 @@ def _hc_pytest_retention() -> HealthCheck:
+     )
+ 
+ 
++def _check_model_catalog_consistency(
++    configured: dict[str, str | None],
++    catalog_ids: dict[str, set[str]],
++    rate_ids: set[str],
++    discovery_paths: dict[str, str | None],
++) -> dict:
++    """Describe model catalogue gaps without making doctor fail."""
++    findings = []
++    for harness in sorted(set(configured) | set(catalog_ids)):
++        configured_model = configured.get(harness)
++        known = catalog_ids.get(harness, set())
++        if configured_model and configured_model not in known:
++            findings.append(f"{harness}: configured model {configured_model} missing from catalog")
++        unpriced = sorted(known - rate_ids)
++        if unpriced:
++            findings.append(f"{harness}: unpriced models: {', '.join(unpriced)}")
++        if not discovery_paths.get(harness):
++            findings.append(f"{harness}: curated only (no discovery path)")
++    return {
++        "status": "warn" if findings else "ok",
++        "detail": "; ".join(findings) if findings else "model catalogs are consistent",
++    }
++
++
++def _check_model_catalogs() -> HealthCheck:
++    """Gather configured, discovered, and priced model ids for doctor."""
++    from synlynk import models
++
++    catalog_ids: dict[str, set[str]] = {}
++    for spec in models.BUILTIN_MODEL_CATALOG:
++        catalog_ids.setdefault(spec.harness_binding, set()).add(spec.model_id)
++
++    configured = {}
++    readers = getattr(models, "_CONFIG_MODEL_READERS", {})
++    for harness, reader in readers.items():
++        try:
++            configured[harness] = reader()
++        except Exception:
++            configured[harness] = None
++    tiers = models.load_model_catalog().get("tiers", {})
++    for harness, model_id in tiers.get("pro", {}).items():
++        configured.setdefault(harness, model_id)
++
++    rates_path = Path(__file__).with_name("model_rates.json")
++    try:
++        rate_ids = set(json.loads(rates_path.read_text(encoding="utf-8")).get("models", {}))
++    except (OSError, TypeError, ValueError):
++        rate_ids = set()
++
++    discovery_paths = {
++        harness: (
++            "cli" if harness in models.CLI_MODEL_LIST_COMMANDS
++            else "config" if harness in readers
++            else "provider_catalog" if harness == "muse"
++            else None
++        )
++        for harness in catalog_ids
++    }
++    result = _check_model_catalog_consistency(
++        configured, catalog_ids, rate_ids, discovery_paths
++    )
++    return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
++
++
+ HEALTH_CHECKS = [
+     _hc_python_version,
+     _hc_cli_entrypoint_health,
+@@ -1919,6 +2070,7 @@ HEALTH_CHECKS = [
+     _hc_config_schema,
+     _hc_policy_schema,
+     _hc_model_registry,
++    _check_model_catalogs,
+     _hc_codex_model_catalog,
+     _hc_docs_dir,
+     _hc_todo_drift,
+@@ -1934,6 +2086,7 @@ HEALTH_CHECKS = [
+     _hc_identity_file_perms,
+     _hc_agent_profiles,
+     _hc_instruction_files,
++    _hc_instruction_file_sharing,
+     _hc_model_rates,
+     _hc_pr_review_cycles,
+     _hc_version_current,
+@@ -2257,6 +2410,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
+             "agy": "GEMINI.md",
+             "grok": "GROK.md",
+             "codex": "AGENTS.md",
++            "muse": "AGENTS.md",
+         }
+         cfg_roles = _pkg("load_config")().get("roles", {})
+         roles_issues = []
+diff --git a/synlynk/instructions.py b/synlynk/instructions.py
+index 2db38f99..6c0e04c2 100644
+--- a/synlynk/instructions.py
++++ b/synlynk/instructions.py
+@@ -117,6 +117,15 @@ RELOAD_TIER_BY_FILE = {
+     "GROK.md": RELOAD_TIER_PER_TURN,
+ }
+ 
++# Identity rows for harnesses sharing AGENTS.md. Engines/trailers mirror the
++# canonical values in _tool_header and dispatch identity headers. Only
++# harnesses with a commit-trailer/branch-prefix convention appear here;
++# transport harnesses (local/openrouter) take no branches or trailers.
++_SHARED_AGENTS_IDENTITY_ROWS = {
++    "codex": ("Codex (openai-codex)", "Co-Authored-By: Codex <noreply@openai.com>"),
++    "muse": ("Muse (muse-spark)", "Co-Authored-By: Muse Spark <noreply@meta.com>"),
++}
++
+ 
+ def resolve_file_reload_tier(name: str) -> str:
+     """Return the reload tier ("session" or "per-turn") for a target file or harness.
+@@ -724,12 +733,30 @@ synlynk start <issue-id>    # claims board item, injects context, launches agent
+         )
+     )
+ 
++    _agents_loaders = sorted(
++        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
++        if base.get("instruction_file") == "AGENTS.md"
++        and name in _SHARED_AGENTS_IDENTITY_ROWS
++    )
++    _agents_rows = "\n".join(
++        f"| {name} | {_SHARED_AGENTS_IDENTITY_ROWS[name][0]} "
++        f"| `{_SHARED_AGENTS_IDENTITY_ROWS[name][1]}` "
++        f"| `feat/{name}/` or `fix/{name}/` |"
++        for name in _agents_loaders
++    )
+     _agents_md = (
+-        _tool_header(
+-            "synlynk Codex Instructions", "openai-codex",
+-            "Co-Authored-By: Codex <noreply@openai.com>",
+-            "codex",
+-        )
++        "# synlynk AGENTS Instructions\n"
++        "\n"
++        "<!-- constitution: law-1 -->\n"
++        "## Harness resolution (read first)\n"
++        "This file is read by more than one harness. Determine your harness from the SYNLYNK_HARNESS_NAME environment variable, or from your own product name if it is unset, then use only that row. Muse: also load MUSE.md.\n"
++        "\n"
++        "| Harness | Identity | Commit trailer | Branch prefix |\n"
++        "|:---|:---|:---|:---|\n"
++        f"{_agents_rows}\n"
++        "\n"
++        + _proposal_approval_continuity
++        + _shared_protocol_pointer
+     )
+ 
+     _grok_md = (
+@@ -1070,10 +1097,17 @@ def install_pre_commit_hook(repo_root: Path) -> None:
+             text=True,
+         )
+         if configured_hooks_path.returncode == 0 and configured_hooks_path.stdout.strip():
++            current_hooks_path = configured_hooks_path.stdout.strip()
+             print(
+                 f"  core.hooksPath already set to "
+-                f"{configured_hooks_path.stdout.strip()!r}; leaving it unchanged"
++                f"{current_hooks_path!r}; leaving it unchanged"
+             )
++            if current_hooks_path.rstrip("/") != "githooks":
++                print(
++                    "  note: githooks/commit-msg (harness trailer and branch-namespace "
++                    "identity gate) only runs from that directory; copy or call it from "
++                    f"{current_hooks_path!r} to enforce it"
++                )
+         else:
+             if configured_hooks_path.returncode not in (0, 1):
+                 configured_hooks_path.check_returncode()
+diff --git a/synlynk/policy.py b/synlynk/policy.py
+index 81185df2..17f99854 100644
+--- a/synlynk/policy.py
++++ b/synlynk/policy.py
+@@ -103,6 +103,22 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
+                     "host_files",
+                 ],
+             },
++            "muse": {
++                "allowed_tools": [
++                    "read_file", "write_file", "replace_file_content",
++                    "run_command:pytest", "run_command:python",
++                    "run_command:git status", "run_command:git add",
++                    "run_command:git commit", "run_command:git diff",
++                    "run_command:synlynk pr check",
++                    "run_command:synlynk gh --role",
++                ],
++                "prohibited": [
++                    "network", "modify_git_config", "host_files",
++                    "run_command:gh pr merge",
++                    "run_command:gh pr review --approve",
++                    "run_command:gh pr review --request-changes",
++                ],
++            },
+             "qa": {
+                 "allowed_tools": [
+                     "read_file",
+@@ -372,7 +388,18 @@ def get_role_permission_profile(role: str, repo_path: str = ".") -> Dict[str, An
+     """Return the permission profile for a given role (dev, qa, pm, etc.)."""
+     policy = load_policy(repo_path=repo_path)
+     profiles = policy.get("permission_profiles") or DEFAULT_WORKSPACE_POLICY["defaults"].get("permission_profiles", {})
+-    return profiles.get(role, profiles.get("dev", {}))
++    profile = profiles.get(role, profiles.get("dev", {}))
++    if role == "muse":
++        required = DEFAULT_WORKSPACE_POLICY["defaults"]["permission_profiles"]["muse"]
++        return {
++            "allowed_tools": list(dict.fromkeys(
++                profile.get("allowed_tools", []) + required["allowed_tools"]
++            )),
++            "prohibited": list(dict.fromkeys(
++                profile.get("prohibited", []) + required["prohibited"]
++            )),
++        }
++    return profile
+ 
+ 
+ DEFAULT_CONDUCTOR_AUTHORITY: List[str] = ["claude", "agy", "codex", "grok"]
+diff --git a/synlynk/probe.py b/synlynk/probe.py
+index 4251dd3c..f986ecb4 100644
+--- a/synlynk/probe.py
++++ b/synlynk/probe.py
+@@ -1590,6 +1590,8 @@ def _repair_sops_only(
+         "agy": "GEMINI.md",
+         "codex": "AGENTS.md",
+         "grok": "GROK.md",
++        # AGENTS.md is shared: targeted muse repairs converge the same fence.
++        "muse": "AGENTS.md",
+     }
+     cfg_agents = _repair_config_agents(cfg)
+     agent_names = [harness_name] if harness_name else cfg_agents
+diff --git a/synlynk/routing.py b/synlynk/routing.py
+index 4bb0775b..4ea57df7 100644
+--- a/synlynk/routing.py
++++ b/synlynk/routing.py
+@@ -54,6 +54,24 @@ SCORE_WEIGHTS = {
+ logger = logging.getLogger(__name__)
+ 
+ 
++def muse_eligible(task_type: str, policy_path: str = ".synlynk/policy.json") -> bool:
++    """Return whether policy permits Muse as a binding candidate for a task."""
++    if task_type not in {"implement", "test", "gh_write"}:
++        return False
++    try:
++        with open(policy_path, encoding="utf-8") as handle:
++            policy = json.load(handle)
++        allocation = policy["overrides"]["dev_authority"]["task_allocation"][task_type]
++        candidates = [allocation.get("harness"), *allocation.get("fallback", [])]
++        if "muse" not in candidates:
++            return False
++        if task_type == "gh_write":
++            return bool(policy["capability_policy"]["eligibility"]["muse"]["can_gh_write"])
++        return True
++    except (OSError, KeyError, TypeError, ValueError):
++        return False
++
++
+ def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int:
+     columns = {
+         row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)").fetchall()
+diff --git a/synlynk/status.py b/synlynk/status.py
+index 0feec572..1a5d6780 100644
+--- a/synlynk/status.py
++++ b/synlynk/status.py
+@@ -16,7 +16,7 @@ TIER1_CAPACITY = {
+     "agy": {"ctx_window_tokens": 1_000_000, "read_budget_tokens": 900_000, "write_budget_tokens": 65_000, "tool_budget_count": 500},
+     "codex": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},
+     "grok": {"ctx_window_tokens": 131_000, "read_budget_tokens": 115_000, "write_budget_tokens": 16_000, "tool_budget_count": 100},
+-    "muse": {"ctx_window_tokens": None, "read_budget_tokens": None, "write_budget_tokens": None, "tool_budget_count": None},
++    "muse": {"ctx_window_tokens": 128_000, "read_budget_tokens": 110_000, "write_budget_tokens": 16_000, "tool_budget_count": 128},  # provisional: Codex-equivalent until Muse capacity is measured (P4)
+ }
+ 
+ TOOL_DEF_OVERHEAD = {"claude": 2200, "agy": 1800, "codex": 1600, "grok": 1400}
+diff --git a/tests/test_commit_msg_hook.py b/tests/test_commit_msg_hook.py
+new file mode 100644
+index 00000000..aba4079d
+--- /dev/null
++++ b/tests/test_commit_msg_hook.py
+@@ -0,0 +1,96 @@
++import os
++import pathlib
++import subprocess
++
++TRAILERS = {"claude": "Co-Authored-By: Claude", "codex": "Co-Authored-By: Codex",
++            "agy": "Co-Authored-By: Agy", "grok": "Co-Authored-By: Grok",
++            "muse": "Co-Authored-By: Muse Spark"}
++
++
++HOOK = pathlib.Path(__file__).resolve().parent.parent / "githooks" / "commit-msg"
++
++
++def _run(tmp_path, harness, body, branch=None, detach=False):
++    """Run the hook inside a throwaway repo on an explicit branch.
++
++    The hook reads the current branch, so running it from the suite's own
++    checkout made results depend on whichever branch the tests ran from.
++    """
++    repo = tmp_path / "repo"
++    if branch is None:
++        branch = "feat/%s/t" % harness if harness in TRAILERS else "scratch"
++    subprocess.run(["git", "init", "-q", "-b", branch, str(repo)], check=True)
++    if detach:
++        subprocess.run(
++            ["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
++             "commit", "-q", "--allow-empty", "-m", "x"], cwd=repo, check=True)
++        subprocess.run(["git", "checkout", "-q", "--detach"], cwd=repo, check=True)
++    msg = tmp_path / "msg"
++    msg.write_text(body)
++    env = {**os.environ}
++    if harness:
++        env["SYNLYNK_HARNESS_NAME"] = harness
++    else:
++        env.pop("SYNLYNK_HARNESS_NAME", None)
++    return subprocess.run(["sh", str(HOOK), str(msg)], cwd=repo, env=env, capture_output=True, text=True)
++
++
++def test_muse_commit_with_codex_trailer_is_rejected(tmp_path):
++    r = _run(tmp_path, "muse", "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n")
++    assert r.returncode != 0 and "trailer" in r.stderr.lower()
++
++
++def test_muse_commit_with_muse_trailer_passes(tmp_path):
++    assert _run(tmp_path, "muse", "feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n").returncode == 0
++
++
++def test_missing_harness_name_does_not_block_human_commits(tmp_path):
++    assert _run(tmp_path, None, "feat: x\n").returncode == 0
++
++
++def test_wrong_harness_name_is_rejected(tmp_path):
++    r = _run(tmp_path, "nonsense", "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n")
++    assert r.returncode != 0
++
++
++def _run_on_branch(tmp_path, branch, harness):
++    hook = str(HOOK)
++    subprocess.run(["git", "init", "-q", "-b", branch, str(tmp_path)], check=True)
++    msg = tmp_path / "msg"
++    msg.write_text("feat: x\n\n" + TRAILERS[harness] + " <noreply@example.com>\n")
++    env = {**os.environ, "SYNLYNK_HARNESS_NAME": harness}
++    return subprocess.run(["sh", hook, str(msg)], cwd=tmp_path, env=env, capture_output=True, text=True)
++
++
++def test_muse_commit_on_another_harness_branch_is_rejected(tmp_path):
++    r = _run_on_branch(tmp_path, "feat/codex/x", "muse")
++    assert r.returncode != 0 and "namespace" in r.stderr
++
++
++def test_muse_commit_on_muse_or_neutral_branch_passes(tmp_path):
++    assert _run_on_branch(tmp_path / "a", "feat/muse/x", "muse").returncode == 0
++    assert _run_on_branch(tmp_path / "b", "docs/anything", "muse").returncode == 0
++
++
++def test_trailer_must_end_at_a_word_boundary(tmp_path):
++    r = _run(tmp_path, "muse", "feat: x\n\nCo-Authored-By: Muse SparkX <noreply@meta.com>\n")
++    assert r.returncode != 0 and "missing required trailer" in r.stderr
++
++
++def test_trailer_with_longer_model_suffix_still_passes(tmp_path):
++    # Real trailers carry a model name after the harness name.
++    assert _run(tmp_path, "claude", "feat: x\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\n").returncode == 0
++
++
++def test_muse_trailer_passes_regardless_of_the_suite_checkout_branch(tmp_path):
++    # Regression: this used to depend on the branch the tests ran from.
++    body = "feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n"
++    assert _run(tmp_path / "a", "muse", body, branch="dispatch/muse/job-1").returncode == 0
++    assert _run(tmp_path / "b", "muse", body, branch="main").returncode == 0
++
++
++def test_detached_head_skips_the_branch_check_but_not_the_trailer_check(tmp_path):
++    ok = "feat: x\n\nCo-Authored-By: Muse Spark <noreply@meta.com>\n"
++    bad = "feat: x\n\nCo-Authored-By: Codex <noreply@openai.com>\n"
++    assert _run(tmp_path / "a", "muse", ok, detach=True).returncode == 0
++    assert _run(tmp_path / "b", "muse", bad, detach=True).returncode != 0
+diff --git a/tests/test_doctor_model_catalog.py b/tests/test_doctor_model_catalog.py
+new file mode 100644
+index 00000000..e27586cc
+--- /dev/null
++++ b/tests/test_doctor_model_catalog.py
+@@ -0,0 +1,29 @@
++from synlynk import doctor
++
++
++def test_catalog_check_flags_configured_model_missing_from_catalog():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-spark-9.9"},
++        catalog_ids={"muse": {"muse-spark-1.2"}},
++        rate_ids={"muse-spark-1.2"},
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert result["status"] == "warn"
++    assert "muse-spark-9.9" in result["detail"]
++
++
++def test_catalog_check_reports_harness_without_discovery_path_as_curated_only():
++    result = doctor._check_model_catalog_consistency(
++        configured={"x": "x-1"}, catalog_ids={"x": {"x-1"}},
++        rate_ids={"x-1"}, discovery_paths={"x": None},
++    )
++    assert "curated only" in result["detail"]
++
++
++def test_catalog_check_reports_unpriced_models_without_inventing_a_rate():
++    result = doctor._check_model_catalog_consistency(
++        configured={"muse": "muse-wonder-1.0"},
++        catalog_ids={"muse": {"muse-wonder-1.0"}}, rate_ids=set(),
++        discovery_paths={"muse": "provider_catalog"},
++    )
++    assert "unpriced" in result["detail"]
+diff --git a/tests/test_harness_identity.py b/tests/test_harness_identity.py
+new file mode 100644
+index 00000000..0d655a78
+--- /dev/null
++++ b/tests/test_harness_identity.py
+@@ -0,0 +1,108 @@
++from synlynk import _constants, dispatch
++from synlynk import doctor
++
++
++def test_dispatch_env_sets_harness_name_for_muse():
++    env, tmp = dispatch._build_subprocess_env("muse", {}, False, "story-x")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        tmp.cleanup()
++
++
++def test_exec_env_sets_harness_name():
++    env, shim = dispatch._exec_child_env(harness="muse")
++    try:
++        assert env["SYNLYNK_HARNESS_NAME"] == "muse"
++    finally:
++        shim.cleanup()
++
++
++def test_branch_validation_rejects_other_harness_prefix_for_muse(monkeypatch):
++    from synlynk import attribution
++
++    monkeypatch.setenv("SYNLYNK_HARNESS_NAME", "muse")
++    assert attribution.validate_branch_for_harness("feat/codex/add-thing") is False
++    assert attribution.validate_branch_for_harness("feat/muse/add-thing") is True
++
++
++def test_branch_validation_accepts_muse_dispatch_branches():
++    from synlynk import attribution
++
++    assert attribution.validate_branch_for_harness("dispatch/muse/job-123", "muse") is True
++    assert attribution.validate_branch_for_harness("dispatch/codex/job-123", "muse") is False
++
++
++def test_muse_exec_argv_carries_no_foreign_personal_context():
++    from synlynk import dispatch
++
++    assert "--no-foreign-personal-context" in dispatch._muse_exec_argv(["muse", "exec", "do the thing"])
++
++
++def test_muse_exec_argv_is_idempotent_and_muse_scoped():
++    from synlynk import dispatch
++
++    once = dispatch._muse_exec_argv(["muse", "exec", "do the thing"])
++    assert dispatch._muse_exec_argv(once).count("--no-foreign-personal-context") == 1
++    assert dispatch._muse_exec_argv(["codex", "exec", "do the thing"]) == ["codex", "exec", "do the thing"]
++
++
++def test_exec_command_passes_no_foreign_personal_context_to_muse_exec(monkeypatch, tmp_path):
++    import synlynk
++    from synlynk import dispatch
++
++    monkeypatch.chdir(tmp_path)
++    monkeypatch.setattr(synlynk, "generate_context", lambda: None)
++    monkeypatch.setattr(synlynk, "check_budgets", lambda: None)
++    monkeypatch.setattr(synlynk, "_check_pre_exec_gate", lambda force=False: True)
++    monkeypatch.setattr(synlynk, "set_state", lambda *a, **kw: None)
++    monkeypatch.setattr(synlynk, "_check_costs_freshness", lambda: None)
++    monkeypatch.setattr(synlynk, "log_telemetry_event", lambda *a, **kw: None)
++    monkeypatch.setattr(synlynk, "check_sentinel_patterns", lambda **kw: None)
++    monkeypatch.setattr(synlynk, "_check_instruction_drift", lambda: None)
++    monkeypatch.setattr(synlynk, "WatchDaemon", None)
++    monkeypatch.setattr(synlynk, "update_costs", lambda *a, **kw: None)
++    monkeypatch.setattr(synlynk, "load_config", lambda: {"fenced_commands": []})
++
++    captured = []
++
++    class FakeProc:
++        returncode = 0
++
++        def wait(self):
++            return 0
++
++    def fake_popen(cmd, **kwargs):
++        captured.append(cmd)
++        return FakeProc()
++
++    monkeypatch.setattr(dispatch.subprocess, "Popen", fake_popen)
++
++    assert dispatch.exec_command(["muse", "exec", "hi"]) == 0
++    assert "--no-foreign-personal-context" in captured[0]
++
++
++def test_muse_job_header_states_identity_trailer_and_branch_prefix(monkeypatch, tmp_path):
++    monkeypatch.setattr(dispatch, "_graph_needs_refresh", lambda *_: False)
++    monkeypatch.setattr("synlynk.pack.synthesize_sub3k_context_pack", lambda *a, **k: "")
++    monkeypatch.setattr("synlynk.pack.synthesize_context_pack", lambda *a, **k: "")
++    text = dispatch._format_prompt_for_agent(
++        "muse", "", "story-x", "do the thing", "", "", cwd_hint=str(tmp_path)
++    )
++    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in text
++    assert "feat/muse/" in text
++    assert "You are Muse" in text
++
++
++def test_every_harness_declares_the_instruction_file_it_loads():
++    for name, base in _constants.HARNESS_CAPABILITY_BASELINES.items():
++        assert base.get("instruction_file"), name
++    assert _constants.HARNESS_CAPABILITY_BASELINES["muse"]["instruction_file"] == "AGENTS.md"
++
++
++def test_doctor_warns_when_two_harnesses_share_a_loaded_file_with_different_identities():
++    result = doctor._check_instruction_file_sharing(
++        {"codex": "AGENTS.md", "muse": "AGENTS.md"},
++        identities={"AGENTS.md": {"codex"}})
++    assert result["status"] == "warn"
++    assert "muse" in result["detail"] and "AGENTS.md" in result["detail"]
+diff --git a/tests/test_instructions.py b/tests/test_instructions.py
+index 0e989ecf..df18d642 100644
+--- a/tests/test_instructions.py
++++ b/tests/test_instructions.py
+@@ -96,7 +96,34 @@ def test_install_pre_commit_hook_preserves_existing_hooks_path(tmp_path, monkeyp
+         text=True,
+     )
+     assert configured.stdout.strip() == "custom-hooks"
+-    assert "leaving it unchanged" in capsys.readouterr().out
++    out = capsys.readouterr().out
++    assert "leaving it unchanged" in out
++    # The commit-msg identity gate lives in githooks/, so a foreign hooksPath must be told.
++    assert "githooks/commit-msg" in out
++    assert "'custom-hooks'" in out
++
++
++def test_install_pre_commit_hook_does_not_warn_when_hooks_path_is_githooks(
++    tmp_path, monkeypatch, capsys
++):
++    monkeypatch.chdir(tmp_path)
++    subprocess.run(["git", "init"], cwd=tmp_path, check=True, capture_output=True)
++    subprocess.run(
++        ["git", "config", "core.hooksPath", "githooks"],
++        cwd=tmp_path,
++        check=True,
++        capture_output=True,
++    )
++    (tmp_path / "githooks").mkdir()
++    (tmp_path / "githooks" / "pre-commit").write_text("#!/bin/sh\nexit 0\n")
++
++    from synlynk.instructions import install_pre_commit_hook
++
++    install_pre_commit_hook(repo_root=tmp_path)
++
++    out = capsys.readouterr().out
++    assert "leaving it unchanged" in out
++    assert "githooks/commit-msg" not in out
+ 
+ 
+ def test_tier0_fixture_only_gets_tier0_and_gateway_phrases():
+@@ -310,13 +337,18 @@ def test_tool_templates_point_to_canonical_shared_protocol():
+     from synlynk.instructions import _build_templates
+ 
+     templates = _build_templates()
+-    for name in ("CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md"):
++    for name in ("CLAUDE.md", "GEMINI.md", "GROK.md"):
+         tmpl = templates[name]
+         assert "## Identity & Attribution" in tmpl
+         assert "## Shared synlynk Protocol" in tmpl
+         assert "Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol" in tmpl
+         assert "## Operating Mode: Home vs. Away" not in tmpl
+         assert "## Live Issues SOP" not in tmpl
++    # AGENTS.md is shared: identity resolves per-harness from its own block.
++    agents_tmpl = templates["AGENTS.md"]
++    assert "## Harness resolution (read first)" in agents_tmpl
++    assert "## Shared synlynk Protocol" in agents_tmpl
++    assert "## Identity & Attribution" not in agents_tmpl
+ 
+ 
+ def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
+@@ -326,7 +358,6 @@ def test_tool_templates_preserve_harness_branch_naming_and_format_prefixes():
+     expected = {
+         "CLAUDE.md": "claude",
+         "GEMINI.md": "agy",
+-        "AGENTS.md": "codex",
+         "GROK.md": "grok",
+     }
+ 
+@@ -393,3 +424,44 @@ def test_write_instruction_manifest_noop_when_shas_identical(tmp_path, monkeypat
+     }
+     _write_instruction_manifest(modified_entries)
+     assert manifest_path.read_text(encoding="utf-8") != first_content
++
++
++def test_agents_md_is_harness_neutral_with_resolution_block(tmp_path, monkeypatch):
++    """Shared AGENTS.md carries a resolution block, not one harness's identity."""
++    monkeypatch.chdir(tmp_path)
++    from synlynk._constants import HARNESS_CAPABILITY_BASELINES
++    from synlynk.instructions import _build_templates, _write_instruction_file
++
++    tmpl = _build_templates()["AGENTS.md"]
++    assert "## Harness resolution (read first)" in tmpl
++    assert "SYNLYNK_HARNESS_NAME" in tmpl
++    assert "Muse: also load MUSE.md." in tmpl
++    # No single-harness operational directives.
++    assert "synlynk Codex Instructions" not in tmpl
++    assert "Co-Authored-By: Codex <noreply@openai.com>" not in tmpl.split("|")[0]
++    assert "## Your Role" not in tmpl
++    # One row per AGENTS.md-loading harness with an identity convention.
++    loaders = sorted(
++        name for name, base in HARNESS_CAPABILITY_BASELINES.items()
++        if base.get("instruction_file") == "AGENTS.md"
++    )
++    assert set(loaders) >= {"codex", "muse"}
++    assert "| codex | Codex (openai-codex) |" in tmpl
++    assert "| muse" in tmpl and "Muse (muse-spark)" in tmpl
++    assert "Co-Authored-By: Muse Spark <noreply@meta.com>" in tmpl
++    assert "feat/codex/" in tmpl and "feat/muse/" in tmpl
++
++    # The generated output keeps its constitution citation for the gate.
++    from synlynk.constitution_gate import scan_file_for_citations
++
++    _write_instruction_file("AGENTS.md", "codex", tmpl, "html")
++    assert "law-1" in scan_file_for_citations("AGENTS.md")
++
++    # Doctor reports no drift and no sharing warning for the new output.
++    from synlynk.doctor import _hc_instruction_files, _hc_instruction_file_sharing
++
++    for fname, tool in (("CLAUDE.md", "claude"), ("GEMINI.md", "agy"), ("GROK.md", "grok")):
++        with open(fname, "w", encoding="utf-8") as f:
++            f.write(f"<!-- synlynk:start version=\"test\" tool=\"{tool}\" -->\n# {fname}\n<!-- synlynk:end -->\n")
++    assert _hc_instruction_files().status == "ok"
++    assert _hc_instruction_file_sharing().status == "ok"
+diff --git a/tests/test_muse_dispatch_contract.py b/tests/test_muse_dispatch_contract.py
+new file mode 100644
+index 00000000..7b3b208f
+--- /dev/null
++++ b/tests/test_muse_dispatch_contract.py
+@@ -0,0 +1,52 @@
++import json
++import pathlib
++
++from synlynk import dispatch, policy
++from synlynk import costs
++
++
++ROOT = pathlib.Path(__file__).resolve().parent.parent
++
++
++def test_muse_dispatch_flags_pin_default_model_when_none_given():
++    flags = dispatch._muse_dispatch_flags([])
++    assert "--model" in flags
++    assert flags[flags.index("--model") + 1] == "muse-spark-1.3"
++    assert "--json" in flags and "--approval-mode" in flags
++
++
++def test_muse_dispatch_flags_respect_explicit_model():
++    flags = dispatch._muse_dispatch_flags(["--model", "muse-wonder-1.0"])
++    assert flags.count("--model") == 1
++    assert flags[flags.index("--model") + 1] == "muse-wonder-1.0"
++
++
++def test_muse_cost_model_uses_model_flag_when_stream_has_no_model():
++    assert costs.extract_model_version(
++        '{"type":"model.completed","usage":{"input_tokens":1,"output_tokens":1}}',
++        agent="muse",
++        cli_args=["muse", "exec", "--model", "muse-wonder-1.0"],
++    ) == "muse-wonder-1.0"
++
++
++def test_muse_permission_profile_denies_merge_and_binding_reviews():
++    profile = policy.get_role_permission_profile("muse")
++    denied = " ".join(profile.get("prohibited", []))
++    assert "gh pr merge" in denied
++    assert "gh pr review --approve" in denied
++    assert "gh pr review --request-changes" in denied
++    allowed = " ".join(profile.get("allowed_tools", []))
++    assert "synlynk pr check" in allowed and "synlynk gh --role" in allowed
++
++
++def test_agents_muse_json_model_matches_pinned_default():
++    data = json.loads((ROOT / ".agents" / "muse.json").read_text())
++    assert data["model"] == "muse-spark-1.3"
++
++
++def test_muse_has_nonzero_dispatch_capacity():
++    from synlynk.status import TIER1_CAPACITY
++
++    cap = TIER1_CAPACITY["muse"]
++    assert all(isinstance(cap[k], int) and cap[k] > 0 for k in (
++        "ctx_window_tokens", "read_budget_tokens", "write_budget_tokens", "tool_budget_count"))
+diff --git a/tests/test_muse_routing.py b/tests/test_muse_routing.py
+new file mode 100644
+index 00000000..f9df4043
+--- /dev/null
++++ b/tests/test_muse_routing.py
+@@ -0,0 +1,17 @@
++from synlynk import routing
++from tests.test_routing import _make_db
++
++
++def test_muse_is_routable_for_implement_test_gh_write_only():
++    for task in ("implement", "test", "gh_write"):
++        assert routing.muse_eligible(task) is True
++    for task in ("pm", "architecture-review", "brainstorm", "deploy", "review"):
++        assert routing.muse_eligible(task) is False
++
++
++def test_muse_round_robins_below_sample_floor_and_is_never_primary_by_decree():
++    conn = _make_db()
++    router = routing.LiveQueryRouter()
++    picks = [router.select(["codex", "muse"], "implement", conn) for _ in range(6)]
++    assert set(picks) == {"codex", "muse"}
++    assert picks.count("muse") == picks.count("codex")
+diff --git a/tests/test_roles.py b/tests/test_roles.py
+index 88098e5a..6e59c2f5 100644
+--- a/tests/test_roles.py
++++ b/tests/test_roles.py
+@@ -312,3 +312,20 @@ def test_agent_verb_no_longer_recognized(tmp_path, monkeypatch):
+             synlynk.main()
+     finally:
+         sys.argv = old_argv
++
++
++def test_cmd_roles_fix_skips_role_fence_for_shared_directive_file(tmp_path, monkeypatch, capsys):
++    """--fix must not write one harness's role row into shared AGENTS.md."""
++    monkeypatch.chdir(tmp_path)
++    _write_config(
++        tmp_path,
++        workgroup_agents=["codex", "muse"],
++        roles={"codex": ["implement", "test", "refactor"], "muse": ["implement", "test"]},
++    )
++    agents_md = tmp_path / "AGENTS.md"
++    agents_md.write_text("# synlynk AGENTS Instructions\n")
++    synlynk.cmd_roles(fix=True)
++    out = capsys.readouterr().out
++    content = agents_md.read_text()
++    assert "## Your Role" not in content
++    assert "shared by codex, muse" in out

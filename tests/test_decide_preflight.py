@@ -66,6 +66,9 @@ def test_run_agent_sync_records_model_and_version(monkeypatch):
         return next(responses)
 
     monkeypatch.setattr(team.subprocess, "run", fake_run)
+    import synlynk
+    monkeypatch.setattr(synlynk, "update_costs", lambda *a, **k: None)
+    monkeypatch.setattr(synlynk, "log_telemetry_event", lambda *a, **k: None)
     assert team._run_agent_sync("claude", "panel prompt", model="claude-sonnet-4-6") == "panel answer"
     run = team._LAST_PANEL_RUNS["claude"]
     assert run["model"] == "claude-sonnet-4-6"
