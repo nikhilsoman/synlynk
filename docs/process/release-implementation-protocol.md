@@ -1,15 +1,17 @@
 # Synlynk Release Implementation Protocol & Governance Standard
 
 **Document ID:** `docs/process/release-implementation-protocol.md`  
-**Governing Standard:** Synlynk Multi-Harness Release Governance  
-**Status:** Canonical Active Standard  
+**Governing Standard:** Synlynk Multi-Harness Release Governance (Historical Reference)  
+**Status:** Historical / Proposed Reference (not active on `main`)  
 **Last Updated:** 2026-10-28  
+
+> **Historical / Proposed Status Notice:** This document is preserved as a **historical/proposed** reference protocol originally drafted on 2026-10-28; it is **not** an active canonical standard on current `main`. Since it was drafted, `VERSION` has progressed past `0.40.0` to `0.41.2`, parent epic `#2458` has been closed, `#2470` now tracks *"Roadmap v0.26.2: Safe autonomous operations"* (not `v0.26.9`), git-tracked `project-docs/roadmap.md`, `project-docs/todo.md`, and `project-docs/costs.md` were retired by `#2653` in favor of `state.db` + GitHub issue authority, and proposed commands such as `synlynk protocol load <topic>` remain unimplemented.
 
 ---
 
 ## 1. Executive Summary & Purpose
 
-This document establishes the canonical, repeatable execution protocol for all Synlynk releases. It defines the exact invariants, verification gates, attribution rules, and ceremony steps required for a Mode A Home Conductor or human operator to shepherd a release from milestone kickoff to final release tag and parent issue rollup.
+This historical/proposed document outlines a 6-phase execution protocol originally drafted in October 2026 for Synlynk releases. It captures the invariants, verification gates, attribution rules, and ceremony steps proposed at that time for a Mode A Home Conductor or human operator to shepherd a release from milestone kickoff to final release tag and parent issue rollup.
 
 The protocol is organized into **6 sequential phases**:
 1. **Session Start & Pre-Flight Context Recovery**
@@ -26,7 +28,7 @@ The protocol is organized into **6 sequential phases**:
 ### 1.1 Inter-Task Status Rollup (PM Role / Interactive Session Boundary)
 At session kickoff or major task transitions, the PM / Home Conductor produces an inter-task status banner anchoring the transition:
 - **Last Completed Task:** Linked commit, PR, or tag with verified outcome.
-- **Next Task:** Target story from `state.db` / `todo.md` with explicit story ID and milestone context.
+- **Next Task:** Target story from `state.db` and GitHub issues with explicit story ID and milestone context (note: `project-docs/todo.md` is not git-tracked after `#2653`).
 
 ### 1.2 Canonical State DB Integrity Verification
 Verify canonical `state.db` access via `synlynk/state_registry.py`. Run recovery registration if running from a newly provisioned or isolated workspace:
@@ -42,8 +44,8 @@ synlynk doctor --fix leases
 ```
 
 ### 1.4 Milestone Scope & Checkpoint Reconciliation
-- Inspect `project-docs/roadmap.md` for the current daily release gate, parent epic, and governing goal.
-- Run `synlynk checkpoint` to archive completed tasks and refresh context without polluting working tree diffs.
+- Inspect `state.db` and GitHub milestone issues for the current release gate, parent epic, and governing goal (`project-docs/roadmap.md` is no longer git-tracked after `#2653`).
+- Run `synlynk checkpoint` to reconcile completed tasks in `state.db` and refresh context without polluting working tree diffs.
 
 ---
 
@@ -164,10 +166,10 @@ A non-zero exit code means merge is forbidden by `.synlynk/policy.json`. Do not 
 ## Phase 5: Release Cut, Version Authority & Documentation Sync
 
 ### 5.1 Separation of Release Ceremony from Feature PRs
-Feature and bugfix PRs must **not** bump `VERSION` or flip roadmap flags prematurely. The release ceremony executes on a dedicated release branch (`chore/release/vX.Y.Z`) or directly at the release milestone closeout once all candidate PRs are merged.
+Feature and bugfix PRs must **not** bump `VERSION` or flip milestone status prematurely. The release ceremony executes on a dedicated release branch (`chore/release/vX.Y.Z`) or directly at the release milestone closeout once all candidate PRs are merged.
 
 ### 5.2 Version Authority & Synchronized Artifacts
-- **`VERSION`:** Bump to exact semantic version (e.g. `0.26.5`).
+- **`VERSION`:** Bump to exact semantic version (historical October 2026 example: `0.26.5`; current `main` has progressed past `0.40.0` to `0.41.2`).
 - **`CHANGELOG.md`:** Add release block under Keep a Changelog standards:
   ```markdown
   ## [vX.Y.Z] - YYYY-MM-DD
@@ -178,9 +180,9 @@ Feature and bugfix PRs must **not** bump `VERSION` or flip roadmap flags prematu
   - Update version badge to match `VERSION`.
   - Update test count badge to match exact output of `pytest --collect-only -q`.
   - Update hero/release summary paragraph.
-- **`project-docs/roadmap.md`:**
-  - Flip release header from `## vX.Y.Z — <Title> [planned]` to `[shipped]`.
-  - Append shipped narrative citing merge PR, commit SHA, and closed/revalidated issues.
+- **Milestone / State Authority (`state.db` & GitHub):**
+  - Update release/milestone status in `state.db` and GitHub milestone issues (git-tracked `project-docs/roadmap.md` was retired after `#2653`).
+  - Record shipped narrative citing merge PR, commit SHA, and closed/revalidated issues.
 
 ### 5.3 Automated Release Documentation Verification Gate
 Before tagging, execute the release verification gate:
@@ -232,17 +234,17 @@ Immediately following worktree cleanup and before concluding the release, run th
    ```
    Confirm `task_leases_integrity`, `daemon_service`, and database schemas are healthy with zero blocking warnings.
 2. **Lease Cleanliness:** Run `synlynk doctor --fix leases` to verify that no active or orphaned task leases were stranded by the release jobs.
-3. **State & Doc Lock Check:** Run `synlynk checkpoint` on `main` to ensure `project-docs/todo.md` has archived all completed release stories and `memory.md` is locked.
+3. **State Reconciliation Check:** Run `synlynk checkpoint` on `main` to reconcile jobs and completed release stories in `state.db` (`project-docs/todo.md` is no longer git-tracked after `#2653`).
 4. **Working Tree Cleanliness:** Confirm `git status` shows clean working tree on `main` matching `origin/main`.
 
 ### 6.3 Conversational Status Rollup on Parent & Milestone Issues
 Post the authoritative milestone synthesis comment directly to:
-1. The **Milestone Release Issue** (e.g. `#2470`).
-2. The **Parent Tracking Epic** (e.g. `#2458`).
+1. The **Milestone Release Issue** (historical October 2026 example: `#2470`, which on current `main` tracks *"Roadmap v0.26.2: Safe autonomous operations"*).
+2. The **Parent Tracking Epic** (historical October 2026 example: `#2458`, now closed).
 Itemize intent, delivered architecture, test evidence, closing PRs, and carryovers.
 
 ### 6.4 Cost Logging & Token Provenance
-Record PM and Conductor interactive session consumption into canonical telemetry:
+Record PM and Conductor interactive session consumption into canonical `state.db` telemetry (`project-docs/costs.md` is not git-tracked after `#2653`):
 ```bash
 synlynk cost log --harness <harness> --role pm --tokens-in <tokens-in> --tokens-out <tokens-out> --story-id <milestone-story-id> --note "vX.Y.Z release orchestration"
 ```

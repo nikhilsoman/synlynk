@@ -1,4 +1,5 @@
 ---
+status: proposed
 goal: goal-a222b393
 epic: "#2470"
 milestone: v0.26.9
@@ -7,13 +8,15 @@ arc: governance
 
 # Implementation Plan: Workspace Ceremonies Canon & Harness² Recursive Skill Synthesis
 
-**Status:** Proposed  
+**Status:** Historical / Proposed (unimplemented)  
 **Date:** 2026-10-28  
 **Author:** Agy (Home Conductor) & Nikhil Soman  
 **Governing Goal:** `goal-a222b393` (*Agent Charter Framework: Composable Roles, Capabilities & Autonomous Persona Evolution*)  
-**Parent Epic:** #2458 | **Milestone Epic:** #2470 | **RSI Epic:** #2547  
+**Parent Epic (historical):** #2458 (closed) | **Milestone Epic (historical):** #2470 (currently tracks *"Roadmap v0.26.2: Safe autonomous operations"* on `main`) | **RSI Epic:** #2547  
 **Design Specification:** `docs/superpowers/specs/2026-10-28-workspace-ceremonies-canon-and-skill-synthesis-design.md`  
-**Reference Protocol:** `docs/process/release-implementation-protocol.md`  
+**Historical Reference Protocol (proposed/unimplemented):** `docs/process/release-implementation-protocol.md`  
+
+> **Historical / Proposed Status Notice:** Preserved as a historical/proposed 2026-10-28 implementation plan; none of the planned stories (`synlynk scan --docs`, `synlynk ceremonies`, `.synlynk/skills/release-conductor`) were implemented as `main` progressed past `0.40.0` to `VERSION` `0.41.2`. On current `main`, `#2458` is closed, `#2470` tracks *"Roadmap v0.26.2: Safe autonomous operations"* (not `v0.26.9`), and `project-docs/roadmap.md`, `project-docs/todo.md`, and `project-docs/costs.md` are no longer git-tracked after `#2653`.
 
 ---
 
@@ -102,7 +105,7 @@ This implementation plan delivers **v0.26.9** ("Workspace Ceremonies Canon & Har
   - `.synlynk/skills/release-conductor/SKILL.md`: 3-tier progressive disclosure skill definition (~600 tokens).
   - `.synlynk/agents/pm.md`: Bind `release-conductor` in charter YAML frontmatter skills list.
   - `.synlynk/agents/tpm.md`: Bind `release-conductor` in charter YAML frontmatter skills list.
-  - `docs/process/release-implementation-protocol.md`: Canonical reference standard.
+  - `docs/process/release-implementation-protocol.md`: Historical/proposed reference protocol.
   - `tests/test_release_conductor_skill.py`: Validate syntax, schema compliance, and token budget.
 - **Token Budget Contract:**
   - Frontmatter (Tier 0): $< 50$ tokens.
@@ -126,9 +129,9 @@ This implementation plan delivers **v0.26.9** ("Workspace Ceremonies Canon & Har
 
 ## 4. Execution Readiness Checklist
 
-- [x] Canonical Release Implementation Protocol authored (`docs/process/release-implementation-protocol.md`).
+- [x] Historical/proposed Release Implementation Protocol authored (`docs/process/release-implementation-protocol.md`).
 - [x] Design specification authored and verified with 4-point frontmatter (`docs/superpowers/specs/2026-10-28-workspace-ceremonies-canon-and-skill-synthesis-design.md`).
-- [x] Target release `v0.26.9` allocated and documented in `project-docs/roadmap.md`.
+- [x] Target release `v0.26.9` originally recorded in historical 2026-10-28 planning (obsolete: `project-docs/roadmap.md` is no longer git-tracked after `#2653`; milestone tracking lives in `state.db` and GitHub issues).
 - [x] 5 milestone stories created and linked to `goal-a222b393` in `state.db`.
-- [x] `project-docs/todo.md` synchronized.
+- [x] Historical 2026-10-28 backlog snapshot recorded (obsolete: `project-docs/todo.md` is no longer git-tracked after `#2653`; story tracking lives in `state.db`).
 - [x] Implementation plan written with verified four-point attribution frontmatter.

@@ -1,4 +1,5 @@
 ---
+status: proposed
 goal: goal-a222b393
 epic: "#2470"
 milestone: v0.26.9
@@ -7,13 +8,15 @@ arc: governance
 
 # Design Specification: Workspace Ceremonies Canon & Harness² Recursive Skill Synthesis
 
-**Status:** Proposed  
+**Status:** Historical / Proposed (unimplemented)  
 **Date:** 2026-10-28  
 **Author:** Agy (Home Conductor) & Nikhil Soman  
 **Governing Goal:** `goal-a222b393` (*Agent Charter Framework: Composable Roles, Capabilities & Autonomous Persona Evolution*)  
 **Associated Goals:** `goal-34c225e1` (*Docs Graph Sidecar*), `goal-eacab0dc` (*Universal GOVERNS Enforcement*), `goal-e3840370` (*Vizor Control Plane*)  
-**Parent Epic:** #2458 | **Milestone Epic:** #2470 | **RSI Epic:** #2547  
-**Canonical Implementation Reference:** `docs/process/release-implementation-protocol.md`  
+**Parent Epic (historical):** #2458 (closed) | **Milestone Epic (historical):** #2470 (currently tracks *"Roadmap v0.26.2: Safe autonomous operations"* on `main`) | **RSI Epic:** #2547  
+**Historical Reference Protocol (proposed/unimplemented):** `docs/process/release-implementation-protocol.md`  
+
+> **Historical / Proposed Status Notice:** Preserved as a historical/proposed 2026-10-28 design specification. The proposed features here (`synlynk scan --docs`, `synlynk ceremonies`, `.synlynk/skills/release-conductor`) and dependent `synlynk protocol load <topic>` JIT loader were never implemented as `main` progressed past `0.40.0` to `VERSION` `0.41.2`. Historical references: `#2458` is closed, `#2470` currently tracks *"Roadmap v0.26.2: Safe autonomous operations"* (not `v0.26.9`), and `project-docs/roadmap.md`, `project-docs/todo.md`, and `project-docs/costs.md` are no longer git-tracked after `#2653`.
 
 ---
 
@@ -125,12 +128,12 @@ The benchmark script (`tests/test_ceremony_discovery_spike.py`) executes automat
 
 ## 6. Appendix A: Inaugural Reference Ceremony — `release-conductor`
 
-*(See full standard at `docs/process/release-implementation-protocol.md`)*
+*(See full historical/proposed reference at `docs/process/release-implementation-protocol.md`)*
 
 The `release-conductor` skill encapsulates:
 1. **Pre-flight Invariant:** Canonical state.db registration, task lease audit (`doctor --fix leases`), and checkpointing.
 2. **Design-First Governance:** Brainstorm spec and plan with four-point YAML frontmatter (`goal`, `epic`, `milestone`, `arc`) committed before code.
 3. **Worktree & TDD Isolation:** Dedicated git worktree per feature, attribution trailers, sandboxed execution, and taxonomy docs sync (`generate_command_docs.py`).
 4. **Non-Author Review & Merge Gate:** Mandatory review dispatch to non-authoring QA/Architect role, `synlynk pr check`, and `synlynk policy check-merge`.
-5. **Version Authority Ceremony:** Dedicated release branch, `VERSION` bump, `CHANGELOG.md`, `README.md` test counts, and `roadmap.md` status flip.
+5. **Version Authority Ceremony:** Dedicated release branch, `VERSION` bump, `CHANGELOG.md`, `README.md` test counts, and `state.db` / GitHub milestone status update (`project-docs/roadmap.md` is not git-tracked after `#2653`).
 6. **Post-Release Invariant & Rollup:** Ephemeral worktree pruning, post-release `doctor` verification sweep, and long-form conversational status rollups on parent issues.

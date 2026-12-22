@@ -1,4 +1,5 @@
 ---
+status: proposed
 goal: goal-005ea87d
 epic: "#2635"
 milestone: v0.26.10
@@ -7,13 +8,15 @@ arc: governance
 
 # Design Specification: Autonomous Inception, JIT Instruction Trampoline & Empirical Classifier Calibration
 
-**Status:** Proposed  
+**Status:** Historical / Proposed (unimplemented)  
 **Date:** 2026-10-28  
 **Author:** Agy (Home Conductor) & Nikhil Soman  
 **Governing Goal:** `goal-005ea87d` (*Full Fleet Harness Parity across Codex, Grok, Claude, Agy*)  
 **Associated Goals:** `goal-a222b393` (*Agent Charter Framework*), `goal-eacab0dc` (*Universal GOVERNS Enforcement*)  
-**Parent Epic:** #2458 | **Milestone Epic:** #2635 | **RSI Epic:** #2547  
+**Parent Epic (historical):** #2458 (closed) | **Milestone Epic:** #2635 | **RSI Epic:** #2547  
 **Associated Issues:** #2635 (*Claude interactive auto-mode classifier regression*), #2152, #2150, #2558  
+
+> **Historical / Proposed Status Notice:** Preserved as a historical/proposed 2026-10-28 design specification; never implemented as `main` progressed past `0.40.0` to `VERSION` `0.41.2`. In particular, **`synlynk protocol load <topic>` (and the `synlynk protocol` command group) is unimplemented/proposed** and does not exist in `main`'s CLI. Historical references: `#2458` is closed, `#2470` tracks *"Roadmap v0.26.2: Safe autonomous operations"*, and `project-docs/roadmap.md`, `project-docs/todo.md`, and `project-docs/costs.md` are no longer git-tracked after `#2653`.
 
 ---
 
@@ -51,7 +54,7 @@ flowchart TD
         GM["GEMINI.md (Structured Checklist)"]
     end
 
-    subgraph S2 ["2. TIER 1: JIT PROTOCOL LOADER (synlynk protocol)"]
+    subgraph S2 ["2. TIER 1: JIT PROTOCOL LOADER (proposed/unimplemented: synlynk protocol)"]
         PR["PR Review Protocol (.synlynk/protocols/pr-review.md)"]
         WK["Worktree Isolation Protocol (.synlynk/protocols/worktree.md)"]
         RL["Release Lifecycle Protocol (.synlynk/protocols/release.md)"]
@@ -72,7 +75,7 @@ flowchart TD
 The root instruction file is stripped of monolithic operational manuals. Instead, it contains a minimal, authoritative bootstrap contract:
 1. **Agent Identity & Role:** Binds the current session to the workspace agent charter.
 2. **Substrate Gate:** Directs all tool invocations through the Synlynk CLI.
-3. **JIT Pointer:** Instructs the model to load specific operational protocols dynamically as needed (`synlynk protocol load <topic>`).
+3. **JIT Pointer (Proposed / Unimplemented):** Would instruct the model to load specific operational protocols dynamically as needed (`synlynk protocol load <topic>` — **unimplemented/proposed**; no `synlynk protocol` command exists on `main`).
 4. **Sanitized Vocabulary:** Replaces trigger phrases (`bypass`, `override`) with sanctioned capability expressions (`authorized_delegation`, `governed_execution`), neutralizing classifier trip hazards.
 
 ### 2.2 Harness-Specific Semantic Dialects
@@ -87,12 +90,13 @@ The instruction compiler (`synlynk/instructions.py`) generates distinct prompt d
 - **Grok Dialect (Terminal-Native UNIX Contracts):**
   Uses shell flags, environment variables, and exit code expectations.
 
-### 2.3 Tier 1: Just-In-Time (JIT) Protocol Loading
-Detailed protocols are stored under `.synlynk/protocols/` (e.g. `pr-review.md`, `release.md`, `worktree.md`). Agents load them JIT during active ceremonies via:
+### 2.3 Tier 1: Just-In-Time (JIT) Protocol Loading *(Proposed / Unimplemented)*
+Detailed protocols would be stored under `.synlynk/protocols/` (e.g. `pr-review.md`, `release.md`, `worktree.md`). Under this proposal, agents would load them JIT during active ceremonies via the **unimplemented/proposed** command:
 ```bash
+# Proposed / unimplemented — current main's CLI has no `synlynk protocol` command
 synlynk protocol load pr-review
 ```
-This loads ~400 tokens only when a PR review is actually initiated, keeping the default working context lean and focused.
+This would load ~400 tokens only when a PR review is actually initiated, keeping the default working context lean and focused.
 
 ---
 
@@ -113,7 +117,7 @@ Following the Google Research Harness² dual-recursion model ($\mathcal{H}^2 = \
 
 | Database ID | Story Key | Title | Domain | Role | Scope |
 | :--- | :--- | :--- | :---: | :---: | :--- |
-| **`story-419c2947`** | `story-inception-trampoline` | Autonomous Inception Trampoline & JIT Protocol Loader | Backend | Architect | Implement Tier-0 trampoline generation and `synlynk protocol load <topic>` JIT mechanism. |
+| **`story-419c2947`** | `story-inception-trampoline` | Autonomous Inception Trampoline & JIT Protocol Loader | Backend | Architect | Implement Tier-0 trampoline generation and proposed/unimplemented `synlynk protocol load <topic>` JIT mechanism. |
 | **`story-562be842`** | `story-dialect-compiler` | Harness Semantic Dialect Compiler | Backend | Architect | Generate harness-native dialects (Claude XML, Codex schema, Agy checklist, Grok UNIX). |
 | **`story-670b4328`** | `story-claude-classifier-remediation` | Claude Interactive Auto-Mode Classifier Regression Remediation (gh:#2635) | Backend | Architect | Sanitize instruction vocabulary to eliminate false-positive `[External System Writes]` denials. |
 | **`story-7e19365d`** | `story-inception-calibration-spike` | Harness Inception & Protocol Adherence Empirical Calibration Benchmark | Testing | QA | Build multi-harness empirical test suite measuring adherence, token burn, and classifier trip rates. |
