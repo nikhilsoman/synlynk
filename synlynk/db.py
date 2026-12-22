@@ -3894,17 +3894,20 @@ def _generate_todo_md() -> None:
             return
 
     conn = _get_db()
+    # Evaluate the roadmap views once for the whole queue.
     rows = conn.execute(
         """
+        WITH live_story AS MATERIALIZED (
+            SELECT DISTINCT rp.story_id
+            FROM roadmap_phases rp
+            JOIN roadmap_arcs ra ON ra.version = rp.arc_version
+            WHERE rp.story_id IS NOT NULL
+              AND ra.status IN ('in_progress', 'active', 'ready')
+        )
         SELECT s.story_id, s.title, s.engg_domain, s.status, s.created_at,
                CASE
-                 WHEN EXISTS (
-                   SELECT 1 FROM roadmap_phases rp
-                   JOIN roadmap_arcs ra ON ra.version=rp.arc_version
-                   WHERE rp.story_id=s.story_id
-                     AND ra.status IN ('in_progress', 'active', 'ready')
-                     AND s.status IN ('in_progress', 'claimed', 'ready')
-                 ) THEN 0
+                 WHEN s.story_id IN (SELECT story_id FROM live_story)
+                   AND s.status IN ('in_progress', 'claimed', 'ready') THEN 0
                  WHEN EXISTS (
                    SELECT 1 FROM goals g
                    WHERE (g.goal_id = s.goal_id
