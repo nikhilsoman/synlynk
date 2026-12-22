@@ -20,7 +20,9 @@ def _implementation_evidence(body: str) -> str | None:
         return None
     for line in lines[:30]:
         line = line.strip().replace("**", "").replace("__", "")
-        if not re.match(r"^(?:status\s*:|shipped\b|implemented\b|delivered\b)", line, re.I):
+        if re.match(r"^status\s*:", line, re.I):
+            continue
+        if not re.match(r"^(?:shipped\b|implemented\b|delivered\b)", line, re.I):
             continue
         reference = _REFERENCE.search(line)
         if reference and not _UNCERTAIN.search(line):
@@ -29,13 +31,16 @@ def _implementation_evidence(body: str) -> str | None:
 
 
 def _explicit_status(body: str) -> str | None:
-    mapping = {"approved": "approved", "accepted": "approved", "proposed": "proposed", "proposal": "proposed", "draft": "proposed", "in review": "proposed", "pending": "proposed", "implemented": "implemented", "shipped": "implemented", "merged": "implemented", "done": "implemented", "superseded": "superseded", "abandoned": "abandoned", "dropped": "abandoned"}
+    mapping = {"approved": "approved", "accepted": "approved", "proposed": "proposed", "proposal": "proposed", "draft": "proposed", "in review": "proposed", "plan only": "proposed", "pending": "proposed", "implemented": "implemented", "shipped": "implemented", "merged": "implemented", "done": "implemented", "superseded": "superseded", "abandoned": "abandoned", "dropped": "abandoned"}
     for line in body.splitlines()[:8]:
         line = re.sub(r"[*_`]", "", line).strip()
         match = re.match(r"^status\s*:\s*(.*)$", line, re.I)
         if match:
             value = match.group(1).strip().lower()
-            return mapping.get(value)
+            for phrase in sorted(mapping, key=len, reverse=True):
+                if re.match(rf"{re.escape(phrase)}(?!\w)", value):
+                    return mapping[phrase]
+            return None
     return None
 
 

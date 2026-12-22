@@ -1,6 +1,24 @@
 from synlynk.docs_backfill import cmd_docs_backfill
 
 
+def test_status_lines_with_trailing_context(tmp_path, capsys):
+    directory = tmp_path / 'docs/strategy'
+    directory.mkdir(parents=True)
+    for name, body in {
+        'approved.md': 'Status: approved (x, date) - unblocks gh:#2170',
+        'plan.md': 'Status: Plan only - implement after #832',
+        'unknown.md': 'Status: unknown - see #2170',
+        'prefix.md': 'Status: approvedly #2170',
+    }.items():
+        (directory / name).write_text(body)
+    cmd_docs_backfill(tmp_path)
+    rows = {line.split('\t')[0].split('/')[-1]: line.split('\t') for line in capsys.readouterr().out.splitlines() if '\t' in line}
+    assert (rows['approved.md'][1], rows['approved.md'][3]) == ('approved', 'high')
+    assert rows['plan.md'][1] == 'proposed'
+    assert (rows['unknown.md'][1], rows['unknown.md'][3]) == ('none', 'low')
+    assert rows['prefix.md'][1] == 'none'
+
+
 def test_dry_run_reports_evidence_and_leaves_files_unchanged(tmp_path, capsys):
     directory = tmp_path / "docs/strategy"
     directory.mkdir(parents=True)
