@@ -647,6 +647,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     docs_index_parser.add_argument(
         "--check", action="store_true", help="Check the index committed in HEAD without writing it"
     )
+    docs_backfill_parser = docs_subparsers.add_parser("backfill", help="Propose missing document status headers")
+    docs_backfill_parser.add_argument(
+        "--apply", action="store_true", help="Write high-confidence headers (default: dry run)"
+    )
 
     audit_docs_parser = subparsers.add_parser(
         "audit-docs", help="Detect (and optionally fix) devlog author-identity drift"
@@ -4240,9 +4244,15 @@ def _dispatch_command(argv=None) -> None:
         from pathlib import Path
 
         from synlynk import _working_tree_root
+
+        root = Path(_working_tree_root())
+        if args.docs_action == "backfill":
+            from synlynk.docs_backfill import cmd_docs_backfill
+
+            sys.exit(cmd_docs_backfill(root, apply=args.apply))
         from synlynk.docs_index import cmd_docs_index
 
-        sys.exit(cmd_docs_index(Path(_working_tree_root()), check=args.check))
+        sys.exit(cmd_docs_index(root, check=args.check))
     elif args.command == "audit-docs":
         findings = cmd_audit_docs(json_output=args.json, fix=args.fix)
         if findings and not args.fix:

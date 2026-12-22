@@ -1,0 +1,52 @@
+from synlynk.docs_backfill import cmd_docs_backfill
+
+
+def test_dry_run_reports_evidence_and_leaves_files_unchanged(tmp_path, capsys):
+    directory = tmp_path / "docs/strategy"
+    directory.mkdir(parents=True)
+    bodies = {
+        "old.md": "PR #1234 merged.\n",
+        "new.md": "**Supersedes:** `old.md`\nShipped in v1.2.3.\n",
+        "merged.md": "PR #4321 merged.\n",
+        "draft.md": "See #4321 for the proposed work.\n",
+        "pending.md": "PR #1234 has not merged.\n",
+    }
+    for name, body in bodies.items():
+        (directory / name).write_text(body)
+
+    assert cmd_docs_backfill(tmp_path, apply=False) == 0
+    report = capsys.readouterr().out
+    for name, status, reason, confidence in (
+        ("old.md", "superseded", "new.md", "high"),
+        ("new.md", "implemented", "v1.2.3", "high"),
+        ("merged.md", "implemented", "#4321", "high"),
+        ("draft.md", "unlabelled", "No clear evidence", "low"),
+        ("pending.md", "unlabelled", "No clear evidence", "low"),
+    ):
+        row = next(line for line in report.splitlines() if f"docs/strategy/{name}" in line)
+        assert all(value in row for value in (status, reason, confidence))
+    assert {name: (directory / name).read_text() for name in bodies} == bodies
+
+
+def test_apply_preserves_body_bytes_and_existing_headers(tmp_path):
+    bodies = {
+        "docs/strategy/old.md": b"\xef\xbb\xbf# Old\r\nOriginal body",
+        "docs/superpowers/plans/new.md": (
+            b"---\nstatus: implemented\nsupersedes:\n  - docs/strategy/old.md\n---\n"
+        ),
+        "docs/strategy/empty-header.md": b"---\n---\nPR #1234 merged.\n",
+        "docs/strategy/broken-header.md": b"---\nPR #1234 merged.\n",
+        "docs/strategy/no-status.md": b"---\ntitle: Existing\n---\nPR #1234 merged.\n",
+        "docs/blog/post.md": b"PR #1234 merged.\n",
+    }
+    for name, body in bodies.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(body)
+
+    assert cmd_docs_backfill(tmp_path, apply=True) == 0
+    bodies["docs/strategy/old.md"] = (
+        b"\xef\xbb\xbf---\r\nstatus: superseded\r\n---\r\n\r\n# Old\r\nOriginal body"
+    )
+    assert cmd_docs_backfill(tmp_path, apply=True) == 0
+    assert {name: (tmp_path / name).read_bytes() for name in bodies} == bodies
