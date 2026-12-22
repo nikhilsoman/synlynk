@@ -107,6 +107,31 @@ def test_cmd_status_platform_budget_pulse(project_dir, capsys):
     assert "75% used" in out
 
 
+def test_cmd_status_platform_budget_pulse_reads_cost_entries(project_dir, capsys):
+    import synlynk
+
+    conn = synlynk._get_db()
+    conn.executemany(
+        "INSERT INTO cost_entries "
+        "(session_date, total_cost_usd, actual_usd, cost_source, recorded_at) "
+        "VALUES (?, ?, ?, ?, ?)",
+        [
+            (_utc_iso(1), 1.25, 1.25, "actual", _utc_iso(1)),
+            (_utc_iso(12), 2.75, 2.75, "actual", _utc_iso(12)),
+            (_utc_iso(48), 3.50, 3.50, "actual", _utc_iso(48)),
+        ],
+    )
+    conn.commit()
+    conn.close()
+
+    with pytest.raises(SystemExit):
+        synlynk.cmd_status(platform=True)
+
+    out = capsys.readouterr().out
+    assert "today: $4.00" in out
+    assert "week: $7.50" in out
+
+
 def test_cmd_status_platform_flag_wired(project_dir, monkeypatch):
     import synlynk
 
@@ -128,7 +153,7 @@ def test_cmd_status_platform_flag_wired(project_dir, monkeypatch):
     assert captured == {"json_output": False, "platform": True}
 
 
-def test_cli_subcommand_runs_when_reconciliation_lock_is_read_only(tmp_path, monkeypatch, capsys):
+def test_status_does_not_open_reconciliation_lock(tmp_path, monkeypatch):
     import synlynk
     import synlynk.cli as cli_mod
     import synlynk.jobs as jobs_mod
@@ -140,7 +165,7 @@ def test_cli_subcommand_runs_when_reconciliation_lock_is_read_only(tmp_path, mon
 
     def deny_lock(path, mode="r", *args, **kwargs):
         if path == lock_path:
-            raise PermissionError("read-only sandbox")
+            pytest.fail("status opened the reconciliation lock")
         return real_open(path, mode, *args, **kwargs)
 
     def fake_status(**kwargs):
@@ -157,7 +182,6 @@ def test_cli_subcommand_runs_when_reconciliation_lock_is_read_only(tmp_path, mon
 
     assert exc.value.code == 0
     assert called == [{"json_output": False, "platform": True}]
-    assert "continuing without the lock" in capsys.readouterr().err
 
 
 def test_status_flags_overdue_smoke_test(tmp_path, capsys):

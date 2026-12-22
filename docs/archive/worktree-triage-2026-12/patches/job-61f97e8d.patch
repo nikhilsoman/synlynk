@@ -1,0 +1,274 @@
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index d68eac31..583deea9 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -1190,14 +1190,17 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
+     swarm_dispatch.add_argument("--driver", choices=("local", "fly", "hetzner"), default="local")
+     swarm_dispatch.add_argument("--batch-size", type=int, default=1)
+     swarm_dispatch.add_argument("--task", default="true")
+-    swarm_lease = swarm_sub.add_parser("lease", help="Lease dedicated swarm host for an epic")
+-    swarm_lease.add_argument("--epic", required=True, help="Governing epic or goal ID")
++    swarm_lease = swarm_sub.add_parser("lease", help="Lease, inspect, or destroy dedicated swarm hosts")
++    swarm_lease.add_argument("lease_action", nargs="?", choices=("dispatch", "list", "destroy"), default=None)
++    swarm_lease.add_argument("--epic", required=False, help="Governing epic or goal ID")
+     swarm_lease.add_argument("--driver", choices=("hetzner", "fly", "local"), default="hetzner")
+     swarm_lease.add_argument("--size", choices=("auto", "small", "medium", "large", "arm_large"), default="auto")
+     swarm_lease.add_argument("--nodes", type=int, default=1, help="Number of nodes for striped queue-drain")
+     swarm_lease.add_argument("--drain-on-empty", action="store_true", help="Auto-destruct node when queue is drained")
+     swarm_lease.add_argument("--relay", action="store_true", help="Dispatch through centralized Synlynk Relay")
+     swarm_lease.add_argument("--watch", action="store_true", help="Stream telemetry until lease completion")
++    swarm_lease.add_argument("runner_id", nargs="?", help="Lease ID for the destroy action")
++    swarm_lease.add_argument("--all", action="store_true", help="Apply list/destroy to all active leases")
+     swarm_status = swarm_sub.add_parser("status", help="Show swarm runner status")
+     swarm_status.add_argument("--all", action="store_true")
+     swarm_destroy = swarm_sub.add_parser("destroy", help="Destroy swarm runners")
+diff --git a/synlynk/events.py b/synlynk/events.py
+index d98e0010..395a6182 100644
+--- a/synlynk/events.py
++++ b/synlynk/events.py
+@@ -30,6 +30,7 @@ RELAY_EVENT_TYPES = (
+     "sync_gap_detected",
+     "doc_drafted",
+     "doc_updated",
++    "milestone_lease_completed",
+ )
+ 
+ 
+diff --git a/synlynk/swarm.py b/synlynk/swarm.py
+index 99c1dbb5..26e94cf0 100644
+--- a/synlynk/swarm.py
++++ b/synlynk/swarm.py
+@@ -3,13 +3,19 @@
+ from __future__ import annotations
+ 
+ import json
++from datetime import datetime, timezone
+ from dataclasses import dataclass, field
+ from typing import List
+ 
+ from synlynk import _get_db, load_config
++from synlynk.events import emit_event
+ from synlynk.runners.manager import RunnerManager
+ 
+ 
++def _now() -> str:
++    return datetime.now(timezone.utc).isoformat()
++
++
+ def check_orthogonal_files(touched_lists: List[List[str]]) -> bool:
+     """Return True if no file path appears in more than one touched-files list."""
+     seen = set()
+@@ -72,23 +78,39 @@ def cmd_swarm_destroy(args):
+ 
+ def cmd_swarm_lease(args):
+     """Lease a dedicated vertical swarm host for an epic (Direct BYOT or Hosted Relay)."""
++    manager = _manager()
++    lease_action = getattr(args, "lease_action", None)
++    if lease_action == "list":
++        leases = manager.list(include_destroyed=getattr(args, "all", False))
++        print(json.dumps(leases, indent=2))
++        return leases
++    if lease_action == "destroy":
++        return _destroy_leases(manager, getattr(args, "runner_id", None), getattr(args, "all", False))
++
+     driver_name = getattr(args, "driver", "hetzner")
+     epic_id = getattr(args, "epic", None)
+     size = getattr(args, "size", "auto")
+     relay_mode = getattr(args, "relay", False)
+ 
+-    manager = _manager()
+-    spec = {
+-        "epic_id": epic_id,
+-        "size": size,
+-        "driver": driver_name,
+-        "relay": relay_mode,
+-        "command": ["synlynk", "swarm", "worker", "--epic", str(epic_id)],
+-    }
+-    runner_id = manager.provision(spec, driver_name)
+-    _publish_progress(runner_id, {"status": "leased", "epic_id": epic_id, "driver": driver_name})
++    node_count = max(1, int(getattr(args, "nodes", 1)))
++    runner_ids = []
++    for node_index in range(node_count):
++        spec = {
++            "epic_id": epic_id,
++            "size": size,
++            "driver": driver_name,
++            "relay": relay_mode,
++            "node_index": node_index,
++            "drain_on_empty": bool(getattr(args, "drain_on_empty", False)),
++            "command": ["synlynk", "swarm", "worker", "--epic", str(epic_id)],
++        }
++        runner_id = manager.provision(spec, driver_name)
++        runner_ids.append(runner_id)
++        _publish_progress(runner_id, {"status": "leased", "epic_id": epic_id, "driver": driver_name})
++
+     result = {
+-        "lease_id": runner_id,
++        "lease_id": runner_ids[0],
++        "runner_ids": runner_ids,
+         "epic_id": epic_id,
+         "driver": driver_name,
+         "relay": relay_mode,
+@@ -97,6 +119,74 @@ def cmd_swarm_lease(args):
+     print(json.dumps(result, indent=2))
+     return result
+ 
+-    targets = [r["runner_id"] for r in records] if args.all else ([args.runner_id] if args.runner_id else [])
+-    destroyed = [runner_id for runner_id in targets if manager.destroy(runner_id)]
+-    print(json.dumps({"destroyed": destroyed}))
++
++def _destroy_leases(manager, runner_id=None, destroy_all=False):
++    records = manager.list(include_destroyed=False)
++    if destroy_all:
++        targets = records
++    elif runner_id:
++        targets = [record for record in records if record.get("runner_id") == runner_id]
++    else:
++        targets = []
++
++    destroyed = []
++    for record in targets:
++        lease_id = record["runner_id"]
++        completion = _emit_lease_completed(manager, record)
++        if manager.destroy(lease_id, record.get("driver")):
++            destroyed.append(lease_id)
++            if completion is not None:
++                completion["destroyed_at"] = _now()
++    result = {"destroyed": destroyed}
++    print(json.dumps(result))
++    return result
++
++
++def _emit_lease_completed(manager, record):
++    """Emit the billing seam for a destroyed runner, best-effort on result details."""
++    spec = record.get("job_spec") or "{}"
++    try:
++        spec = json.loads(spec) if isinstance(spec, str) else dict(spec)
++    except (TypeError, ValueError):
++        spec = {}
++
++    try:
++        result = manager.driver(record.get("driver")).collect_results(record["runner_id"]) or {}
++    except Exception:
++        result = {}
++    server = result.get("server") or {}
++    server_type = (server.get("server_type") or {}).get("name") or spec.get("server_type") or spec.get("size")
++    location = ((server.get("datacenter") or {}).get("location") or {}).get("name") or spec.get("location")
++    provisioned = _parse_time(record.get("provisioned_at"))
++    active_seconds = max(0, int((_parse_time(_now()) - provisioned).total_seconds())) if provisioned else 0
++    hourly_rates = {"cpx21": 0.010, "cpx31": 0.019, "cpx51": 0.045, "cax41": 0.038}
++    payload = {
++        "lease_id": record["runner_id"],
++        "workspace_id": spec.get("workspace_id", "local"),
++        "epic_id": spec.get("epic_id"),
++        "provider": record.get("driver"),
++        "server_id": server.get("id", record["runner_id"]),
++        "server_type": server_type,
++        "location": location,
++        "provisioned_at": record.get("provisioned_at"),
++        "active_seconds": active_seconds,
++        "raw_compute_cost_eur": round(active_seconds / 3600 * hourly_rates.get(server_type, 0.0), 4),
++        "exit_code": result.get("exit_code"),
++        "tasks_completed": result.get("tasks_completed", spec.get("tasks_completed", 0)),
++    }
++    emit_event("milestone_lease_completed", payload, emitted_by="synlynk.swarm")
++    try:
++        from synlynk.events import ActorIdentifier, EventEnvelope
++        from synlynk.relay import RelayBroker
++
++        actor = ActorIdentifier("local", str(payload["workspace_id"]), "backend", "synlynk", payload["lease_id"])
++        RelayBroker().publish(EventEnvelope.create(actor, "milestone_lease_completed", payload))
++    except Exception:
++        pass
++    return payload
++
++
++def _parse_time(value):
++    if not value:
++        return None
++    return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+diff --git a/tests/test_swarm_engine.py b/tests/test_swarm_engine.py
+index 3fbdc7bb..d58856a3 100644
+--- a/tests/test_swarm_engine.py
++++ b/tests/test_swarm_engine.py
+@@ -102,3 +102,80 @@ def test_cmd_swarm_lease_execution(monkeypatch):
+     assert result["status"] == "active"
+ 
+ 
++def test_swarm_lease_list_and_destroy_are_wired(monkeypatch, capsys):
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_lease
++
++    class MockManager:
++        def list(self, *, include_destroyed=False):
++            assert include_destroyed is False
++            return [{"runner_id": "lease-1", "driver": "hetzner", "job_spec": "{}"}]
++
++        def destroy(self, runner_id, driver=None):
++            assert runner_id == "lease-1"
++            return True
++
++        def driver(self, name):
++            raise AssertionError("completion result should be optional for a list-only fake")
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
++    monkeypatch.setattr("synlynk.swarm._emit_lease_completed", lambda *args, **kwargs: None)
++
++    cmd_swarm_lease(Namespace(lease_action="list", all=False))
++    assert '"runner_id": "lease-1"' in capsys.readouterr().out
++
++    cmd_swarm_lease(Namespace(lease_action="destroy", runner_id="lease-1", all=False))
++    assert '"destroyed": ["lease-1"]' in capsys.readouterr().out
++
++
++def test_swarm_lease_destroy_emits_finops_completion_event(monkeypatch, capsys):
++    from argparse import Namespace
++    from synlynk.swarm import cmd_swarm_lease
++
++    events = []
++
++    class MockDriver:
++        def collect_results(self, runner_id):
++            return {
++                "server": {
++                    "id": 4829104,
++                    "server_type": {"name": "cpx51"},
++                    "datacenter": {"location": {"name": "nbg1"}},
++                },
++                "exit_code": 0,
++                "tasks_completed": 8,
++            }
++
++    class MockManager:
++        def list(self, *, include_destroyed=False):
++            return [{
++                "runner_id": "lease-1",
++                "driver": "hetzner",
++                "job_spec": '{"epic_id": "epic-1", "workspace_id": "ws-1"}',
++                "provisioned_at": "2026-11-24T10:00:00+00:00",
++            }]
++
++        def driver(self, name):
++            return MockDriver()
++
++        def destroy(self, runner_id, driver=None):
++            return True
++
++    monkeypatch.setattr("synlynk.swarm._manager", lambda: MockManager())
++    monkeypatch.setattr("synlynk.swarm.emit_event", lambda event_type, payload, emitted_by: events.append((event_type, payload)))
++    monkeypatch.setattr("synlynk.swarm._now", lambda: "2026-11-24T10:45:12+00:00")
++
++    cmd_swarm_lease(Namespace(lease_action="destroy", runner_id="lease-1", all=False))
++
++    event_type, payload = events[0]
++    assert event_type == "milestone_lease_completed"
++    assert payload["lease_id"] == "lease-1"
++    assert payload["workspace_id"] == "ws-1"
++    assert payload["epic_id"] == "epic-1"
++    assert payload["provider"] == "hetzner"
++    assert payload["server_type"] == "cpx51"
++    assert payload["location"] == "nbg1"
++    assert payload["active_seconds"] == 2712
++    assert payload["raw_compute_cost_eur"] == 0.0339
++
++

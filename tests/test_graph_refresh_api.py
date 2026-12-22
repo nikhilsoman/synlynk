@@ -45,18 +45,30 @@ def test_discovery_stale_only_when_commits_differ(tmp_path):
 
 
 def test_run_graphify_extract_stamps_built_at_commit(tmp_path):
-    out_dir = tmp_path / ".synlynk" / "graphify-out"
+    from tests.graphify_fixture import git, make_fixture_repo
+
+    repo = make_fixture_repo(tmp_path)
+    head = git(repo, "rev-parse", "HEAD")
+    out_dir = repo / ".synlynk" / "graphify-out"
     out_dir.mkdir(parents=True)
     manifest_file = out_dir / "manifest.json"
     manifest_file.write_text(json.dumps({"file.py": {"hash": "123"}}))
+    (out_dir / "graph.json").write_text('{"nodes": [], "links": []}')
+
+    real_run = subprocess.run
+
+    def fake_run(cmd, **kwargs):
+        if isinstance(cmd, list) and cmd[:2] == ["graphify", "extract"]:
+            return MagicMock(returncode=0, stdout="", stderr="")
+        return real_run(cmd, **kwargs)
 
     with patch("synlynk.scan.is_tool_available", return_value=True), \
-         patch("subprocess.run", return_value=MagicMock(returncode=0)), \
-         patch("synlynk.discovery._get_head_commit", return_value="commithash9999"):
-        ok = _run_graphify_extract(str(tmp_path))
+         patch("synlynk.scan.graphify_version", return_value="0.9.67"), \
+         patch("subprocess.run", side_effect=fake_run):
+        ok = _run_graphify_extract(str(repo))
         assert ok is True
         saved_manifest = json.loads(manifest_file.read_text())
-        assert saved_manifest.get("built_at_commit") == "commithash9999"
+        assert saved_manifest.get("built_at_commit") == head
 
 
 def test_vizor_handler_handles_graph_refresh_standalone(tmp_path):

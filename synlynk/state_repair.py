@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 
 from synlynk.state_registry import (
@@ -238,6 +239,14 @@ def restore_state_db(
     with registry_lock(lock_path):
         temporary = _normalized_copy(source, destination_path.parent)
         try:
+            from synlynk.coordinator import new_incarnation
+            from synlynk.db_schema import COORDINATOR_SCHEMA
+
+            with closing(sqlite3.connect(temporary)) as conn, conn:
+                for statement in COORDINATOR_SCHEMA:
+                    conn.execute(statement)
+                new_incarnation(conn)
+            _fsync_file(temporary)
             if destination_path.exists():
                 os.replace(destination_path, archive_path)
                 for suffix in ("-wal", "-shm", "-journal"):

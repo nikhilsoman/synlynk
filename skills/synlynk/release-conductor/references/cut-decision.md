@@ -62,16 +62,16 @@ version-number lie that is awkward to undo once tagged.
 
 ## 4. Does the scope need splitting?
 
-A release that packages a whole goal can exceed the workspace's packaging limits
-(story count / token budget). Check before cutting, not after:
+Review the candidate stories and dependency groups against the workspace's
+configured story-count and token limits before cutting. For a computed plan,
+inspect the goal's release proposal and its packaging outcome. The proposal
+builder calls `plan_goal_release()` with the configured limits, dependencies,
+existing split approvals and the saved independent-phases policy. Review its
+parts or escalation before choosing a release scope.
 
-```
-synlynk goal packaging --goal <goal-id>
-```
-
-If the plan reports that limits are exceeded, it proposes parts rather than silently
-truncating. Splitting a goal's phase across releases is an authority-gated decision,
-not a formatting preference:
+`synlynk goal packaging --goal <goal-id>` is a configuration write. Omitting the
+flag disables independent phases and produces no plan. Use it only for an
+intentional policy change. If a split requires authorization, record it with:
 
 ```
 synlynk release-split approve --goal <goal-id> --phase <phase> --role pm

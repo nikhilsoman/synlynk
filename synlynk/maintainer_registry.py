@@ -115,14 +115,79 @@ def get_action_config(action_id: str, repo_root: str = ".") -> Dict[str, Any]:
     return config
 
 
+_VALID_AUTONOMY_MODES = ("dry_run", "promote")
+
+
+def save_action_config(
+    role_slug: str,
+    action_name: str,
+    updates: Dict[str, Any],
+    repo_root: str = ".",
+) -> Dict[str, Any]:
+    """Validate and persist `<role_slug>_autonomy.<action_name>` overrides to
+    `.synlynk/config.json`, returning the resolved config via get_action_config().
+    """
+    action_id = f"{role_slug}:{action_name}"
+    action = _REGISTRY.get(action_id)
+    if action is None:
+        raise KeyError(f"no registered action with id {action_id!r}")
+
+    allowed_keys = set(action.default_config) | {spec.name for spec in action.filter_schema}
+    unknown = set(updates) - allowed_keys
+    if unknown:
+        raise ValueError(f"unknown config key(s) {sorted(unknown)} for action {action_id!r}")
+
+    if "mode" in updates and updates["mode"] not in _VALID_AUTONOMY_MODES:
+        raise ValueError(
+            f"invalid mode {updates['mode']!r} for action {action_id!r}; "
+            f"expected one of {_VALID_AUTONOMY_MODES}"
+        )
+
+    path = os.path.join(repo_root, ".synlynk", "config.json")
+    data: Dict[str, Any] = {}
+    if os.path.exists(path):
+        with open(path, "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            data = loaded
+
+    section_key = f"{role_slug}_autonomy"
+    section = data.setdefault(section_key, {})
+    if not isinstance(section, dict):
+        section = {}
+        data[section_key] = section
+    existing = section.get(action_name)
+    merged = dict(existing) if isinstance(existing, dict) else {}
+    merged.update(updates)
+    section[action_name] = merged
+
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(data, f, indent=2)
+        f.write("\n")
+
+    return get_action_config(action_id, repo_root=repo_root)
+
+
+def _last_maintainer_run_iso(repo_root: str) -> Optional[str]:
+    """Read generated_at from .synlynk/maintainer_proposals.json as ISO-8601 UTC."""
+    from datetime import datetime, timezone
+
+    path = os.path.join(repo_root, ".synlynk", "maintainer_proposals.json")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+        ts = float(raw.get("generated_at") or 0)
+    except (OSError, json.JSONDecodeError, TypeError, ValueError):
+        return None
+    if ts <= 0:
+        return None
+    return datetime.fromtimestamp(ts, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 def build_maintainer_ops_data(role_slug: str, repo_root: str = ".") -> Dict[str, Any]:
     """Assemble the Role Operations Panel's input dict for one role from
     this registry's registered actions and Task 6's persisted proposals.
-
-    Caller still has to attach the result under data["maintainer_ops"] (for
-    generate_overview_html) or agent["ops_data"] (for generate_roles_html) --
-    see Task 13's "Known residual item" note above for where that wiring
-    still needs to happen in synlynk/viz/data.py.
     """
     from synlynk.maintainer import load_maintainer_proposals
     from synlynk.maintainer_taxonomy import load_taxonomy
@@ -131,6 +196,7 @@ def build_maintainer_ops_data(role_slug: str, repo_root: str = ".") -> Dict[str,
     for proposal in load_maintainer_proposals(repo_root=repo_root):
         proposals_by_action.setdefault(proposal.get("action", ""), []).append(proposal)
 
+    last_run = _last_maintainer_run_iso(repo_root)
     actions = []
     for action in registered_actions(role_slug=role_slug).values():
         config = get_action_config(action.action_id, repo_root=repo_root)
@@ -138,7 +204,7 @@ def build_maintainer_ops_data(role_slug: str, repo_root: str = ".") -> Dict[str,
             "name": action.name,
             "enabled": bool(config.get("enabled", True)),
             "mode": config.get("mode", "dry_run"),
-            "last_run": None,
+            "last_run": last_run,
             "config": config,
             "filter_schema": [
                 {"name": f.name, "type": f.type, "default": f.default, "label": f.label}

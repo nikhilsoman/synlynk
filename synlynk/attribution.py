@@ -14,6 +14,35 @@ from synlynk.charter_schema import KNOWN_ROLES
 
 SUPPORTED_HARNESSES = ("codex", "agy", "grok", "claude", "omlx", "native")
 
+# Harnesses with an enforced branch namespace. A feat/, fix/, or dispatch/
+# branch must carry the active harness name (feat/<harness>/...), so a Muse
+# job can never commit on another harness's branch. Other namespaces
+# (chore/, docs/, release/, ...) are harness-neutral and always pass.
+BRANCH_SCOPED_HARNESSES = ("claude", "codex", "agy", "grok", "muse")
+
+_BRANCH_SCOPED_PREFIXES = ("feat/", "fix/", "dispatch/")
+
+
+def validate_branch_for_harness(branch: Optional[str], harness: Optional[str] = None) -> bool:
+    """Return True if ``branch`` is allowed for ``harness``.
+
+    ``harness`` defaults to ``SYNLYNK_HARNESS_NAME``. Branches under feat/,
+    fix/, or dispatch/ must be namespaced to the harness
+    (``feat/<harness>/...``); all other namespaces are harness-neutral.
+    Unknown harnesses and empty branches fail closed.
+    """
+    active = (harness or os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
+    if active not in BRANCH_SCOPED_HARNESSES:
+        return False
+    if not branch or not isinstance(branch, str):
+        return False
+    name = branch.strip()
+    for prefix in _BRANCH_SCOPED_PREFIXES:
+        if name.startswith(prefix):
+            rest = name[len(prefix):]
+            return rest == active or rest.startswith(active + "/")
+    return True
+
 HARNESS_METADATA = {
     "claude": {"name": "Claude Sonnet", "email": "noreply@anthropic.com"},
     "agy": {"name": "AGY", "email": "noreply@antigravity.dev"},

@@ -9,6 +9,111 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.2] - 2026-12-19
+### Added
+- feat(domain-pack): mobile_applications 1.1.0 v4 grounding graph draft (G6) (#6026)
+- feat(coordination): acceptance run and pilot enablement (#6023)
+- feat(domain-pack): rework Creator and Updater onto v4 graph and eval gate (story-fbd99730) (#6025)
+- feat(domain-pack): add v4 release eval gate (story G4) (#6022)
+- feat(domain-pack): add v4 content pipeline and gold-key tooling (G3) (#6019)
+- feat(domain-pack): v4 graph query, explain, and prompt integration (story G2) (#6017)
+- feat(domain-pack): add schema v4 grounding graph, link_blocks, and tools (#6015)
+- feat(coordination): ordered write reservations and effects journal (ledger PR-5) (#6013)
+- feat(coordination): fencing, launch intent and worker-start CAS (ledger PR-4) (#6010)
+- feat: session registry and 60s heartbeat (coordination ledger PR-3) (#6004)
+- feat(coordination): planning overlap evidence and promotion CAS (ledger PR-6) (#6005)
+- feat(coordination): ledger schema, incarnation and pilot config (#5999)
+### Fixed
+- fix(domain-pack): cover cross-platform mobile frameworks (#6054)
+- fix: retain aged weekly quota until reset (#6053)
+- fix: enforce VS Code extension version parity with release tag (gh:#6044) (#6050)
+- fix: gh:#6033 coverage area 1 of 5 for the mobile_applica (job-3ccd5ea2) (#6049)
+- fix: refresh release tag annotation before validation (#6045)
+- fix(domain-pack): document tool prerequisites and verify gaps for mobile_applications 1.1.0 (#6035)
+- fix: exempt shipped arcs and done goals from ARC_NO_DECISION (gh:#5962) (#6027)
+- fix: dispatch tier-table defects and Haiku implement guard (P1/P2) (#6021)
+- fix(domain): resolve four runtime defects in mobile_applications pack (G0) (#6016)
+- fix(coordination): atomic admission with in-transaction alias resolution (PM sweep PR-2) (#6002)
+- fix: leave release completion to CI (#5998)
+### Changed
+- docs: roadmap drift resolution table proposal (gh:#5962) (#6014)
+- docs: Goals v2 proposal (standing goals, ledger, measures, IBPD link) (#6029)
+- docs: proposal - dispatch complexity score and quota exclusion (P3+P8) (#6028)
+- docs: dispatch model-fit audit (last 100 jobs) (#6018)
+- docs: domain pack v4 graph-first grounding spec (proposal) (#6006)
+- docs: decision-request issue template, controls and workflow (proposal) (#6012)
+- docs: quota capture and pace-based throttling proposal (#6009)
+- docs: native skill placement DECIDE records (gh:#5371) (#6008)
+- docs: sweep roles mechanism decision brief and DECIDE records (gh:#6000) (#6001)
+
+---
+
+## [v0.41.1] - 2026-12-18
+### Added
+- feat: domain pack updater and rollback (gh:#5339) (#5979)
+- feat: deterministic locked domain pack composition (gh:#5339) (#5976)
+- feat: domain pack taxonomy and compatibility ranges (gh:#5339) (#5975)
+### Fixed
+- fix: release auto-publish pushes release commit, is resumable and scoped; dry-run read-only (gh:#5868, #5869, #5870) (#5991)
+- fix: Task 5: CLI wiring & FinOps telemetry event emission (job-13ec6df0) (#5497)
+- fix: Roadmap v0.27.2: Marketplace distribution (job-2b26f974) (#5672)
+- fix: Roadmap v0.28.1: Capability crawler, index, and GTM (job-0a47fe62) (#5671)
+- fix: Roadmap v0.25.2: Model catalog recovery (job-4d5e57fd) (#5677)
+- fix: Enterprise team workspace state synchronization and (job-3f2d5b12) (#5682)
+- fix: Track 2: CLI Surface & Taxonomy consolidation into C (job-a902d2b5) (#5669)
+- fix: Implement Task 5 of docs/superpowers/plans/2026-12-1 (job-d5dda85b) (#5980)
+- fix: Implement Task 3 of docs/superpowers/plans/2026-12-1 (job-f5aed260) (#5978)
+- fix: exclude done/historical goals from placement drift (gh:#5962) (#5972)
+- fix: treat post-launch goals as placed in drift check (#5967)
+- fix: daemon status token age, EMFILE handling, progress heartbeat (gh:#5656) (#5957)
+- fix: require published reviews on blocked CI (#5920)
+- fix: restore remote release tag before approval checks (#5954)
+### Changed
+- docs: record DECIDE panel on conformance-gated routing (gh:#5992) (#5993)
+- docs: conductor reconciliation and revised roadmap sequence (gh:#5895, #5886, #5986) (#5990)
+- docs: devlog for PM session 9c48d081 close-out (#5988)
+- docs: pack content eval decision and mobile_applications independent review (gh:#5339) (#5981)
+- docs: Domain Pack Creator and Updater plan (proposal, gh:#5339) (#5969)
+- chore: archive four orphaned job worktrees before removal (#5973)
+- docs: record DECIDE panel for roadmap drift resolution (gh:#5962) (#5970)
+- docs: spec for TPM stage and supersede release proposals (gh:#5950, #5951, #5952) (#5953)
+- docs: archive orphan dispatch investigations before worktree removal (#5963)
+- docs: archive lookup design (gh:#5922) (#5924)
+- docs: record Domain Pack Creator DECIDE panel and owner sign-off (#5965)
+- docs: archive PR #5863 UX trial dispatch output before closing (#5964)
+- docs(decisions): record Muse shadow-guard decide panel and #5826 addendum (#5840)
+- docs: contributor lanes, repo organization and central capacity strategy (#5955)
+- docs: Native Skill plan reconciliation proposal (gh:#5371) (#5959)
+- docs: record DECIDE panel decision on Native Skill surface and arc placement (gh:#5371) (#5956)
+- docs: domain pack creator and updater spec proposal (#5960)
+- docs: velocity retrospective reports and synthesis (gh:#5926) (#5927)
+- docs: continuous eval framework design (Phase 1) (#5929)
+- docs: v0.41.0 release retro and autonomy recovery plan (gh:#5895) (#5949)
+
+---
+
+## [v0.41.0] - 2026-12-15
+
+### Added
+- **Pipeline Flow Control & `MAINTAINER` Node Health:** `L1/L2/L3` tiered worktree hygiene with zero-loss quarantine bundles (`synlynk/worktree_hygiene.py`), per-stage cycle SLA tracking with quota-exhaustion pause (`synlynk/cycle_sla.py`), disk/log/pytest-tmp node health (`synlynk/node_health.py`), and observe-first worktree prune, review fallback, WIP limit, and stale PR sweep (`#5786`–`#5789`, `#5791`, `#5843`, `#5866`, `#5872`–`#5874`).
+- **10× Sparse-Worktree Optimization & Circuit Breaker:** Shared `.synlynk/` graph cache symlinks, targeted `--no-cone` scoping, and pre-dispatch disk/worktree circuit breaker (`synlynk/dispatch_circuit_breaker.py`, `synlynk/worktree_sparse.py`, `#5778` / `#5790`).
+- **Muse Par/Shadow Calibration:** Shadow-review schema and command, structural block on shadow approve/merge, dispatch permission profiles, model rates, and `--trust-workspace` dispatch (`#5828`, `#5830`–`#5832`, `#5849`, `#5857`–`#5858`, `#5865`, `#5882`).
+- **Skills Tree & Trigger Registry:** Salvaged 18-skill `skills/synlynk/` tree (`#5766`), trigger-registry pre-commit hook and tier-scoped phrases (`#5769`, `#5770`), and revised Native Skill Surface design (`#5841`).
+- **Governed Release Approval Gate (`gh:#5895`):** Release publication is routed through an owner-approved gate instead of a hand-edited hold. Pure approval evaluator (`#5897`), `release_approvals` audit-mirror migration (`#5898`), gate config with mode `off|dry_run|enforce` defaulting to `off` (`#5899`), read-only GitHub approval verifier (`#5901`), atomic release claim/done refs (`#5902`), `synlynk release request-approval` (`#5903`), publication routed through the gate (`#5904`), CI `approval-check` replacing the `publication-hold` job (`#5906`), and the operator runbook plus `synlynk doctor --version` check (`#5931`). Design: `#5896`. The gate ships in `dry_run`; moving it to `enforce` and publishing remain an owner-only step.
+
+### Changed
+- Speed up the database-isolation test guard on Python 3.10 by caching AST source lines (#3079).
+- Defer `synlynk status` worktree inspection to `synlynk worktree audit` (`#5772`).
+- Enable the release approval gate in `dry_run` with the owner as the sole approver (`#5934`); README collected-test count updated for the release (`#5937`).
+
+### Fixed
+- **Release-pipeline hardening (in progress — publication held closed by design):** Automated release publication remains held closed by design (`assert_release_publication_enabled()` in `synlynk/release_sop.py` and CI `publication-hold` guards, `#5713`, `#5714`), with PR `#5701` and `gh:#5706` coordinator controls still pending. Merged on `origin/main`: commit release metadata before tagging and gate publication on the release commit (`#5690` / `#5864`), strict release tag parsing and pagination (`#5692` / `#5861`), explicit `release-pypi` `guard-no-op` outcome (`#5694` / `#5867`), and scoped roadmap drift checks (`#5860`).
+- Check dispatch capacity against the assembled prompt rather than a stale global context snapshot (#5599).
+- Dynamic UTC timestamps in sentinel e2e tests (`#5782`) and role-identity finalized branch pushes (`#5773`).
+- Release approval gate fixes: `release --dry-run` now runs the approval verifier read-only (`#5933`); the approval-ticket lookup is bounded by a `release-approval` label filter instead of scanning every repo issue, which previously always timed out, and `request-approval` creates the label if missing (`#5941`, `gh:#5939`).
+- Add the terminal-outbox migration and reconcile merged PR state (`#5605`); migrate the backlog `priority` column (`#5909`); record TPM sweep failure reasons (`#5910`) and restrict TPM drafts to attributable backlog intake (`#5911`); add swarm watchdogs, teardown and results harvesting (`#5495`) and vertical swarm-host worktree striping and sizing (`#5496`).
+- Docs: Muse shadow-review wiring spec and plan (`#5900`, `#5905`), task-type ownership registry design (`#5912`), archive of 139 unmerged worktrees before pruning (`#5915`).
+
 ## [v0.40.0] - 2026-11-30
 ### Added
 - feat(domain): DomainPackV2 typed dataclass schema and validator (synlynk/domain_pack_schema.py) (#5581)

@@ -7,7 +7,6 @@ import inspect
 import json
 import os
 import re
-import shutil
 import sqlite3
 import subprocess
 import sys
@@ -19,6 +18,7 @@ from typing import Any, Dict, List, Optional
 
 from synlynk.sentinel import _write_sentinel_alert
 from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+from synlynk.dispatch_circuit_breaker import PREFLIGHT_BLOCKED
 from synlynk.fleet import terminal_status_for_unknown_exit
 from synlynk.events import emit_event
 from synlynk.gh_verify import (
@@ -49,6 +49,7 @@ _AUTOCOMMIT_EXCLUDED_PATHS = (
     "cursorrules",
     ".cursor/rules/synlynk.mdc",
     "project-docs/todo.md",
+    ".grok/sandbox.toml",
 )
 _AUTOCOMMIT_TRAILER = "Co-Authored-By: synlynk-dispatch <noreply@synlynk.dev>"
 
@@ -75,6 +76,24 @@ STATUS_FAILED_VERIFICATION = "failed_verification"
 STATUS_UNPUSHED_BRANCH = "unpushed_branch"
 
 _RECONCILE_NOOP_COUNTER = {"count": 0}
+
+# gh:#5930: read-only surfaces (`synlynk jobs`, `synlynk status`) must render
+# from state.db without spawning `gh`. Live GitHub verification belongs to the
+# daemon tick, or behind an explicit opt-in (`synlynk jobs --verify` /
+# `SYNLYNK_JOBS_LIVE_VERIFY=1`).
+_JOBS_LIVE_VERIFY_ENV = "SYNLYNK_JOBS_LIVE_VERIFY"
+
+
+def _jobs_live_verify_requested(explicit: Optional[bool] = None) -> bool:
+    """Return whether live `gh` verification is allowed in this process.
+
+    Explicit callers (e.g. `synlynk jobs --verify`) win; otherwise the
+    `SYNLYNK_JOBS_LIVE_VERIFY=1` env opt-in applies. Defaults to False so
+    read-only render paths never touch the network.
+    """
+    if explicit is not None:
+        return bool(explicit)
+    return os.environ.get(_JOBS_LIVE_VERIFY_ENV) == "1"
 
 # Mandatory Invariant 2 Status Constants
 STATUS_CIRCUIT_BREAKER_TRIPPED = "circuit_breaker_tripped"
@@ -978,8 +997,9 @@ def _push_worktree_branch_if_needed(
     worktree_branch: Optional[str],
     git_state: dict,
     force_push: bool = False,
+    env: Optional[dict] = None,
 ) -> bool:
-    """Pushes the worktree branch when it is ahead of origin or we just created a commit."""
+    """Push the worktree branch without falling back to the host GitHub identity."""
     if not worktree_path or not worktree_branch:
         return False
 
@@ -997,6 +1017,7 @@ def _push_worktree_branch_if_needed(
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
     except FileNotFoundError:
         print(f"  ⚠ git push skipped for {worktree_branch}: git binary not available")
@@ -1111,8 +1132,30 @@ def _worktree_has_no_diff_against_base_branch(job: dict, worktree_path: str) -> 
     return getattr(diff_result, "returncode", None) == 0
 
 
+def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str]) -> bool:
+    """Check HEAD against the commit recorded at dispatch."""
+    if not base_sha or not base_sha.strip():
+        return False
+    try:
+        head, base = (
+            subprocess.run(
+                ["git", "-C", worktree_path, "rev-parse", "--verify", "--end-of-options", ref],
+                capture_output=True, text=True, check=False,
+            )
+            for ref in ("HEAD", f"{base_sha.strip()}^{{commit}}")
+        )
+    except OSError:
+        return False
+    return head.returncode == base.returncode == 0 and head.stdout == base.stdout
+
+
 def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
-    """Remove a clean dispatch worktree whose branch has no diff from origin/main."""
+    """Remove a no-op worktree after checking its branch and base, allowing dirty sweeps."""
+    import shutil
+
+    from synlynk.worktree import WorktreeEntry
+    from synlynk.worktree_hygiene import _is_protected_entry
+
     if not job:
         return False
     worktree_path = job.get("worktree_path")
@@ -1128,26 +1171,18 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         )
     except Exception:
         return False
-    if status.returncode != 0 or status.stdout.strip():
+    capability_sweep = (job.get("task_type") or "").strip().lower() in {
+        "calibration",
+        "calibration_verify",
+    }
+    if status.returncode != 0 or (status.stdout.strip() and not capability_sweep):
         return False
 
     try:
-        diff = subprocess.run(
-            ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-    except Exception:
-        return False
-    if diff.returncode != 0:
-        return False
-
-    branch = _resolve_finalize_worktree_branch(job, worktree_path)
-    if not branch or (job.get("worktree_branch") and branch != job["worktree_branch"]):
-        return False
-
-    try:
+        branch = subprocess.run(
+            ["git", "-C", worktree_path, "symbolic-ref", "--quiet", "--short", "HEAD"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
         common_dir = subprocess.run(
             ["git", "-C", worktree_path, "rev-parse", "--path-format=absolute", "--git-common-dir"],
             capture_output=True,
@@ -1157,6 +1192,30 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         repo_root = os.path.dirname(common_dir)
     except Exception:
         return False
+    if not branch or (job.get("worktree_branch") and branch != job["worktree_branch"]):
+        return False
+    if _is_protected_entry(WorktreeEntry(path=worktree_path, branch=branch)):
+        return False
+
+    base_sha = (job.get("base_sha") or "").strip()
+    if not base_sha:
+        return False
+    if not _worktree_matches_recorded_base(worktree_path, base_sha):
+        try:
+            ancestry = subprocess.run(
+                ["git", "-C", repo_root, "merge-base", "--is-ancestor", base_sha, "origin/main"],
+                capture_output=True, text=True, check=False,
+            )
+            if ancestry.returncode != 0:
+                return False
+            diff = subprocess.run(
+                ["git", "-C", worktree_path, "diff", "--quiet", "origin/main", "HEAD"],
+                capture_output=True, text=True, check=False,
+            )
+        except OSError:
+            return False
+        if diff.returncode != 0:
+            return False
 
     # Keep completion diagnostics accessible after deleting their containing worktree.
     log_path = job.get("log_file") or job.get("log_path")
@@ -1188,8 +1247,12 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
             print(f"  ⚠ no-op worktree kept because its job log could not be preserved: {exc}")
             return False
 
+    remove_command = ["git", "-C", repo_root, "worktree", "remove"]
+    if capability_sweep:
+        remove_command.append("--force")
+    remove_command.append(worktree_path)
     removed = subprocess.run(
-        ["git", "-C", repo_root, "worktree", "remove", worktree_path],
+        remove_command,
         capture_output=True,
         text=True,
         check=False,
@@ -1198,22 +1261,13 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         print(f"  ⚠ no-op worktree cleanup failed for {worktree_path}: {(removed.stderr or '').strip()}")
         return False
 
-    deleted = subprocess.run(
-        ["git", "-C", repo_root, "branch", "-d", branch],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if deleted.returncode != 0:
-        print(f"  ⚠ no-op branch cleanup failed for {branch}: {(deleted.stderr or '').strip()}")
-        return False
     try:
         from synlynk.worktree_lease import release_worktree_lease
 
         release_worktree_lease(worktree_path)
     except Exception:
         pass
-    print(f"  🧹 removed no-op worktree and branch {branch}")
+    print(f"  🧹 removed no-op worktree; kept branch {branch}")
     return True
 
 
@@ -1265,6 +1319,41 @@ def _host_gh_auth_allowed() -> bool:
     except Exception:
         return False
     return _gh_write_allow_host_auth()
+
+
+def _publish_coordinated_pr(build_attempt_id, create_args, gh_env, worktree_path):
+    from contextlib import closing
+
+    from synlynk import coordinator
+    from synlynk.effects_journal import Refused, run_managed_pr
+
+    with closing(_pkg("_get_db")()) as conn:
+        identity = coordinator.claim_publication(conn, build_attempt_id)
+        if identity is None:
+            raise Refused("No current coordinated publication attempt")
+        create_result = None
+
+        def gh(args, *, capture_output):
+            nonlocal create_result
+            result = subprocess.run(
+                ["gh", *args], capture_output=True, text=True, check=False,
+                env=gh_env, cwd=worktree_path, timeout=60,
+            )
+            if not capture_output:
+                create_result = result
+            return result
+
+        def git(args):
+            return subprocess.run(
+                ["git", *args], capture_output=True, text=True, check=True,
+                cwd=worktree_path, timeout=60,
+            ).stdout
+
+        try:
+            run_managed_pr(conn, *identity, create_args[1:], gh, git=git)
+            return create_result
+        finally:
+            coordinator.complete(conn, *identity)
 
 
 def _maybe_open_worktree_pr(job: dict, worktree_path: str, worktree_branch: Optional[str]) -> Optional[int]:
@@ -1391,17 +1480,18 @@ def _maybe_open_worktree_pr(job: dict, worktree_path: str, worktree_branch: Opti
         ]
         if host_auth:
             record_host_auth_gh_call(create_args[1:], env=gh_env)
-        create_result = subprocess.run(
-            create_args,
-            capture_output=True,
-            text=True,
-            check=False,
-            env=gh_env,
-        )
+        if build_attempt_id := job.get("coordination_attempt_id"):
+            create_result = _publish_coordinated_pr(build_attempt_id, create_args, gh_env, worktree_path)
+        else:
+            create_result = subprocess.run(
+                create_args, capture_output=True, text=True, check=False, env=gh_env,
+            )
     except FileNotFoundError:
         print(f"  ⚠ gh pr create skipped for {worktree_branch}: gh binary not available")
         return
     except Exception as exc:
+        if job.get("coordination_attempt_id"):
+            job["coordination_publish_error"] = str(exc)
         print(f"  ⚠ gh pr create skipped for {worktree_branch}: {exc}")
         return
 
@@ -1595,6 +1685,7 @@ def _finalize_completed_worktree_job(job: dict, git_state: Optional[dict]) -> No
             worktree_branch,
             git_state,
             force_push=created_commit or git_state.get("commits_ahead", 0) > 0,
+            env=_role_gh_env_for_job(job),
         )
         if job.get("scope_paths") and not job.get("requires_gh_write"):
             print(
@@ -1603,6 +1694,8 @@ def _finalize_completed_worktree_job(job: dict, git_state: Optional[dict]) -> No
             )
         else:
             pr_number = _maybe_open_worktree_pr(job, worktree_path, worktree_branch)
+            if job.get("coordination_publish_error"):
+                job["status"] = "coordination_publish_blocked"
             if pr_number is not None:
                 _record_gh_write_pr_effect(job, pr_number)
                 conn = _pkg("_get_db")()
@@ -2987,6 +3080,9 @@ def _reconcile_jobs_unlocked() -> None:
                     _apply_dispatch_gate(job)
                     if job.get("status") == "completed":
                         _finalize_completed_worktree_job(job, git_state)
+                        if job.get("coordination_publish_error"):
+                            summary_status = job["status"]
+                            summary_note = job["coordination_publish_error"]
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
@@ -3258,6 +3354,9 @@ def _reconcile_jobs_unlocked() -> None:
                     _apply_dispatch_gate(job)
                     if job.get("status") == "completed":
                         _finalize_completed_worktree_job(job, git_state)
+                        if job.get("coordination_publish_error"):
+                            summary_status = job["status"]
+                            summary_note = job["coordination_publish_error"]
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
@@ -4329,93 +4428,47 @@ def acquire_task_lease(
     override: bool = False,
     conn=None,
 ) -> dict:
-    """Acquire or extend a rolling lease on a story in state.db.
+    """Acquire a coordinator claim and preserve the task lease response."""
+    from synlynk import _get_db, coordinator
 
-    A live conflicting claim (unexpired TTL) blocks acquisition unless
-    ``override=True``. A claim whose TTL expired is stale and does not block
-    (gh:#2511).
-
-    Staleness here is TTL-based only, not holder-PID-based: the one-shot
-    ``synlynk story claim`` CLI process exits immediately by design, and a
-    later, different-PID process in the same checkout keeps the claim alive
-    across that process boundary via ``heartbeat_claims_by_story_ids``, which
-    renews ``heartbeat_at``/``expires_at`` but never the stored ``pid``. A
-    dead-PID check here would treat every such claim as stale the instant the
-    claiming process exits, defeating conflict detection entirely (found by
-    cross-harness review on PR #2524). Holder-PID liveness is still used, but
-    only as a secondary signal in ``reclaim_stranded_stories``'s maintenance
-    sweep, which is free to be more aggressive than the live conflict gate.
-    """
-    owns_conn = False
-    if conn is None:
-        try:
-            from synlynk import _get_db
-            conn = _get_db()
-            owns_conn = True
-        except Exception:
-            return {"acquired": False, "reason": "db_unavailable"}
-    if conn is None:
-        return {"acquired": False, "reason": "db_unavailable"}
-
-    _ensure_task_leases_columns(conn)
-    now = time.time()
-    expires_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now + duration_seconds))
-    now_str = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    lease_id = f"lease-{hashlib.md5(f'{story_id}:{leased_by}:{now}'.encode()).hexdigest()[:8]}"
-    effective_pid = pid if pid is not None else os.getpid()
-
+    owns_conn = conn is None
     try:
-        row = conn.execute(
-            "SELECT lease_id, leased_by, pid, harness, expires_at FROM task_leases "
-            "WHERE story_id=? AND status='active' ORDER BY rowid DESC LIMIT 1",
-            (story_id,),
-        ).fetchone()
-
-        if row:
-            curr_id, curr_holder, curr_pid, curr_harness, curr_exp = row
-            is_expired = curr_exp < now_str
-            is_same_holder = curr_holder == leased_by
-            is_stale = is_expired or is_same_holder
-
-            if is_stale or override:
-                conn.execute(
-                    "UPDATE task_leases SET status='expired' WHERE lease_id=?",
-                    (curr_id,),
-                )
-            else:
-                return {
-                    "acquired": False,
-                    "reason": "already_leased",
-                    "leased_by": curr_holder,
-                    "harness": curr_harness,
-                    "expires_at": curr_exp,
-                }
-
-        conn.execute(
-            """INSERT INTO task_leases
-               (lease_id, story_id, leased_by, pid, harness, acquired_at, heartbeat_at, expires_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active')""",
-            (lease_id, story_id, leased_by, effective_pid, harness, now_str, now_str, expires_at),
+        if owns_conn:
+            try:
+                conn = _get_db()
+            except Exception:
+                return {"acquired": False, "reason": "db_unavailable"}
+        if conn is None:
+            return {"acquired": False, "reason": "db_unavailable"}
+        result = coordinator.admit_story_claim(
+            conn, alias=story_id, owner_session=leased_by, harness=harness,
+            lease_seconds=duration_seconds, override=override,
+            pid=pid if pid is not None else os.getpid(),
         )
-        conn.execute(
-            "UPDATE stories SET status='in_progress', readiness='in_progress' WHERE story_id=?",
-            (story_id,),
-        )
-        conn.commit()
+        if not result["admitted"]:
+            reason = result["reason"]
+            return {
+                "acquired": False,
+                "reason": "already_leased" if reason == "already_owned" else reason,
+                **{key: result[key] for key in ("leased_by", "harness", "expires_at", "detail")
+                   if key in result},
+            }
         return {
-            "acquired": True,
-            "lease_id": lease_id,
-            "story_id": story_id,
-            "leased_by": leased_by,
-            "harness": harness,
-            "expires_at": expires_at,
+            "acquired": True, "lease_id": result["attempt_id"], "story_id": result["story_id"],
+            "leased_by": leased_by, "harness": harness, "expires_at": result["expires_at"],
         }
+    except (OSError, sqlite3.OperationalError):
+        return {"acquired": False, "reason": "db_unavailable"}
     finally:
         if owns_conn and conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
+            conn.close()
+
+
+def complete_coordinated_worker(conn, attempt_id, token):
+    """Complete the ledger attempt using the worker's original launch token."""
+    from synlynk import coordinator
+
+    return coordinator.complete(conn, attempt_id, token)
 
 
 def renew_task_lease(
@@ -4542,7 +4595,9 @@ def release_task_lease(
     new_status: str = "done",
     conn=None,
 ) -> bool:
-    """Release a task lease and update story status."""
+    """Release a legacy claim or cancel a launch that has not started."""
+    from synlynk.coordinator import _write_transaction
+
     owns_conn = False
     if conn is None:
         try:
@@ -4555,16 +4610,32 @@ def release_task_lease(
         return False
 
     try:
-        conn.execute(
-            "UPDATE task_leases SET status='released' WHERE story_id=? AND leased_by=? AND status='active'",
-            (story_id, leased_by),
-        )
-        if new_status:
+        with _write_transaction(conn):
+            # Serialize with worker-start CAS. A running or parked attempt
+            # requires a fenced yield and effect reconciliation to release.
+            if conn.execute(
+                """SELECT 1 FROM attempts JOIN task_leases ON lease_id=attempt_id
+                   WHERE story_id=? AND leased_by=?
+                     AND attempts.status IN ('running', 'parked', 'revoking', 'yielding')""",
+                (story_id, leased_by),
+            ).fetchone():
+                return False
             conn.execute(
-                "UPDATE stories SET status=?, readiness=? WHERE story_id=?",
-                (new_status, new_status, story_id),
+                """UPDATE attempts SET status='abandoned'
+                   WHERE status IN ('active', 'launching') AND attempt_id IN (
+                       SELECT lease_id FROM task_leases
+                       WHERE story_id=? AND leased_by=? AND status='active')""",
+                (story_id, leased_by),
             )
-        conn.commit()
+            conn.execute(
+                "UPDATE task_leases SET status='released' WHERE story_id=? AND leased_by=? AND status='active'",
+                (story_id, leased_by),
+            )
+            if new_status:
+                conn.execute(
+                    "UPDATE stories SET status=?, readiness=? WHERE story_id=?",
+                    (new_status, new_status, story_id),
+                )
         return True
     finally:
         if owns_conn and conn is not None:
@@ -4651,13 +4722,16 @@ def cmd_story_claim(
     if result["acquired"]:
         from synlynk.session import _add_active_claim
         try:
-            _add_active_claim(story_id, result["lease_id"])
+            _add_active_claim(result["story_id"], result["lease_id"])
         except OSError:
             pass
         print(f"\n  {_BOLD}synlynk story claim{_RESET}  story={story_id}  harness={effective_harness}  session={session_id}")
         print(f"  Claim active until {result['expires_at']}\n")
         return 0
 
+    if result["reason"] != "already_leased":
+        print(f"  Story {story_id} claim refused: {result.get('detail', result['reason'])}")
+        return 1
     print(f"\n  {_BOLD}synlynk story claim{_RESET}  REFUSED — story={story_id} already claimed")
     print(f"  Held by harness={result.get('harness')}  leased_by={result.get('leased_by')}  expires_at={result.get('expires_at')}")
     print("  Pass --override to force-take this claim.\n")
@@ -4731,7 +4805,7 @@ def _daemon_job_worktree_path(job_id: str, log_path: Optional[str] = None) -> Op
     return None
 
 
-def _reconcile_terminal_jobs_json(conn) -> int:
+def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
     """Apply terminal flat-file events with monotonic evidence strength.
 
     ``jobs.json`` is a legacy event/projection store, while ``daemon_jobs`` is
@@ -4790,10 +4864,11 @@ def _reconcile_terminal_jobs_json(conn) -> int:
             status = _guard_unpushed_branch(
                 conn, job_id, status, preferred_path, preferred_branch, preferred_state,
                 job.get("started_at"),
+                allow_network=allow_network,
             )
             if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                 confirmed = False
-                if preferred_branch:
+                if preferred_branch and allow_network:
                     confirmed = github_branch_effect_verified(
                         preferred_branch, since=job.get("started_at")
                     ) is True
@@ -4819,6 +4894,7 @@ def _reconcile_terminal_jobs_json(conn) -> int:
                 author or job.get("gh_write_author"),
                 expect or job.get("gh_write_expect"),
                 worktree_branch=preferred_branch,
+                allow_network=allow_network,
             )
             if verified == "true" or verified == "false":
                 evidence_strength = "github"
@@ -5104,10 +5180,15 @@ def _apply_gh_write_verification(
     conn, job_id: str, requires_gh_write, gh_write_target: Optional[str], status: str,
     since: Optional[str] = None, expect_author: Optional[str] = None,
     expect: str = "closed", log_text: Optional[str] = None,
+    allow_network: bool = True,
 ) -> tuple:
     """Consult GitHub state for a --requires-gh-write job and return status/outcome."""
     if not requires_gh_write:
         return status, None
+    if not allow_network:
+        # gh:#5930: read-only render path. Never spawn `gh` here; the daemon
+        # tick performs live verification and persists it to state.db.
+        return status, "unknown"
     try:
         attempts = int(conn.execute(
             "SELECT COALESCE(gh_write_verification_attempts, 0) FROM daemon_jobs WHERE job_id=?",
@@ -5386,9 +5467,13 @@ def _verify_daemon_terminal_status(
     gh_write_expect: Optional[str],
     worktree_branch: Optional[str] = None,
     log_text: Optional[str] = None,
+    allow_network: bool = True,
 ) -> tuple:
     """Apply the configured GitHub-write check using daemon job metadata."""
     cross_branch_pr = _load_cross_branch_pr(conn, job_id)
+    if cross_branch_pr and not allow_network:
+        # gh:#5930: read-only render path skips live GitHub checks entirely.
+        cross_branch_pr = None
     if cross_branch_pr:
         evidence = {}
         cross = cross_branch_pr_effect_verified(
@@ -5497,6 +5582,8 @@ def _verify_daemon_terminal_status(
                     pass
     if status == STATUS_UNPUSHED_BRANCH and worktree_branch:
         branch_evidence = {}
+        if not allow_network:
+            return status, "unknown"
         branch_verified = github_branch_effect_verified(
             worktree_branch, since=started_at, evidence=branch_evidence
         )
@@ -5532,6 +5619,7 @@ def _verify_daemon_terminal_status(
         expect_author=gh_write_author,
         expect=resolved_expect,
         log_text=log_text,
+        allow_network=allow_network,
     )
 
 
@@ -5539,11 +5627,15 @@ def _guard_unpushed_branch(
     conn, job_id: str, status: str, worktree_path: Optional[str],
     worktree_branch: Optional[str], git_state: Optional[dict],
     started_at: Optional[str] = None,
+    allow_network: bool = True,
 ) -> str:
     """Prevent terminal success while local commits remain off origin."""
     if not git_state or not git_state.get("commits_ahead"):
         return status
     if local_commits_pushed(worktree_path, worktree_branch, git_state.get("base_commit")):
+        return status
+    if not allow_network:
+        # gh:#5930: read-only render path performs no live GitHub checks.
         return status
     verified = github_branch_effect_verified(worktree_branch, since=started_at)
     if verified is True:
@@ -5580,8 +5672,12 @@ def _promote_merged_pr_result(
     exit_code: Optional[int],
     worktree_branch: Optional[str],
     started_at: Optional[str],
+    allow_network: bool = True,
 ) -> tuple[str, Optional[int], Optional[str]]:
     """Use merged-PR state to correct stale process/local terminal labels."""
+    if not allow_network:
+        # gh:#5930: read-only render path performs no live GitHub checks.
+        return status, exit_code, None
     if status not in {
         "failed", "failed_unverified", "permission_denied",
         STATUS_COMPLETED_WITHOUT_CHANGES, STATUS_FAILED_NOOP_DENIED,
@@ -5667,7 +5763,7 @@ def _reap_zombie_worktree(job_id: str, log_path: Optional[str], conn=None) -> bo
     return reaped
 
 
-def _reconcile_daemon_jobs() -> None:
+def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
     """Reaps finished daemon_jobs; updates status/exit_code/completed_at in state.db.
 
     Epic A1 / #331: applies ground-truth verification (git worktree evidence)
@@ -5676,33 +5772,40 @@ def _reconcile_daemon_jobs() -> None:
     Also invoked once on SynlynkDaemon child startup (#349) so orphans left
     behind by a prior daemon crash are adopted (still-alive PID) or settled
     through this same path rather than a divergent startup-only rule.
+
+    Without network access, leave settlement to the daemon. Even local
+    terminal evidence can be superseded by GitHub branch or write evidence.
     """
-    conn = _pkg("_get_db")()
-    ensure_worktree_columns = _pkg("_ensure_daemon_job_columns")
-    if ensure_worktree_columns is None:
-        from synlynk.dispatch import _ensure_daemon_job_columns as ensure_worktree_columns
-    ensure_worktree_columns(conn, {
-        "worktree_path": "TEXT",
-        "worktree_branch": "TEXT",
-        "pid_identity": "TEXT",
-        "gh_write_verification_attempts": "INTEGER NOT NULL DEFAULT 0",
-        "terminal_evidence_strength": "TEXT NOT NULL DEFAULT 'unknown'",
-        "base_sha": "TEXT",
-    })
-    # Repair the split-brain window before selecting running rows.  This is
-    # deliberately conditional/idempotent so a late daemon update cannot be
-    # clobbered by an older flat-file event.
-    _reconcile_terminal_jobs_json(conn)
-    rows = conn.execute(
-        "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
-        "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
-        "worktree_path, worktree_branch, pid_identity, termination_domain_json "
-        "FROM daemon_jobs WHERE status='running'"
-    ).fetchall()
-    now = time.strftime("%Y-%m-%dT%H:%M:%S")
-    load_config_fn = _pkg("load_config")
-    config = load_config_fn() if load_config_fn else {}
+    if not allow_network:
+        return
+
+    owns_conn = conn is None
+    conn = conn if conn is not None else _pkg("_get_db")()
     try:
+        ensure_worktree_columns = _pkg("_ensure_daemon_job_columns")
+        if ensure_worktree_columns is None:
+            from synlynk.dispatch import _ensure_daemon_job_columns as ensure_worktree_columns
+        ensure_worktree_columns(conn, {
+            "worktree_path": "TEXT",
+            "worktree_branch": "TEXT",
+            "pid_identity": "TEXT",
+            "gh_write_verification_attempts": "INTEGER NOT NULL DEFAULT 0",
+            "terminal_evidence_strength": "TEXT NOT NULL DEFAULT 'unknown'",
+            "base_sha": "TEXT",
+        })
+        # Repair the split-brain window before selecting running rows.  This is
+        # deliberately conditional/idempotent so a late daemon update cannot be
+        # clobbered by an older flat-file event.
+        _reconcile_terminal_jobs_json(conn, allow_network=allow_network)
+        rows = conn.execute(
+            "SELECT job_id, agent, story_id, task, pid, started_at, completed_at, log_path, "
+            "dispatch_context, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
+            "worktree_path, worktree_branch, pid_identity, termination_domain_json "
+            "FROM daemon_jobs WHERE status='running'"
+        ).fetchall()
+        now = time.strftime("%Y-%m-%dT%H:%M:%S")
+        load_config_fn = _pkg("load_config")
+        config = load_config_fn() if load_config_fn else {}
         for (job_id, agent, story_id, task, pid, started_at, completed_at, log_path,
              dispatch_context, requires_gh_write, gh_write_target, gh_write_author,
              gh_write_expect, persisted_worktree_path, persisted_worktree_branch, pid_identity_json,
@@ -5858,12 +5961,14 @@ def _reconcile_daemon_jobs() -> None:
                     status = _guard_unpushed_branch(
                         conn, job_id, status, preferred_path, preferred_branch, preferred_state,
                         started_at,
+                        allow_network=allow_network,
                     )
                     if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                         conn.commit()
                         continue
                     status, exit_code, _merged_note = _promote_merged_pr_result(
-                        status, exit_code, preferred_branch, started_at
+                        status, exit_code, preferred_branch, started_at,
+                        allow_network=allow_network,
                     )
                     if _merged_note:
                         _mark_merged_job_story_done(story_id)
@@ -5873,6 +5978,7 @@ def _reconcile_daemon_jobs() -> None:
                         conn, job_id, requires_gh_write, gh_write_target, status,
                         started_at, gh_write_author, gh_write_expect,
                         worktree_branch=preferred_branch,
+                        allow_network=allow_network,
                     )
                     if _gh_write_verification_retry_pending(
                         conn, job_id, requires_gh_write, gh_write_verified_str
@@ -5978,6 +6084,7 @@ def _reconcile_daemon_jobs() -> None:
                         zombie_status = _guard_unpushed_branch(
                             conn, job_id, zombie_status, worktree_path, worktree_branch, git_state,
                             started_at,
+                            allow_network=allow_network,
                         )
                         if _unpushed_branch_retry_pending(
                             conn, job_id, pre_guard_zombie_status, zombie_status
@@ -5987,7 +6094,8 @@ def _reconcile_daemon_jobs() -> None:
                             )
                             continue
                         zombie_status, zombie_exit_code, _merged_note = _promote_merged_pr_result(
-                            zombie_status, zombie_exit_code, worktree_branch, started_at
+                            zombie_status, zombie_exit_code, worktree_branch, started_at,
+                            allow_network=allow_network,
                         )
                         if _merged_note:
                             _mark_merged_job_story_done(story_id)
@@ -5997,6 +6105,7 @@ def _reconcile_daemon_jobs() -> None:
                             conn, job_id, requires_gh_write, gh_write_target, zombie_status,
                             started_at, gh_write_author, gh_write_expect,
                             worktree_branch=worktree_branch,
+                            allow_network=allow_network,
                         )
                         if _gh_write_verification_retry_pending(
                             conn, job_id, requires_gh_write, gh_write_verified_str
@@ -6066,13 +6175,15 @@ def _reconcile_daemon_jobs() -> None:
                     )
                 pre_guard_status = status
                 status = _guard_unpushed_branch(
-                    conn, job_id, status, worktree_path, worktree_branch, git_state, started_at
+                    conn, job_id, status, worktree_path, worktree_branch, git_state, started_at,
+                    allow_network=allow_network,
                 )
                 if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
                     conn.commit()
                     continue
                 status, exit_code, merged_note = _promote_merged_pr_result(
-                    status, exit_code, worktree_branch, started_at
+                    status, exit_code, worktree_branch, started_at,
+                    allow_network=allow_network,
                 )
                 if merged_note:
                     summary_note = merged_note
@@ -6083,6 +6194,7 @@ def _reconcile_daemon_jobs() -> None:
                     conn, job_id, requires_gh_write, gh_write_target, status,
                     started_at, gh_write_author, gh_write_expect,
                     worktree_branch=worktree_branch,
+                    allow_network=allow_network,
                 )
                 if _gh_write_verification_retry_pending(
                     conn, job_id, requires_gh_write, gh_write_verified_str
@@ -6281,8 +6393,31 @@ def _reconcile_daemon_jobs() -> None:
                 print(f"  ⚠ exception reconciling job {job_id}: {exc}", file=sys.stderr)
                 continue
         conn.commit()
+        from synlynk.review_fallback import reconcile_attempts
+
+        reconcile_attempts(conn)
     finally:
-        conn.close()
+        if owns_conn:
+            conn.close()
+
+
+def _reconcile_daemon_jobs(allow_network: bool = True) -> None:
+    """Run one reconciliation pass and always release its SQLite handle.
+
+    gh:#5930: the daemon tick passes ``allow_network=True`` (live GitHub
+    verification); read-only surfaces pass ``False`` so `synlynk jobs`
+    renders from state.db without spawning ``gh``.
+    """
+    conn = None
+    original_get_db = _pkg("_get_db")
+    try:
+        conn = original_get_db()
+        # Keep the implementation above responsible for the pass itself while
+        # ensuring failures during setup or reconciliation cannot leak a fd.
+        _reconcile_daemon_jobs_once(conn, allow_network=allow_network)
+    finally:
+        if conn is not None:
+            conn.close()
 
 def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     """Launches queued daemon_jobs up to max_parallel concurrently. Returns count launched.
@@ -6300,6 +6435,7 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
     ensure_worktree_columns(conn, {
         "worktree_path": "TEXT",
         "worktree_branch": "TEXT",
+        "blocked_reason": "TEXT",
     })
     try:
         running_count = conn.execute(
@@ -6385,14 +6521,20 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     force_agent=True,
                     job_id=job_id,
                 )
-            except (RuntimeError, ValueError):
+            except (RuntimeError, ValueError) as exc:
                 # Preflight/worktree/unknown-harness failures: fail the queue row so
                 # the daemon does not spin forever on an unlaunchable job.
-                _settle_daemon_job_terminal(
-                    conn, job_id, "failed", 1, now, only_running=False,
-                    process_state=_terminal_process_state(conn, job_id),
-                    effect_state="not_required",
-                )
+                with conn:
+                    if str(exc).startswith(f"{PREFLIGHT_BLOCKED}:"):
+                        conn.execute(
+                            "UPDATE daemon_jobs SET blocked_reason=? WHERE job_id=?",
+                            (str(exc), job_id),
+                        )
+                    _settle_daemon_job_terminal(
+                        conn, job_id, "failed", 1, now, only_running=False,
+                        process_state=_terminal_process_state(conn, job_id),
+                        effect_state="not_required",
+                    )
                 continue
 
             if isinstance(job, dict) and job.get("deferred"):
@@ -6430,9 +6572,16 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
         conn.close()
 
 def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str] = None,
-             stalled: bool = False, json_output: bool = False) -> None:
-    """Prints jobs from daemon_jobs in state.db; --all includes done/failed; --watch refreshes."""
+             stalled: bool = False, json_output: bool = False,
+             verify: bool = False) -> None:
+    """Prints jobs from daemon_jobs in state.db; --all includes done/failed; --watch refreshes.
+
+    gh:#5930: the render path performs local-only reconciliation by default
+    (no `gh` subprocess). Pass ``verify=True`` (``synlynk jobs --verify`` or
+    ``SYNLYNK_JOBS_LIVE_VERIFY=1``) to opt into live GitHub verification.
+    """
     import time as _time
+    live_verify = _jobs_live_verify_requested(explicit=True if verify else None)
 
     if summary:
         if json_output:
@@ -6448,7 +6597,12 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             print(f"No summary for {summary} -- job may still be running or predates this feature")
             return
         with open(summary_path) as f:
-            print(f.read(), end="")
+            summary_text = f.read()
+            print(summary_text, end="" if summary_text.endswith("\n") else "\n")
+        from synlynk.scan import format_scan_delta
+        scan_delta = format_scan_delta()
+        if scan_delta:
+            print(scan_delta)
         return
 
     if stalled:
@@ -6503,7 +6657,8 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             return "?"
 
     def _render_legacy_jobs() -> None:
-        _pkg("_reconcile_jobs")()
+        if live_verify:
+            _pkg("_reconcile_jobs")()
         jobs = _load_jobs()
         if not jobs:
             print("No jobs found. Use `synlynk dispatch <agent> --task <task>` to start one.")
@@ -6533,7 +6688,7 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
             _reconcile_typed_purpose(conn_for_purpose)
         finally:
             conn_for_purpose.close()
-        _pkg("_reconcile_daemon_jobs")()
+        _pkg("_reconcile_daemon_jobs")(allow_network=live_verify)
         conn = _pkg("_get_db")()
         if json_output:
             try:
@@ -6548,10 +6703,17 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 conn.close()
             return
         routing_sql = ""
+        blocked_by_job = {}
         try:
             job_cols = {row[1] for row in conn.execute("PRAGMA table_info(daemon_jobs)")}
             if {"requested_harness", "actual_harness"} <= job_cols:
                 routing_sql = ", requested_harness, actual_harness"
+            if "blocked_reason" in job_cols:
+                blocked_by_job = dict(conn.execute(
+                    "SELECT job_id, blocked_reason FROM daemon_jobs "
+                    "WHERE status='failed' AND blocked_reason LIKE ?",
+                    (f"{PREFLIGHT_BLOCKED}:%",),
+                ))
         except Exception:
             routing_sql = ""
         try:
@@ -6666,6 +6828,8 @@ def cmd_jobs(all_jobs: bool = False, watch: bool = False, summary: Optional[str]
                 f"{color}{status:22}{_RESET}  {ctx:6}  {age:8}  {exit_str:4}  "
                 f"{gh_write_display:^8} {verify_display:7}  {evidence_display}{route}"
             )
+            if job_id in blocked_by_job:
+                print(f"    {blocked_by_job[job_id]}")
 
     if watch:
         try:

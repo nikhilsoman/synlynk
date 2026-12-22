@@ -1,0 +1,22 @@
+diff --git a/synlynk/coldstart.py b/synlynk/coldstart.py
+index 2065a0b2..cff24817 100644
+--- a/synlynk/coldstart.py
++++ b/synlynk/coldstart.py
+@@ -158,6 +158,17 @@ def _run_new_project_flow(answers: dict) -> None:
+             + (f" Preferred implementer: {answers['preferred_implementer']}."
+                if answers["preferred_implementer"] else ""),
+         )
++        
++        roadmap_path = os.path.join("project-docs", "roadmap.md")
++        if os.path.exists(roadmap_path):
++            with open(roadmap_path) as f:
++                roadmap_content = f.read()
++            roadmap_content = roadmap_content.replace(
++                "| v0.1.0 | Initial release |",
++                f"| {version} | {answers['goal']} |"
++            )
++            with open(roadmap_path, 'w') as f:
++                f.write(roadmap_content)
+ 
+     print(f"\nSetup complete. Next: run `synlynk dispatch {answers['preferred_implementer'] or '<agent>'} "
+           f"--task \"{answers['goal']}\"` to start building against {version}.")

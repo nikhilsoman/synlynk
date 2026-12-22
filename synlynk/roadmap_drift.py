@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import re
 from typing import Any
@@ -15,6 +16,69 @@ _GOVERNING_GOAL_LINE_RE = re.compile(r"Governing Goals?:", re.IGNORECASE)
 # Header fields are always near the top of a spec/plan; avoid false positives
 # from goal_id tokens appearing deep in prose or examples later in the file.
 _HEADER_SCAN_LINES = 40
+
+# A goal that is already finished or retired is history, not drift. Both
+# DECISION_GOAL_UNPLACED and ARC_NO_DECISION exempt these statuses, so the
+# predicate lives here rather than being spelled out twice (gh:#5962, #5972).
+_SETTLED_GOAL_STATUSES = ("done", "historical")
+
+# Derived roadmap_arcs.status values that mean the arc is already delivered
+# (see db_schema._ROADMAP_ARCS_VIEW, which computes 'shipped' once every goal
+# under the arc is done/shipped).
+_SETTLED_ARC_STATUSES = ("shipped",)
+
+
+def _settled_goal_status_sql(alias: str = "g") -> str:
+    """Return a SQL predicate that is true only for a non-settled goal row."""
+    values = ",".join(f"'{status}'" for status in _SETTLED_GOAL_STATUSES)
+    return f"{alias}.status NOT IN ({values})"
+
+
+def _settled_arc_status_sql(alias: str = "ra") -> str:
+    """Return a SQL predicate that is true only for a non-delivered arc row."""
+    values = ",".join(f"'{status}'" for status in _SETTLED_ARC_STATUSES)
+    return f"COALESCE({alias}.status, '') NOT IN ({values})"
+
+
+def resolve_decision_files(conn, repo_root: str, paths: list[str]) -> tuple[set[str], list[str]]:
+    """Resolve ID-free decision files by topic or their generated filename."""
+    rows = conn.execute("SELECT decision_id, topic, date FROM decisions").fetchall()
+    resolved: set[str] = set()
+    unresolved: list[str] = []
+    for path in paths:
+        try:
+            with open(os.path.join(repo_root, path), encoding="utf-8") as stream:
+                content = stream.read()
+        except (OSError, UnicodeError):
+            unresolved.append(path)
+            continue
+        topic = None
+        if path.endswith(".json"):
+            try:
+                data = json.loads(content)
+                topic = data.get("topic") if isinstance(data, dict) else None
+            except ValueError:
+                pass
+        else:
+            match = re.search(r"(?m)^topic:\s*(.+)$", content)
+            if match:
+                topic = match.group(1).strip().strip('"\'')
+            else:
+                match = re.search(r"(?m)^## Topic\s*\n([^\n]+)", content)
+                if match:
+                    topic = match.group(1).strip()
+        matches = {decision_id for decision_id, row_topic, _ in rows if topic and row_topic == topic}
+        if not matches and not topic:
+            basename = os.path.basename(path)
+            for decision_id, row_topic, date in rows:
+                slug = re.sub(r"[^a-zA-Z0-9]+", "-", row_topic.lower())[:40].strip("-")
+                if os.path.splitext(basename)[0] == f"{date}-{slug}":
+                    matches.add(decision_id)
+        if len(matches) == 1:
+            resolved.update(matches)
+        else:
+            unresolved.append(path)
+    return resolved, unresolved
 
 
 def find_spec_goal_drift(
@@ -94,10 +158,14 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
 
     Three finding kinds:
     - DECISION_GOAL_UNPLACED: an approved decision links a goal whose
-      placement_status is not 'placed' (the goal was never actually put
-      on the roadmap)
-    - ARC_NO_DECISION: a roadmap arc claims a goal_id with no backing
-      approved decision (the arc's authority is unverifiable)
+      placement_status is neither 'placed' nor 'post_launch' and whose
+      status is neither 'done' nor 'historical'
+    - ARC_NO_DECISION: an active or planned roadmap arc claims a goal_id
+      with no backing approved decision (the arc's authority is
+      unverifiable). Arcs whose derived status is 'shipped' and arcs whose
+      claimed goal is itself 'done' or 'historical' are exempt — settled
+      work predates the gate and is not actionable drift (gh:#5962 Q1,
+      mirroring the exemption DECISION_GOAL_UNPLACED already has in #5972).
     - DECISION_GOAL_MISSING: a decision's goal_id does not resolve in
       goals at all. The decisions.goal_id foreign key normally prevents
       this, but it is checked defensively in case FK enforcement was
@@ -114,7 +182,8 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
     unplaced_rows = conn.execute(
         "SELECT d.decision_id, d.goal_id, g.placement_status "
         "FROM decisions d JOIN goals g ON g.goal_id = d.goal_id "
-        "WHERE d.goal_id IS NOT NULL AND g.placement_status != 'placed'"
+        "WHERE d.goal_id IS NOT NULL AND g.placement_status NOT IN ('placed','post_launch') "
+        f"AND {_settled_goal_status_sql('g')}"
     ).fetchall()
     for decision_id, goal_id, placement_status in unplaced_rows:
         findings.append(
@@ -124,14 +193,19 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
                 "goal_id": goal_id,
                 "detail": (
                     f"decision {decision_id} links goal {goal_id}, but that goal's "
-                    f"placement_status is {placement_status!r} (not 'placed')"
+                    f"placement_status is {placement_status!r} (neither 'placed' nor 'post_launch')"
                 ),
             }
         )
 
+    # LEFT JOIN, not JOIN: an arc claiming a goal_id that does not resolve in
+    # goals at all is still unverifiable authority and must stay flagged.
     no_decision_rows = conn.execute(
         "SELECT ra.version, ra.goal_id FROM roadmap_arcs ra "
+        "LEFT JOIN goals g ON g.goal_id = ra.goal_id "
         "WHERE ra.goal_id IS NOT NULL "
+        f"AND {_settled_arc_status_sql('ra')} "
+        f"AND (g.goal_id IS NULL OR {_settled_goal_status_sql('g')}) "
         "AND NOT EXISTS ("
         "  SELECT 1 FROM decisions d WHERE d.goal_id = ra.goal_id AND d.status = 'approved'"
         ")"
@@ -183,3 +257,41 @@ def classify_roadmap_drift(
         return "pass", "no roadmap drift detected"
     summary = "; ".join(f["detail"] for f in findings)
     return "warn", summary
+
+
+def backlog_disposition_report(conn) -> list[dict[str, Any]]:
+    """Return deterministic dispositions for active stories needing review.
+
+    Completed stories and stories with both a goal and GitHub issue are already
+    accounted for and are omitted.  The remaining rows are the auditable v0.29
+    consolidation surface; no state is mutated.
+    """
+    rows = conn.execute(
+        "SELECT story_id, title, status, goal_id, gh_issue, superseded_by "
+        "FROM stories WHERE COALESCE(status, 'open') NOT IN "
+        "('done', 'closed', 'archived', 'cancelled') "
+        "AND (superseded_by IS NOT NULL OR goal_id IS NULL OR gh_issue IS NULL) "
+        "ORDER BY story_id"
+    ).fetchall()
+    report: list[dict[str, Any]] = []
+    for story_id, title, status, goal_id, gh_issue, successor_id in rows:
+        if successor_id:
+            disposition = "superseded"
+        elif goal_id is None and gh_issue is None:
+            disposition = "needs_goal_and_issue"
+        elif goal_id is None:
+            disposition = "needs_goal"
+        else:
+            disposition = "needs_issue"
+        report.append(
+            {
+                "story_id": story_id,
+                "title": title,
+                "status": status,
+                "goal_id": goal_id,
+                "gh_issue": gh_issue,
+                "successor_id": successor_id,
+                "disposition": disposition,
+            }
+        )
+    return report

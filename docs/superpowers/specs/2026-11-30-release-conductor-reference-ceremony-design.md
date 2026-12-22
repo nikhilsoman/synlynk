@@ -13,8 +13,7 @@ and Agent Studio charters can bind them. That issue describes a container. It do
 not describe what a ceremony *is* as a concrete, loadable artifact, and nothing in
 the repo yet demonstrates one.
 
-This story (#3011) closes that gap by shipping the **first** ceremony, end to end,
-as the authoring exemplar everything else in the canon is copied from. The subject
+This story (#3011) adds a worked reference ceremony to the existing skill pack. The subject
 chosen is `release-conductor`, because the release workflow is the workspace's most
 procedurally dense ceremony and the one where synlynk's own instruction files are
 most spread out: the Named Release Policy lives in global `CLAUDE.md`, the README
@@ -69,9 +68,10 @@ Stage 0", on `using-synlynk` being kept deliberately thin).
 
 ### Authoring invariants (mechanically enforced)
 
-Enforced by `tests/test_ceremony_skills.py`, which runs over *every* ceremony in the
-tree, not just this one — so the exemplar's contract is inherited by construction
-rather than by reviewer diligence:
+`tests/test_ceremony_skills.py` enforces the following checks for each skill
+that declares `ceremony-contract: v1` in its SKILL.md frontmatter. The suite
+requires release-conductor to opt in so the exemplar always runs through the
+checks.
 
 | # | Invariant | Why |
 |---|---|---|
@@ -101,19 +101,11 @@ skills/synlynk/release-conductor/
     failure-modes.md
 ```
 
-`skills/synlynk/` is the canonical tree already approved in the synlynk-Native Skill
-design (2026-11-18), whose Stage 0 has not yet been implemented — the directory does
-not exist on `main` today. This story therefore *creates* the tree's first occupant.
-
-Deliberate consequence: until Stage 0 lands, there are no plugin manifests and no
-`SessionStart` hook, so this skill is not auto-discovered by any harness. It is
-reachable by a human and by synlynk's own tooling, and it exists primarily as the
-worked example Stage 0's 17 skills are authored against. That is the intended
-sequencing — authoring 17 skills before one of them has been proven end to end is the
-build-before-value path.
-
-`release-conductor` is additive to Stage 0's 17-skill list, not a replacement for any
-of them. No forked superpowers ceremony covers releases.
+`skills/synlynk/` is the canonical tree approved in the synlynk-Native Skill
+design (2026-11-18). Main already has 18 skills in this pack, so the
+release conductor joins the existing Stage 0 skill content. The ceremony
+checks apply as skills opt into the contract. Installation and discovery
+follow the pack's own integration.
 
 ## Alternatives considered
 

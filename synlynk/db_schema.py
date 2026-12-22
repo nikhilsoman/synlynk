@@ -42,6 +42,43 @@ CREATE TABLE IF NOT EXISTS greenfield_sessions (
 CREATE INDEX IF NOT EXISTS idx_greenfield_project ON greenfield_sessions(project_name);
 """
 
+COORDINATOR_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS coordinator_meta (
+        key TEXT PRIMARY KEY NOT NULL,
+        value TEXT NOT NULL
+    )""",
+    """CREATE TABLE IF NOT EXISTS work_items (
+        work_item_id TEXT PRIMARY KEY NOT NULL,
+        product_id TEXT,
+        repository TEXT
+    )""",
+    """CREATE TABLE IF NOT EXISTS work_item_aliases (
+        alias TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        work_item_id TEXT NOT NULL REFERENCES work_items(work_item_id),
+        PRIMARY KEY (alias, kind, work_item_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS attempts (
+        attempt_id TEXT PRIMARY KEY NOT NULL,
+        work_item_id TEXT NOT NULL REFERENCES work_items(work_item_id),
+        purpose TEXT NOT NULL,
+        incarnation TEXT NOT NULL,
+        seq INTEGER NOT NULL UNIQUE,
+        token TEXT NOT NULL UNIQUE,
+        owner_session TEXT NOT NULL,
+        request_key TEXT NOT NULL UNIQUE,
+        status TEXT NOT NULL,
+        branch TEXT,
+        harness TEXT,
+        pid INTEGER,
+        heartbeat_at TEXT,
+        expires_at TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS ux_attempts_active
+        ON attempts(work_item_id, purpose) WHERE status = 'active'""",
+)
+
+
 _DB_SCHEMA = """
 CREATE TABLE IF NOT EXISTS stories (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -255,7 +292,7 @@ CREATE TABLE IF NOT EXISTS daemon_jobs (
     resolved_model TEXT,
     task_type TEXT,
     task_type_explicit INTEGER,
-    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other')),
+    purpose TEXT CHECK (purpose IS NULL OR purpose IN ('implementation', 'review', 'other', 'shadow_review')),
     requested_harness TEXT,
     actual_harness TEXT,
     fallback_reason TEXT,
@@ -690,6 +727,7 @@ SELECT
     ELSE 'planned'
   END AS computed_status,
   MIN(deadline) AS target_date,
+  MAX(arc_release_anchor) AS release_anchor,
   COALESCE(
     (SELECT goal_id FROM goals g WHERE g.arc_version = goals.arc_version AND g.phase_title IS NULL ORDER BY g.id LIMIT 1),
     MIN(goal_id)
@@ -748,17 +786,19 @@ _ROADMAP_TRIGGERS = """
 CREATE TRIGGER IF NOT EXISTS trg_roadmap_arcs_insert
 INSTEAD OF INSERT ON roadmap_arcs
 BEGIN
-  INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status)
+  INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, arc_release_anchor, placement_status)
   VALUES (
     COALESCE(NEW.goal_id, 'arc-goal-' || hex(randomblob(4))),
     COALESCE(NEW.title, NEW.version),
     'Outcome for ' || NEW.version,
     CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE COALESCE(NEW.status, 'active') END,
     NEW.version,
+    NEW.release_anchor,
     'placed'
   )
   ON CONFLICT(goal_id) DO UPDATE SET
     arc_version = excluded.arc_version,
+    arc_release_anchor = excluded.arc_release_anchor,
     placement_status = 'placed',
     status = excluded.status,
     outcome = CASE WHEN excluded.outcome != excluded.arc_version THEN excluded.outcome ELSE goals.outcome END;
@@ -768,7 +808,8 @@ CREATE TRIGGER IF NOT EXISTS trg_roadmap_arcs_update
 INSTEAD OF UPDATE ON roadmap_arcs
 BEGIN
   UPDATE goals
-  SET status = CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE NEW.status END
+  SET status = CASE WHEN NEW.status = 'in_progress' THEN 'active' ELSE NEW.status END,
+      arc_release_anchor = COALESCE(NEW.release_anchor, arc_release_anchor)
   WHERE arc_version = OLD.version;
 END;
 
@@ -965,6 +1006,7 @@ def ensure_derived_roadmap_views(conn) -> None:
     cols = {row[1] for row in conn.execute("PRAGMA table_info(goals)")}
     for col, defn in (
         ("arc_version", "TEXT"),
+        ("arc_release_anchor", "TEXT"),
         ("phase_title", "TEXT"),
         ("placement_status", "TEXT"),
         ("arc_uid", "TEXT"),

@@ -1,0 +1,15 @@
+diff --git a/synlynk/cli.py b/synlynk/cli.py
+index a35ba892..ecaee129 100644
+--- a/synlynk/cli.py
++++ b/synlynk/cli.py
+@@ -2234,6 +2234,10 @@ def main(argv=None) -> None:
+         return
+     fast_entrypoint = _package._FAST_CLI
+     selected_command = _command_from_argv(cli_tokens)
++    # Session hooks call `synlynk hook <agent> <event>`. This checkout has no
++    # dispatcher yet; exit 0 so a missing handler cannot keep the session open.
++    if selected_command == "hook":
++        return
+     if cli_tokens and cli_tokens[0] == "help":
+         parser = build_parser(selected_command="help" if fast_entrypoint else None)
+         args = parser.parse_args(cli_tokens)

@@ -38,27 +38,23 @@ gh issue list --search "[Proposal] v0.41.0 in:title" --state all
 
 Close duplicates against the original rather than the newest.
 
-## Stale version from a leftover approval ticket (gh:#5411)
+## Stale approval tickets and partial publication (gh:#5411)
 
-The automated post-release trigger does **not** pass the current version. It reads
-the most recently *inserted* `release_proposal` approval ticket
-(`ORDER BY rowid DESC LIMIT 1`) and uses that row's `story_id` as the release
-version, with no check that it is still `>=` the committed `VERSION` and no
-"already ran for this version" guard.
+Historically, a leftover ticket caused the trigger to regenerate collateral for
+an older release. Today `check_and_trigger_post_release()` supersedes a ticket
+when its version predates the repository VERSION. The legacy candidate-less
+path also checks for an existing release commit and skips the SOP if it finds
+one. On current main the publication gate refuses candidate-less runs before
+that legacy branch is reached. A committed release is therefore not evidence
+that the daemon published it or that retrying will publish it.
 
-Symptom seen in the wild: `README.md`, the generated doc bundles, their PDFs, the
-book EPUB/PDF and `website/src/_data/release.json` all regenerated with **0.38.0**
-baked in while the shipped release was **0.38.3** — a pure regression, plus a
-duplicated `<!-- commands:start -->` marker in `README.md`. It was caught only
-because the working tree was dirty on `main` and never committed.
-
-**What to do:**
-
-- If collateral regenerates with the wrong version string, **do not commit it.**
-  Discard and re-run with the version stated explicitly.
-- Always pass the version to post-release tooling rather than letting it infer one.
-- A duplicated `<!-- commands:start -->` marker in `README.md` is a signature of this
-  bug, not an unrelated formatting glitch.
+If collateral carries the wrong version, leave it uncommitted and compare the
+committed VERSION, release SHA, tag target and GitHub Release with the intended
+version. Inspect the ticket and SOP results separately. Database closeout can
+be attempted after recorded step failures on the legacy path, so verify
+publication and collateral before treating a shipped row as completion. Any
+authorized retry must use the verified commit and explicit version and satisfy
+the publication gate.
 
 ## Host-dependent asset compilation (gh:#4651)
 
@@ -67,9 +63,9 @@ the host. Without them the ceremony reports `ok=False` while the release itself
 proceeds, because a ceremony failure inside a cut is a notice rather than an abort.
 
 **What to do:** on a host without those binaries, skip asset builds deliberately
-rather than letting them fail, so the error list still means something. Never read
-"release cut successfully" as "collateral is synchronized" — they are separate
-claims printed by the same command.
+with the standalone `synlynk marketing ceremony --skip-build` option. This also
+skips static website build verification. Verify the static build separately on
+a capable host before recording collateral as verified.
 
 ## Blog date drift and stale public surfaces (LIVE-12)
 

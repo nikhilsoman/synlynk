@@ -700,7 +700,7 @@ def test_dispatch_agent_gh_write_raises_without_resolvable_role(tmp_path, isolat
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
         raising=False,
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
 
     with pytest.raises(RuntimeError, match="--requires-gh-write"):
         dispatch_mod.dispatch_agent(
@@ -730,7 +730,7 @@ def test_dispatch_agent_gh_write_resolves_explicit_role_flag(tmp_path, isolated_
         "_dispatch_capability_preflight",
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})()
     )
@@ -760,7 +760,7 @@ def test_dispatch_agent_non_gh_write_still_defaults_role_to_dev(tmp_path, isolat
         lambda *a, **kw: {"passed": True, "sentinel": None, "reason": None},
         raising=False,
     )
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})()
     )
@@ -849,16 +849,18 @@ def test_resolve_dispatch_permissions_returns_role_defaults():
 
 
 def test_gh_write_harness_priority_follows_measured_quality():
-    """2026-10-14 capability_ratings: codex, grok, claude, agy."""
+    """2026-10-14 capability_ratings: codex, grok, claude, agy. Muse is appended
+    last (2026-12-10 owner decision: onboarded at par, but unmeasured)."""
     from synlynk.dispatch import _GH_WRITE_HARNESS_PRIORITY, _harness_for_org_role
     from synlynk.policy import DEFAULT_WORKSPACE_POLICY
 
-    assert _GH_WRITE_HARNESS_PRIORITY == ("codex", "grok", "claude", "agy")
+    assert _GH_WRITE_HARNESS_PRIORITY == ("codex", "grok", "claude", "agy", "muse")
     baselines_map = {
         "agy": {"roles": ["builder"], "can_gh_write": True},
         "claude": {"roles": ["builder"], "can_gh_write": True},
         "codex": {"roles": ["builder"], "can_gh_write": True},
         "grok": {"roles": ["builder"], "can_gh_write": True},
+        "muse": {"roles": ["builder"], "can_gh_write": True},
     }
     picked = _harness_for_org_role("dev", baselines_map, requires_gh_write=True)
     assert picked == "codex"
@@ -938,7 +940,7 @@ def test_dispatch_agent_gh_write_auto_implies_run_shell(tmp_path, isolated_db, m
     monkeypatch.setattr(dispatch_mod, "_permissions_to_flags", fake_permissions_to_flags)
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", lambda *a, **kw: ({}, None))
     monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", lambda role: "test-gh-token")
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod,
         "_dispatch_capability_preflight",
@@ -973,7 +975,7 @@ def test_dispatch_agent_non_gh_write_does_not_add_run_shell(tmp_path, isolated_d
 
     monkeypatch.setattr(dispatch_mod, "_permissions_to_flags", fake_permissions_to_flags)
     monkeypatch.setattr(dispatch_mod, "_build_subprocess_env", lambda *a, **kw: ({}, None))
-    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc")
+    monkeypatch.setattr(synlynk, "resolve_or_create_story_id", lambda *a, **kw: "story-adhoc-1")
     monkeypatch.setattr(
         dispatch_mod,
         "_dispatch_capability_preflight",
@@ -1067,8 +1069,10 @@ def test_preflight_allows_agy_dangerously_skip_permissions_flag(tmp_path, monkey
     import time
 
     import synlynk
+    import synlynk.dispatch as dispatch
     from synlynk import _preflight_dispatch
     monkeypatch.setattr(socket.socket, "connect", lambda self, addr: None)
+    monkeypatch.setattr(dispatch, "_preflight_auth_check", lambda *args, **kwargs: None)
 
     db = sqlite3.connect(str(tmp_path / "state.db"))
     synlynk._migrate_db(db)
@@ -2167,8 +2171,13 @@ def test_identity_init_command_prints_key_path(project_dir, monkeypatch, capsys)
 
 def test_upgrade_reports_up_to_date(monkeypatch, capsys):
     fake_gh = type('R', (), {
-        'stdout': f"v{synlynk.VERSION}\n",
+        'stdout': json.dumps([[{
+            "tag_name": f"v{synlynk.VERSION}",
+            "draft": False,
+            "prerelease": False,
+        }]]),
         'returncode': 0,
+        'stderr': '',
     })()
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: fake_gh)
     synlynk.upgrade()
@@ -2181,8 +2190,17 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(synlynk, "_detect_install_type", lambda: "script")
+    monkeypatch.setattr(synlynk, "_ensure_vizor_daemon_installed", lambda: None)
 
-    fake_gh_result = types.SimpleNamespace(returncode=0, stdout="v99.0.0\n")
+    fake_gh_result = types.SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps([[{
+            "tag_name": "v99.0.0",
+            "draft": False,
+            "prerelease": False,
+        }]]),
+        stderr="",
+    )
 
     def fake_run(cmd, **kwargs):
         call_log.append(cmd)
@@ -2204,7 +2222,10 @@ def test_upgrade_auto_installs_new_version(tmp_path, monkeypatch, capsys):
     assert "upgrading" in captured.out
     assert "script install is retired" in captured.out
     assert call_log[0][0] == "gh"
-    assert call_log == [["gh", "api", "repos/nikhilsoman/synlynk/releases/latest", "--jq", ".tag_name"]]
+    assert call_log == [[
+        "gh", "api", "--paginate", "--slurp",
+        "repos/{owner}/{repo}/releases?per_page=100",
+    ]]
 
 def test_upgrade_handles_network_error(monkeypatch, capsys):
     monkeypatch.setattr(synlynk.subprocess, 'run', lambda *a, **kw: (_ for _ in ()).throw(Exception("no gh")))
@@ -2324,6 +2345,96 @@ def test_init_writes_synlynk_config_solo_by_default(tmp_path, monkeypatch):
     data = json.loads(config_path.read_text())
     assert data["mode"] == "solo"
     assert data["version"] == synlynk.VERSION
+
+
+def test_init_persists_explicit_issue_tracking_mode(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert workspace["issue_tracking"] == "both"
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_persist_issue_tracking_updates_workspace_config(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(
+        json.dumps({"schema_version": 1, "issue_tracking": "state_db_only"})
+    )
+
+    assert synlynk.persist_issue_tracking("github") == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert not (tmp_path / ".synlynk" / "config.json").exists()
+
+
+def test_persist_issue_tracking_auto_detects_when_workspace_omits_policy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+
+    assert synlynk.persist_issue_tracking() == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+
+
+def test_init_preserves_issue_tracking_without_force_or_option(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    synlynk.init(issue_tracking="both")
+    synlynk.init()
+    assert synlynk.load_config()["issue_tracking"] == "both"
+
+
+def test_resolve_issue_tracking_rejects_invalid_value():
+    with pytest.raises(ValueError, match="issue_tracking must be one of"):
+        synlynk.resolve_issue_tracking("invalid")
+
+
+def test_init_auto_selects_github_issue_tracking_for_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_force_init_keeps_issue_tracking_consistent_across_config_files(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: ("org", "repo"))
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "workspace.json").write_text(json.dumps({"schema_version": 1}))
+
+    synlynk.init(force=True, non_interactive=True, agents=[], quiet=True)
+
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    workspace = json.loads((tmp_path / ".synlynk" / "workspace.json").read_text())
+    assert config["issue_tracking"] == "github"
+    assert workspace["issue_tracking"] == "github"
+    assert synlynk.load_config()["issue_tracking"] == "github"
+
+
+def test_init_auto_selects_state_db_only_without_github_remote(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    monkeypatch.setattr(synlynk, "detect_remote_owner_repo", lambda: (None, None))
+    synlynk.init()
+    config = json.loads((tmp_path / ".synlynk" / "config.json").read_text())
+    assert config["issue_tracking"] == "state_db_only"
 
 
 def test_init_writes_synlynk_config_team_mode(tmp_path, monkeypatch):
@@ -4474,7 +4585,7 @@ def test_dispatch_agent_claude_uses_scoped_permissions_by_default(project_dir, m
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
 
     sl.dispatch_agent("claude", "implement auth fix", story_id="14")
-    shell_cmd = captured["cmd"][2]
+    shell_cmd = captured["cmd"][-1]
     assert "--allowedTools" in shell_cmd
     assert "--dangerously-skip-permissions" not in shell_cmd
 
@@ -4498,7 +4609,7 @@ def test_dispatch_agent_claude_skip_permissions_is_explicit_opt_in(project_dir, 
     sl.dispatch_agent(
         "claude", "implement auth fix", story_id="14", skip_permissions=True
     )
-    assert "--dangerously-skip-permissions" in captured["cmd"][2]
+    assert "--dangerously-skip-permissions" in captured["cmd"][-1]
 
 
 def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
@@ -4520,8 +4631,8 @@ def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4559,8 +4670,8 @@ def test_grok_fallback_permission_mode(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4598,8 +4709,8 @@ def test_grok_dispatch_single_flag_placed_before_prompt(project_dir, monkeypatch
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -4664,8 +4775,8 @@ def test_agy_dispatch_prompt_flag_after_other_flags(project_dir, monkeypatch):
             return 0
 
     def fake_popen(cmd, **kw):
-        if cmd and cmd[0] == "sh":
-            captured["cmd"] = cmd
+        if cmd[-3:-1] == ["sh", "-c"]:
+            captured["cmd"] = cmd[-3:]
         return FakeProc()
 
     monkeypatch.setattr(sl.subprocess, "Popen", fake_popen)
@@ -5135,9 +5246,10 @@ def test_generate_todo_md_marks_done_stories(project_dir):
     assert "- [x]" in todo
 
 
-def test_cmd_story_create_generates_todo_md(project_dir):
-    """cmd_story_create automatically regenerates todo.md."""
+def test_cmd_story_create_generates_todo_md_with_opt_in(project_dir, monkeypatch):
     import synlynk as sl
+
+    monkeypatch.setenv("SYNLYNK_DEFER_TODO_MD", "0")
     sl.cmd_story_create("Auto-sync check")
     todo = (project_dir / "project-docs" / "todo.md").read_text()
     assert "Auto-sync check" in todo
@@ -5160,6 +5272,7 @@ def test_generate_todo_md_writes_only_to_current_worktree(git_worktree_repo, tmp
     monkeypatch.chdir(job / "project-docs")
 
     sl.cmd_story_create("Generated docs stay in the calling worktree")
+    sl._generate_todo_md()
 
     assert "Generated docs stay in the calling worktree" in job_todo.read_text()
     assert main_todo.read_text() == original
@@ -5459,7 +5572,7 @@ def test_cmd_jobs_watch_handles_render_errors(project_dir, monkeypatch, capsys):
     def fake_sleep(_seconds):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda: None)
+    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda *a, **kw: None)
     monkeypatch.setattr(sl, "_get_db", lambda: FakeConn())
     monkeypatch.setattr(sl.time, "sleep", fake_sleep)
 
@@ -6845,6 +6958,29 @@ def test_decide_record_uses_unique_stem_for_slug_collision(project_dir, monkeypa
         f"{prefix} 1", f"{prefix} 2"
     }
 
+
+def test_decide_record_regeneration_reuses_existing_stem(project_dir, monkeypatch):
+    """Regenerating one decision updates its files instead of allocating another stem."""
+    import synlynk
+
+    monkeypatch.setattr(
+        synlynk,
+        "_run_agent_sync",
+        lambda agent, prompt, timeout=120: "Analysis. Decision: proceed.",
+    )
+    synlynk.cmd_decide("Architecture choice", panel=["claude"], record=True)
+    conn = synlynk._get_db()
+    decision_id = conn.execute(
+        "SELECT decision_id FROM decisions WHERE topic=?", ("Architecture choice",)
+    ).fetchone()[0]
+    conn.close()
+
+    synlynk._write_decision_record_md(decision_id)
+
+    decisions_dir = project_dir / "project-docs" / "decisions"
+    assert len(list(decisions_dir.glob("*.md"))) == 1
+    assert len(list(decisions_dir.glob("*.json"))) == 1
+
 def test_decide_json_has_decision_id(project_dir, monkeypatch):
     import synlynk, json as _json
     monkeypatch.setattr(synlynk, "_run_agent_sync",
@@ -7275,7 +7411,7 @@ def test_reconcile_jobs_uses_model_rate_table_for_completed_job_cost(project_dir
 
     sl._reconcile_jobs()
 
-    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.015) + (200 / 1000 * 0.075))
+    assert captured["cost_usd"] == pytest.approx((1000 / 1000 * 0.005) + (200 / 1000 * 0.025))
 
 
 def test_dispatch_ready_jobs_respects_max_parallel(project_dir, monkeypatch):
@@ -7372,10 +7508,10 @@ def test_dispatch_ready_jobs_launches_queued_job(project_dir, monkeypatch):
 
     monkeypatch.setattr(synlynk.subprocess, "Popen", fake_popen)
     synlynk._dispatch_ready_jobs(max_parallel=4)
-    # Only the agent shell spawn counts; dispatch_agent may also Popen via
-    # subprocess.run for probe/git helpers on the same code path.
-    shell_launches = [c for c in launched if c and c[0] == "sh"]
-    assert len(shell_launches) == 1
+    worker_launches = [cmd for cmd in launched if len(cmd) > 1 and
+                       cmd[1].endswith("/coordinator_worker.py")]
+    assert len(worker_launches) == 1
+    assert worker_launches[0][2:4] == ["sh", "-c"]
 
     conn2 = synlynk._get_db()
     row = conn2.execute(
@@ -7502,6 +7638,12 @@ def test_dispatch_ready_jobs_commits_per_job(project_dir, monkeypatch):
             commits_after_update.append(self._updates_since_commit)
             self._updates_since_commit = 0
             self._real.commit()
+
+        def executemany(self, sql, params):
+            return self._real.executemany(sql, params)
+
+        def rollback(self):
+            self._real.rollback()
 
         def fetchone(self):
             return self._real.fetchone()
@@ -8312,6 +8454,36 @@ def test_agent_discovery_defaults_includes_grok():
     import synlynk, os
     assert "grok" in synlynk.AGENT_DISCOVERY_DEFAULTS
     assert synlynk.AGENT_DISCOVERY_DEFAULTS["grok"] == os.path.expanduser("~/.grok")
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS)["grok"] == os.path.expanduser("~/.grok")
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == os.path.expanduser("~/.grok")
+    assert repr(synlynk.AGENT_DISCOVERY_DEFAULTS)[0] == "{"
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS == dict(synlynk.AGENT_DISCOVERY_DEFAULTS)
+
+
+def test_isolate_user_home_fixture_sets_both_home_variables():
+    from pathlib import Path
+
+    assert os.environ["HOME"].endswith("isolated-home")
+    assert os.environ["USERPROFILE"] == os.environ["HOME"]
+    assert Path.home() == Path(os.environ["HOME"])
+    assert os.path.expanduser("~") == os.environ["HOME"]
+
+
+def test_isolate_user_home_fixture_keeps_tmp_path_empty(tmp_path):
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_lazy_agent_discovery_defaults_follow_home_changes(monkeypatch, tmp_path):
+    import synlynk
+
+    first_home = tmp_path / "first"
+    second_home = tmp_path / "second"
+    monkeypatch.setenv("HOME", str(first_home))
+    assert synlynk.AGENT_DISCOVERY_DEFAULTS.get("grok") == str(first_home / ".grok")
+    monkeypatch.setenv("HOME", str(second_home))
+    assert dict(synlynk.AGENT_DISCOVERY_DEFAULTS.items())["grok"] == str(second_home / ".grok")
+    assert {**synlynk.AGENT_DISCOVERY_DEFAULTS}["grok"] == str(second_home / ".grok")
 
 
 def test_probe_grok_version(tmp_path, monkeypatch):
@@ -8518,32 +8690,20 @@ def test_hc_instruction_files_warn(tmp_path, monkeypatch):
 
 
 def test_hc_version_current_up_to_date(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": f"v{synlynk.VERSION}"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: synlynk.VERSION)
     result = synlynk._hc_version_current()
     assert result.status == "ok"
     assert "up to date" in result.message
 
 
 def test_hc_version_current_update_available(monkeypatch):
-    import synlynk, json as _json
-    import urllib.request as _req
-
-    class FakeResp:
-        def __init__(self): self._data = _json.dumps({"tag_name": "v99.0.0"}).encode()
-        def read(self): return self._data
-        def __enter__(self): return self
-        def __exit__(self, *a): pass
-
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: FakeResp())
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: "99.0.0")
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "99.0.0" in result.message
@@ -8551,8 +8711,10 @@ def test_hc_version_current_update_available(monkeypatch):
 
 
 def test_hc_version_current_offline(monkeypatch):
-    import synlynk, urllib.error, urllib.request as _req
-    monkeypatch.setattr(_req, "urlopen", lambda *a, **kw: (_ for _ in ()).throw(urllib.error.URLError("offline")))
+    import importlib
+    import synlynk
+    upgrade_mod = importlib.import_module("synlynk.upgrade")
+    monkeypatch.setattr(upgrade_mod, "resolve_max_semver_release_tag", lambda timeout=5: None)
     result = synlynk._hc_version_current()
     assert result.status == "warn"
     assert "offline" in result.message.lower() or "timeout" in result.message.lower()

@@ -73,10 +73,37 @@ def test_governs_dispatch_preflight_observe_does_not_block_unplaced_phase(tmp_pa
     assert "goal has no placed roadmap phase" in output
 
 
-def test_governs_dispatch_preflight_enforce_blocks_unplaced_phase(tmp_path, monkeypatch):
+def test_governs_dispatch_preflight_enforce_linked_goal_does_not_block_unplaced_phase_by_default(tmp_path, monkeypatch, capsys):
+    """gh:#5647/§6 — require_linked_goal_mode=enforce no longer implies placement blocking."""
     from synlynk.dispatch import _preflight_dispatch
 
     _write_governs_mode(tmp_path, "enforce")
+    monkeypatch.chdir(tmp_path)
+    db = _governs_gate_db()
+    db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
+    db.execute("INSERT INTO stories VALUES ('story-1', 'goal-1')")
+    db.commit()
+    result = _preflight_dispatch("unknown", [], db_conn=db, story_id="story-1")
+    output = capsys.readouterr().out
+    assert result["passed"] is True
+    assert "OBSERVE MODE — not blocking" in output
+    assert "goal has no placed roadmap phase" in output
+
+
+def _write_placement_mode(tmp_path, mode):
+    policy_path = tmp_path / ".synlynk" / "policy.json"
+    policy_path.parent.mkdir(parents=True, exist_ok=True)
+    data = json.loads(policy_path.read_text()) if policy_path.exists() else {"overrides": {}}
+    data["overrides"].setdefault("governs_authority", {})["require_roadmap_placement_mode"] = mode
+    policy_path.write_text(json.dumps(data))
+
+
+def test_governs_dispatch_preflight_placement_enforce_blocks_unplaced_phase(tmp_path, monkeypatch):
+    """gh:#5647/§6 — require_roadmap_placement_mode=enforce blocks explicitly, independent of require_linked_goal_mode."""
+    from synlynk.dispatch import _preflight_dispatch
+
+    _write_governs_mode(tmp_path, "enforce")
+    _write_placement_mode(tmp_path, "enforce")
     monkeypatch.chdir(tmp_path)
     db = _governs_gate_db()
     db.execute("INSERT INTO goals VALUES ('goal-1', NULL, 'unplaced')")
@@ -1178,7 +1205,7 @@ def test_wire_charter_content_into_dispatchexecut(project_dir, tmp_path, monkeyp
     assert "Charter injection regression." in context_text
 
 
-def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_allows_tokens(
+def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth_and_strips_inherited_tokens(
     project_dir, tmp_path, monkeypatch, capsys
 ):
     """Hole B: only synlynk exec's child PATH must guard raw gh."""
@@ -1213,19 +1240,27 @@ def test_implement_1436_leftover_charter_patch_so_exec_gh_shim_refuses_host_auth
     assert "gh-ran" not in refused.out
     assert "synlynk gh --role" in refused.out
 
+    # gh:#5764 (spec 4.2, acceptance (a)): an inherited token is stripped from
+    # the interactive child env, so it is refused and never reaches gh.
     monkeypatch.setenv("GH_TOKEN", "app-token")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:app-token" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    stripped = capsys.readouterr()
+    assert "gh-ran" not in stripped.out
+    assert "app-token" not in stripped.out + stripped.err
 
     monkeypatch.delenv("GH_TOKEN")
     monkeypatch.setenv("GITHUB_TOKEN", "github-token")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    stripped = capsys.readouterr()
+    assert "gh-ran" not in stripped.out
+    assert "github-token" not in stripped.out + stripped.err
 
     monkeypatch.delenv("GITHUB_TOKEN")
+    # Spec 4.2 acceptance (d): the operator opt-in is read by the parent for
+    # this invocation but never propagated, so the child shim still refuses.
     monkeypatch.setenv("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH", "yes")
-    assert exec_command(["gh", "--no-tty"]) == 0
-    assert "gh-ran:" in capsys.readouterr().out
+    assert exec_command(["gh", "--no-tty"]) == 1
+    assert "gh-ran" not in capsys.readouterr().out
 
 
 def test_implement_1436_leftover_charter_patch_so_exec_non_gh_command_is_unchanged(
@@ -1421,7 +1456,7 @@ def test_job_status_daemon_jobs_sqlite_and_jobsjs(project_dir, capsys):
         "ended_at": "2026-09-04T10:01:00",
     }])
 
-    sl.cmd_jobs(all_jobs=True)
+    sl.cmd_jobs(all_jobs=True, verify=True)
     out = capsys.readouterr().out
 
     conn = sl._get_db()
@@ -1499,6 +1534,17 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     import synlynk.dispatch as dispatch_mod
     import synlynk.jobs as jobs_mod
 
+    if scenario == "pr_open":
+        # A managed create needs a local branch revision and a base ref for
+        # its path check. Fake GitHub below exposes the corresponding refs.
+        subprocess.run(["git", "init", "-b", "main"], check=True, capture_output=True)
+        subprocess.run(
+            ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com",
+             "commit", "--allow-empty", "-m", "initial"],
+            check=True, capture_output=True,
+        )
+        subprocess.run(["git", "update-ref", "refs/remotes/origin/main", "HEAD"], check=True)
+
     state_path = project_dir / "fake-github.json"
     state_path.write_text(json.dumps({"written": False, "state": "OPEN", "reviews": []}))
     fake_bin = project_dir / "fake-bin"
@@ -1506,20 +1552,33 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     fake_gh = fake_bin / "gh"
     fake_gh.write_text(
         "#!/usr/bin/env python3\n"
-        "import datetime, json, os, sys\n"
+        "import datetime, json, os, subprocess, sys\n"
         "path = os.environ['SYNLYNK_FAKE_GH_STATE']\n"
         "with open(path) as f: state = json.load(f)\n"
         "args = sys.argv[1:]\n"
+        "if args[:2] == ['repo', 'view']:\n"
+        "    print(json.dumps({'nameWithOwner': 'owner/repo', 'defaultBranchRef': {'name': 'main'}}))\n"
+        "    raise SystemExit(0)\n"
+        "if args[:1] == ['api'] and args[1].startswith('repos/owner/repo/branches/'):\n"
+        "    head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "    print(json.dumps({'commit': {'sha': head}}))\n"
+        "    raise SystemExit(0)\n"
+        "if args[:2] == ['pr', 'list']:\n"
+        "    print(json.dumps([{'number': 1414}] if state.get('action') == 'create' else []))\n"
+        "    raise SystemExit(0)\n"
         "if len(args) >= 2 and args[1] in ('close', 'create', 'review'):\n"
         "    state['written'] = True\n"
         "    state['action'] = args[1]\n"
         "    if args[1] == 'close': state['state'] = 'CLOSED'\n"
-        "    elif args[1] == 'create': state['state'] = 'OPEN'\n"
+        "    elif args[1] == 'create':\n"
+        "        head = subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip()\n"
+        "        state.update(number=1414, state='OPEN', headRefOid=head, files=[],\n"
+        "                     headRepository={'nameWithOwner': 'owner/repo'}, headRefName=args[args.index('--head') + 1])\n"
         "    else: state['reviews'] = [{'submittedAt': (datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(days=1)).isoformat(), 'author': {'login': 'test-bot'}}]\n"
         "    with open(path, 'w') as f: json.dump(state, f)\n"
         "    raise SystemExit(0)\n"
         "if len(args) >= 4 and args[1] == 'view':\n"
-        "    fields = [f.strip() for f in args[4].split(',')]\n"
+        "    fields = [f.strip() for f in args[args.index('--json') + 1].split(',')]\n"
         "    out = {f: state[f] for f in fields if f in state}\n"
         "    if not out:\n"
         "        out = {fields[0]: state.get('state')}\n"
@@ -1596,6 +1655,9 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
         assert truth["reviews"] and truth["reviews"][0]["author"]["login"] == "test-bot"
 
     conn = sl._get_db()
+    if scenario == "pr_open":
+        effect = conn.execute("SELECT status FROM managed_effects WHERE kind='publish'").fetchone()
+        assert effect == ("confirmed",)
     if scenario == "killed_zombie":
         worktree = project_dir / "leaked-worktree"
         (worktree / ".git").mkdir(parents=True)
@@ -1615,7 +1677,8 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     conn.commit()
     conn.close()
 
-    # This is the product surface under test: it reconciles before rendering.
+    # The daemon verifies remote effects before the read-only surface renders.
+    jobs_mod._reconcile_daemon_jobs(allow_network=True)
     sl.cmd_jobs(all_jobs=True)
     output = capsys.readouterr().out
     assert job["id"] in output
@@ -1640,6 +1703,7 @@ def test_job_status_add_realghwrite_endtoend_regr(project_dir, monkeypatch, caps
     conn.execute("UPDATE daemon_jobs SET status='running' WHERE job_id=?", (job["id"],))
     conn.commit()
     conn.close()
+    jobs_mod._reconcile_daemon_jobs(allow_network=True)
     sl.cmd_jobs(all_jobs=True)
     conn = sl._get_db()
     assert conn.execute("SELECT status FROM daemon_jobs WHERE job_id=?", (job["id"],)).fetchone()[0] == "done"
@@ -2339,6 +2403,13 @@ def test_cli_dispatch_explicit_task_type_and_non_review_gh_write_remain_unchange
 
 def test_job_status_propen_ghwrite_jobs_hardcode_pr_open_expectation(project_dir, monkeypatch):
     import synlynk.dispatch as dispatch_mod
+    import synlynk as sl
+
+    # The stubbed resolver stands in for provisioning, so seed its story too.
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id) VALUES ('story-test')")
+    conn.commit()
+    conn.close()
 
     class FakeProc:
         pid = 1379
@@ -2876,6 +2947,10 @@ def _docs_keep_readme_synchronized_readme(
     from scripts.generate_command_docs import render_reference_doc
 
     commands_md.write_text(render_reference_doc())
+    import json
+    website_data_dir = root / "website" / "src" / "_data"
+    website_data_dir.mkdir(parents=True, exist_ok=True)
+    (website_data_dir / "release.json").write_text(json.dumps({"version": version}))
     section = (
         "<!-- commands:start -->\n\n- `synlynk init`\n\n<!-- commands:end -->"
         if stale_commands
@@ -4553,6 +4628,14 @@ def test_allow_distinct_qa_app_identities_to_submit_approving_pr_reviews(tmp_pat
     assert "qa APPROVE (`gh pr review --approve`) is the default" in repaired_claude_md
     assert "Do not tell sessions to skip `--approve` by default" in repaired_claude_md
     assert "All dispatched agents share one GitHub identity" not in repaired_claude_md
+
+
+def test_review_dispatch_child_bypasses_reconciliation(monkeypatch):
+    import synlynk.cli as cli
+
+    monkeypatch.setenv("SYNLYNK_SKIP_RECONCILE", "1")
+
+    assert cli._should_skip_reconciliation() is True
 
 
 def test_detect_drift_between_two_versions_of_a_roadmap_doc():

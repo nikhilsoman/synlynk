@@ -2,8 +2,7 @@
 
 Enforces the progressive-disclosure contract defined in
 docs/superpowers/specs/2026-11-30-release-conductor-reference-ceremony-design.md
-over *every* ceremony in the tree, so the inaugural reference ceremony's contract is
-inherited by construction rather than by reviewer diligence.
+for skills that opt into the ceremony contract.
 """
 import os
 import re
@@ -29,12 +28,6 @@ def _skill_dirs():
         if "SKILL.md" in filenames:
             found.append(dirpath)
     return sorted(found)
-
-
-SKILL_DIRS = _skill_dirs()
-
-if not SKILL_DIRS:
-    pytestmark = pytest.mark.skip(reason="no skills/ tree present in this checkout")
 
 
 def _ids(paths):
@@ -63,6 +56,18 @@ def _parse_frontmatter(text):
         key, _, value = line.partition(":")
         fields[key.strip()] = value.strip()
     return raw, fields
+
+
+def _opts_into_ceremony(skill_dir):
+    _, fields = _parse_frontmatter(_read(os.path.join(skill_dir, "SKILL.md")))
+    return fields.get("ceremony-contract") == "v1"
+
+
+SKILL_DIRS = [path for path in _skill_dirs() if _opts_into_ceremony(path)]
+
+
+def test_release_conductor_opts_into_ceremony():
+    assert os.path.join(SKILLS_ROOT, "synlynk", "release-conductor") in SKILL_DIRS
 
 
 def _reference_files(skill_dir):

@@ -1,5 +1,6 @@
 ---
 name: release-conductor
+ceremony-contract: v1
 description: Use when a cluster of merged PRs looks ready to ship, when asked to cut, tag, publish or announce a release, when a version bump or CHANGELOG entry is requested, or when a release attempt failed partway and left a tag, a milestone, or release collateral in a half-finished state.
 ---
 
@@ -17,7 +18,7 @@ the one-sentence pitch for the release, the scope is not coherent and the answer
 "not yet", not "pick a number".
 
 This is the reference ceremony for the Workspace Ceremonies Canon. Design rationale
-and the authoring contract every ceremony must satisfy:
+and the opt-in ceremony authoring contract:
 [the design spec](../../../docs/superpowers/specs/2026-11-30-release-conductor-reference-ceremony-design.md).
 
 ## The gate (read this before anything else)
@@ -76,7 +77,7 @@ infer them from a successful command:
 
 - `VERSION` holds the new version and the README version badge agrees with it.
 - `CHANGELOG.md` has a `[vX.Y.0] - YYYY-MM-DD` entry with real sections.
-- An annotated tag `vX.Y.0` exists **on the remote**, not only locally.
+- An annotated tag `vX.Y.0` on the remote resolves to the verified release commit.
 - A GitHub Release exists for that tag with notes.
 - The milestone/roadmap arc for the release is closed/shipped in `state.db`.
 - Release collateral (README, docs bundles, website) reflects the new version.
@@ -92,3 +93,8 @@ evaluated against `.synlynk/policy.json` before anything is written, and a role
 without that authority gets a hard refusal. `--check-docs` deliberately skips the
 authority check, so validation is always available to any role. If you only need to
 know whether the README would pass, you do not need release authority.
+
+Publication has a separate gate. Both `--auto-publish` and `--post-release`
+call `assert_release_publication_enabled()` before real publication. The hold
+applies unless policy is in enforce mode and the exact committed candidate has
+live approval. On refusal, stop at preparation and report the blocker.

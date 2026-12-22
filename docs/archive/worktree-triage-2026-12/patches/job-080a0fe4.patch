@@ -1,0 +1,98 @@
+diff --git a/synlynk/minimal_example.py b/synlynk/minimal_example.py
+new file mode 100644
+index 00000000..fdadf7aa
+--- /dev/null
++++ b/synlynk/minimal_example.py
+@@ -0,0 +1,22 @@
++"""
++Minimal example module for TDD demonstration.
++
++Contains a simple palindrome checker to demonstrate test-driven development.
++"""
++
++
++def is_palindrome(text: str) -> bool:
++    """
++    Check if a string is a palindrome.
++    
++    Args:
++        text: The string to check.
++        
++    Returns:
++        True if the string is a palindrome (ignoring spaces and case), False otherwise.
++    """
++    # Normalize: remove spaces and convert to lowercase
++    cleaned = text.replace(" ", "").lower()
++    
++    # Check if it equals its reverse
++    return cleaned == cleaned[::-1]
+diff --git a/tests/test_minimal_example_tdd.py b/tests/test_minimal_example_tdd.py
+new file mode 100644
+index 00000000..38c16324
+--- /dev/null
++++ b/tests/test_minimal_example_tdd.py
+@@ -0,0 +1,43 @@
++"""
++Minimal example demonstrating Test-Driven Development (TDD).
++
++This test file shows the TDD workflow:
++1. Write a test first (which will initially fail)
++2. Implement the minimal code to make it pass
++3. Verify no regressions
++"""
++
++import pytest
++from synlynk.minimal_example import is_palindrome
++
++
++def test_is_palindrome_simple_word():
++    """Test that a simple palindrome is recognized."""
++    assert is_palindrome("racecar") is True
++
++
++def test_is_palindrome_non_palindrome():
++    """Test that a non-palindrome returns False."""
++    assert is_palindrome("hello") is False
++
++
++def test_is_palindrome_single_character():
++    """Test edge case: single character is a palindrome."""
++    assert is_palindrome("a") is True
++
++
++def test_is_palindrome_empty_string():
++    """Test edge case: empty string is considered a palindrome."""
++    assert is_palindrome("") is True
++
++
++def test_is_palindrome_case_insensitive():
++    """Test that palindrome check is case-insensitive."""
++    assert is_palindrome("RaceCar") is True
++
++
++def test_is_palindrome_with_spaces():
++    """Test palindrome with spaces (spaces ignored)."""
++    assert is_palindrome("a b a") is True
++    assert is_palindrome("race car") is True
++    assert is_palindrome("h e l l o") is False
+diff --git a/GEMINI.md b/GEMINI.md
+index 2510d6a6..d73169e3 100644
+--- a/GEMINI.md
++++ b/GEMINI.md
+@@ -38,7 +38,7 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ 
+ <!-- synlynk:end -->
+ 
+-<!-- synlynk:harness v2.0.0 verified:2026-10-02T10:15:16Z -->
++<!-- synlynk:harness v2.0.0 verified:2026-12-07T03:51:08Z -->
+ # Harness Instructions (synlynk-managed — do not edit)
+ 
+ ## Headless Execution Contract
+@@ -49,7 +49,6 @@ Load `AI_INSTRUCTIONS.md` for the full shared synlynk protocol, including the se
+ - Valid: --print --model --add-dir --sandbox --dangerously-skip-permissions --print-timeout --mode
+ - Invalid (do not use): --always-approve --non-interactive
+ ## Network Dependencies
+-<!-- constitution: law-0 -->
+ - Required: generativelanguage.googleapis.com:443
+ - Required: oauth2.googleapis.com:443
+ ## PR Review Discipline

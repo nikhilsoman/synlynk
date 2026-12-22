@@ -1,6 +1,6 @@
 # Phase 4 — Collateral and closeout
 
-The release exists. Phase 4 makes the rest of the world agree, and closes the work
+After verifying publication, phase 4 makes the rest of the world agree, and closes the work
 items so the next release's gate (phase 1) reads a true backlog.
 
 ## The marketing release ceremony
@@ -29,8 +29,8 @@ the ceremony reports `ok=False`, and — because a ceremony failure inside a cut
 *notice*, not an abort — the release still proceeds. Read the notice line. "Release
 succeeded" and "collateral synchronized" are two different claims.
 
-`skip_build=True` deliberately skips steps 3-5. Prefer it over letting them fail
-when you know the host cannot build assets, so the error list stays meaningful.
+Standalone `synlynk marketing ceremony --skip-build` skips steps 3-5 and 7.
+Record the asset and website checks as pending until they run successfully.
 
 ## Website
 
@@ -61,7 +61,11 @@ empty templated stub in the tree.
 leading `v`) move from `open`/`approved`/`resolved` to `shipped`, and matching
 `roadmap_phases` rows move to `shipped`.
 
-It matches **on the version string**. So a leftover approval ticket for an older
+Closeout can be attempted after recorded failures on the legacy candidate-less
+SOP path. Confirm the remote tag target, GitHub Release and collateral checks
+independently before completing the remaining work items.
+
+Closeout matches **on the version string**. So a leftover approval ticket for an older
 version is not touched, and — the inverse failure — a leftover ticket for *this*
 version from an abandoned earlier attempt is picked up. See
 [failure-modes.md](failure-modes.md) on stale approval tickets before re-running.

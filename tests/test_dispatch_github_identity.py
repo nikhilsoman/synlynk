@@ -190,7 +190,7 @@ def _dispatch_with_fake_popen(
     monkeypatch.setattr(sl, "_save_jobs", lambda jobs: None)
     monkeypatch.setattr(sl, "_count_dispatch_rework", lambda _story_id: 0)
     monkeypatch.setattr(sl, "_best_agent_for_story", lambda _story_id: None)
-    monkeypatch.setattr(sl, "_get_db", lambda: None)
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(tmp_path / "state.db"))
     monkeypatch.setattr(
         sl,
         "_preflight_dispatch",

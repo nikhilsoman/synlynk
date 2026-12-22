@@ -1,0 +1,224 @@
+diff --git a/synlynk/migrations/m0045_cost_audit_tables.py b/synlynk/migrations/m0045_cost_audit_tables.py
+new file mode 100644
+index 00000000..dbbe7078
+--- /dev/null
++++ b/synlynk/migrations/m0045_cost_audit_tables.py
+@@ -0,0 +1,163 @@
++"""Migration 45: backfill cost-audit and job-terminal tables on old databases.
++
++The cost-audit family (cost_audit_*) and the job-terminal tables only ever
++entered _DB_SCHEMA, which the legacy migration applies wholesale solely to
++fresh databases (user_version < 15). Databases already migrated past 15
++never received them, so `cost audit report` crashed with
++"no such table: cost_audit_link" (gh:#5848). This migration re-asserts the
++same DDL idempotently for those databases.
++"""
++
++import sqlite3
++
++from synlynk.migrations import Migration
++
++
++def _up(conn: sqlite3.Connection) -> None:
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS job_terminal_decision (
++            job_id TEXT NOT NULL,
++            status TEXT NOT NULL,
++            exit_code INTEGER,
++            verification_state TEXT NOT NULL,
++            effect_state TEXT NOT NULL DEFAULT 'unknown',
++            primary_evidence_id TEXT,
++            evidence_snapshot_json TEXT NOT NULL DEFAULT '[]',
++            decision_reason TEXT NOT NULL,
++            decided_at TEXT NOT NULL,
++            decided_by TEXT NOT NULL,
++            revision INTEGER NOT NULL,
++            contract_version INTEGER NOT NULL,
++            follow_up TEXT NOT NULL DEFAULT 'none',
++            PRIMARY KEY(job_id, revision),
++            UNIQUE(job_id, revision)
++        )"""
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_job_terminal_decision_latest "
++        "ON job_terminal_decision(job_id, revision DESC)"
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS job_terminal_outbox (
++            event_id TEXT PRIMARY KEY,
++            job_id TEXT NOT NULL,
++            decision_revision INTEGER NOT NULL,
++            schema_version TEXT NOT NULL,
++            payload_json TEXT NOT NULL,
++            payload_digest TEXT NOT NULL,
++            created_at TEXT NOT NULL,
++            UNIQUE(job_id, decision_revision)
++        )"""
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_job_terminal_outbox_pending "
++        "ON job_terminal_outbox(created_at)"
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS cost_audit_source_record (
++            id INTEGER PRIMARY KEY AUTOINCREMENT,
++            source_kind TEXT NOT NULL,
++            source_account TEXT NOT NULL DEFAULT '',
++            source_record_id TEXT NOT NULL,
++            job_id TEXT,
++            decision_revision INTEGER,
++            request_id TEXT,
++            measure TEXT NOT NULL DEFAULT 'estimated',
++            provider TEXT,
++            model TEXT,
++            input_tokens INTEGER,
++            output_tokens INTEGER,
++            cache_read_tokens INTEGER,
++            amount_decimal TEXT,
++            currency TEXT,
++            usage_start TEXT,
++            usage_end TEXT,
++            confidence TEXT NOT NULL DEFAULT 'medium',
++            payload_digest TEXT NOT NULL,
++            metadata_json TEXT NOT NULL DEFAULT '{}',
++            imported_at TEXT NOT NULL,
++            UNIQUE(source_kind, source_account, source_record_id)
++        )"""
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_cost_audit_source_job "
++        "ON cost_audit_source_record(job_id, decision_revision)"
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_cost_audit_source_request "
++        "ON cost_audit_source_record(request_id)"
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS cost_audit_source_supersession (
++            source_kind TEXT NOT NULL,
++            source_account TEXT NOT NULL DEFAULT '',
++            superseded_record_id TEXT NOT NULL,
++            replacement_record_id TEXT NOT NULL,
++            correction_event_id TEXT NOT NULL,
++            reason TEXT NOT NULL,
++            created_at TEXT NOT NULL,
++            PRIMARY KEY(source_kind, source_account, superseded_record_id),
++            UNIQUE(source_kind, source_account, replacement_record_id)
++        )"""
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS cost_audit_event (
++            event_id TEXT PRIMARY KEY,
++            audit_id TEXT NOT NULL,
++            job_id TEXT NOT NULL,
++            decision_revision INTEGER NOT NULL,
++            schema_version TEXT NOT NULL,
++            event_type TEXT NOT NULL,
++            occurred_at TEXT NOT NULL,
++            recorded_at TEXT NOT NULL,
++            source_kind TEXT,
++            source_id TEXT,
++            payload_digest TEXT NOT NULL,
++            supersedes_event_id TEXT,
++            payload_json TEXT NOT NULL DEFAULT '{}'
++        )"""
++    )
++    conn.execute(
++        "CREATE INDEX IF NOT EXISTS idx_cost_audit_event_revision "
++        "ON cost_audit_event(job_id, decision_revision, recorded_at)"
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS cost_audit_link (
++            job_id TEXT NOT NULL,
++            decision_revision INTEGER NOT NULL,
++            state TEXT NOT NULL,
++            reason_code TEXT,
++            source_ids_json TEXT NOT NULL DEFAULT '[]',
++            input_tokens INTEGER,
++            output_tokens INTEGER,
++            cache_read_tokens INTEGER,
++            estimated_amount_decimal TEXT,
++            billed_amount_decimal TEXT,
++            paid_amount_decimal TEXT,
++            currency TEXT,
++            confidence TEXT NOT NULL DEFAULT 'unknown',
++            pricing_basis_json TEXT NOT NULL DEFAULT '{}',
++            reconciled_at TEXT NOT NULL,
++            latest_event_id TEXT NOT NULL,
++            PRIMARY KEY(job_id, decision_revision),
++            CHECK(state IN ('linked', 'missing', 'pending', 'conflict'))
++        )"""
++    )
++    conn.execute(
++        """CREATE TABLE IF NOT EXISTS cost_audit_run (
++            run_id TEXT PRIMARY KEY,
++            run_kind TEXT NOT NULL,
++            source_kind TEXT,
++            input_digest TEXT,
++            started_at TEXT NOT NULL,
++            completed_at TEXT,
++            accepted_count INTEGER NOT NULL DEFAULT 0,
++            duplicate_count INTEGER NOT NULL DEFAULT 0,
++            rejected_count INTEGER NOT NULL DEFAULT 0,
++            outcome TEXT NOT NULL,
++            details_json TEXT NOT NULL DEFAULT '{}'
++        )"""
++    )
++
++
++MIGRATION = Migration(version=45, name="cost_audit_tables", up=_up)
+diff --git a/synlynk/migrations/runner.py b/synlynk/migrations/runner.py
+index c8be44a6..9a78e0ee 100644
+--- a/synlynk/migrations/runner.py
++++ b/synlynk/migrations/runner.py
+@@ -36,6 +36,7 @@ from synlynk.migrations.m0041_native_session_capture import MIGRATION as M0041
+ from synlynk.migrations.m0042_release_packaging import MIGRATION as M0042
+ from synlynk.migrations.m0043_roadmap_arc_relabel import MIGRATION as M0043
+ from synlynk.migrations.m0044_shadow_reviews import MIGRATION as M0044
++from synlynk.migrations.m0045_cost_audit_tables import MIGRATION as M0045
+ from synlynk.wal_ledger import write_transaction
+ 
+ # Static, explicitly-imported registry. Append future Migration entries here
+@@ -44,7 +45,7 @@ MIGRATIONS: list[Migration] = [
+     M0016, M0017, M0018, M0019, M0020, M0021, M0022, M0023,
+     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
+     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
+-    M0042, M0043, M0044,
++    M0042, M0043, M0044, M0045,
+ ]
+ 
+ 
+diff --git a/tests/test_cost_audit.py b/tests/test_cost_audit.py
+index 27c40510..3771ca2a 100644
+--- a/tests/test_cost_audit.py
++++ b/tests/test_cost_audit.py
+@@ -9,6 +9,7 @@ from synlynk.cost_audit import (
+     reconcile_cost_audit,
+ )
+ from synlynk.db_schema import _DB_SCHEMA
++from synlynk.migrations.runner import run_pending_migrations
+ from synlynk.job_truth import (
+     build_github_effect_contract,
+     ensure_terminal_outbox,
+@@ -392,3 +393,21 @@ def test_csv_import_rejects_bad_amount_and_redacts_unrecognized_payload_fields(t
+     ))
+     assert "secret" not in serialized
+     assert "api_key" not in serialized
++
++
++def test_report_recovers_when_cost_audit_link_predates_schema():
++    # gh:#5848 — databases migrated past v15 before the cost-audit family
++    # entered _DB_SCHEMA never received cost_audit_link; the report must
++    # work after pending migrations run instead of raising
++    # "no such table: cost_audit_link".
++    conn = ledger()
++    conn.execute("DROP TABLE cost_audit_link")
++    # 44 is the last migration version before the cost-audit backfill.
++    conn.execute("PRAGMA user_version = 44")
++    conn.commit()
++    run_pending_migrations(conn)
++    assert conn.execute(
++        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cost_audit_link'"
++    ).fetchone() is not None
++    report = cost_audit_report(conn)
++    assert report["coverage"]["total"] == 0
