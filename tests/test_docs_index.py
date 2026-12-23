@@ -66,6 +66,19 @@ def test_check_compares_committed_index_without_writing(tmp_path, monkeypatch):
     assert index.read_text() == "Local edit\n"
 
 
+def test_index_displays_live_future_and_retired_statuses(tmp_path):
+    from synlynk.docs_index import render_index
+
+    _doc(tmp_path, "docs/strategy/a.md", "---\nstatus: live-intent\n---\n")
+    _doc(tmp_path, "docs/strategy/b.md", "---\nstatus: future-intent\n---\n")
+    _doc(tmp_path, "docs/strategy/c.md", "---\nstatus: retired\n---\n")
+    index = render_index(tmp_path)
+    assert "### live-intent" in index
+    assert "### future-intent" in index
+    assert "### retired" in index
+    assert "## Invalid or missing headers" not in index
+
+
 def test_valid_status_with_extra_fields_and_project_link(tmp_path):
     from synlynk.docs_index import render_index
 

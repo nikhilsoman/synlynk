@@ -1,9 +1,26 @@
-"""Parse and validate status metadata at the beginning of Markdown files."""
+"""Parse and validate status metadata at the beginning of Markdown files.
+
+Statuses: proposed = awaiting a decision; future-intent = decided but not yet
+started; live-intent = governs current work; retired = no longer applicable;
+approved, implemented, superseded, abandoned are the original lifecycle
+statuses.
+"""
 
 import re
 from pathlib import Path
 
-ALLOWED_STATUSES = frozenset({"proposed", "approved", "implemented", "superseded", "abandoned"})
+ALLOWED_STATUSES = frozenset(
+    {
+        "proposed",
+        "approved",
+        "implemented",
+        "superseded",
+        "abandoned",
+        "live-intent",
+        "future-intent",
+        "retired",
+    }
+)
 FIELDS = frozenset({"status", "goal", "supersedes", "code_refs"})
 
 _QUOTED = r"""(?:"[^"]*"|'[^']*')"""

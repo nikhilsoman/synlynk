@@ -1,7 +1,19 @@
 import pytest
 
 
-@pytest.mark.parametrize("status", ["proposed", "approved", "implemented", "superseded", "abandoned"])
+@pytest.mark.parametrize(
+    "status",
+    [
+        "proposed",
+        "approved",
+        "implemented",
+        "superseded",
+        "abandoned",
+        "live-intent",
+        "future-intent",
+        "retired",
+    ],
+)
 def test_valid_front_matter(tmp_path, status):
     from synlynk.doc_status import parse, validate
 
