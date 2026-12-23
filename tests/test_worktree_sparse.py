@@ -45,6 +45,16 @@ def _setup_fixture_repo(tmp_path):
     (repo / "githooks").mkdir()
     (repo / "githooks" / "pre-commit").write_text("#!/bin/sh\necho hook\n")
 
+    # Native skill assets (plan Task 28a). A skill file directly under
+    # "skills/" (not nested in a dir literally named "synlynk") is the real
+    # regression check: without "skills" in MANDATORY_SPARSE_CONE_DIRS,
+    # skills/synlynk/ only gets checked out today by accident, because
+    # "synlynk" is itself a mandatory dir name and non-cone sparse-checkout
+    # patterns without a slash match a basename at any depth.
+    (repo / "skills" / "synlynk").mkdir(parents=True)
+    (repo / "skills" / "synlynk" / "SKILL.md").write_text("# Native skill\n")
+    (repo / "skills" / "README.md").write_text("# Skills index\n")
+
     # Large / extraneous directories that should NOT be in initial cone
     (repo / "website" / "assets").mkdir(parents=True)
     (repo / "website" / "assets" / "large.png").write_bytes(b"LARGE_IMAGE_DATA")
@@ -79,6 +89,12 @@ def test_create_sparse_cone_worktree_includes_mandatory_dirs(tmp_path):
     assert os.path.isfile(os.path.join(wt_dir, "bin", "fixture.sh"))
     assert os.path.isfile(os.path.join(wt_dir, ".github", "workflows", "ci.yml"))
     assert os.path.isfile(os.path.join(wt_dir, "githooks", "pre-commit"))
+
+    # Native skill assets must be checked out (plan Task 28a). Assert a file
+    # directly under "skills/" (skills/README.md) rather than relying on the
+    # "skills/synlynk" basename coincidence described above.
+    assert os.path.isfile(os.path.join(wt_dir, "skills", "synlynk", "SKILL.md"))
+    assert os.path.isfile(os.path.join(wt_dir, "skills", "README.md"))
 
     # Unscoped paths must NOT be materialized on disk
     assert not os.path.exists(os.path.join(wt_dir, "website", "assets", "large.png"))
