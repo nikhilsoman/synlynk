@@ -1,34 +1,63 @@
 # MAINTAINER measurement baseline (frozen 2026-12-23)
 
-Source: canonical `~/.synlynk/workspaces/synlynk/state.db` (not the #1831 shards). Decision: gh:#6117 D1=A, D2=A (parent #6104). Frozen snapshot; no new schema.
+Source: canonical `~/.synlynk/workspaces/synlynk/state.db` (not the #1831 shards), opened read-only. Snapshot cutoff: newest `capability_ratings.ts` = `2026-12-23 04:19:29`; `cost_entries` held 6,793 rows. Decision: gh:#6117 D1=A, D2=A (parent #6104). Frozen snapshot; no new schema. Rows added after the cutoff are not included, so a later re-run can differ slightly.
 
-## 1. Quality proxy: `pr_review_cycles` (capability_ratings, n = rows with a value)
+## 1. Quality proxy: `pr_review_cycles` (capability_ratings)
 
-| Harness | Role | n | Median cycles |
+SQL: `select agent, pr_review_cycles from capability_ratings where pr_review_cycles is not null` (1,049 rows). Exclusions: none. The column defaults to 0, so a zero can mean "no review cycle recorded". Only 84 of the 1,049 rows have a `pr_number`.
+
+| Harness | n | Median cycles | Share of rating rows with cycles > 0 |
 |---|---|---|---|
-| agy | dev | 156 | 0 |
-| claude | dev | 294 | 0 |
-| codex | dev | 351 | 0 |
-| grok | dev | 204 | 0 |
-| muse | dev | 24 | 0 |
+| agy | 159 | 0 | 0.0% |
+| claude | 295 | 0 | 0.7% |
+| codex | 357 | 0 | 0.0% |
+| grok | 205 | 0 | 0.0% |
+| muse | 24 | 0 | 0.0% |
+| unknown | 6 | 0 | 0.0% |
+| local | 2 | 0 | 0.0% |
+| gemini | 1 | 0 | 0.0% |
 
-**Finding:** the median is 0 for every harness, so it cannot rank harnesses. The metric is not discriminating. Use the mean, the share of PRs with 1 or more cycles, or `dispatch_rework` instead. The MAINTAINER spec should pick one.
+**Finding:** the median is 0 for every harness, so it cannot rank them. The share is a share of rating rows, not of PRs: a per-PR share needs a PR-linked, deduplicated denominator, and only 84 rows are PR-linked. The MAINTAINER spec should pick a metric with a real denominator (for example `dispatch_rework` or PR-linked cycles).
 
-## 2. Token economics: median `total_cost_usd` per job (cost_entries, jobs with a job_id, n >= 5)
+## 2. Token economics: median `total_cost_usd` per cost row
+
+SQL, no other filter:
+
+```sql
+select coalesce(harness, agent), coalesce(nullif(agent_role, ''), '(none)'), total_cost_usd
+from cost_entries
+where job_id is not null and job_id != '' and total_cost_usd is not null;
+```
+
+Groups below are those with n >= 5. Zero-cost rows are included (an earlier draft excluded them and overstated the medians). Rows with no role are shown as `(none)`; they are not attributable to a task type.
 
 | Harness | Role | n | Median USD |
 |---|---|---|---|
-| claude | dev | 556 | 0.21 |
-| claude | qa | 315 | 0.28 |
-| codex | dev | 1513 | 0.36 |
-| codex | qa | 392 | 0.24 |
-| agy | dev | 278 | 0.40 |
-| agy | qa | 219 | 0.55 |
-| grok | dev | 250 | 0.51 |
-| grok | qa | 139 | 0.38 |
-| muse | dev | 45 | 1.44 |
+| agy | (none) | 189 | 0.667 |
+| agy | architect | 24 | 0.204 |
+| agy | dev | 307 | 0.345 |
+| agy | pm | 15 | 0.052 |
+| agy | qa | 252 | 0.480 |
+| claude | (none) | 104 | 0.166 |
+| claude | architect | 53 | 0.448 |
+| claude | dev | 863 | 0.045 |
+| claude | pm | 37 | 0.045 |
+| claude | qa | 340 | 0.265 |
+| codex | (none) | 590 | 1.442 |
+| codex | architect | 68 | 0.191 |
+| codex | dev | 1514 | 0.363 |
+| codex | pm | 88 | 0.269 |
+| codex | qa | 393 | 0.238 |
+| grok | (none) | 153 | 0.191 |
+| grok | architect | 14 | 0.412 |
+| grok | dev | 250 | 0.508 |
+| grok | pm | 19 | 0.693 |
+| grok | qa | 140 | 0.377 |
+| local | (none) | 14 | 0.000 |
+| local | dev | 6 | 0.000 |
+| muse | dev | 45 | 1.436 |
 
-Caveats: rows with an empty or `?` role (codex `?` 550 at 1.49, agy `?` 148 at 0.91) are unattributed and skew results. Muse cost is mispriced history (see #5848). Cost is not split by task type here; `synlynk capability report` gives harness by task-type counts (implement n: codex 537, claude 158, grok 126, agy 99, muse 8; review n: claude 8, agy 4, codex 3). No review cell clears the 5-sample floor except claude, so the report proposes no routing change.
+Caveats: claude dev is low because many Claude rows carry zero or near-zero cost (native sessions and cost-capture gaps), so it is not directly comparable to the other harnesses. Muse history was mispriced (see #5848). Role is not task type. `synlynk capability report` gives harness by task-type counts (implement n: codex 537, claude 158, grok 126, agy 99, muse 8; review n: claude 8, agy 4, codex 3). No review cell other than claude clears the 5-sample floor, so the report proposes no routing change.
 
 ## 3. Instruction load at session start
 
