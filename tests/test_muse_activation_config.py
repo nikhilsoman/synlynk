@@ -50,11 +50,12 @@ def test_muse_is_last_in_gh_write_priority():
     )
 
 
-def test_muse_gh_write_capability_true_but_review_not_binding():
+def test_muse_gh_write_capability_true_and_review_allowed_by_owner_exception():
     caps = capability_probe.HARNESS_CAPABILITY_PROFILES["muse"]
 
     assert caps[capability_probe.CAP_GH_WRITE] is True
-    assert caps[capability_probe.CAP_REVIEW] is False
+    # Owner exception 2026-12-23 (gh:#5900): forced review dispatch to muse allowed.
+    assert caps[capability_probe.CAP_REVIEW] is True
 
 
 def test_policy_records_scoped_muse_calibration_override():
@@ -88,16 +89,33 @@ def test_muse_still_handles_ordinary_gh_write_work():
 
 
 @pytest.mark.parametrize("task_type", ["review", "pr_review", "pr_merge"])
-def test_typed_review_and_merge_work_never_selects_muse(monkeypatch, task_type):
+def test_typed_review_and_merge_work_is_never_auto_routed_to_muse(monkeypatch, task_type):
     monkeypatch.chdir(ROOT)
     chosen = capability_probe.resolve_capable_dispatch_harness(
         "muse", "do the thing", task_type=task_type
     )
     assert chosen != "muse"
 
+
+@pytest.mark.parametrize("task_type", ["review", "pr_review"])
+def test_forced_review_dispatch_to_muse_is_allowed_by_owner_exception(monkeypatch, task_type):
+    # Owner exception 2026-12-23 (gh:#5900): an explicit forced dispatch may target
+    # muse for review work; only auto-routing keeps excluding it.
+    monkeypatch.chdir(ROOT)
+    assert capability_probe.resolve_capable_dispatch_harness(
+        "muse", "do the thing", task_type=task_type, force_agent=True
+    ) == "muse"
+
+
+def test_forced_pr_merge_dispatch_to_muse_is_still_denied(monkeypatch):
+    # The 2026-12-23 owner exception only grants CAP_REVIEW to muse. pr_merge
+    # requires the narrower CAP_MERGE_AUTHORITY, which muse's profile withholds,
+    # so a forced merge dispatch must still raise rather than silently route to
+    # muse the way a forced review/pr_review dispatch now can.
+    monkeypatch.chdir(ROOT)
     with pytest.raises(capability_probe.IncompatibleHarnessCapabilityError):
         capability_probe.resolve_capable_dispatch_harness(
-            "muse", "do the thing", task_type=task_type, force_agent=True
+            "muse", "do the thing", task_type="pr_merge", force_agent=True
         )
 
 
