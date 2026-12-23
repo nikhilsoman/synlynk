@@ -103,6 +103,8 @@ def test_shadow_review_refuses_muse_authored_pr(conn):
 
 
 def test_capability_probe_records_muse_review_as_shadow():
+    # The 2026-12-23 owner exception flips muse's CAP_REVIEW profile bit to True,
+    # but capability_policy.shadow_only_harnesses still governs reported status.
     assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
 
 
@@ -227,7 +229,9 @@ def test_shadow_status_follows_the_policy_key_not_a_second_constant(tmp_path, mo
     policy = tmp_path / ".synlynk" / "policy.json"
     monkeypatch.chdir(tmp_path)
     policy.write_text('{"capability_policy": {"shadow_only_harnesses": []}}')
-    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "incapable"
+    # Owner exception (2026-12-23): the muse profile now carries CAP_REVIEW True, so
+    # clearing the shadow-only key reports "capable" rather than "incapable".
+    assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "capable"
     policy.write_text('{"capability_policy": {"shadow_only_harnesses": ["muse"]}}')
     assert capability_probe.capability_status("muse", capability_probe.CAP_REVIEW) == "shadow"
     assert capability_probe.capability_status("claude", capability_probe.CAP_REVIEW) == "capable"
@@ -439,3 +443,24 @@ def test_resolve_does_not_let_a_stub_stored_sha_match_every_head(monkeypatch, co
     monkeypatch.setattr("synlynk._get_db", lambda: conn)
     shadow_review.cmd_shadow_review_resolve(7, verdict="APPROVE", reviewer="claude", head_sha="abcdef0123")
     assert conn.execute("SELECT resolved_at IS NOT NULL FROM shadow_reviews WHERE id=?", (stub,)).fetchone()[0] == 0
+
+
+# ---- 2026-12-23 owner exception: forced Muse review dispatch ----------------------
+
+def test_forced_muse_review_dispatch_passes_gate_while_auto_routing_excludes_muse(monkeypatch):
+    """Owner exception 2026-12-23: an explicit forced review dispatch to muse is allowed.
+
+    Auto-routing (force_agent False) must still exclude muse from review work, since
+    muse stays in capability_policy.shadow_only_harnesses.
+    """
+    import os
+
+    monkeypatch.chdir(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    assert capability_probe.resolve_capable_dispatch_harness(
+        "muse", "review the diff", task_type="review", force_agent=True
+    ) == "muse"
+
+    assert capability_probe.resolve_capable_dispatch_harness(
+        "muse", "review the diff", task_type="review"
+    ) != "muse"

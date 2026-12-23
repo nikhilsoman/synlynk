@@ -44,8 +44,8 @@ def test_harness_profiles_conform_to_known_constraints():
     assert HARNESS_CAPABILITY_PROFILES["local"][CAP_GH_WRITE] is False
 
 
-def test_muse_profile_allows_github_write_but_denies_review_pending_calibration():
-    """Muse is active for implement/test/gh_write (2026-12-10 decision); review stays denied (shadow only)."""
+def test_muse_profile_allows_github_write_and_forced_review_by_owner_exception():
+    """Muse is active for implement/test/gh_write (2026-12-10); review allowed by owner exception (2026-12-23)."""
     from synlynk.capability_probe import CAP_REVIEW
 
     implement_result = evaluate_harness_capabilities(
@@ -57,8 +57,10 @@ def test_muse_profile_allows_github_write_but_denies_review_pending_calibration(
 
     assert implement_result.allowed is True
     assert gh_write_result.allowed is True
-    assert review_result.allowed is False
-    assert CAP_REVIEW in review_result.missing_capabilities
+    # The static profile no longer blocks review; shadow-only routing still keeps
+    # muse out of auto-routed review work (see test_muse_activation_config.py).
+    assert review_result.allowed is True
+    assert review_result.missing_capabilities == []
 
 
 def test_infer_task_required_capabilities_explicit():
