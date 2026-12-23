@@ -17,6 +17,7 @@ CAP_WORKSPACE_WRITE = "write:workspace" # Filesystem write/modification in workt
 CAP_GH_WRITE = "write:github"        # GitHub API write operations (PRs, issues, reviews)
 CAP_NET = "net:external"             # Outbound network connectivity
 CAP_REVIEW = "review"                 # Enforce review task permission profiles
+CAP_MERGE_AUTHORITY = "merge_authority"  # Authority to execute a PR merge (narrower than CAP_REVIEW)
 
 ALL_CAPABILITIES = {
     CAP_SHELL,
@@ -33,6 +34,7 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: True,
+        CAP_MERGE_AUTHORITY: True,
     },
     "codex": {
         CAP_SHELL: True,
@@ -40,6 +42,7 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: True,
+        CAP_MERGE_AUTHORITY: True,
     },
     "agy": {
         CAP_SHELL: True,
@@ -47,6 +50,7 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: True,
+        CAP_MERGE_AUTHORITY: True,
     },
     "grok": {
         # Shell dispatch works via --always-approve + --permission-mode
@@ -61,6 +65,7 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: True,
+        CAP_MERGE_AUTHORITY: True,
     },
     # CAP_REVIEW flipped True 2026-12-23 as an explicit owner exception (Nikhil,
     # gh:#5900 comment 7973288415), ahead of the Muse capability-readiness plan:
@@ -73,6 +78,9 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: True,
         CAP_NET: True,
         CAP_REVIEW: True,
+        # Merge authority is withheld even under the review owner exception above:
+        # a forced pr_merge dispatch to muse must still be refused.
+        CAP_MERGE_AUTHORITY: False,
     },
     "local": {
         CAP_SHELL: True,
@@ -80,6 +88,7 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_GH_WRITE: False,
         CAP_NET: False,
         CAP_REVIEW: False,
+        CAP_MERGE_AUTHORITY: False,
     },
 }
 
@@ -121,6 +130,7 @@ _CAP_ALIASES = {
     "net:external": CAP_NET,
     "external_net": CAP_NET,
     "review": CAP_REVIEW,
+    "merge_authority": CAP_MERGE_AUTHORITY,
 }
 
 _SHELL_PATTERNS = re.compile(
@@ -174,11 +184,15 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # Typed verdict work (types review, pr_review, pr_merge) requires CAP_REVIEW;
-    # shadow-only harnesses are additionally excluded from auto-routing for it in
-    # resolve_capable_dispatch_harness().
-    if task_type in {"review", "pr_review", "pr_merge"}:
+    # Typed verdict work (types review, pr_review) requires CAP_REVIEW; shadow-only
+    # harnesses are additionally excluded from auto-routing for it in
+    # resolve_capable_dispatch_harness(). pr_merge requires the narrower
+    # CAP_MERGE_AUTHORITY instead -- a harness can be granted CAP_REVIEW (e.g. the
+    # muse owner exception, gh:#5900) without being trusted to execute a merge.
+    if task_type in {"review", "pr_review"}:
         required.add(CAP_REVIEW)
+    if task_type == "pr_merge":
+        required.add(CAP_MERGE_AUTHORITY)
 
     if task:
         if _GH_WRITE_PATTERNS.search(task):
