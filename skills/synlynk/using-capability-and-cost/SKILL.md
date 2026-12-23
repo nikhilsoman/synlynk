@@ -32,8 +32,8 @@ least 5 samples.** Below the floor, say *unmeasured* and stay inside the eligibl
 allocation table already permits. Unmeasured is not the same as poor fit, and a single
 bad job is not evidence.
 
-State it like this: `codex x gh-write, n=410, avg quality 9.04` - or
-`muse x review: unmeasured (n=1)`. Never a bare "X is better at Y".
+State it like this: `codex x gh-write, n=410, avg quality 9.04` - or, below the floor,
+`review harness: unmeasured (n=1)` with no harness named. Never a bare "X is better at Y".
 
 A cost-cap breach on a correct job is efficiency data, not a failure. A failure is a hard
 inability to do the work.
