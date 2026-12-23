@@ -62,14 +62,17 @@ HARNESS_CAPABILITY_PROFILES: Dict[str, Dict[str, bool]] = {
         CAP_NET: True,
         CAP_REVIEW: True,
     },
-    # CAP_REVIEW remains narrowed under the Muse capability-readiness plan;
-    # review stays non-binding until the shadow-review work is complete.
+    # CAP_REVIEW flipped True 2026-12-23 as an explicit owner exception (Nikhil,
+    # gh:#5900 comment 7973288415), ahead of the Muse capability-readiness plan:
+    # an explicitly forced review dispatch to muse is allowed. Muse stays in
+    # capability_policy.shadow_only_harnesses, so capability_status() still
+    # reports "shadow" and auto-routing never selects muse for review work.
     "muse": {
         CAP_SHELL: True,
         CAP_WORKSPACE_WRITE: True,
         CAP_GH_WRITE: True,
         CAP_NET: True,
-        CAP_REVIEW: False,
+        CAP_REVIEW: True,
     },
     "local": {
         CAP_SHELL: True,
@@ -171,8 +174,9 @@ def infer_task_required_capabilities(
         required.add(CAP_GH_WRITE)
         required.add(CAP_SHELL)
 
-    # Muse has CAP_REVIEW false so it cannot be chosen for explicitly typed
-    # verdict work (types review, pr_review, pr_merge).
+    # Typed verdict work (types review, pr_review, pr_merge) requires CAP_REVIEW;
+    # shadow-only harnesses are additionally excluded from auto-routing for it in
+    # resolve_capable_dispatch_harness().
     if task_type in {"review", "pr_review", "pr_merge"}:
         required.add(CAP_REVIEW)
 
@@ -375,7 +379,9 @@ def resolve_capable_dispatch_harness(
     """Resolve a capable harness prior to dispatch, enforcing fail-closed semantics.
 
     Untyped GitHub-write work is never auto-routed to a shadow-only harness;
-    ordinary untyped implement/test work still can be.
+    ordinary untyped implement/test work still can be. Review work is never
+    auto-routed to a shadow-only harness, but an explicitly forced dispatch
+    (``force_agent``) may target one when its profile grants CAP_REVIEW.
     """
     if required_capabilities is None:
         required_capabilities = infer_task_required_capabilities(
@@ -386,6 +392,11 @@ def resolve_capable_dispatch_harness(
         )
     excluded_set = {h.strip().lower() for h in (excluded_harnesses or ())}
     if CAP_GH_WRITE in required_capabilities and not task_type and not force_agent:
+        excluded_set |= _shadow_only_harnesses()
+    # Review work is never auto-routed to a shadow-only harness. Only an explicit
+    # forced dispatch (force_agent) may send review work to one — the 2026-12-23
+    # owner exception for muse relies on this split.
+    if CAP_REVIEW in required_capabilities and not force_agent:
         excluded_set |= _shadow_only_harnesses()
     if candidate_harness.lower() in excluded_set:
         if force_agent:
