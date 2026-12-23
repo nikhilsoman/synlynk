@@ -1,10 +1,10 @@
 # MAINTAINER measurement baseline (frozen 2026-12-23)
 
-Source: canonical `~/.synlynk/workspaces/synlynk/state.db` (not the #1831 shards), opened read-only. Snapshot cutoff: newest `capability_ratings.ts` = `2026-12-23 04:19:29`; `cost_entries` held 6,793 rows. Decision: gh:#6117 D1=A, D2=A (parent #6104). Frozen snapshot; no new schema. Rows added after the cutoff are not included, so a later re-run can differ slightly.
+Source: canonical `~/.synlynk/workspaces/synlynk/state.db` (not the #1831 shards), opened read-only. Snapshot cutoff: newest `capability_ratings.ts` = `2026-12-23 04:19:29`; `cost_entries` held 6,793 rows. Decision: gh:#6117 D1=A, D2=A (parent #6104). Frozen snapshot; no new schema. Both queries carry an explicit cutoff predicate (`capability_ratings.ts`, `cost_entries.recorded_at`), so a later re-run selects the same population.
 
 ## 1. Quality proxy: `pr_review_cycles` (capability_ratings)
 
-SQL: `select agent, pr_review_cycles from capability_ratings where pr_review_cycles is not null` (1,049 rows). Exclusions: none. The column defaults to 0, so a zero can mean "no review cycle recorded". Only 84 of the 1,049 rows have a `pr_number`.
+SQL: `select agent, pr_review_cycles from capability_ratings where pr_review_cycles is not null and ts <= '2026-12-23 04:19:29'` (1,049 rows). Exclusions: none. The column defaults to 0, so a zero can mean "no review cycle recorded". Only 84 of the 1,049 rows have a `pr_number`.
 
 | Harness | n | Median cycles | Share of rating rows with cycles > 0 |
 |---|---|---|---|
@@ -26,7 +26,8 @@ SQL, no other filter:
 ```sql
 select coalesce(harness, agent), coalesce(nullif(agent_role, ''), '(none)'), total_cost_usd
 from cost_entries
-where job_id is not null and job_id != '' and total_cost_usd is not null;
+where job_id is not null and job_id != '' and total_cost_usd is not null
+  and recorded_at <= '2026-12-23 04:19:29';  -- 5,493 rows; cost_entries had 6,793 rows at this cutoff
 ```
 
 Groups below are those with n >= 5. Zero-cost rows are included (an earlier draft excluded them and overstated the medians). Rows with no role are shown as `(none)`; they are not attributable to a task type.
@@ -46,7 +47,7 @@ Groups below are those with n >= 5. Zero-cost rows are included (an earlier draf
 | codex | (none) | 590 | 1.442 |
 | codex | architect | 68 | 0.191 |
 | codex | dev | 1514 | 0.363 |
-| codex | pm | 88 | 0.269 |
+| codex | pm | 88 | 0.268 |
 | codex | qa | 393 | 0.238 |
 | grok | (none) | 153 | 0.191 |
 | grok | architect | 14 | 0.412 |
