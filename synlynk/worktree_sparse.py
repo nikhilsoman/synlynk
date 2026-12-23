@@ -23,6 +23,7 @@ MANDATORY_SPARSE_CONE_DIRS = (
     "bin",
     ".github",
     "githooks",
+    "skills",
 )
 
 SHARED_GRAPH_CACHE_ARTIFACTS = (
