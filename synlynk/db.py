@@ -4635,6 +4635,38 @@ def cmd_decision_record(decision_id: str, topic: str, date: str, panel: list,
         _dr_sync(f"decisions/{date}-{record_slug}.json")
     return record_slug
 
+
+def cmd_decision_link_goal(decision_id: str, goal_id: str) -> None:
+    """Links a decision to a goal, recording the change in the flow-control event log."""
+    from contextlib import closing
+
+    from synlynk import _get_db, flow_control
+
+    with closing(_get_db()) as conn:
+        with conn:
+            # State DB connections run in autocommit mode. Validate and read the
+            # previous goal inside the write lock so the audit event reflects the
+            # state this update actually replaced.
+            conn.execute("BEGIN IMMEDIATE")
+            decision = conn.execute(
+                "SELECT decision_id, goal_id FROM decisions WHERE decision_id=?", (decision_id,)
+            ).fetchone()
+            if not decision:
+                raise ValueError(f"Decision {decision_id!r} not found.")
+            goal = conn.execute("SELECT goal_id FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+            if not goal:
+                raise ValueError(f"Goal {goal_id!r} not found.")
+            previous_goal_id = decision[1]
+            conn.execute(
+                "UPDATE decisions SET goal_id=? WHERE decision_id=?",
+                (goal_id, decision_id),
+            )
+            flow_control.record_event_in(
+                conn, "decision", "link_goal",
+                {"decision_id": decision_id, "goal_id": goal_id, "previous_goal_id": previous_goal_id},
+            )
+
+
 def _import_todo_to_stories(docs_dir: str = None, conn=None) -> int:
     """Reads checkbox lines from todo.md and inserts missing story rows."""
     from synlynk import _docs_dir, _get_db

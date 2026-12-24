@@ -624,6 +624,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--model", help="Explicit model identifier passed to every panel harness"
     )
     decide_parser.add_argument("--audit", action="store_true", help="Write an executive architecture audit brief")
+    decide_parser.add_argument("--goal", dest="goal_id", help="Business Goal ID to link this decision to")
     decide_parser.add_argument("--arc", help="Roadmap arc version (e.g. v0.35.0)")
     decide_parser.add_argument("--phase", help="Roadmap phase title (e.g. 'Phase 1 - Core')")
     decide_parser.add_argument("--priority", type=int, help="Ordering priority within the roadmap phase")
@@ -679,10 +680,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     goal_create_parser.add_argument("--kind", choices=["feature", "loop"], default="feature", help="Goal kind: feature (default) or persistent loop")
     goal_list_parser = goal_sub.add_parser("list", help="List active goals")
     goal_list_parser.add_argument("--kind", choices=["feature", "loop"], default=None, help="Filter by goal kind")
-    goal_link_parser = goal_sub.add_parser("link", help="Link a story to a goal")
-    goal_link_parser.add_argument("story_id")
+    goal_link_parser = goal_sub.add_parser("link", help="Link a story or decision to a goal")
+    goal_link_parser.add_argument("story_id", nargs="?", default=None)
     goal_link_parser.add_argument("--goal", required=True, dest="goal_id")
     goal_link_parser.add_argument("--secondary", action="store_true")
+    goal_link_parser.add_argument("--decision", dest="decision_id", default=None)
     goal_sub.add_parser("status", help="Show goal completion rollup")
     goal_update_parser = goal_sub.add_parser("update", help="Update an existing goal")
     goal_update_parser.add_argument("goal_id")
@@ -4246,6 +4248,7 @@ def _dispatch_command(argv=None) -> None:
             arc=getattr(args, "arc", None),
             phase=getattr(args, "phase", None),
             priority=getattr(args, "priority", None),
+            goal_id=getattr(args, "goal_id", None),
         )
     elif args.command == "gc":
         from synlynk.gc_cmd import cmd_gc
@@ -4297,7 +4300,19 @@ def _dispatch_command(argv=None) -> None:
         elif action == "list":
             cmd_goal_list(kind=getattr(args, "kind", None))
         elif action == "link":
-            cmd_goal_link(args.story_id, args.goal_id, secondary=args.secondary)
+            decision_id = getattr(args, "decision_id", None)
+            if bool(args.story_id) == bool(decision_id):
+                print("Error: provide exactly one of story_id or --decision", file=sys.stderr)
+                sys.exit(1)
+            if decision_id:
+                from synlynk.db import cmd_decision_link_goal
+                try:
+                    cmd_decision_link_goal(decision_id, args.goal_id)
+                except ValueError as exc:
+                    print(f"Error: {exc}", file=sys.stderr)
+                    sys.exit(1)
+            else:
+                cmd_goal_link(args.story_id, args.goal_id, secondary=args.secondary)
         elif action == "status" or action is None:
             cmd_goal_status()
         elif action == "update":

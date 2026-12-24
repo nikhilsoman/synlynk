@@ -825,6 +825,7 @@ def cmd_decide(
     arc: str | None = None,
     phase: str | None = None,
     priority: int | None = None,
+    goal_id: str | None = None,
 ) -> None:
     """Convene a multi-agent panel on topic and optionally record the Decision."""
     check_budgets = _pkg("check_budgets")
@@ -930,7 +931,7 @@ def cmd_decide(
 
     record_slug = _pkg("cmd_decision_record")(
         decision_id, topic, today, panel, inputs, synthesis, decision_text,
-        arc=arc, phase=phase, priority=priority
+        goal_id=goal_id, arc=arc, phase=phase, priority=priority
     )
 
     print(f"  {_GREEN}✓{_RESET} Decision recorded: {today}-{record_slug}")
