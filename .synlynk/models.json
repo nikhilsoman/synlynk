@@ -197,42 +197,6 @@
       "entitlement_tier": "subscription_capped"
     },
     {
-      "model_id": "claude-sonnet-4-6",
-      "family": "claude-5",
-      "harness": "agy",
-      "context_window": 200000,
-      "max_output": 16384,
-      "rates": {
-        "input_per_1k": 0.003,
-        "output_per_1k": 0.015
-      },
-      "entitlement_tier": "subscription_capped"
-    },
-    {
-      "model_id": "claude-opus-4-6-thinking",
-      "family": "claude-5",
-      "harness": "agy",
-      "context_window": 200000,
-      "max_output": 16384,
-      "rates": {
-        "input_per_1k": 0.015,
-        "output_per_1k": 0.075
-      },
-      "entitlement_tier": "subscription_capped"
-    },
-    {
-      "model_id": "gpt-oss-120b-medium",
-      "family": "gpt-5.6",
-      "harness": "agy",
-      "context_window": 128000,
-      "max_output": 8192,
-      "rates": {
-        "input_per_1k": 0.0001,
-        "output_per_1k": 0.0004
-      },
-      "entitlement_tier": "included_in_base"
-    },
-    {
       "model_id": "gpt-6.2-sol",
       "family": "gpt-6",
       "harness": "codex",

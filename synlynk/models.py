@@ -114,9 +114,6 @@ BUILTIN_MODEL_CATALOG = (
     _remote("gemini-3.8-flash-low", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-medium", "gemini-3", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gemini-3.8-flash-high", "gemini-3", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
-    _remote("claude-sonnet-4-6", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
-    _remote("claude-opus-4-6-thinking", "claude-5", "agy", EntitlementTier.SUBSCRIPTION_CAPPED),
-    _remote("gpt-oss-120b-medium", "gpt-5.6", "agy", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-6.2-sol", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-6.1-terra", "gpt-6", "codex", EntitlementTier.INCLUDED_IN_BASE),
     _remote("gpt-5.6-luna", "gpt-5.6", "codex", EntitlementTier.INCLUDED_IN_BASE),
@@ -194,8 +191,8 @@ def load_model_catalog(repo_path: Optional[str] = None) -> dict[str, Any]:
 # next rename without another hardcoded-only failure (gh:#2268).
 _AGY_TIER_DISCOVERY_PREFERENCE = {
     "fast": ("gemini-4-hydrogen-medium", "gemini-4-hydrogen-low", "gemini-4-hydrogen-high", "gemini-3.8-flash-medium", "gemini-3.8-flash-low", "gemini-3.8-flash-high"),
-    "pro": ("gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-medium", "claude-sonnet-4-6"),
-    "reasoning": ("gemini-4-hydrogen-xhigh", "claude-opus-4-6-thinking", "gemini-4-hydrogen-high", "gemini-3.8-flash-high", "claude-sonnet-4-6"),
+    "pro": ("gemini-4-hydrogen-high", "gemini-4-hydrogen-medium", "gemini-3.8-flash-high", "gemini-3.8-flash-medium"),
+    "reasoning": ("gemini-4-hydrogen-xhigh", "gemini-4-hydrogen-high", "gemini-3.8-flash-high"),
 }
 
 # Preference order when a catalog id is absent from the live Grok roster (gh:#2291).
