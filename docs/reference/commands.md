@@ -103,6 +103,8 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `roadmap update` (secondary) — sustain
 - `roadmap reassign` (secondary) — sustain
 - `roadmap render` (secondary) — sustain
+- `roadmap drop` (secondary) — sustain
+- `goal place` (secondary) — goal
 - `roadmap check` (secondary) — sustain
 - `edition show` (secondary) — sustain
 - `edition set` (secondary) — sustain
