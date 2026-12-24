@@ -5662,6 +5662,42 @@ def cmd_goal_list(kind: str = None) -> None:
         print(f"  {r[0]:<12} {g_kind:<10} {(r[1] or '')[:35]:<36} {deadline:<12}")
 
 
+def cmd_goal_place_post_launch(goal_id, reason, role="pm") -> int:
+    """Place a goal post-launch and audit the change atomically."""
+    from contextlib import closing
+
+    from synlynk import _get_db, flow_control
+    from synlynk.companion import is_companion_enabled
+    from synlynk.policy import check_authority
+
+    if is_companion_enabled():
+        raise RuntimeError("Goal placement refused in Companion mode.")
+    authority = check_authority("roadmap_edit", role=role, repo_path=os.getcwd())
+    if not authority.allowed:
+        raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
+    if not reason.strip():
+        raise ValueError("Goal placement requires a reason.")
+
+    with closing(_get_db()) as conn:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            goal = conn.execute(
+                "SELECT placement_status FROM goals WHERE goal_id=?", (goal_id,)
+            ).fetchone()
+            if goal is None:
+                raise ValueError(f"Unknown goal {goal_id!r}.")
+            conn.execute(
+                "UPDATE goals SET placement_status='post_launch', placement_reason=? WHERE goal_id=?",
+                (reason, goal_id),
+            )
+            flow_control.record_event_in(
+                conn, "roadmap", "place_post_launch",
+                {"goal_id": goal_id, "reason": reason, "role": role,
+                 "previous_placement_status": goal[0]},
+            )
+    return 0
+
+
 def cmd_goal_update(goal_id: str, status: str = None, deadline: str = None,
                     supersede_with: str = None) -> None:
     """Update a goal and optionally move its open stories to another goal."""
