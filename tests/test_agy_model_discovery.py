@@ -92,7 +92,7 @@ def test_resolve_tier_model_replaces_stale_agy_catalog_id(tmp_path, monkeypatch)
         "synlynk.models.probe_cli_harness",
         lambda harness, executable=None, timeout=5.0: [
             ModelSpec(model_id, "discovered", "agy", discovered=True)
-            for model_id in _parse_agy_models_listing(AGY_MODELS_OUTPUT)
+            for model_id in [*_parse_agy_models_listing(AGY_MODELS_OUTPUT), "gemini-4-hydrogen-xhigh"]
         ] if harness == "agy" else [],
     )
     from synlynk.models import _DISCOVERY_CACHE
@@ -100,7 +100,7 @@ def test_resolve_tier_model_replaces_stale_agy_catalog_id(tmp_path, monkeypatch)
 
     assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-medium"
     assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-high"
-    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "claude-opus-4-6-thinking"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "gemini-4-hydrogen-xhigh"
 
 
 def test_resolve_tier_model_keeps_catalog_id_when_probe_is_empty(tmp_path, monkeypatch):
@@ -184,7 +184,7 @@ def test_resolve_tier_model_applies_requested_tier_to_unclassified_agy_rows(
             for model_id in (
                 "gemini-3.8-flash-medium",
                 "gemini-3.8-flash-high",
-                "claude-opus-4-6-thinking",
+                "gemini-4-hydrogen-xhigh",
             )
         ],
     }))
@@ -194,7 +194,7 @@ def test_resolve_tier_model_applies_requested_tier_to_unclassified_agy_rows(
     for model_id in (
         "gemini-3.8-flash-medium",
         "gemini-3.8-flash-high",
-        "claude-opus-4-6-thinking",
+        "gemini-4-hydrogen-xhigh",
     ):
         upsert_harness_model(
             conn, "agy", model_id, complexity_tier=None,
@@ -205,7 +205,7 @@ def test_resolve_tier_model_applies_requested_tier_to_unclassified_agy_rows(
 
     assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-medium"
     assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-high"
-    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "claude-opus-4-6-thinking"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "gemini-4-hydrogen-xhigh"
 
 
 def test_resolve_tier_model_uses_effort_tagged_rows_for_unclassified_fallback(
@@ -227,7 +227,7 @@ def test_resolve_tier_model_uses_effort_tagged_rows_for_unclassified_fallback(
             for model_id in (
                 "gemini-3.8-flash-low",
                 "gemini-3.8-flash-high",
-                "claude-opus-4-6-thinking",
+                "gemini-4-hydrogen-xhigh",
             )
         ],
     }))
@@ -237,7 +237,7 @@ def test_resolve_tier_model_uses_effort_tagged_rows_for_unclassified_fallback(
     for model_id, complexity_tier in (
         ("gemini-3.8-flash-low", "low"),
         ("gemini-3.8-flash-high", "high"),
-        ("claude-opus-4-6-thinking", None),
+        ("gemini-4-hydrogen-xhigh", None),
     ):
         upsert_harness_model(conn, "agy", model_id, complexity_tier=complexity_tier)
     conn.commit()
@@ -245,7 +245,7 @@ def test_resolve_tier_model_uses_effort_tagged_rows_for_unclassified_fallback(
 
     assert resolve_tier_model("fast", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-low"
     assert resolve_tier_model("pro", "agy", repo_path=str(tmp_path)) == "gemini-3.8-flash-high"
-    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "claude-opus-4-6-thinking"
+    assert resolve_tier_model("reasoning", "agy", repo_path=str(tmp_path)) == "gemini-4-hydrogen-xhigh"
 
 
 def test_resolve_tier_model_does_not_collapse_partial_unclassified_rows(

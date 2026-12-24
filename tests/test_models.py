@@ -35,7 +35,7 @@ def test_builtin_catalog_uses_current_remote_models_and_preserves_local_models()
     assert {
         "claude-opus-5", "claude-opus-5-5", "claude-sonnet-5",
         "claude-fable-5-1", "claude-fable-5", "claude-haiku-4-5-20251001",
-        "gemini-3.8-flash-medium", "gemini-3.8-flash-high", "claude-opus-4-6-thinking",
+        "gemini-3.8-flash-medium", "gemini-3.8-flash-high",
         "gpt-5.6-luna", "grok-4.7", "grok-4.7-build-fast", "grok-4.6", "grok-4.5",
     } <= model_ids
     assert {
