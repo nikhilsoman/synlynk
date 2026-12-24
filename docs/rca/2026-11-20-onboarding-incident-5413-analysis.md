@@ -3,14 +3,14 @@
 **Date:** 2026-11-20
 **Case file:** gh:#5413
 **Product defect already tracked:** gh:#5363 (LIVE-33). Its RCA is `docs/rca/2026-11-18-LIVE-33-onboarding-unpublished-workspace.md` (merged in gh:#5364).
-**Adopter:** jitendra.agrawal, Mac host `JS00006`, home `/Users/jitendra.agrawal`
+**Adopter:** adopter, Mac host `adopter-host`, home `/Users/adopter`
 **Builds:** wizard first run on a pre-v0.38.1 install (checkout was v0.32.0 / `13189d5a`). Later runs on v0.38.1 (`d1ead4e6`) after `synlynk upgrade`. Current main at filing is v0.38.3 (`28a05d19`).
 
 ## What he was trying to do
 
 1. Create a workspace named `roku`.
-2. Create a second workspace, `hotstar-android`, containing a small set of Android repositories (the TV client, player, livingroom, and any shared UI kit).
-3. Produce a written Hotstar Android TV client context from that set.
+2. Create a second workspace, `tv-android`, containing a small set of Android repositories (the TV client, player, livingroom, and any shared UI kit).
+3. Produce a written streaming-app Android TV client context from that set.
 4. Use that document to start a Roku port of the Android TV app.
 
 The wizard never offered that sequence. It offered one architecture-review dispatch, titled from the current directory, and wrote files after the dispatch failed.
@@ -19,7 +19,7 @@ The wizard never offered that sequence. It offered one architecture-review dispa
 
 ### 1. First wizard launch, before the upgrade
 
-He confirmed the built-in architecture review: Claude, Visualize, full context, ~2h, 80K read / 8K write / 12 tool calls. The prompt is `arch-review` in `synlynk/launch_templates.py`. The subject was `jitendra.agrawal`, not a product name.
+He confirmed the built-in architecture review: Claude, Visualize, full context, ~2h, 80K read / 8K write / 12 tool calls. The prompt is `arch-review` in `synlynk/launch_templates.py`. The subject was `adopter`, not a product name.
 
 The screen then showed, in order:
 
@@ -41,15 +41,15 @@ The upgrade stashed local edits inside the synlynk-managed blocks of `AGENTS.md`
 
 ### 3. Repo picker
 
-`_wiz_screen_workspace_name_pick` lists every git root the scan found and selects all of them except dotfiles. His list ran past item 78 (Hotstar services, plus `New project 2`, `sentinels-temp`, `wiki-2`).
+`_wiz_screen_workspace_name_pick` lists every git root the scan found and selects all of them except dotfiles. His list ran past item 78 (streaming services, plus `New project 2`, `sentinels-temp`, `wiki-2`).
 
 The footer says number-to-toggle. `_wiz_read_key` returns one character, and the handler does `int(key)`. Items 10 and above cannot be toggled. The header text still says space-to-toggle. Space does not toggle.
 
-`a` reads one line and accepts it only when `<path>/.git` is a directory. `hotstar-android-player and hotstar-android-livingroom` is not a directory, and the code prints nothing. Each name on its own line resolved relative to the current directory and was added.
+`a` reads one line and accepts it only when `<path>/.git` is a directory. `tv-android-player and tv-android-livingroom` is not a directory, and the code prints nothing. Each name on its own line resolved relative to the current directory and was added.
 
 ### 4. Dispatch from `~`
 
-Shell prompt `JS00006:~`. The preview titled the task `dev (Docker, CI/CD, multi repo)`. `dev` is `os.path.basename` of the parent of the first discovered git root (`synlynk/scan.py`, multi-repo branch). The workspace name he typed does not enter `cmd_launch_ftue`. That function calls `run_workspace_scan()` again and renders the template from the new scan.
+Shell prompt `adopter-host:~`. The preview titled the task `dev (Docker, CI/CD, multi repo)`. `dev` is `os.path.basename` of the parent of the first discovered git root (`synlynk/scan.py`, multi-repo branch). The workspace name he typed does not enter `cmd_launch_ftue`. That function calls `run_workspace_scan()` again and renders the template from the new scan.
 
 Dispatch raised:
 
@@ -61,7 +61,7 @@ Dispatch raised:
 
 ### 5. Dispatch from `~/synlynk`
 
-Shell prompt `JS00006:synlynk`. This is the Synlynk source checkout he had just upgraded. Git resolution succeeds, so preflight runs. The task title is `jitendra.agrawal (Python, CI/CD, multi repo)`, the parent directory of that checkout.
+Shell prompt `adopter-host:synlynk`. This is the Synlynk source checkout he had just upgraded. Git resolution succeeds, so preflight runs. The task title is `adopter (Python, CI/CD, multi repo)`, the parent directory of that checkout.
 
 Preflight then rejects:
 
@@ -110,16 +110,16 @@ rm -f ~/.synlynk/context.md
 Stand in the Android TV app. Not `~`, and not `~/synlynk`.
 
 ```bash
-cd /absolute/path/to/hotstar-android-tv
+cd /absolute/path/to/tv-android-tv
 synlynk init --yes
-mkdir -p ~/.synlynk/workspaces/hotstar-android
+mkdir -p ~/.synlynk/workspaces/tv-android
 ```
 
-Write `~/.synlynk/workspaces/hotstar-android/config.json`:
+Write `~/.synlynk/workspaces/tv-android/config.json`:
 
 ```json
 {
-  "workspace_name": "hotstar-android",
+  "workspace_name": "tv-android",
   "topology": "multi",
   "repos": []
 }
@@ -128,9 +128,9 @@ Write `~/.synlynk/workspaces/hotstar-android/config.json`:
 Add one absolute path per command. `synlynk scan --add` rejects a path that is not a single git checkout, and it prints that rejection. Do not run `synlynk scan --refresh`. That walks `~/dev` and `~/projects` and would put the whole neighborhood back in the file.
 
 ```bash
-synlynk scan --add /absolute/path/to/hotstar-android-tv --workspace hotstar-android
-synlynk scan --add /absolute/path/to/hotstar-android-player --workspace hotstar-android
-synlynk scan --add /absolute/path/to/hotstar-android-livingroom --workspace hotstar-android
+synlynk scan --add /absolute/path/to/tv-android-tv --workspace tv-android
+synlynk scan --add /absolute/path/to/tv-android-player --workspace tv-android
+synlynk scan --add /absolute/path/to/tv-android-livingroom --workspace tv-android
 synlynk scan --deep
 ```
 
@@ -141,18 +141,18 @@ synlynk scan --deep
 v0.38.1 rejects an unlinked dispatch. Create the goal in the TV app repo, the same checkout you will dispatch from.
 
 ```bash
-synlynk roadmap add --version v0.1.0 --title "Hotstar Android client context"
+synlynk roadmap add --version v0.1.0 --title "streaming-app Android client context"
 synlynk roadmap add --version v0.1.0 --phase-title "Client context"
 synlynk governs start \
-  --outcome "A written model of the Hotstar Android TV client that a Roku port can follow" \
-  --criterion "docs/hotstar-android-client-context.md names modules, screens, playback, and the sibling repo that owns each part" \
+  --outcome "A written model of the streaming-app Android TV client that a Roku port can follow" \
+  --criterion "docs/tv-android-client-context.md names modules, screens, playback, and the sibling repo that owns each part" \
   --version v0.1.0 \
   --phase-title "Client context"
-synlynk story create --title "Write the Hotstar Android TV client context"
+synlynk story create --title "Write the streaming-app Android TV client context"
 synlynk goal link story-XXXXXXXX --goal goal-YYYYYYYY
 synlynk story ready story-XXXXXXXX
 synlynk dispatch claude --story story-XXXXXXXX --context-mode full \
-  "Read this repo and these sibling checkouts: /absolute/path/to/hotstar-android-player and /absolute/path/to/hotstar-android-livingroom. Write docs/hotstar-android-client-context.md in this repo. Cite files. Stop after the document."
+  "Read this repo and these sibling checkouts: /absolute/path/to/tv-android-player and /absolute/path/to/tv-android-livingroom. Write docs/tv-android-client-context.md in this repo. Cite files. Stop after the document."
 ```
 
 Use the ids the commands print. Follow the job with `synlynk logs --job <id>`. Merge the branch that contains the document. If a sibling path is unreadable from the job, run the same request in that repo and paste the section into the TV app's document.
@@ -160,20 +160,20 @@ Use the ids the commands print. Follow the job with `synlynk logs --job <id>`. M
 ### D. Start the Roku repo from that document
 
 ```bash
-mkdir -p ~/src/hotstar-roku/docs
-cd ~/src/hotstar-roku
+mkdir -p ~/src/tv-roku/docs
+cd ~/src/tv-roku
 git init
-cp /absolute/path/to/hotstar-android-tv/docs/hotstar-android-client-context.md docs/
+cp /absolute/path/to/tv-android-tv/docs/tv-android-client-context.md docs/
 synlynk init --yes
 ```
 
 Replace `~/.synlynk/workspaces/roku/config.json` with an empty repo list (`"workspace_name": "roku"`, `"topology": "multi"`, `"repos": []`), then:
 
 ```bash
-synlynk scan --add ~/src/hotstar-roku --workspace roku
-synlynk scan --add /absolute/path/to/hotstar-android-tv --workspace roku
+synlynk scan --add ~/src/tv-roku --workspace roku
+synlynk scan --add /absolute/path/to/tv-android-tv --workspace roku
 ```
 
-Repeat roadmap, `governs start`, story, link, and ready inside `~/src/hotstar-roku`. The outcome is a Roku SceneGraph app whose screens and playback follow `docs/hotstar-android-client-context.md`. Dispatch with `--story`. The context file is inside this repo, so the worktree contains it.
+Repeat roadmap, `governs start`, story, link, and ready inside `~/src/tv-roku`. The outcome is a Roku SceneGraph app whose screens and playback follow `docs/tv-android-client-context.md`. Dispatch with `--story`. The context file is inside this repo, so the worktree contains it.
 
 Claude is the harness for both dispatches. Leave the local harness unused until `synlynk doctor` shows `127.0.0.1:8000` open, or until `OPENAI_BASE_URL` / `SYNLYNK_LOCAL_AI_URL` points at a server this Mac can reach.

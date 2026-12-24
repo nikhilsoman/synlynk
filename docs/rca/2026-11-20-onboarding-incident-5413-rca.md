@@ -9,7 +9,7 @@
 
 ## Summary
 
-Jitendra upgraded Synlynk, named a workspace `roku`, and was trying to assemble a small Hotstar Android set so he could write a client context and start a Roku port. The first-run wizard dispatched an architecture review of whatever directory he happened to be in. After v0.38.1 that dispatch cannot succeed: from `~` it cannot resolve a git root, and from a real repo it fails the GOVERNS enforce gate because the wizard passes no story. Both failures still publish workspace files. One of them published into the Synlynk source checkout.
+The adopter upgraded Synlynk, named a workspace `roku`, and was trying to assemble a small streaming-app Android set so he could write a client context and start a Roku port. The first-run wizard dispatched an architecture review of whatever directory he happened to be in. After v0.38.1 that dispatch cannot succeed: from `~` it cannot resolve a git root, and from a real repo it fails the GOVERNS enforce gate because the wizard passes no story. Both failures still publish workspace files. One of them published into the Synlynk source checkout.
 
 The workspace name, the repo list, and the job are three different objects. He set the first, the scan overwrote the meaning of the second, and the job never started.
 
@@ -17,7 +17,7 @@ The workspace name, the repo list, and the job are three different objects. He s
 
 ### 1. Launch throws away the workspace the wizard just built
 
-`wizard_init` keeps `{workspace_name, repos, topology, home_harness}` in memory through screen 6. `_wiz_screen_launch` then calls `cmd_launch_ftue()`, which calls `run_workspace_scan()` with no arguments. The template variable `workspace` becomes the parent directory of the first git root (`dev` from `~`, `jitendra.agrawal` from `~/synlynk`). The name `roku` is written only later, by `write_workspace_config(workspace, ws_name)`, and only the config file sees it.
+`wizard_init` keeps `{workspace_name, repos, topology, home_harness}` in memory through screen 6. `_wiz_screen_launch` then calls `cmd_launch_ftue()`, which calls `run_workspace_scan()` with no arguments. The template variable `workspace` becomes the parent directory of the first git root (`dev` from `~`, `adopter` from `~/synlynk`). The name `roku` is written only later, by `write_workspace_config(workspace, ws_name)`, and only the config file sees it.
 
 The architecture-review template also hardcodes `agent: claude` and tells the agent to append `.synlynk/project-docs/memory.md`. That is not the Android context document he needed, and on an unmigrated repo it is not where Synlynk keeps memory.
 
@@ -56,7 +56,7 @@ Two cwd checks are missing.
 
 ### 7. There is no source-to-target handoff
 
-His intent is a source set (`hotstar-android`), a context document, and a target repo (`roku`). The product has no object for that. The closest command is the architecture review, which writes a section into a generated memory file inside one worktree. Copying `docs/hotstar-android-client-context.md` into the Roku repo is the handoff that actually survives a worktree. The wizard cannot express it.
+His intent is a source set (`tv-android`), a context document, and a target repo (`roku`). The product has no object for that. The closest command is the architecture review, which writes a section into a generated memory file inside one worktree. Copying `docs/tv-android-client-context.md` into the Roku repo is the handoff that actually survives a worktree. The wizard cannot express it.
 
 ## Onboarding changes that prevent a repeat
 
@@ -70,7 +70,7 @@ These are the product changes. #5363 remains the ticket for the publish marker, 
 6. **Picker: current repo only, then explicit adds.** Default selection is the repo he is standing in. An index is a line he submits, so 12 toggles item 12. A bad path prints `not a git repository`. `synlynk scan` without `--add` does not walk `~/dev` unless he passes `--discover`.
 7. **A handoff command, not a smarter architecture review.** `synlynk context write` (name to be fixed in the spec) runs inside the source repo on a linked story and writes a path he names, default `docs/client-context.md`. `synlynk context apply --from <file> --workspace roku` copies that file into the target repo and opens a linked story whose prompt cites it. The target must already be its own git repo. The command refuses to run in the Synlynk source checkout.
 
-Acceptance for this incident: repeating his two launches (cwd `~`, cwd = Synlynk clone, GOVERNS enforce, 78 nearby repos) writes no config, no context, and no role fence, and the task title on a legal run is `roku` or `hotstar-android`, whichever he confirmed.
+Acceptance for this incident: repeating his two launches (cwd `~`, cwd = Synlynk clone, GOVERNS enforce, 78 nearby repos) writes no config, no context, and no role fence, and the task title on a legal run is `roku` or `tv-android`, whichever he confirmed.
 
 ## Repairing the next person automatically
 
