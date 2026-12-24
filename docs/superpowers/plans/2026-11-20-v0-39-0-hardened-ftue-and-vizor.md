@@ -65,7 +65,7 @@ tests/
 
 - [ ] **Task 4: Preserve Confirmed Workspace Name & Repos**
   - In `synlynk/wizard.py`: pass confirmed `{workspace_name, repos, topology}` directly from `wizard_init` into `cmd_launch_ftue` and `_wiz_screen_launch`.
-  - In `synlynk/launch.py`: prevent `run_workspace_scan()` from rescanning CWD and overwriting the chosen workspace name (e.g. `roku`) with the directory's parent name (`dev` / `jitendra.agrawal`).
+  - In `synlynk/launch.py`: prevent `run_workspace_scan()` from rescanning CWD and overwriting the chosen workspace name (e.g. `roku`) with the directory's parent name (`dev` / `adopter`).
   - Verify that the first dispatch job metadata and workspace config record the user's chosen workspace name.
 
 - [ ] **Task 5: Atomic Workspace Commit on Dispatch Failure**
