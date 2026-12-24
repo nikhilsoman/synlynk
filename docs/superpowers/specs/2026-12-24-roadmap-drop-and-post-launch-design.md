@@ -30,7 +30,7 @@ so an arc whose goals are unplaced stops being reported.
 
 - **D1:** `roadmap drop` sets `placement_status='unplaced'` on the arc's goals. It keeps
   `arc_version`, status, stories and decisions. It does not change goal status.
-- **D2:** the change is audit-logged with a required reason and is reversible by re-placing.
+- **D2:** the change is audit-logged (existing event log) with a required reason and is reversible by re-placing.
 - **D3:** wait for these commands rather than editing `state.db` directly.
 
 ## 4. Commands
@@ -44,9 +44,7 @@ so an arc whose goals are unplaced stops being reported.
    and append one audit row (arc, goal ids, reason, actor role, timestamp).
 4. Guard (runs before step 3, outside the transaction): if any goal has status `active` with
    in-progress stories, refuse and list the story ids. A refused drop mutates no goal and writes
-   no audit row. Whether an override exists is open question 2 in section 8. If the owner
-   approves one, it is a `--force` flag added to the signature above; until then the guard is
-   absolute and the command has no `--force`.
+   no audit row. There is no `--force`: the guard is absolute (owner decision, section 8).
 
 ### 4.2 `synlynk goal place --post-launch <goal_id> --reason <text>`
 
@@ -69,7 +67,7 @@ dispatched dev role.
 - Drop moves the arc out of `roadmap_arcs` and clears its `ARC_NO_DECISION` finding.
 - Drop leaves `arc_version`, goal status, stories and decisions unchanged.
 - Dry-run changes nothing. Unknown or already-dropped arc errors.
-- Active goal with in-progress stories is refused, and the refusal changes no goal and writes no audit row. (If `--force` is approved, add a test that it overrides the guard and logs the override.)
+- Active goal with in-progress stories is refused, and the refusal changes no goal and writes no audit row. 
 - `--reason` is required; an audit row is written.
 - Wrong role is refused. A Companion-originated call is refused.
 - `goal place --post-launch` makes the goal exempt from `DECISION_GOAL_UNPLACED`.
@@ -81,10 +79,12 @@ dispatched dev role.
 - A `historical` status setter (separate decision if wanted).
 - Rendering dropped arcs in `roadmap.md` (they simply do not appear).
 
-## 8. Open questions for the owner
+## 8. Resolved questions (owner, 2026-12-24, gh:#6127)
 
-1. Where does the audit row live: a new `roadmap_audit` table, or the existing decision/event log?
-2. Should `--force` exist at all, or should an active goal with live stories always block a drop?
+1. **Audit row:** written to the existing event log (`flow_control.record_event`, item `roadmap`,
+   kinds `drop` and `place_post_launch`). No new table and no migration.
+2. **`--force`:** does not exist. The live-story guard is absolute; finish or reassign the
+   stories first.
 
 ## 9. First use
 
