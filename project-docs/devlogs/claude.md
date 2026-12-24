@@ -795,3 +795,13 @@ chase the `pr_number`-NULL pattern as a broader dispatch pipeline bug.
 - **Not done:** flow-control implementation plan + GOVERNS stories; ~102 unmerged no-PR worktrees need archive-then-prune review; parked PRs (#2408, #2533, #5677).
 - **Cost:** native session 9c48d081 captured with `synlynk cost capture-session --final`: 11 rows, claude-sonnet-5-5, 2.6K in / 663K out / 133M cache-read, $35.79 API-equivalent (transcript_derived). `costs.md` is not git-tracked; state.db is authority.
 [@claude]
+
+## 2026-12-24 — roadmap drop / post-launch commands and decision-to-goal linkage
+
+- Shipped gh:#6127 Tasks 0-3 (PRs #6131, #6136, #6137, #6138): `flow_control.record_event_in`, `synlynk roadmap drop`, `synlynk goal place --post-launch`, CLI wiring, taxonomy and regenerated `docs/reference/commands.md`. Codex implemented the commands, CLI wiring and tests; Claude added the #6138 taxonomy entries (c3b67e67) and regenerated `commands.md` (0a7136ca) to clear CI, and its non-author qa review was scoped to the Codex-authored work. Each merge passed `policy check-merge` and `pr check`.
+- Applied them under gh:#6114 with recorded owner reasons: dropped arc-22, arc-24, v0.15.0; placed goal-20bb3987 post-launch. Drift 14 -> 10.
+- Shipped gh:#5792 (PR #6139): `decide --goal` and `goal link --decision`. Claude implemented; Codex requested one change (validation inside the write lock), fixed, then approved. Linked dec-843e43ae (v0.41.1) and dec-a4563a05 (v0.41.3). Drift 10 -> 8.
+- Open: 8 `ARC_NO_DECISION` arcs (arc-20, arc-25, arc-28, v0.41.2, v0.43.0, v0.45.0, v0.46.0, v1.0.0). Recording owner-authority decision rows was denied by the auto-mode classifier and not retried; awaiting owner choice (panel per arc vs explicit go-ahead).
+- Lessons: a new CLI subcommand needs a taxonomy entry plus regenerated `commands.md`; sparse dispatch worktrees omit `docs/`, so briefs must inline plan steps.
+- Marked stories for #6127 Tasks 0-3 and #5792 done via `synlynk story done`. Cost: dispatch jobs auto-captured; PM-session cost not yet logged.
+[@claude]
