@@ -57,9 +57,9 @@ jobs:
       # success. Exempt paths are the closed set in synlynk/ci_paths.py
       # (project-docs/**, docs/blog/**,
       # docs/brainstorm/**, CHANGELOG.md, .gitattributes, .gitignore, roadmap.md,
-      # todo.md, .synlynk/config.json). docs/superpowers/** and README.md run
-      # the suite. See gh:#2505 and gh:#2529.
-      - name: Detect bookkeeping-only change
+      # todo.md, .synlynk/config.json). Spec/plan-only diffs run the tests
+      # that reference those trees. See gh:#2505, gh:#2529 and gh:#6134.
+      - name: Select test scope
         id: diff
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -72,7 +72,7 @@ jobs:
             echo "No usable base SHA — running full suite."
             exit 0
           fi
-          CHANGED=$(git diff --name-only "$BASE" HEAD)
+          CHANGED=$(git diff --no-renames --name-only "$BASE" HEAD)
           echo "Changed files:"
           echo "$CHANGED"
           export CHANGED
@@ -80,11 +80,13 @@ jobs:
           import os
           import sys
           sys.path.insert(0, ".")
-          from synlynk.ci_paths import is_bookkeeping_only
+          import json
+          from synlynk.ci_paths import is_bookkeeping_only, select_test_paths
           changed = [line for line in os.environ.get("CHANGED", "").splitlines() if line.strip()]
           flag = "true" if is_bookkeeping_only(changed) else "false"
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as fh:
               fh.write(f"bookkeeping_only={flag}\n")
+              fh.write(f"test_paths={json.dumps(select_test_paths(changed))}\n")
           print(f"bookkeeping_only={flag}")
           PY
 
@@ -114,7 +116,22 @@ jobs:
 
       - name: Run tests
         if: steps.diff.outputs.bookkeeping_only != 'true'
-        run: pytest tests/ -v -m "not local_hardware and not performance and not soak" -n 4 --dist loadfile --durations=25
+        env:
+          TEST_PATHS: ${{ steps.diff.outputs.test_paths }}
+        run: |
+          python - <<'PY'
+          import json
+          import os
+          import subprocess
+          import sys
+
+          test_paths = json.loads(os.environ["TEST_PATHS"] or '["tests/"]')
+          subprocess.run([
+              sys.executable, "-m", "pytest", "-q", *test_paths,
+              "-m", "not local_hardware and not performance and not soak",
+              "-n", "4", "--dist", "loadfile", "--durations=25",
+          ], check=True)
+          PY
 
       # Dry fleet matrix (no model spend). Only on one Python version — gate is
       # about repo hygiene/baselines, not interpreter variance.
