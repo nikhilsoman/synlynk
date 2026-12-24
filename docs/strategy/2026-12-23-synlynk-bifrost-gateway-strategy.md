@@ -1,11 +1,11 @@
-> **Status: PROPOSAL, not approved.** Strategy draft dated 2026-12-23, shared by the owner on gh:#6096. Not approved for spec, plan or dispatch. Phase 0 answers from the JHS-AI owners are still outstanding.
+> **Status: PROPOSAL, not approved.** Strategy draft dated 2026-12-23, shared by the owner on gh:#6096. Not approved for spec, plan or dispatch. Phase 0 answers from the customer gateway owners are still outstanding.
 
 # Synlynk Bifrost Gateway Integration Strategy
 
 **Status:** Draft strategy for architecture and implementation planning  
 **Date:** 2026-12-23  
 **Related feature request:** [Synlynk #5961](https://github.com/nikhilsoman/synlynk/issues/5961)  
-**Initial environment:** Hotstar JHS-AI engineering Bifrost deployment  
+**Initial environment:** a customer's internal Bifrost deployment (identity withheld; this repo is public)  
 **Purpose:** Define a portable, enterprise-safe design for integrating Synlynk with Bifrost-based model gateways, MCP gateways, and skill/domain-pack distribution.
 
 ## 1. Executive summary
@@ -19,14 +19,14 @@ The design rests on four separations:
 3. **Synlynk is canonical for Synlynk content; Bifrost can be a delivery channel.** Domain Packs and the native Synlynk skill should remain versioned at their source of truth and may be mirrored to a Bifrost Skills Repository when the target deployment supports it.
 4. **Gateway configuration grants no implicit tool authority.** MCP authentication and permissions remain explicit enterprise policy decisions, independent of installing a skill or Domain Pack.
 
-For Hotstar, JHS-AI is the first deployment profile. Personal virtual keys are for individual development; project virtual keys are for owned, shared workloads. The guide separately directs user-facing production services to an approved direct OpenAI account key request path. Do not override that policy by assumption.
+For the first customer, their internal Bifrost deployment is the first deployment profile. Personal virtual keys are for individual development; project virtual keys are for owned, shared workloads. The customer's usage guide separately directs user-facing production services to an approved direct provider account key request path. Do not override that policy by assumption.
 
 ## 2. Product goals and non-goals
 
 ### Goals
 
 - Give Synlynk a provider abstraction that can represent direct model APIs and gateway-managed inference without conflating either with the harness runtime.
-- Support a generic Bifrost connection profile, with a JHS-AI example that contains no key material.
+- Support a generic Bifrost connection profile, with a customer gateway example that contains no key material.
 - Make model discovery, capability selection, cost estimates, routing, and capability learning aware of gateway aliases, tenant scope, and resolved routes where observable.
 - Connect approved MCP servers through the gateway, preserving shared-credential and per-user OAuth behavior.
 - Define how Synlynk Domain Packs and the Synlynk native skill can be versioned and optionally distributed through Bifrost’s skill marketplace.
@@ -37,30 +37,30 @@ For Hotstar, JHS-AI is the first deployment profile. Personal virtual keys are f
 
 - Replacing Codex, Claude Code, or another execution harness with a Synlynk-owned agent runtime.
 - Assuming every harness can route its own internal model calls through Bifrost. Each harness has separate endpoint, model, and authentication support that must be validated.
-- Assuming Bifrost’s exact API paths, headers, price metadata, marketplace support, or access controls match the Hotstar deployment without checking it.
+- Assuming Bifrost’s exact API paths, headers, price metadata, marketplace support, or access controls match the customer deployment without checking it.
 - Moving enterprise secrets, OAuth tokens, policy, or private Domain Pack material into a public package or source repository.
 - Building a generic model marketplace or changing upstream provider prices.
 
 ## 3. Current evidence and confidence
 
-### JHS-AI Usage Guide (Confluence, updated 2026-12-10)
+### Customer usage guide (internal wiki, details withheld)
 
-The guide states:
+The guide states, in summary:
 
-- Portal access requires the Hotstar engineering VPN and iAuth; Google is currently the configured login provider.
-- The LLM proxy endpoint is `https://bifrost-llm-proxy-alb-0.cmd.hotstar-prod.com`.
+- Portal access requires the corporate VPN and SSO.
+- The LLM proxy endpoint is `https://<gateway-host>` (withheld; recorded only in the customer's private deployment profile).
 - Personal virtual keys are for individual exploration, development, prototypes, local tools, and SDK experiments. They must not be shared or used for production services.
-- Project virtual keys are for team-owned, shared, service-integrated, staging, or production-oriented work that needs higher limits and clear attribution. The guide says project key creation is restricted to eligible engineering leaders/senior ICs, with an initial maximum budget of $100 and increases requested in `#builder-tools` with manager approval.
-- JHS-AI makes models available across OpenAI, Anthropic, Gemini, Bedrock-backed providers, and more. The exact live model IDs and unit rates are shown through the portal/mapping UI and are not machine-readable in the guide text reviewed.
-- The MCP Registry/Gateway has approved integrations; write/update/delete tools are disabled by default. Examples include Statsig, Coralogix, Jira/Atlassian, GitHub, Slack, LaunchDarkly, and Google Drive/Docs/Sheets.
-- MCP auth varies: shared service credentials are hidden behind the gateway; OAuth MCPs require each user to authorize through a browser. Google Workspace MCPs additionally need explicit iAuth authorization.
-- The guide says user-facing production services should request and use the approved direct OpenAI account key rather than assuming a JHS-AI virtual key is approved for that purpose.
+- Project virtual keys are for team-owned, shared, service-integrated, staging, or production-oriented work that needs higher limits and clear attribution. Project key creation is restricted to eligible roles, with an initial budget cap and a manager-approved escalation process (specifics withheld; keep them in the private profile).
+- The gateway makes models available across several providers. The exact live model IDs and unit rates are shown through the portal/mapping UI and are not machine-readable in the guide text reviewed.
+- The MCP Registry/Gateway has approved integrations; write/update/delete tools are disabled by default. Integration names are withheld.
+- MCP auth varies: shared service credentials are hidden behind the gateway; OAuth MCPs require each user to authorize through a browser. Some integrations need an additional SSO authorization.
+- The guide says user-facing production services should request and use the approved direct provider account key rather than assuming a gateway virtual key is approved for that purpose.
 
-The guide does **not** establish the deployed Bifrost version/edition, exact inference paths and auth header, catalog/pricing API availability, whether resolved upstream routes are visible, or whether Skills Repository/marketplace is enabled in JHS.
+The guide does **not** establish the deployed Bifrost version/edition, exact inference paths and auth header, catalog/pricing API availability, whether resolved upstream routes are visible, or whether Skills Repository/marketplace is enabled in customer.
 
 ### Bifrost product documentation (public docs reviewed 2026-12-17)
 
-Bifrost docs describe a Skills Repository with immutable versioned Agent Skills, supporting files, and marketplace registration for compatible clients including Claude Code and Codex. Marketplace serving requires a configured external client URL and Git on the Bifrost server. The docs also describe gateway features such as virtual keys, scoped model lists, aliases, per-key/model pricing overrides, governance, project budgets, and MCP controls. Those product capabilities are not proof that the JHS deployment exposes or enables each one; deployment/version/license validation remains required.
+Bifrost docs describe a Skills Repository with immutable versioned Agent Skills, supporting files, and marketplace registration for compatible clients including Claude Code and Codex. Marketplace serving requires a configured external client URL and Git on the Bifrost server. The docs also describe gateway features such as virtual keys, scoped model lists, aliases, per-key/model pricing overrides, governance, project budgets, and MCP controls. Those product capabilities are not proof that the customer deployment exposes or enables each one; deployment/version/license validation remains required.
 
 ### Existing Synlynk design context
 
@@ -78,13 +78,13 @@ Use separate identifiers for separate responsibilities.
 | Concept | Meaning | Example |
 |---|---|---|
 | Harness/runtime | Program in which an agent session executes | Codex CLI, Claude Code |
-| Inference provider | Direct API or gateway that serves model inference | OpenAI API, Hotstar Bifrost |
-| Gateway deployment | A concrete gateway installation and tenant boundary | JHS-AI Bifrost dev environment |
+| Inference provider | Direct API or gateway that serves model inference | OpenAI API, Customer Bifrost |
+| Gateway deployment | A concrete gateway installation and tenant boundary | Customer Bifrost dev environment |
 | Gateway credential scope | Identity/budget boundary for calls | Personal VK, project VK, workload identity |
-| Requested model ID | Name sent by the client | `jhs-code-fast` (illustrative alias) |
+| Requested model ID | Name sent by the client | `example-code-fast` (illustrative alias) |
 | Resolved route | Provider/model/deployment actually selected, if exposed | Bedrock deployment A (illustrative only) |
 | Model family/version | Upstream model identity when known | `provider/model-version`; unknown if not exposed |
-| MCP server/tool | Capability exposed to an agent by a gateway | Slack MCP / read channel history |
+| MCP server/tool | Capability exposed to an agent by a gateway | Chat MCP / read channel history |
 | Domain Pack | Versioned domain expertise and references for Synlynk | `media/transcoding` |
 | Agent Skill | Harness-readable procedural instructions | Synlynk native skill or a Domain Pack skill wrapper |
 
@@ -112,11 +112,11 @@ The gateway adapter should encapsulate endpoint conventions, auth references, ca
 
 ### Integration modes
 
-**Mode A — Synlynk-owned model calls through Bifrost.** Synlynk or one of its own services uses a compatible SDK configured with the gateway endpoint, key, and selected model/alias. This is the most controllable initial inference integration, subject to confirming JHS endpoint path and auth.
+**Mode A — Synlynk-owned model calls through Bifrost.** Synlynk or one of its own services uses a compatible SDK configured with the gateway endpoint, key, and selected model/alias. This is the most controllable initial inference integration, subject to confirming customer endpoint path and auth.
 
 **Mode B — Harness-owned model calls through Bifrost.** A harness is configured to use a custom endpoint, model, and credential. This must be opt-in and verified separately for each harness and Bifrost route. OpenAI-compatible proxying does not guarantee that a proprietary harness supports custom endpoints, or that all its features work through that route.
 
-**Mode C — MCP access through Bifrost.** The harness/client connects to the gateway’s MCP surface using the configuration block provided by JHS-AI. The gateway may use a shared upstream credential or an OAuth identity bound to the individual user. This mode is independent of inference routing.
+**Mode C — MCP access through Bifrost.** The harness/client connects to the gateway’s MCP surface using the configuration block provided by customer gateway. The gateway may use a shared upstream credential or an OAuth identity bound to the individual user. This mode is independent of inference routing.
 
 **Mode D — Skill/Domain Pack installation.** A skill-aware client installs a Synlynk skill or Domain Pack from the canonical source or an optional Bifrost Skills Repository marketplace. This does not configure inference or authorize MCP tools by itself.
 
@@ -153,32 +153,32 @@ Exact keys and CLI are proposed, not existing Synlynk interfaces:
 
 ```yaml
 providers:
-  jhs_bifrost:
+  customer_bifrost:
     kind: gateway
     gateway_type: bifrost
-    base_url: https://bifrost-llm-proxy-alb-0.cmd.hotstar-prod.com
+    base_url: https://<gateway-host>
     auth:
       type: bearer_virtual_key
-      key_env: JHS_BIFROST_VIRTUAL_KEY
+      key_env: BIFROST_VIRTUAL_KEY
     catalog:
       mode: live_if_available
       scope_ref: personal
     model_aliases:
-      coding_fast: <alias copied from the authorized JHS model mapping>
+      coding_fast: <alias copied from the authorized customer model mapping>
     usage:
       pricing_source: gateway_if_available
       fallback: unknown
 ```
 
-The key is supplied through environment injection or an approved secret store. It must never appear in `.synlynk/config.json`, source control, shell transcripts, diagnostic bundles, or logs. A project deployment uses a separate project key/secret reference and explicit project scope. Do not commit real model names/rates until verified in the JHS portal.
+The key is supplied through environment injection or an approved secret store. It must never appear in `.synlynk/config.json`, source control, shell transcripts, diagnostic bundles, or logs. A project deployment uses a separate project key/secret reference and explicit project scope. Do not commit real model names/rates until verified in the customer portal.
 
-## 7. JHS-AI onboarding, authentication, and key use
+## 7. customer gateway onboarding, authentication, and key use
 
 ### Human onboarding
 
-1. Connect to the Hotstar engineering VPN.
-2. Log in to the JHS-AI portal through iAuth.
-3. Confirm the user's JHS-AI role grants personal key and MCP access; project-key permissions are separately restricted.
+1. Connect to the corporate VPN.
+2. Log in to the customer gateway portal through SSO.
+3. Confirm the user's customer gateway role grants personal key and MCP access; project-key permissions are separately restricted.
 4. Create/copy a virtual key in the portal. Save it in local approved secret storage or the team's approved service secret manager.
 5. Configure Synlynk/client with the endpoint, model alias, and secret reference; run a health probe.
 6. Confirm usage appears under the expected personal or project attribution in the portal.
@@ -189,7 +189,7 @@ Use for an individual engineer's local experimentation, prototypes, tool/SDK dev
 
 ### Project virtual key
 
-Use for a team-owned or service-integrated workload requiring shared operation, higher limits, a budget, or clear project attribution. Name an owner and purpose, create a project secret, restrict distribution to the workload that needs it, and monitor use. Rotate and revoke it through the JHS-AI process when owners or workloads change.
+Use for a team-owned or service-integrated workload requiring shared operation, higher limits, a budget, or clear project attribution. Name an owner and purpose, create a project secret, restrict distribution to the workload that needs it, and monitor use. Rotate and revoke it through the customer gateway process when owners or workloads change.
 
 ### OAuth-backed MCPs
 
@@ -201,25 +201,25 @@ For servers backed by an organization-level service credential, Bifrost holds th
 
 ### User-facing production boundary
 
-The JHS guide explicitly instructs applications requiring user-facing LLM access to request a direct OpenAI account key via the approved process. Synlynk should preserve that environment rule as a policy note and require confirmation from JHS platform owners before treating Bifrost virtual keys as approved for that use case.
+The customer guide explicitly instructs applications requiring user-facing LLM access to request a direct OpenAI account key via the approved process. Synlynk should preserve that environment rule as a policy note and require confirmation from customer platform owners before treating Bifrost virtual keys as approved for that use case.
 
 ## 8. MCP Registry and Gateway integration
 
 ### Discovery and setup
 
-- Use the JHS-AI MCP Registry as the source for the currently approved servers, tool schemas, and client configuration block.
+- Use the customer gateway MCP Registry as the source for the currently approved servers, tool schemas, and client configuration block.
 - Do not hardcode endpoint paths or tool names from screenshots; consume the configuration exported/provided by the live registry when possible.
 - Require the user to enable the server and only the tools needed for their workflow.
-- Validate tools through the client’s MCP listing/inspection UI or command (the JHS guide uses `/mcp` in Codex CLI).
-- For OAuth, prompt the user to complete browser consent. For Google Workspace MCPs, perform the additional iAuth authorization step described by the guide.
+- Validate tools through the client’s MCP listing/inspection UI or command (the customer guide uses `/mcp` in Codex CLI).
+- For OAuth, prompt the user to complete browser consent. For Google Workspace MCPs, perform the additional SSO authorization step described by the guide.
 
 ### Initial example server matrix from the guide
 
 | Server family | Examples named in guide | Auth pattern | Synlynk policy |
 |---|---|---|---|
-| Shared/service credential | Statsig, Coralogix, Jira/Atlassian, GitHub | Gateway-held shared credential behind virtual key | Enable narrow server/tool set; attribute use to project or user key |
-| Per-user OAuth | Slack, LaunchDarkly | User browser consent; token bound to user's virtual key | Require per-user consent; do not reuse another user's identity |
-| Additional iAuth gate | Google Drive, Google Docs, Google Sheets | Explicit iAuth authorization plus gateway setup | Require both access grant and MCP enablement |
+| Shared/service credential | <shared-credential services> | Gateway-held shared credential behind virtual key | Enable narrow server/tool set; attribute use to project or user key |
+| Per-user OAuth | <per-user OAuth services> | User browser consent; token bound to user's virtual key | Require per-user consent; do not reuse another user's identity |
+| Additional SSO gate | <additional-SSO services> | Explicit SSO authorization plus gateway setup | Require both access grant and MCP enablement |
 
 The list is an example from the guide, not a guarantee that every MCP is currently enabled in the target environment.
 
@@ -257,7 +257,7 @@ Track the price schedule that applies to this route and key/project scope. It ma
 {
   "provider_kind": "gateway",
   "gateway_type": "bifrost",
-  "deployment_ref": "jhs-ai-dev",
+  "deployment_ref": "customer-dev",
   "scope_ref": "project:video-platform",
   "requested_model_id": "coding_fast",
   "resolved_provider": null,
@@ -267,7 +267,7 @@ Track the price schedule that applies to this route and key/project scope. It ma
     "currency": "USD",
     "input_per_million": null,
     "output_per_million": null,
-    "source": "jhs_portal_pending",
+    "source": "portal_pending",
     "observed_at": null
   },
   "availability": "verified_by_live_probe",
@@ -279,7 +279,7 @@ Track the price schedule that applies to this route and key/project scope. It ma
 
 ### Discovery and cache behavior
 
-1. Query the gateway catalog using the authenticated scope only if the JHS deployment exposes an approved read API.
+1. Query the gateway catalog using the authenticated scope only if the customer deployment exposes an approved read API.
 2. Cache with a short, configurable TTL and explicit `last_checked`/`stale_after` metadata.
 3. Keep a human-curated override for missing capabilities and prices; store who/what source confirmed it.
 4. Never let a global catalog imply that an alias is enabled for a given key.
@@ -300,7 +300,7 @@ where each quantity/rate pair is specific to the route and applicable price sche
 1. Actual per-request charge reported by the gateway, if exposed and authoritative.
 2. Effective route/key/project pricing returned by gateway configuration or portal.
 3. Approved, dated enterprise rate card.
-4. Public upstream list price as a clearly labeled comparison only, never as the JHS charge.
+4. Public upstream list price as a clearly labeled comparison only, never as the customer charge.
 5. If none exists: show unknown, not `$0` and not an inferred estimate.
 
 ### Separate usage, billed cost, and subscription cost
@@ -344,7 +344,7 @@ Routing selection should consider, in order: policy eligibility, capability requ
 
 - **Synlynk native skill:** Explain Synlynk’s command/workflow semantics and coordination model. It is provider-neutral and may tell users how to invoke Synlynk capabilities.
 - **Domain Pack:** Domain-specific workflows, concepts, references, schemas, tool prerequisites, and graph associations, following Synlynk’s generalized Domain Framework.
-- **Bifrost setup guide/profile:** Explain/configure a Bifrost deployment: endpoint, model alias discovery, auth secret reference, MCP registry, and troubleshooting. JHS details belong in a JHS profile, not the generic skill.
+- **Bifrost setup guide/profile:** Explain/configure a Bifrost deployment: endpoint, model alias discovery, auth secret reference, MCP registry, and troubleshooting. customer details belong in a customer profile, not the generic skill.
 
 Do not publish two skills merely because there are two technical layers. Publish a distinct Bifrost setup skill only if users have a standalone setup workflow. Otherwise ship Bifrost adapter docs/config with Synlynk and let Domain Packs declare optional gateway prerequisites.
 
@@ -365,7 +365,7 @@ pack:
   requirements:
     gateways: [bifrost]
     model_capabilities: [long_context, code]
-    mcp_servers_optional: [coralogix, github]
+    mcp_servers_optional: [<service-a>, github]
   permissions:
     requested_mcp_tools: ["<tool ids supplied by target registry>"]
 ```
@@ -380,15 +380,15 @@ Bifrost’s public docs say marketplace and download URLs may be accessible with
 
 ## 13. Personal and project key use by Synlynk workflow
 
-| Synlynk use | Recommended JHS credential | Notes |
+| Synlynk use | Recommended customer credential | Notes |
 |---|---|---|
 | `synlynk init`, local experiments, model evaluation by an engineer | Personal VK | Individual ownership; local secret manager; no sharing |
 | Local agent calling personal OAuth MCP | Same user’s personal VK plus browser consent | Preserves per-user identity |
 | Team demo or shared internal workflow | Project VK if the project owner approves | Named purpose, budget, owner; avoid depending on one engineer’s personal key |
 | CI, scheduled automation, or service-integrated task | Project/service credential stored in approved secret manager | Verify service use is allowed, use least privilege, monitor budget and usage |
-| User-facing production product | Follow JHS guide: approved direct OpenAI key request path | Do not assume virtual key approval; confirm with JHS owners |
+| User-facing production product | Follow customer guide: approved direct OpenAI key request path | Do not assume virtual key approval; confirm with customer owners |
 
-The guide’s project-key initial $100 cap and escalation process are environment-specific details. Keep those in the JHS profile, with a last-verified date, rather than in generic Synlynk defaults.
+The guide’s project-key initial budget cap and escalation process are environment-specific details. Keep those in the customer profile, with a last-verified date, rather than in generic Synlynk defaults.
 
 ## 14. Observability, privacy, and security
 
@@ -411,7 +411,7 @@ For each request, retain where allowed: provider/gateway type, deployment identi
 
 ### Failure handling
 
-- Auth denied: surface a safe error and link to the JHS-AI/iAuth onboarding steps; do not retry with a different credential.
+- Auth denied: surface a safe error and link to the gateway SSO onboarding steps; do not retry with a different credential.
 - Model unavailable: refresh live catalog or use only a pre-approved fallback route.
 - Budget exhausted: stop or request an owner-approved budget increase; do not silently move to a personal key.
 - MCP OAuth expired: trigger the user’s reauthorization flow; do not switch to a shared account.
@@ -422,10 +422,10 @@ For each request, retain where allowed: provider/gateway type, deployment identi
 
 ### A. Engineer prototypes a Domain Pack locally
 
-1. Engineer connects VPN and creates a personal VK in JHS-AI.
-2. Synlynk reads `JHS_BIFROST_VIRTUAL_KEY` from local secret storage and probes the configured endpoint.
+1. Engineer connects VPN and creates a personal VK in customer gateway.
+2. Synlynk reads `BIFROST_VIRTUAL_KEY` from local secret storage and probes the configured endpoint.
 3. The engineer checks the live model list available to that key and selects an alias suitable for coding.
-4. The engineer optionally enables Coralogix or GitHub MCP tools through the registry, checks the exposed tools, and completes OAuth if applicable.
+4. The engineer optionally enables a registry service or GitHub MCP tools through the registry, checks the exposed tools, and completes OAuth if applicable.
 5. Synlynk records requested model, gateway deployment, personal scope class, usage, and pricing provenance; it does not copy token content into the Domain Pack.
 
 ### B. Team runs a shared CI analysis
@@ -458,13 +458,13 @@ Obtain access to the live portal and verify endpoint path, auth header, supporte
 
 Approve the provider taxonomy and adapter contract. Define the catalog/route/cost schema and how it extends capability scoring. Define Domain Pack manifest compatibility with the generalized Domain Framework and skill-pack coexistence rules. Record decisions in a design spec before implementation planning.
 
-### Phase 2 — Read-only JHS profile and local inference proof
+### Phase 2 — Read-only customer profile and local inference proof
 
 Implement/configure health probe and live model-list discovery if supported. Test one non-sensitive inference call through the approved API surface using a personal VK. Validate usage attribution and error handling. Do not yet route all harnesses through it.
 
 ### Phase 3 — MCP client integration
 
-Test one shared-credential MCP and one OAuth MCP, including iAuth-gated Google Workspace only if authorized. Verify least-privilege tool filtering, reconnect/refresh, and user identity attribution. Document supported clients and limitations.
+Test one shared-credential MCP and one OAuth MCP, including SSO-gated Google Workspace only if authorized. Verify least-privilege tool filtering, reconnect/refresh, and user identity attribution. Document supported clients and limitations.
 
 ### Phase 4 — Cost and model-aware capability integration
 
@@ -476,13 +476,13 @@ Publish one non-sensitive Domain Pack version to a test Bifrost Skills Repositor
 
 ### Phase 6 — Generalize and document
 
-Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test a second non-JHS Bifrost deployment or a mock fixture to verify no JHS assumptions leak into core. Add other gateway adapters only as independently scoped work.
+Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test a second non-customer Bifrost deployment or a mock fixture to verify no customer assumptions leak into core. Add other gateway adapters only as independently scoped work.
 
 ## 17. Acceptance criteria for implementation
 
 1. Provider and harness identities are separate in configuration, telemetry, and docs.
-2. The generic Bifrost adapter/profile contains no JHS-specific secrets or fixed model IDs.
-3. The JHS profile captures endpoint, supported auth, key scope, model mapping, MCP setup, and JHS-only policy with a verification date.
+2. The generic Bifrost adapter/profile contains no customer-specific secrets or fixed model IDs.
+3. The customer profile captures endpoint, supported auth, key scope, model mapping, MCP setup, and customer-only policy with a verification date.
 4. A health probe returns clear VPN/DNS/TLS/auth/API diagnostics while redacting sensitive values.
 5. Catalog entries distinguish provider family, requested alias, deployment/route, scope, availability, and freshness; unknown fields remain unknown.
 6. Cost estimates identify the rate source and dimensions; actual charge and estimate are separate; absent pricing does not become zero.
@@ -492,24 +492,24 @@ Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test
 10. Domain Packs have a canonical Synlynk source/version and may publish to Bifrost as an optional distribution mirror.
 11. Bifrost marketplace rollout validates deployment support, network reachability, download access control, and client compatibility.
 12. Failure modes are tested for expired/revoked key, forbidden model, stale catalog, exhausted budget, MCP permission denied, expired OAuth, and gateway outage.
-13. Documentation separates verified JHS facts, generic Bifrost product behavior, and remaining deployment questions.
+13. Documentation separates verified customer facts, generic Bifrost product behavior, and remaining deployment questions.
 
-## 18. Open questions for JHS-AI/Bifrost owners
+## 18. Open questions for customer gateway/Bifrost owners
 
 ### Inference and catalog
 
-- What is the exact OpenAI-compatible base path and auth header expected by the live JHS endpoint?
+- What is the exact OpenAI-compatible base path and auth header expected by the live customer endpoint?
 - Which API formats and request features are supported in the deployed version (Chat Completions, Responses, Anthropic-compatible, streaming, tools, structured output, embeddings, multimodal)?
 - Is there a user-key-scoped model list/details endpoint? What permissions are required?
 - Does the catalog expose model capabilities, aliases, upstream provider/model IDs, context lengths, and route/fallback identity?
-- Are effective prices available per model/key/project, including cached and multimodal units? Are rates USD and do they reflect JHS charge or upstream list price?
+- Are effective prices available per model/key/project, including cached and multimodal units? Are rates USD and do they reflect customer charge or upstream list price?
 - Can usage records be queried/exported with user/project attribution and request correlation IDs?
 
 ### Keys, governance, and production use
 
 - What is the precise supported flow for service workloads and secret rotation?
 - Does a project VK preserve project-level budget and model allowlists in all API surfaces?
-- Does JHS permit project keys in CI and scheduled jobs, and are there environment-specific rate limits?
+- Does customer permit project keys in CI and scheduled jobs, and are there environment-specific rate limits?
 - Confirm the guide’s direct OpenAI key boundary for user-facing production systems and any approved exception process.
 
 ### MCP
@@ -517,14 +517,14 @@ Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test
 - What is the canonical MCP gateway endpoint and client config format per supported client?
 - Which MCP tools are available to each key class, and can Synlynk query the allowlist without administrative permissions?
 - How do OAuth user identity, key ownership, refresh, revocation, and offboarding interact?
-- Which additional iAuth approval applies to Google Workspace MCPs?
+- Which additional SSO approval applies to Google Workspace MCPs?
 
 ### Skills Repository / marketplace
 
-- Is the JHS deployment version/license equipped with Bifrost Skills Repository and marketplace serving?
+- Is the customer deployment version/license equipped with Bifrost Skills Repository and marketplace serving?
 - Can an enterprise-only marketplace be placed behind VPN/SSO, and do download endpoints require authentication?
 - Can CI publish immutable versions through an API with least-privilege credentials?
-- Which clients have been tested against the JHS marketplace URL?
+- Which clients have been tested against the customer marketplace URL?
 - What content review, retention, and ownership rules apply to skills and Domain Packs?
 
 ## 19. Risks and mitigations
@@ -538,7 +538,7 @@ Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test
 | Credential leakage | Personal/project keys and OAuth tokens grant paid or data access | Secret references, redaction, scanner, no keys in packs/issues/context |
 | Domain Pack grants mistaken for access | Installing guidance may be interpreted as enabling tools | Separate pack prerequisites from explicit MCP consent and gateway policy |
 | Marketplace exposure | Bifrost skill downloads may be public/reachable independently of dashboard login | Verify deployment access controls; publish only approved non-secret content |
-| JHS-specific assumptions become core behavior | Prevents portability to other enterprises | Keep JHS values in a dated deployment profile and test a second Bifrost deployment |
+| customer-specific assumptions become core behavior | Prevents portability to other enterprises | Keep customer values in a dated deployment profile and test a second Bifrost deployment |
 | Conflicting instruction surfaces | Synlynk and skill packs may issue competing authority | Extend BS-7 precedence/fencing, scope pack injection to task/domain |
 
 ## 20. Decisions recommended
@@ -547,15 +547,15 @@ Extract endpoint/auth/catalog/MCP settings into a reusable Bifrost profile. Test
 2. **Make gateway route identity first-class in model catalog, cost, and capability telemetry.** Keep requested alias and resolved route/model separate.
 3. **Treat live gateway catalog and pricing as scoped evidence, not global truth.** Preserve explicit unknown/stale states.
 4. **Keep Synlynk native skill provider-neutral.** Domain Packs carry domain knowledge; optional Bifrost setup guidance carries gateway setup.
-5. **Use Bifrost Skills Repository as an optional distribution mirror, not the canonical source.** Confirm JHS marketplace availability and download access controls before rollout.
-6. **Preserve personal/project key boundaries and the JHS production policy.** Never fall back from a project credential to a personal credential silently.
+5. **Use Bifrost Skills Repository as an optional distribution mirror, not the canonical source.** Confirm customer marketplace availability and download access controls before rollout.
+6. **Preserve personal/project key boundaries and the customer production policy.** Never fall back from a project credential to a personal credential silently.
 7. **Build in phases, beginning with discovery and a single local inference probe.** Do not route every agent harness through Bifrost until independently validated.
 
 ## 21. References
 
 ### Internal / Synlynk
 
-- [JHS-AI Usage Guide](https://hotstar.atlassian.net/wiki/spaces/HP2/pages/6021316625/JHS-AI+Usage+Guide)
+- Customer usage guide (internal wiki; link withheld because this repo is public)
 - [Synlynk feature request #5961](https://github.com/nikhilsoman/synlynk/issues/5961)
 - [Harness² architecture mapping](https://github.com/nikhilsoman/synlynk/blob/main/docs/architecture/harness-squared-mapping.md)
 - [BS-7 skill-pack interoperability design](https://github.com/nikhilsoman/synlynk/blob/main/docs/superpowers/specs/2026-06-27-bs7-skill-pack-interoperability-design.md)
