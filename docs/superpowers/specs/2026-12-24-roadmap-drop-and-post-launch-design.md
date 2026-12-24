@@ -42,8 +42,11 @@ so an arc whose goals are unplaced stops being reported.
 2. Print the goals that would change (id, outcome, status). `--dry-run` stops here.
 3. In one transaction: set `placement_status='unplaced'`, `placement_reason=<text>` on those goals
    and append one audit row (arc, goal ids, reason, actor role, timestamp).
-4. Refuse goals with status `active` that have in-progress stories unless `--force` is given.
-   The refusal lists the story ids.
+4. Guard (runs before step 3, outside the transaction): if any goal has status `active` with
+   in-progress stories, refuse and list the story ids. A refused drop mutates no goal and writes
+   no audit row. Whether an override exists is open question 2 in section 8. If the owner
+   approves one, it is a `--force` flag added to the signature above; until then the guard is
+   absolute and the command has no `--force`.
 
 ### 4.2 `synlynk goal place --post-launch <goal_id> --reason <text>`
 
@@ -66,7 +69,7 @@ dispatched dev role.
 - Drop moves the arc out of `roadmap_arcs` and clears its `ARC_NO_DECISION` finding.
 - Drop leaves `arc_version`, goal status, stories and decisions unchanged.
 - Dry-run changes nothing. Unknown or already-dropped arc errors.
-- Active goal with in-progress stories is refused without `--force`.
+- Active goal with in-progress stories is refused, and the refusal changes no goal and writes no audit row. (If `--force` is approved, add a test that it overrides the guard and logs the override.)
 - `--reason` is required; an audit row is written.
 - Wrong role is refused. A Companion-originated call is refused.
 - `goal place --post-launch` makes the goal exempt from `DECISION_GOAL_UNPLACED`.
