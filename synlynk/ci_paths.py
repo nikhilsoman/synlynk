@@ -1,4 +1,4 @@
-"""Bookkeeping vs code path classification for the CI test workflow.
+"""Changed-path classification and test selection for CI.
 
 A changeset is bookkeeping-only when every changed file is in the exempt
 set from the v0.25.5 CI stabilization spec. ``docs/superpowers/**`` and
@@ -6,6 +6,15 @@ set from the v0.25.5 CI stabilization spec. ``docs/superpowers/**`` and
 the README test-count gate has to run when that file changes.
 """
 from __future__ import annotations
+
+import re
+from pathlib import Path
+
+_SPEC_PLAN_PREFIXES = ("docs/superpowers/specs/", "docs/superpowers/plans/")
+_SPEC_PLAN_REFERENCE = re.compile(
+    r"""docs/superpowers/(?:specs|plans)\b|["']docs["']\s*[/,]\s*"""
+    r"""["']superpowers["']\s*[/,]\s*(?:["'](?:specs|plans)["']|[a-zA-Z_]\w*)"""
+)
 
 # Closed exempt set. Anything else, including other markdown, runs the suite.
 _EXEMPT_EXACT = frozenset(
@@ -45,3 +54,25 @@ def is_bookkeeping_only(changed_files) -> bool:
     if not files:
         return False
     return all(is_bookkeeping_path(path) for path in files)
+
+
+def spec_plan_test_paths(repo_root: Path) -> list[str]:
+    """Find test sources referencing the spec/plan trees.
+
+    Include fixture paths and prose references conservatively. Reads can go
+    through application code, so looking for file I/O in tests would miss
+    consumers.
+    """
+    return [
+        path.relative_to(repo_root).as_posix()
+        for path in sorted((repo_root / "tests").rglob("test_*.py"))
+        if _SPEC_PLAN_REFERENCE.search(path.read_text(encoding="utf-8"))
+    ]
+
+
+def select_test_paths(changed_files, repo_root: Path = Path(".")) -> list[str]:
+    """Select the spec/plan tests for a spec/plan-only diff."""
+    files = list(changed_files)
+    if files and all(path.startswith(_SPEC_PLAN_PREFIXES) for path in files):
+        return spec_plan_test_paths(repo_root) or ["tests/"]
+    return ["tests/"]

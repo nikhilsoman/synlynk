@@ -37,6 +37,39 @@ def test_bookkeeping_classification():
     assert not is_bookkeeping_only([])
 
 
+def test_spec_plan_selection(tmp_path):
+    from synlynk.ci_paths import select_test_paths
+
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "test_spec.py").write_text('Path("docs/superpowers/specs/example.md")')
+    (tests / "test_plan.py").write_text('root / "docs" / "superpowers" / "plans"')
+    (tests / "test_other.py").write_text('Path("docs/other.md")')
+    spec = "docs/superpowers/specs/example.md"
+    plan = "docs/superpowers/plans/example.md"
+    assert select_test_paths([spec, plan], tmp_path) == [
+        "tests/test_plan.py", "tests/test_spec.py",
+    ]
+    for changed in ([], [spec, "README.md"], [plan, "synlynk/cli.py"],
+                    ["docs/superpowers/README.md"]):
+        assert select_test_paths(changed, tmp_path) == ["tests/"]
+    assert select_test_paths([spec], tmp_path / "missing") == ["tests/"]
+
+
+def test_spec_plan_selection_covers_repository_consumers():
+    from synlynk.ci_paths import select_test_paths
+
+    paths = select_test_paths(["docs/superpowers/specs/example.md"])
+    assert {
+        "tests/test_docgraph.py",
+        "tests/test_roadmap_studio.py",
+        "tests/test_governs_fsm.py",
+        "tests/test_v0_20_0_milestone_spec.py",
+    } <= set(paths)
+    assert "tests/test_ci_workflow_paths.py" in paths
+    assert "tests/test_cli_cold_start.py" not in paths
+
+
 def _load_workflow():
     """Parse the workflow with a real YAML loader. ``on`` is a YAML 1.1 bool."""
     proc = subprocess.run(
@@ -110,4 +143,10 @@ def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
     assert "format('test ({0})', matrix.python-version)" in text
     assert "is_bookkeeping_only" in text
     assert "bookkeeping_only" in text
+    steps = test_job["steps"]
+    assert "select_test_paths(changed)" in next(s["run"] for s in steps if s.get("id") == "diff")
+    run_tests = next(s for s in steps if s.get("name") == "Run tests")
+    assert run_tests["env"]["TEST_PATHS"] == "${{ steps.diff.outputs.test_paths }}"
+    assert 'json.loads(os.environ["TEST_PATHS"]' in run_tests["run"]
+    assert '"pytest", "-q", *test_paths' in run_tests["run"]
     assert "grep -qvE '^(docs/|project-docs/|.*\\.md$)'" not in text
