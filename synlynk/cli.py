@@ -666,6 +666,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 
     goal_parser = subparsers.add_parser("goal", help="Manage Business Goals")
     goal_sub = goal_parser.add_subparsers(dest="goal_action")
+    goal_place_parser = goal_sub.add_parser("place", help="Place a goal post-launch")
+    goal_place_parser.add_argument("goal_id")
+    goal_place_parser.add_argument("--post-launch", action="store_true", required=True)
+    goal_place_parser.add_argument("--reason", required=True)
+    goal_place_parser.add_argument("--role", default="pm")
     goal_create_parser = goal_sub.add_parser("create", help="Create a Business Goal")
     goal_create_parser.add_argument("--outcome", required=True)
     goal_create_parser.add_argument("--criterion", required=True)
@@ -1971,6 +1976,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 
     roadmap_parser = subparsers.add_parser("roadmap", help="Manage the roadmap")
     roadmap_sub = roadmap_parser.add_subparsers(dest="roadmap_action")
+    roadmap_drop_parser = roadmap_sub.add_parser("drop", help="Drop a roadmap arc")
+    roadmap_drop_parser.add_argument("--arc", required=True)
+    roadmap_drop_parser.add_argument("--reason", required=True)
+    roadmap_drop_parser.add_argument("--dry-run", action="store_true")
+    roadmap_drop_parser.add_argument("--role", default="pm")
     roadmap_add_parser = roadmap_sub.add_parser("add", help="Add or update a roadmap arc or phase")
     roadmap_add_parser.add_argument("--version", required=True)
     roadmap_add_parser.add_argument("--title", default=None)
@@ -3917,6 +3927,15 @@ def _dispatch_command(argv=None) -> None:
             print("Rendered roadmap.md from state.db")
         elif args.roadmap_action == "check":
             sys.exit(cmd_roadmap_check())
+        elif args.roadmap_action == "drop":
+            from synlynk.db import cmd_roadmap_drop
+            try:
+                result = cmd_roadmap_drop(args.arc, args.reason, dry_run=args.dry_run, role=args.role)
+            except (ValueError, RuntimeError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print("Roadmap drop preview complete." if args.dry_run else "Roadmap arc dropped.")
+            sys.exit(result)
     elif args.command == "edition":
         from synlynk.editions import cmd_edition_set, cmd_edition_show
         if args.edition_action == "set":
@@ -4266,6 +4285,15 @@ def _dispatch_command(argv=None) -> None:
         action = getattr(args, "goal_action", None)
         if action == "create":
             cmd_goal_create(args.outcome, args.criterion, deadline=args.deadline, role=args.role, kind=getattr(args, "kind", "feature"))
+        elif action == "place":
+            from synlynk.db import cmd_goal_place_post_launch
+            try:
+                result = cmd_goal_place_post_launch(args.goal_id, args.reason, role=args.role)
+            except (ValueError, RuntimeError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print("Goal placed post-launch.")
+            sys.exit(result)
         elif action == "list":
             cmd_goal_list(kind=getattr(args, "kind", None))
         elif action == "link":
