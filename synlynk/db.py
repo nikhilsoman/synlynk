@@ -5021,6 +5021,73 @@ def cmd_roadmap_update(
     print(f"  {_GREEN}✓{_RESET} Roadmap phase updated — ID {row[0]} ({new_arc}): {new_title}")
 
 
+def cmd_roadmap_drop(
+    arc: str, reason: str, dry_run: bool = False, role: str = "pm"
+) -> int:
+    """Unplace an arc's goals and record the drop atomically."""
+    from contextlib import closing
+
+    from synlynk import _get_db, flow_control
+    from synlynk.companion import is_companion_enabled
+    from synlynk.policy import check_authority
+
+    if is_companion_enabled():
+        raise RuntimeError("Roadmap drop refused in Companion mode.")
+    authority = check_authority("roadmap_edit", role=role, repo_path=os.getcwd())
+    if not authority.allowed:
+        raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
+    if not reason.strip():
+        raise ValueError("Roadmap drop requires a reason.")
+
+    with closing(_get_db()) as conn:
+        goals = conn.execute(
+            "SELECT goal_id, outcome, status FROM goals "
+            "WHERE arc_version=? AND placement_status='placed' ORDER BY goal_id",
+            (arc,),
+        ).fetchall()
+        if not goals:
+            raise ValueError(f"No placed goals for roadmap arc {arc!r} (unknown or already dropped).")
+
+        goal_ids = [goal[0] for goal in goals]
+        placeholders = ", ".join("?" for _ in goal_ids)
+        live_stories = conn.execute(
+            "SELECT s.story_id FROM stories s JOIN goals g ON g.goal_id=s.goal_id "
+            f"WHERE g.goal_id IN ({placeholders}) AND g.status='active' "
+            "AND s.status='in_progress' ORDER BY s.story_id",
+            goal_ids,
+        ).fetchall()
+        if live_stories:
+            story_ids = ", ".join(story[0] for story in live_stories)
+            raise ValueError(f"Cannot drop roadmap arc {arc!r}: in-progress stories: {story_ids}")
+
+        for goal_id, outcome, status in goals:
+            print(f"  {goal_id}: {outcome} ({status})")
+        if dry_run:
+            return 0
+
+        with conn:
+            # State DB connections run in autocommit mode.
+            conn.execute("BEGIN IMMEDIATE")
+            updated = conn.execute(
+                "UPDATE goals SET placement_status='unplaced', placement_reason=? "
+                f"WHERE goal_id IN ({placeholders}) AND arc_version=? AND placement_status='placed'",
+                (reason, *goal_ids, arc),
+            )
+            if updated.rowcount != len(goal_ids):
+                raise ValueError(f"Roadmap arc {arc!r} changed during drop.")
+            flow_control.record_event_in(
+                conn, "roadmap", "drop",
+                {"arc": arc, "goals": goal_ids, "reason": reason, "role": role},
+            )
+
+    _generate_roadmap_md()
+    try:
+        _try_sync_arc_by_version(arc)
+    except Exception:
+        pass
+    return 0
+
+
 def cmd_roadmap_check() -> int:
     """Report decision, goal, and roadmap-arc drift without changing state."""
     from synlynk import _get_db
