@@ -16,7 +16,7 @@ He then had three inconsistent views of the same repo at once: a job running aga
 
 ## Timeline
 
-- **2026-11-12 / 2026-11-13, early-adopter session.** Wizard dispatch preview: agent `claude`, cycle Visualize, full context, ~2h, R 80K / W 8K / T 12. Prompt is the `arch-review` template (`synlynk/launch_templates.py`), workspace name `jitendra.agrawal`, stack Python and CI/CD, topology multi. He pressed enter.
+- **2026-11-12 / 2026-11-13, early-adopter session.** Wizard dispatch preview: agent `claude`, cycle Visualize, full context, ~2h, R 80K / W 8K / T 12. Prompt is the `arch-review` template (`synlynk/launch_templates.py`), workspace name `adopter`, stack Python and CI/CD, topology multi. He pressed enter.
 - The preflight printed `capability gate degraded: repo artifacts present for gh-actions; no explicit --requires declaration` and `GOVERNS linkage missing — dispatch proceeding, but this will hard-fail once #1990 ships`. Both are non-blocking on this build. The launch screen calls `dispatch_agent` with `story_id=None` and no `--requires`.
 - Worktree base resolved and verified against `origin/main` at `6c169e292b8d0cf822558d9a316589e6c3bf14b1`.
 - The screen printed `▶ [unknown] claude dispatched` and `Log: synlynk logs --job unknown`. That string is `job.get("job_id")` against a dict whose key is `id`. `synlynk dispatch` already read `id`. The launch path did not. `dispatch_agent` had returned a dict, so the process was spawned. The suggested log command cannot find the job.
@@ -24,9 +24,9 @@ He then had three inconsistent views of the same repo at once: a job running aga
   - `.synlynk/backups/init-1794483517.tar.gz`
   - git stash `synlynk-init-safety-backup-1794483517`
   - `context.md` rewritten (50,919 characters)
-  - workspace config `~/.synlynk/workspaces/jitendra.agrawal/config.json`
+  - workspace config `~/.synlynk/workspaces/adopter/config.json`
   - role fences written to `CLAUDE.md` and `AGENTS.md`
-- The printed home path is `/Users/jitendra.agrawal`, a macOS home. The product failure does not depend on DGX OS. The Spark matters because that is the machine whose models and profiles onboarding failed to see.
+- The printed home path is `/Users/adopter`, a macOS home. The product failure does not depend on DGX OS. The Spark matters because that is the machine whose models and profiles onboarding failed to see.
 - He opened `vi` on `.synlynk/project-docs/memory.md` in the checkout the wizard was using. The template tells the agent to append a section to that path inside the job worktree. The main checkout file is not the job's output, and on an unmigrated repo Synlynk's own memory file is `project-docs/memory.md`.
 - **2026-11-15.** #5297, #5298, #5299, and epic #5302 were filed from this session. #5303 merged the same day and closed them. On current `origin/main` (`98606735`):
   - `synlynk/wizard.py` resolves `job.get("id") or job.get("job_id")`.

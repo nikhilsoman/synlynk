@@ -3,7 +3,7 @@
 **Date:** 2026-11-20
 **Case file:** gh:#5413
 **Product defect already tracked:** gh:#5363 (LIVE-33). Its RCA is `docs/rca/2026-11-18-LIVE-33-onboarding-unpublished-workspace.md` (merged in gh:#5364).
-**Adopter:** jitendra.agrawal, Mac host `JS00006`, home `/Users/jitendra.agrawal`
+**Adopter:** adopter, Mac host `adopter-host`, home `/Users/adopter`
 **Builds:** wizard first run on a pre-v0.38.1 install (checkout was v0.32.0 / `13189d5a`). Later runs on v0.38.1 (`d1ead4e6`) after `synlynk upgrade`. Current main at filing is v0.38.3 (`28a05d19`).
 
 ## What he was trying to do
@@ -19,7 +19,7 @@ The wizard never offered that sequence. It offered one architecture-review dispa
 
 ### 1. First wizard launch, before the upgrade
 
-He confirmed the built-in architecture review: Claude, Visualize, full context, ~2h, 80K read / 8K write / 12 tool calls. The prompt is `arch-review` in `synlynk/launch_templates.py`. The subject was `jitendra.agrawal`, not a product name.
+He confirmed the built-in architecture review: Claude, Visualize, full context, ~2h, 80K read / 8K write / 12 tool calls. The prompt is `arch-review` in `synlynk/launch_templates.py`. The subject was `adopter`, not a product name.
 
 The screen then showed, in order:
 
@@ -49,7 +49,7 @@ The footer says number-to-toggle. `_wiz_read_key` returns one character, and the
 
 ### 4. Dispatch from `~`
 
-Shell prompt `JS00006:~`. The preview titled the task `dev (Docker, CI/CD, multi repo)`. `dev` is `os.path.basename` of the parent of the first discovered git root (`synlynk/scan.py`, multi-repo branch). The workspace name he typed does not enter `cmd_launch_ftue`. That function calls `run_workspace_scan()` again and renders the template from the new scan.
+Shell prompt `adopter-host:~`. The preview titled the task `dev (Docker, CI/CD, multi repo)`. `dev` is `os.path.basename` of the parent of the first discovered git root (`synlynk/scan.py`, multi-repo branch). The workspace name he typed does not enter `cmd_launch_ftue`. That function calls `run_workspace_scan()` again and renders the template from the new scan.
 
 Dispatch raised:
 
@@ -61,7 +61,7 @@ Dispatch raised:
 
 ### 5. Dispatch from `~/synlynk`
 
-Shell prompt `JS00006:synlynk`. This is the Synlynk source checkout he had just upgraded. Git resolution succeeds, so preflight runs. The task title is `jitendra.agrawal (Python, CI/CD, multi repo)`, the parent directory of that checkout.
+Shell prompt `adopter-host:synlynk`. This is the Synlynk source checkout he had just upgraded. Git resolution succeeds, so preflight runs. The task title is `adopter (Python, CI/CD, multi repo)`, the parent directory of that checkout.
 
 Preflight then rejects:
 

@@ -9,7 +9,7 @@
 
 ## Summary
 
-Jitendra upgraded Synlynk, named a workspace `roku`, and was trying to assemble a small streaming-app Android set so he could write a client context and start a Roku port. The first-run wizard dispatched an architecture review of whatever directory he happened to be in. After v0.38.1 that dispatch cannot succeed: from `~` it cannot resolve a git root, and from a real repo it fails the GOVERNS enforce gate because the wizard passes no story. Both failures still publish workspace files. One of them published into the Synlynk source checkout.
+The adopter upgraded Synlynk, named a workspace `roku`, and was trying to assemble a small streaming-app Android set so he could write a client context and start a Roku port. The first-run wizard dispatched an architecture review of whatever directory he happened to be in. After v0.38.1 that dispatch cannot succeed: from `~` it cannot resolve a git root, and from a real repo it fails the GOVERNS enforce gate because the wizard passes no story. Both failures still publish workspace files. One of them published into the Synlynk source checkout.
 
 The workspace name, the repo list, and the job are three different objects. He set the first, the scan overwrote the meaning of the second, and the job never started.
 
@@ -17,7 +17,7 @@ The workspace name, the repo list, and the job are three different objects. He s
 
 ### 1. Launch throws away the workspace the wizard just built
 
-`wizard_init` keeps `{workspace_name, repos, topology, home_harness}` in memory through screen 6. `_wiz_screen_launch` then calls `cmd_launch_ftue()`, which calls `run_workspace_scan()` with no arguments. The template variable `workspace` becomes the parent directory of the first git root (`dev` from `~`, `jitendra.agrawal` from `~/synlynk`). The name `roku` is written only later, by `write_workspace_config(workspace, ws_name)`, and only the config file sees it.
+`wizard_init` keeps `{workspace_name, repos, topology, home_harness}` in memory through screen 6. `_wiz_screen_launch` then calls `cmd_launch_ftue()`, which calls `run_workspace_scan()` with no arguments. The template variable `workspace` becomes the parent directory of the first git root (`dev` from `~`, `adopter` from `~/synlynk`). The name `roku` is written only later, by `write_workspace_config(workspace, ws_name)`, and only the config file sees it.
 
 The architecture-review template also hardcodes `agent: claude` and tells the agent to append `.synlynk/project-docs/memory.md`. That is not the Android context document he needed, and on an unmigrated repo it is not where Synlynk keeps memory.
 
