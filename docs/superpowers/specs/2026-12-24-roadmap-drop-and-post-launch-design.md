@@ -44,7 +44,7 @@ so an arc whose goals are unplaced stops being reported.
    and append one audit row (arc, goal ids, reason, actor role, timestamp).
 4. Guard (runs before step 3, outside the transaction): if any goal has status `active` with
    in-progress stories, refuse and list the story ids. A refused drop mutates no goal and writes
-   no audit row. There is no `--force`: the guard is absolute (owner decision, section 8).
+   no audit row. There is no override path: the guard is absolute (owner decision, section 8).
 
 ### 4.2 `synlynk goal place --post-launch <goal_id> --reason <text>`
 
@@ -67,9 +67,9 @@ dispatched dev role.
 - Drop moves the arc out of `roadmap_arcs` and clears its `ARC_NO_DECISION` finding.
 - Drop leaves `arc_version`, goal status, stories and decisions unchanged.
 - Dry-run changes nothing. Unknown or already-dropped arc errors.
-- Active goal with in-progress stories is refused, and the refusal changes no goal and writes no audit row. 
+- Active goal with in-progress stories is refused, and the refusal changes no goal and writes no audit row.
 - `--reason` is required; an audit row is written.
-- Wrong role is refused. A Companion-originated call is refused.
+- Wrong role is refused. A Companion-originated call (`synlynk.companion.is_companion_enabled()` true) is refused.
 - `goal place --post-launch` makes the goal exempt from `DECISION_GOAL_UNPLACED`.
 - Restore through `roadmap add` brings the arc back.
 
@@ -83,7 +83,7 @@ dispatched dev role.
 
 1. **Audit row:** written to the existing event log (`flow_control.record_event`, item `roadmap`,
    kinds `drop` and `place_post_launch`). No new table and no migration.
-2. **`--force`:** does not exist. The live-story guard is absolute; finish or reassign the
+2. **Override flag:** none exists. The live-story guard is absolute; finish or reassign the
    stories first.
 
 ## 9. First use
