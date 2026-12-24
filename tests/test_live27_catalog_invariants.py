@@ -128,7 +128,7 @@ def test_discovered_fallback_respects_requested_tier(monkeypatch):
     _insert(
         conn,
         "agy",
-        "claude-opus-4-6-thinking",
+        "gemini-4-hydrogen-xhigh",
         "cli:probe",
         "2026-10-02T00:00:00+00:00",
         "reasoning",
@@ -147,5 +147,5 @@ def test_discovered_fallback_respects_requested_tier(monkeypatch):
     monkeypatch.setattr(db, "get_active_harness_models", empty_first_tier_lookup)
 
     assert resolve_tier_model("fast", "agy") == "gemini-3.8-flash-medium"
-    assert resolve_tier_model("reasoning", "agy") == "claude-opus-4-6-thinking"
+    assert resolve_tier_model("reasoning", "agy") == "gemini-4-hydrogen-xhigh"
 
