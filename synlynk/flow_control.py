@@ -46,6 +46,19 @@ def mode(item: str) -> str:
     return value if value in ("observe", "enforce") else "observe"
 
 
+def record_event_in(conn, item: str, kind: str, detail: dict) -> None:
+    """Append an event on the caller's connection without committing. Errors propagate."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS flow_control_events ("
+        "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT CURRENT_TIMESTAMP, "
+        "item TEXT, kind TEXT, detail TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO flow_control_events (item, kind, detail) VALUES (?, ?, ?)",
+        (item, kind, json.dumps(detail, sort_keys=True)),
+    )
+
+
 def record_event(item: str, kind: str, detail: dict) -> bool:
     """Append an event to state.db, returning False if persistence fails."""
     try:
@@ -53,15 +66,7 @@ def record_event(item: str, kind: str, detail: dict) -> bool:
         if conn is None:
             return False
         with closing(conn), conn:
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS flow_control_events ("
-                "id INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT DEFAULT CURRENT_TIMESTAMP, "
-                "item TEXT, kind TEXT, detail TEXT)"
-            )
-            conn.execute(
-                "INSERT INTO flow_control_events (item, kind, detail) VALUES (?, ?, ?)",
-                (item, kind, json.dumps(detail, sort_keys=True)),
-            )
+            record_event_in(conn, item, kind, detail)
         return True
     except Exception:
         return False
