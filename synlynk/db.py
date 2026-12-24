@@ -4643,20 +4643,20 @@ def cmd_decision_link_goal(decision_id: str, goal_id: str) -> None:
     from synlynk import _get_db, flow_control
 
     with closing(_get_db()) as conn:
-        decision = conn.execute(
-            "SELECT decision_id, goal_id FROM decisions WHERE decision_id=?", (decision_id,)
-        ).fetchone()
-        if not decision:
-            raise ValueError(f"Decision {decision_id!r} not found.")
-        goal = conn.execute("SELECT goal_id FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
-        if not goal:
-            raise ValueError(f"Goal {goal_id!r} not found.")
-
-        previous_goal_id = decision[1]
-
         with conn:
-            # State DB connections run in autocommit mode.
+            # State DB connections run in autocommit mode. Validate and read the
+            # previous goal inside the write lock so the audit event reflects the
+            # state this update actually replaced.
             conn.execute("BEGIN IMMEDIATE")
+            decision = conn.execute(
+                "SELECT decision_id, goal_id FROM decisions WHERE decision_id=?", (decision_id,)
+            ).fetchone()
+            if not decision:
+                raise ValueError(f"Decision {decision_id!r} not found.")
+            goal = conn.execute("SELECT goal_id FROM goals WHERE goal_id=?", (goal_id,)).fetchone()
+            if not goal:
+                raise ValueError(f"Goal {goal_id!r} not found.")
+            previous_goal_id = decision[1]
             conn.execute(
                 "UPDATE decisions SET goal_id=? WHERE decision_id=?",
                 (goal_id, decision_id),
