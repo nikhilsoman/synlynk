@@ -72,7 +72,7 @@ def record_event_in(conn, item: str, kind: str, detail: dict) -> None:
 - Modify: `COMMAND_TAXONOMY` and the generated commands block if a new top-level command is introduced (none expected; both are subcommands)
 - Test: `tests/test_cli_roadmap_drop.py`
 
-- [ ] **Step 1: Write failing CLI tests**: `roadmap drop --arc v --reason r --dry-run` exits 0 and mutates nothing; missing `--reason` exits non-zero; `goal place --post-launch G --reason r` exits 0; both commands exit non-zero for role `dev` (role-token path) and for `SYNLYNK_COMPANION=1`; a `pm` role-token call succeeds and an `architect` role-token call succeeds.
+- [ ] **Step 1: Write failing CLI tests**: `roadmap drop --arc v --reason r --dry-run` exits 0 and mutates nothing; missing `--reason` exits non-zero; `goal place --post-launch G --reason r` exits 0; both commands exit non-zero for role `dev` (role-token path) and for `SYNLYNK_COMPANION=1`; for EACH of the two commands separately, a `pm` role-token call succeeds and an `architect` role-token call succeeds (four passing cases in total).
 - [ ] **Step 2: Run** `python3 -m pytest -q tests/test_cli_roadmap_drop.py`; expect failure.
 - [ ] **Step 3: Implement** the two subparsers (`roadmap drop`: `--arc`, `--reason` required, `--dry-run`; `goal place`: positional `goal_id`, `--post-launch` flag, `--reason` required) and their handlers.
 - [ ] **Step 4: Run** `python3 -m pytest -q tests/test_cli_roadmap_drop.py tests/test_roadmap_commands.py tests/test_roadmap_drift.py`; expect pass. Then run `python3 bin/synlynk.py release --check-docs` and fix any commands-block drift.
@@ -80,13 +80,22 @@ def record_event_in(conn, item: str, kind: str, detail: dict) -> None:
 
 ### Task 4: First use (PM action, not a dispatch)
 
-After Tasks 0-3 merge (the owner approved the spec on 2026-12-24), under gh:#6114. First read the owner's recorded reasons from the #6114 comments and the decision records; if any arc has no recorded reason, ask the owner before running it. Then, as role pm:
+After Tasks 0-3 merge (the owner approved the spec on 2026-12-24), under gh:#6114. The arc versions are the literal `arc_version` values in `goals`: `arc-22` (3 goals), `arc-24` (1 goal) and `v0.15.0` (3 goals). First read the owner's recorded reason for each of the three drops and for the `goal-20bb3987` post-launch placement from the #6114 comments and decision records. If any of the four has no recorded reason, ask the owner for it before running that command. Then, as role pm, with each reason stored in a quoted shell variable:
 
 ```bash
-SYNLYNK_GH_ROLE=pm python3 bin/synlynk.py roadmap drop --arc <arc-22-version> --reason "<owner reason, gh:#6114>" --dry-run
-SYNLYNK_GH_ROLE=pm python3 bin/synlynk.py roadmap drop --arc <arc-22-version> --reason "<owner reason, gh:#6114>"
-# repeat for arc-24 and v0.15.0
-SYNLYNK_GH_ROLE=pm python3 bin/synlynk.py goal place goal-20bb3987 --post-launch --reason "<owner reason, gh:#6114>"
+export SYNLYNK_GH_ROLE=pm
+REASON_ARC22="<owner reason for arc-22, gh:#6114>"
+REASON_ARC24="<owner reason for arc-24, gh:#6114>"
+REASON_V0150="<owner reason for v0.15.0, gh:#6114>"
+REASON_GOAL20="<owner reason for goal-20bb3987, gh:#6114>"
+
+python3 bin/synlynk.py roadmap drop --arc arc-22 --reason "$REASON_ARC22" --dry-run
+python3 bin/synlynk.py roadmap drop --arc arc-22 --reason "$REASON_ARC22"
+python3 bin/synlynk.py roadmap drop --arc arc-24 --reason "$REASON_ARC24" --dry-run
+python3 bin/synlynk.py roadmap drop --arc arc-24 --reason "$REASON_ARC24"
+python3 bin/synlynk.py roadmap drop --arc v0.15.0 --reason "$REASON_V0150" --dry-run
+python3 bin/synlynk.py roadmap drop --arc v0.15.0 --reason "$REASON_V0150"
+python3 bin/synlynk.py goal place goal-20bb3987 --post-launch --reason "$REASON_GOAL20"
 ```
 
 Then re-run `synlynk roadmap check`, post the result, and close only after the owner's tick.
