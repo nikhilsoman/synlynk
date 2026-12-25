@@ -1097,8 +1097,9 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
             from synlynk import _get_db
 
             conn = _get_db()
-        except Exception:
+        except Exception as db_exc:
             conn = None
+            results["hygiene_observe_db_error"] = str(db_exc)
         try:
             results["hygiene_observe"] = run_hygiene_observe(
                 repo_root=repo_root,

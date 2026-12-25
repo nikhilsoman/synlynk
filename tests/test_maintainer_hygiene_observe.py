@@ -298,3 +298,29 @@ def test_wake_cycle_survives_a_failing_hygiene_observe(tmp_path):
         result = run_maintainer_wake_cycle(str(tmp_path))
 
     assert result["hygiene_observe"]["error"] == "git unavailable"
+
+
+def test_run_hygiene_observe_records_a_failed_run_when_collection_raises(
+    conn, tmp_path, monkeypatch
+):
+    import synlynk.maintainer_hygiene as mh
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("git exploded")
+
+    monkeypatch.setattr(mh, "collect_hygiene_findings", boom)
+    sentinel = tmp_path / "sentinel.md"
+
+    with pytest.raises(RuntimeError, match="git exploded"):
+        run_hygiene_observe(
+            repo_root=".",
+            conn=conn,
+            cycle_id="cycle-hygiene-fail",
+            now=lambda: 1_000_000.0,
+            sentinel_path=str(sentinel),
+        )
+
+    row = latest_sweep_run(conn, role="maintainer")
+    assert row["cycle_id"] == "cycle-hygiene-fail"
+    assert row["outcome"] != SWEEP_OUTCOME_NO_CHANGE
+    assert "SWEEP_CYCLE_FAILED" in sentinel.read_text()

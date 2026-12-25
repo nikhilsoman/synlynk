@@ -356,12 +356,10 @@ def run_hygiene_observe(
     from synlynk.cycle_sla import sweep_cycle
 
     resolved_cycle_id = cycle_id or f"cycle-{int(_clock(now)())}-{uuid.uuid4().hex[:8]}"
-    findings = collect_hygiene_findings(
-        repo_root, config=config, now=now, runner=runner
-    )
-
     recorded = False
     if conn is not None:
+        # Collection runs inside the lifecycle so a failure lands as a failed
+        # run row and a SWEEP_CYCLE_FAILED alert; the exception still propagates.
         with sweep_cycle(
             conn,
             role="maintainer",
@@ -371,8 +369,15 @@ def run_hygiene_observe(
             sentinel_path=sentinel_path,
             now=now,
         ) as recorder:
+            findings = collect_hygiene_findings(
+                repo_root, config=config, now=now, runner=runner
+            )
             recorder.add_findings(findings)
         recorded = True
+    else:
+        findings = collect_hygiene_findings(
+            repo_root, config=config, now=now, runner=runner
+        )
 
     return {
         "mode": "observe",
