@@ -1,3 +1,4 @@
+import shutil
 import subprocess
 
 
@@ -108,6 +109,55 @@ def test_noop_cleanup_imports_shutil_for_isolated_job_module(git_worktree_repo, 
     }
 
     assert jobs._cleanup_noop_worktree(job) is True
+
+
+def test_noop_cleanup_removes_worktree_when_log_copy_fails(git_worktree_repo, monkeypatch):
+    """gh:#6168: a failed log-preservation copy must not block the worktree
+    removal or fail the job (unlike the old inline copy, which returned False)."""
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    path = _job_worktree(repo)
+    log_dir = path / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    log_path = log_dir / "job-noop.log"
+    log_path.write_text("merge log\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", _boom, raising=False)
+    job = {
+        "id": "job-noop",
+        "worktree_path": str(path),
+        "worktree_branch": "dispatch/codex/noop",
+        "log_file": str(log_path),
+        "base_sha": _git(path, "rev-parse", "HEAD").stdout.strip(),
+    }
+
+    assert jobs._cleanup_noop_worktree(job) is True
+    assert not path.exists()
+    assert "log_file_durable" not in job
+
+
+def test_preserve_job_log_copy_failure_returns_none(tmp_path, monkeypatch):
+    """The shared helper itself must swallow a copy failure and return None."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-x.log").write_text("raw\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", _boom, raising=False)
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-x", repo_root=str(tmp_path / "main"),
+    )
+    assert result is None
 
 
 def test_noop_cleanup_keeps_dirty_worktree(git_worktree_repo):

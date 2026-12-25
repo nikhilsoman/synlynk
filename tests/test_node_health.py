@@ -149,6 +149,43 @@ def test_prune_old_logs_and_backups_keeps_latest_two_backups(tmp_path):
     assert (tmp_path / "state.db.pre-migration-2.bak").exists()
 
 
+def test_preserved_job_logs_are_pruned_by_retention_pass(tmp_path):
+    """gh:#6168: durable job logs copied out of removed worktrees land in the
+    same .synlynk/logs/ directory the existing retention pass already prunes
+    by age -- an old one is pruned, a fresh (e.g. still-running job's) one is
+    kept."""
+    import synlynk.jobs as jobs
+
+    repo_root = tmp_path / "repo"
+    worktree = tmp_path / "repo" / "worktrees" / "job-old"
+    old_log_dir = worktree / ".synlynk" / "logs"
+    old_log_dir.mkdir(parents=True)
+    (old_log_dir / "job-old.log").write_text("stale job output\n", encoding="utf-8")
+
+    fresh_worktree = tmp_path / "repo" / "worktrees" / "job-fresh"
+    fresh_log_dir = fresh_worktree / ".synlynk" / "logs"
+    fresh_log_dir.mkdir(parents=True)
+    (fresh_log_dir / "job-fresh.log").write_text("still running\n", encoding="utf-8")
+
+    durable_old = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-old", repo_root=str(repo_root),
+    )
+    durable_fresh = jobs._preserve_job_log_before_worktree_removal(
+        str(fresh_worktree), "job-fresh", repo_root=str(repo_root),
+    )
+    assert durable_old and os.path.exists(durable_old)
+    assert durable_fresh and os.path.exists(durable_fresh)
+
+    old_ts = time.time() - 20 * 86400
+    os.utime(durable_old, (old_ts, old_ts))
+
+    res = prune_old_logs_and_backups(str(repo_root / ".synlynk"), log_retention_days=14)
+
+    assert durable_old in res["logs_removed"]
+    assert not os.path.exists(durable_old)
+    assert os.path.exists(durable_fresh)
+
+
 def test_run_node_health_check_warns_under_20_pct_without_mutating(tmp_path):
     home = tmp_path / ".synlynk"
     home.mkdir()
