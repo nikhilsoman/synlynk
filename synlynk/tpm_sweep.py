@@ -536,7 +536,7 @@ def _run_tpm_wake(run) -> dict:
         # In L2 Gated / L3 Autonomous: run sweep pass
         sweep_result = run_sweep_pass(recorder=run)
 
-    run.add_effects(sweep_result.get("advanced", 0))
+    run.add_effects((sweep_result or {}).get("advanced", 0))
 
     return {
         "autonomy_level": autonomy_level.value,

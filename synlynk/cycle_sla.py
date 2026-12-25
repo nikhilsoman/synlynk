@@ -250,7 +250,7 @@ _SWEEP_ON_ERROR_MODES = ("raise", "log")
 def ensure_sweep_runs_schema(conn: sqlite3.Connection) -> None:
     """Create the sweep_runs table and its indexes if they are not present."""
     from synlynk.db_schema import SWEEP_RUNS_SCHEMA
-    from synlynk.migrations.m0055_sweep_eligibility import MIGRATION
+    from synlynk.migrations.m0056_sweep_eligibility import MIGRATION
 
     for statement in SWEEP_RUNS_SCHEMA:
         conn.execute(statement)
