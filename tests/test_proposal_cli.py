@@ -3,10 +3,12 @@
 Plan: docs/superpowers/plans/2026-12-17-native-skill-plan-reconciliation.md (T26)
 Spec: docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md
 
-The verbs are thin wrappers around synlynk/roadmap_studio.py. Mutating verbs run
-the studio's role gate and merge-authority gate; a Companion-originated call is
-refused because Companion is read-only and non-executing. Approve is the
-proposal gesture, not `synlynk release`.
+The verbs are thin wrappers around synlynk/roadmap_studio.py. Mutating verbs
+run the studio's role gate and merge-authority gate. The CLI path carries no
+invocation-origin concept at all — Companion read-only access is a wholly
+separate, in-process entrypoint (companion_proposal_view), not a mode of
+cmd_proposal or a flag on the CLI. Approve is the proposal gesture, not
+`synlynk release`.
 """
 import json
 import sqlite3
@@ -120,9 +122,10 @@ def test_proposal_list_json_emits_studio_payload(studio_conn, capsys):
     assert {s["story_id"] for s in payload["backlog"]} == {"s3"}
 
 
-def test_proposal_list_is_allowed_from_companion_origin(studio_conn):
-    """Companion may read the queue; only execution is refused."""
-    assert cli.cmd_proposal("list", conn=studio_conn, origin="companion") == 0
+def test_companion_view_reads_the_queue(studio_conn):
+    """Companion may read the queue via its own in-process entrypoint."""
+    result = cli.companion_proposal_view("list", conn=studio_conn)
+    assert [t["release_version"] for t in result["tickets"]] == ["v0.33.0"]
 
 
 # --- Role gate --------------------------------------------------------------
@@ -166,60 +169,61 @@ def test_qa_is_refused_for_roadmap_edit_only_verbs(studio_conn):
     assert rc == cli.PROPOSAL_REFUSED_EXIT
 
 
-# --- Companion-origin gate --------------------------------------------------
+# --- Companion entrypoint is a separate, read-only surface ------------------
+
+
+def test_companion_view_has_no_mutating_verb():
+    """COMPANION_READ_VERBS is the entire set Companion can call — no mutating
+    verb is in it, by construction."""
+    assert set(cli.COMPANION_READ_VERBS) == {"list"}
+    assert not set(cli.COMPANION_READ_VERBS) & set(cli.PROPOSAL_MUTATING_VERBS)
 
 
 @pytest.mark.parametrize("verb", ["approve", "hold", "revise", "drop", "reorder", "pin"])
-def test_mutating_verbs_refuse_a_companion_originated_call(verb, studio_conn, capsys):
-    rc = cli.cmd_proposal(
-        verb,
-        role="pm",
-        conn=studio_conn,
-        ticket_id=1,
-        story_id="s1",
-        instructions="redo",
-        ordered_story_ids=["s2", "s1"],
-        origin="companion",
-    )
-    assert rc == cli.PROPOSAL_REFUSED_EXIT
-    assert "companion" in capsys.readouterr().err.lower()
+def test_companion_view_raises_on_any_mutating_verb(verb, studio_conn):
+    with pytest.raises(PermissionError, match="not a Companion-readable verb"):
+        cli.companion_proposal_view(verb, conn=studio_conn)
 
 
-def test_companion_origin_is_read_from_the_environment(studio_conn, monkeypatch, capsys):
-    monkeypatch.setenv("SYNLYNK_INVOCATION_ORIGIN", "Companion")
-    rc = cli.cmd_proposal("hold", role="pm", conn=studio_conn, ticket_id=1)
-    assert rc == cli.PROPOSAL_REFUSED_EXIT
-    assert "companion" in capsys.readouterr().err.lower()
+def test_companion_view_never_calls_a_mutating_studio_function(studio_conn, monkeypatch):
+    """Even if the verb check above were ever removed, companion_proposal_view's
+    body has no branch that reaches a mutating studio call — it only ever calls
+    studio_data. Patch every mutating studio function to explode, then drive the
+    entrypoint through every verb (including ones it refuses) and confirm none
+    of them fire."""
+    for fn_name in ("approve_ticket", "hold_ticket", "revise_ticket", "drop_story",
+                     "reorder_stories", "pin_story"):
+        def _boom(*a, **k):  # pragma: no cover - only runs on regression
+            raise AssertionError(f"companion_proposal_view must never reach {fn_name}")
+        monkeypatch.setattr(f"synlynk.roadmap_studio.{fn_name}", _boom, raising=False)
 
-
-def test_companion_refusal_precedes_any_studio_write(studio_conn, monkeypatch):
-    called = []
-    monkeypatch.setattr(
-        "synlynk.roadmap_studio.hold_ticket",
-        lambda *a, **k: called.append(a) or {"ok": True},
-    )
-    cli.cmd_proposal("hold", role="pm", conn=studio_conn, ticket_id=1, origin="companion")
-    assert called == []
-
-
-def test_environment_companion_marking_cannot_be_overridden_by_explicit_origin(
-    studio_conn, monkeypatch, capsys
-):
-    """A trusted wrapper marks the environment as Companion-originated; nothing
-    downstream (including an explicit origin argument) may clear that marking to
-    escape the gate. This is the Companion-surface bypass the gate exists for."""
-    monkeypatch.setenv("SYNLYNK_INVOCATION_ORIGIN", "companion")
-    rc = cli.cmd_proposal("hold", role="pm", conn=studio_conn, ticket_id=1, origin="cli")
-    assert rc == cli.PROPOSAL_REFUSED_EXIT
-    assert "companion" in capsys.readouterr().err.lower()
+    for verb in cli.PROPOSAL_VERBS:
+        try:
+            cli.companion_proposal_view(verb, conn=studio_conn)
+        except PermissionError:
+            pass
 
 
 def test_cli_has_no_public_origin_override_flag():
-    """The CLI must never expose a way for a caller to self-report origin —
-    that is the caller-controlled override the Companion gate must not trust."""
+    """The CLI carries no invocation-origin concept, so there is no --origin
+    flag anywhere on the proposal parser to self-report or spoof."""
     parser = cli.build_parser()
     with pytest.raises(SystemExit):
         parser.parse_args(["proposal", "hold", "--ticket-id", "1", "--origin", "cli"])
+
+
+def test_cli_path_has_no_origin_resolution_left():
+    """resolve_invocation_origin and the SYNLYNK_INVOCATION_ORIGIN channel are
+    gone from the CLI path entirely — nothing on cli.py resolves an origin."""
+    assert not hasattr(cli, "resolve_invocation_origin")
+    assert not hasattr(cli, "COMPANION_ORIGIN")
+
+
+def test_invocation_origin_env_var_has_no_effect_on_the_cli_path(studio_conn, monkeypatch):
+    """Setting the old env var does nothing now — cmd_proposal takes no origin
+    argument and check_proposal_authority never looks at the environment."""
+    monkeypatch.setenv("SYNLYNK_INVOCATION_ORIGIN", "companion")
+    assert cli.cmd_proposal("hold", role="pm", conn=studio_conn, ticket_id=1) == 0
 
 
 # --- Thin-wrapper behaviour -------------------------------------------------

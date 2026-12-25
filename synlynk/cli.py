@@ -2059,10 +2059,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         _proposal_subparser.add_argument(
             "--role", default="pm", help="Role identity performing the gesture (gated by policy.json)"
         )
-        # No public --origin flag: invocation origin must never be a caller-controlled
-        # self-report (see resolve_invocation_origin below). A Companion integration
-        # marks itself only via the trusted SYNLYNK_INVOCATION_ORIGIN environment
-        # channel it controls, or by calling cmd_proposal() in-process.
+        # The CLI path carries no invocation-origin concept at all, so there is
+        # no --origin flag to add here. Companion is a separate, in-process,
+        # read-only surface (see companion_proposal_view below), not a mode of
+        # this CLI entrypoint.
     for _proposal_subparser in (
         proposal_approve_parser, proposal_hold_parser, proposal_revise_parser,
         proposal_drop_parser, proposal_reorder_parser, proposal_pin_parser,
@@ -2624,54 +2624,33 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 PROPOSAL_VERBS = ("list", "approve", "hold", "revise", "drop", "reorder", "pin")
 # Everything but `list` writes, so everything but `list` is gated.
 PROPOSAL_MUTATING_VERBS = tuple(v for v in PROPOSAL_VERBS if v != "list")
-COMPANION_ORIGIN = "companion"
+# Companion's own read-only verb set, used only by companion_proposal_view
+# below. This is a separate function surface from cmd_proposal, not a flag on
+# it: there is no "origin" concept anywhere on the CLI path, so there is
+# nothing a caller of cmd_proposal could set, trust, or spoof to reach or
+# escape a Companion gate from here.
+COMPANION_READ_VERBS = ("list",)
 PROPOSAL_ERROR_EXIT = 1
 PROPOSAL_REFUSED_EXIT = 2
 
 
-def resolve_invocation_origin(explicit=None) -> str:
-    """Resolve who is driving this invocation.
+def check_proposal_authority(verb, role, repo_path=".") -> None:
+    """Apply the Proposal Studio role gate to one mutating verb.
 
-    There is no public, caller-controlled flag for this — a caller that wants to
-    be gated as Companion cannot also be trusted to honestly declare so, and a
-    caller that wants to escape the gate must not be able to simply say it is not
-    Companion. The environment variable is the trusted channel a Companion
-    integration's own wrapper controls when it shells out; once that channel
-    marks the invocation as Companion-originated, no explicit argument (used only
-    by trusted in-process callers, e.g. tests or a future direct Companion call)
-    may clear that marking back to something else.
-    """
-    env_origin = (os.environ.get("SYNLYNK_INVOCATION_ORIGIN") or "").strip().lower()
-    if env_origin == COMPANION_ORIGIN:
-        return COMPANION_ORIGIN
-    if explicit:
-        return str(explicit).strip().lower()
-    return env_origin or "cli"
+    Raise PermissionError on refusal. Per the native-skill surface spec (T26):
+    mutating verbs need the studio's ``roadmap_edit`` authority. ``approve`` is
+    the proposal's release gesture, so a role carrying merge authority
+    (``can_merge``, default ``qa``) clears it too. Approve is still not
+    ``synlynk release``; it resolves the ticket, it cuts nothing.
 
-
-def check_proposal_authority(verb, role, repo_path=".", origin=None) -> None:
-    """Apply the Proposal Studio gates to one verb. Raise PermissionError on refusal.
-
-    Two gates, per the native-skill surface spec (T26):
-
-    * Companion origin — Companion is read-only and non-executing, so it may run
-      `list` and nothing else. Checked first, before any studio call.
-    * Role — mutating verbs need the studio's ``roadmap_edit`` authority.
-      ``approve`` is the proposal's release gesture, so a role carrying
-      merge authority (``can_merge``, default ``qa``) clears it too. Approve is
-      still not ``synlynk release``; it resolves the ticket, it cuts nothing.
+    This is the only gate on the CLI path — there is no invocation-origin
+    concept here. Companion read-only access is a different function
+    entirely (companion_proposal_view), not a mode of this one.
     """
     from synlynk.policy import check_authority
 
     if verb not in PROPOSAL_MUTATING_VERBS:
         return
-
-    resolved_origin = resolve_invocation_origin(origin)
-    if resolved_origin == COMPANION_ORIGIN:
-        raise PermissionError(
-            f"Proposal {verb} refused: origin {COMPANION_ORIGIN!r} is read-only. "
-            f"Companion surfaces the queue; run the verb from the CLI to act on it."
-        )
 
     actions = ["roadmap_edit"]
     if verb == "approve":
@@ -2686,6 +2665,27 @@ def check_proposal_authority(verb, role, repo_path=".", origin=None) -> None:
     raise PermissionError(f"Proposal {verb} refused: " + "; ".join(reasons))
 
 
+def companion_proposal_view(verb="list", *, repo_path=".", conn=None) -> dict:
+    """In-process, read-only entrypoint for the Companion surface.
+
+    Companion is read-only and non-executing by construction: this function's
+    body only ever calls ``roadmap_studio.studio_data`` — there is no branch
+    here that reaches ``approve_ticket``/``hold_ticket``/``revise_ticket``/
+    ``drop_story``/``reorder_stories``/``pin_story``, so no value of ``verb``
+    (nor any flag, env var, or future refactor of this function alone) can
+    make this entrypoint mutate anything. Mutating access is cmd_proposal's
+    job, reached only from the CLI path, never from here.
+    """
+    from synlynk import roadmap_studio
+
+    if verb not in COMPANION_READ_VERBS:
+        raise PermissionError(
+            f"Companion view refused: {verb!r} is not a Companion-readable verb; "
+            f"Companion may only call {', '.join(COMPANION_READ_VERBS)}."
+        )
+    return roadmap_studio.studio_data(repo_path, conn=conn)
+
+
 def cmd_proposal(
     verb,
     *,
@@ -2696,7 +2696,6 @@ def cmd_proposal(
     story_id=None,
     instructions="",
     ordered_story_ids=None,
-    origin=None,
     as_json=False,
 ) -> int:
     """Thin wrappers around synlynk/roadmap_studio.py for the Proposal Studio gestures."""
@@ -2710,7 +2709,7 @@ def cmd_proposal(
         return PROPOSAL_ERROR_EXIT
 
     try:
-        check_proposal_authority(verb, role, repo_path=repo_path, origin=origin)
+        check_proposal_authority(verb, role, repo_path=repo_path)
     except PermissionError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return PROPOSAL_REFUSED_EXIT
