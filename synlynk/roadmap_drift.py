@@ -8,6 +8,8 @@ import os
 import re
 from typing import Any
 
+from synlynk.governs_engine import _TERMINAL_GOAL_STATUSES
+
 # Matches a goal_id token regardless of markdown wrapping (backticks, link
 # brackets): goal-xxxxxxxx, arc-goal-XXXXXXXX, or phase-goal-XXXXXXXX.
 _GOAL_ID_TOKEN_RE = re.compile(r"(?:arc-goal|phase-goal|goal)-[0-9a-fA-F]{6,8}")
@@ -20,7 +22,11 @@ _HEADER_SCAN_LINES = 40
 # A goal that is already finished or retired is history, not drift. Both
 # DECISION_GOAL_UNPLACED and ARC_NO_DECISION exempt these statuses, so the
 # predicate lives here rather than being spelled out twice (gh:#5962, #5972).
-_SETTLED_GOAL_STATUSES = ("done", "historical")
+# Sourced from governs_engine's _TERMINAL_GOAL_STATUSES (the same set that
+# blocks attaching a new story to a terminal goal) plus 'historical', a
+# legacy status this gate has exempted since before that constant existed
+# (gh:#6114 option C).
+_SETTLED_GOAL_STATUSES = tuple(_TERMINAL_GOAL_STATUSES | {"historical"})
 
 # Derived roadmap_arcs.status values that mean the arc is already delivered
 # (see db_schema._ROADMAP_ARCS_VIEW, which computes 'shipped' once every goal
@@ -159,13 +165,17 @@ def find_roadmap_drift(conn) -> list[dict[str, Any]]:
     Three finding kinds:
     - DECISION_GOAL_UNPLACED: an approved decision links a goal whose
       placement_status is neither 'placed' nor 'post_launch' and whose
-      status is neither 'done' nor 'historical'
+      status is not a settled/terminal status (done, shipped, archived,
+      cancelled, historical)
     - ARC_NO_DECISION: an active or planned roadmap arc claims a goal_id
       with no backing approved decision (the arc's authority is
       unverifiable). Arcs whose derived status is 'shipped' and arcs whose
-      claimed goal is itself 'done' or 'historical' are exempt — settled
+      claimed goal has a settled/terminal status (done, shipped,
+      archived, cancelled, historical) are exempt — settled
       work predates the gate and is not actionable drift (gh:#5962 Q1,
-      mirroring the exemption DECISION_GOAL_UNPLACED already has in #5972).
+      mirroring the exemption DECISION_GOAL_UNPLACED already has in #5972;
+      the exempt set widened to cover shipped/archived/cancelled goals in
+      gh:#6114 option C).
     - DECISION_GOAL_MISSING: a decision's goal_id does not resolve in
       goals at all. The decisions.goal_id foreign key normally prevents
       this, but it is checked defensively in case FK enforcement was
