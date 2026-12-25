@@ -103,6 +103,42 @@ def test_gh_write_job_with_no_marker_keeps_failed_noop_denied():
     assert result.status == STATUS_FAILED_NOOP_DENIED
 
 
+def test_mutating_task_class_with_marker_is_unaffected():
+    """ALREADY_DONE is a gh_write/review-only outcome. A mutating task class
+    must never be reclassified by it, even with a marker that would resolve
+    true, since the generic `if not gh_ok` path this guards is specific to
+    the gh_write/review branch (gh:#6173 review finding)."""
+    log_text = "exit 0\nALREADY_DONE: #777\n"
+    with patch("synlynk.verify_effects.already_done_marker_resolved", return_value=True):
+        result = verify_job_effects(
+            task_class="mutating",
+            gh_verify_kwargs={"log_text": log_text},
+        )
+    assert result.status != STATUS_ALREADY_DONE
+
+
+def test_gh_write_job_with_commits_and_resolved_marker_keeps_failed_noop_denied():
+    """A job that produced local commits is not a noop, even if its
+    transcript happens to also contain a (resolvable) ALREADY_DONE marker --
+    the commits are the real effect to verify, not the marker (gh:#6173
+    review finding)."""
+    log_text = "exit 0\nALREADY_DONE: #777\n"
+    with patch("synlynk.verify_effects.gh_write_verified", return_value=False), \
+         patch("synlynk.verify_effects.already_done_marker_resolved", return_value=True):
+        result = verify_job_effects(
+            task_class="gh_write",
+            expected_gh_effect="merged",
+            git_state={"commits_ahead": 1},
+            gh_verify_kwargs={
+                "target": "pr:777",
+                "expect_author": "qa",
+                "log_text": log_text,
+            },
+        )
+    assert result.status == STATUS_FAILED_NOOP_DENIED
+    assert result.status != STATUS_ALREADY_DONE
+
+
 def test_already_done_is_terminal_but_not_failure_looking():
     assert STATUS_ALREADY_DONE in TERMINAL_JOB_STATUSES
     assert STATUS_ALREADY_DONE not in FAILURE_LOOKING_JOB_STATUSES

@@ -401,7 +401,12 @@ def verify_job_effects(
                 )
 
         if not gh_ok:
-            already_done_marker = extract_already_done_marker(log_text)
+            # ALREADY_DONE only applies to a true noop: no local commits, and
+            # the task class is gh_write/review (already guaranteed by this
+            # branch) -- a job that committed work must not be reclassified as
+            # already-done just because its transcript contains the marker.
+            no_commits = not (git_state or {}).get("commits_ahead", 0)
+            already_done_marker = extract_already_done_marker(log_text) if no_commits else None
             if already_done_marker and already_done_marker_resolved(already_done_marker, worktree_path):
                 evidence["already_done_marker"] = already_done_marker
                 return EffectVerificationResult(
