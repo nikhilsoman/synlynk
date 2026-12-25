@@ -3231,6 +3231,391 @@ def cmd_status(json_output: bool = False, platform: bool = False) -> None:
     print(sep)
     sys.exit(1 if has_alert else 0)
 
+# ── Native skill pack copy-install (T27) ──────────────────────────────────
+# `synlynk init` is the only installer for the native skill pack.  The
+# canonical tree stays `skills/synlynk/<skill>/SKILL.md`; hosts do not scan it,
+# so init copies each skill into the two trees they do scan.  Copies, not
+# symlinks.  Provenance lives in the Agent Skills `metadata` map so a later
+# init can tell its own copy from a foreign skill of the same name.
+SKILL_INSTALLER_ID = "synlynk-init"
+SKILL_INSTALL_DESTS = (
+    os.path.join(".claude", "skills"),   # Claude Code, Grok, Muse (trusted workspace)
+    os.path.join(".agents", "skills"),   # Codex, Cursor, Antigravity, Muse
+)
+_SKILL_INSTALLER_KEY = "synlynk-installer"
+_SKILL_DIGEST_KEY = "synlynk-source-digest"
+_SKILL_PROVENANCE_KEYS = (_SKILL_INSTALLER_KEY, _SKILL_DIGEST_KEY)
+# Written into a destination skill directory before any file is copied into
+# it, so an interrupted install (crash mid-copy, before SKILL.md/provenance
+# is written) can be told apart on a later run from a pre-existing foreign
+# directory that happens to share the skill's name and also lacks SKILL.md.
+_SKILL_DIR_OWNER_MARKER = ".synlynk-owned"
+
+
+def _skill_pack_source_dir():
+    """Canonical skill pack tree, resolved relative to the installed package."""
+    from pathlib import Path as _Path
+
+    return _Path(__file__).resolve().parents[1] / "skills" / "synlynk"
+
+
+def _skill_pack_digest(source_md, extras) -> str:
+    """sha256 covering a skill's SKILL.md plus every reference file.
+
+    This is the provenance digest: it must change whenever ANY file that
+    install_skill_pack() copies for this skill changes, not just SKILL.md,
+    so a reference-only edit is detected as a change rather than reported
+    unchanged. `extras` is an iterable of (relative_path, absolute_path)
+    pairs for the skill's reference files, excluding SKILL.md itself.
+    """
+    import hashlib
+    from pathlib import Path as _Path
+
+    entries = [(_Path("SKILL.md"), _Path(source_md))]
+    entries.extend((_Path(rel), _Path(path)) for rel, path in extras)
+    entries.sort(key=lambda item: str(item[0]).replace(os.sep, "/"))
+
+    hasher = hashlib.sha256()
+    for rel, path in entries:
+        rel_bytes = str(rel).replace(os.sep, "/").encode("utf-8")
+        hasher.update(rel_bytes)
+        hasher.update(b"\x00")
+        hasher.update(path.read_bytes())
+        hasher.update(b"\x00")
+    return hasher.hexdigest()
+
+
+def _skill_path_has_unsafe_symlink(base, rel_parts) -> bool:
+    """True if any existing path component under `base` for `rel_parts` is a symlink.
+
+    Walks from the trusted `base` directory down through each relative
+    component, checking whether that node itself is a symlink (including a
+    dangling one, whose target doesn't exist). This rejects both a symlinked
+    skill source directory/file and a symlinked destination directory/file,
+    without ever following the symlink to decide.
+    """
+    from pathlib import Path as _Path
+
+    cur = _Path(base)
+    for part in rel_parts:
+        cur = cur / part
+        # is_symlink() uses lstat and is correct for a dangling symlink too
+        # (whose target doesn't exist, so exists() alone would miss it).
+        if cur.is_symlink():
+            return True
+    return False
+
+
+def _split_skill_frontmatter(text: str):
+    """Return (frontmatter, body) for a SKILL.md, or (None, text) when absent."""
+    if not text.startswith("---\n"):
+        return None, text
+    parts = text.split("---\n", 2)
+    if len(parts) < 3:
+        return None, text
+    return parts[1], parts[2]
+
+
+def _render_installed_skill(source_text: str, digest: str) -> str:
+    """Copy of a source SKILL.md carrying synlynk installer provenance.
+
+    The body is byte-identical to the source; only the frontmatter gains a
+    `metadata:` map.  Any other metadata keys the source carries are kept.
+    """
+    frontmatter, body = _split_skill_frontmatter(source_text)
+    if frontmatter is None:
+        # Nothing to attach provenance to — copy the file verbatim.
+        return source_text
+
+    top_lines = []
+    metadata_children = []
+    in_metadata = False
+    for line in frontmatter.splitlines():
+        if in_metadata:
+            if not line.strip():
+                continue
+            if line.startswith((" ", "\t")):
+                key = line.strip().split(":", 1)[0].strip()
+                if key not in _SKILL_PROVENANCE_KEYS:
+                    metadata_children.append("  " + line.strip())
+                continue
+            in_metadata = False
+        if line.strip() == "metadata:":
+            in_metadata = True
+            continue
+        top_lines.append(line)
+
+    metadata_children.append(f"  {_SKILL_INSTALLER_KEY}: {SKILL_INSTALLER_ID}")
+    metadata_children.append(f"  {_SKILL_DIGEST_KEY}: {digest}")
+    while top_lines and not top_lines[-1].strip():
+        top_lines.pop()
+    rendered = "\n".join(top_lines + ["metadata:"] + metadata_children)
+    return "---\n" + rendered + "\n---\n" + body
+
+
+def _installed_skill_provenance(path) -> dict:
+    """Read the synlynk provenance keys from an installed SKILL.md.
+
+    Refuses to read through a symlink -- a planted link standing in for
+    SKILL.md must never be dereferenced to decide provenance.
+    """
+    from pathlib import Path as _Path
+
+    path = _Path(path)
+    if path.is_symlink():
+        return {}
+    try:
+        text = path.read_text()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    frontmatter, _ = _split_skill_frontmatter(text)
+    if frontmatter is None:
+        return {}
+    found = {}
+    in_metadata = False
+    for line in frontmatter.splitlines():
+        if in_metadata:
+            if line.startswith((" ", "\t")):
+                stripped = line.strip()
+                if ":" in stripped:
+                    key, value = stripped.split(":", 1)
+                    if key.strip() in _SKILL_PROVENANCE_KEYS:
+                        found[key.strip()] = value.strip().strip('"').strip("'")
+                continue
+            if line.strip():
+                in_metadata = False
+        if line.strip() == "metadata:":
+            in_metadata = True
+    return found
+
+
+_SKILL_DIGEST_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _write_ownership_marker(marker, digest: str) -> None:
+    """Record provenance in the in-progress-install marker.
+
+    A bare empty file isn't evidence the directory is ours -- a foreign
+    process could have created a same-named ``.synlynk-owned`` file by
+    coincidence. Writing our installer id plus the digest this install run
+    is targeting lets a later run tell a genuine interrupted synlynk install
+    apart from that coincidence.
+    """
+    from pathlib import Path as _Path
+
+    marker = _Path(marker)
+    if marker.is_symlink():
+        return
+    marker.write_text(f"{SKILL_INSTALLER_ID}\n{digest}\n")
+
+
+def _marker_has_recovery_provenance(marker) -> bool:
+    """True only if `marker` is a real file carrying a well-formed synlynk record.
+
+    Never follows a symlink to decide, and never treats a marker lacking
+    both an installer id and a syntactically valid sha256 digest as proof of
+    synlynk ownership -- that bar is what lets a genuine interrupted install
+    be resumed without mistaking an unrelated foreign directory (one that
+    happens to contain a same-named marker file) for one of ours.
+    """
+    from pathlib import Path as _Path
+
+    marker = _Path(marker)
+    if marker.is_symlink() or not marker.is_file():
+        return False
+    try:
+        lines = marker.read_text().splitlines()
+    except (OSError, UnicodeDecodeError):
+        return False
+    if len(lines) < 2:
+        return False
+    installer, digest = lines[0].strip(), lines[1].strip()
+    return installer == SKILL_INSTALLER_ID and bool(_SKILL_DIGEST_RE.match(digest))
+
+
+def _installed_skill_matches_source(target_md, extras, source_md, digest) -> bool:
+    """True only if every installed byte for this skill matches the source.
+
+    The recorded provenance digest alone is a claim, not evidence -- a file
+    corrupted or truncated after a successful install would still carry a
+    matching digest in SKILL.md's frontmatter. Comparing actual installed
+    bytes against what the source would produce right now catches that case
+    and forces a refresh instead of reporting it unchanged.
+    """
+    from pathlib import Path as _Path
+
+    target_md = _Path(target_md)
+    try:
+        expected_md = _render_installed_skill(_Path(source_md).read_text(), digest)
+        if target_md.is_symlink() or target_md.read_text() != expected_md:
+            return False
+        for rel, extra in extras:
+            target_file = target_md.parent / rel
+            if target_file.is_symlink() or target_file.read_bytes() != _Path(extra).read_bytes():
+                return False
+    except (OSError, UnicodeDecodeError):
+        return False
+    return True
+
+
+def install_skill_pack(repo_root: str = ".", quiet: bool = False) -> dict:
+    """Copy-install the native skill pack into the host skill trees.
+
+    Returns a report keyed ``installed`` / ``refreshed`` / ``unchanged`` /
+    ``skipped_foreign``, each a list of ``<dest>/<skill>`` labels.  A same-name
+    skill without synlynk provenance (including an installed Superpowers
+    ceremony) is reported and left untouched, as is a skill whose source or
+    destination path contains a symlinked component -- a symlink there could
+    point outside the skill pack / install tree, so it's treated the same as
+    foreign content rather than followed.
+
+    The provenance digest covers SKILL.md and every reference file for the
+    skill, and is written only after all of that skill's files have been
+    copied successfully -- so a reference-only source change is detected as a
+    change, and a copy that fails partway leaves no provenance claiming a
+    complete install. A hidden ``.synlynk-owned`` marker, written before any
+    file is copied into a given skill directory, lets a later run tell that
+    partial state apart from a pre-existing foreign directory of the same
+    name that also lacks SKILL.md.
+    """
+    from pathlib import Path as _Path
+    import shutil as _shutil
+
+    report = {"installed": [], "refreshed": [], "unchanged": [], "skipped_foreign": []}
+    source_dir = _skill_pack_source_dir()
+    # Reject a source pack root reached through a symlinked path component
+    # before scanning it at all -- a symlinked "skills" or "synlynk" segment
+    # under the package root could point anywhere.
+    if _skill_path_has_unsafe_symlink(source_dir.parent.parent, ("skills", "synlynk")):
+        return report
+    if not source_dir.is_dir():
+        # Installed without the skill pack (e.g. a wheel without the tree).
+        return report
+
+    skills = []
+    for p in sorted(source_dir.iterdir()):
+        # Check for a symlinked skill directory or symlinked SKILL.md in the
+        # source tree BEFORE touching either -- don't trust or follow them.
+        if _skill_path_has_unsafe_symlink(source_dir, (p.name,)):
+            continue
+        if _skill_path_has_unsafe_symlink(p, ("SKILL.md",)):
+            continue
+        if not (p / "SKILL.md").is_file():
+            continue
+        skills.append(p)
+    if not skills:
+        return report
+
+    root = _Path(repo_root)
+    for dest_rel in SKILL_INSTALL_DESTS:
+        dest_parts = _Path(dest_rel).parts
+        for skill in skills:
+            source_md = skill / "SKILL.md"
+            label = os.path.join(dest_rel, skill.name)
+
+            # Collect reference files, rejecting any reached through a
+            # symlinked component inside the skill's own source directory.
+            # Every entry the source tree yields is checked for symlink
+            # safety first -- including directories and dangling links --
+            # before any is_file() filtering decides which are reference
+            # files, so a dangling or directory symlink can't slip through
+            # by failing that filter silently.
+            extras = []
+            source_unsafe = False
+            for extra in sorted(skill.rglob("*")):
+                if extra == source_md:
+                    continue
+                rel = extra.relative_to(skill)
+                if extra.is_symlink() or _skill_path_has_unsafe_symlink(skill, rel.parts):
+                    source_unsafe = True
+                    break
+                if not extra.is_file():
+                    continue
+                extras.append((rel, extra))
+            if source_unsafe:
+                report["skipped_foreign"].append(label)
+                if not quiet:
+                    print(f"  {_YELLOW}⚠ {label} source contains a symlinked "
+                          f"reference path — skipped{_RESET}")
+                continue
+
+            # Reject a destination path containing a symlinked component
+            # (e.g. a planted symlink standing in for the skill directory,
+            # for SKILL.md, for the ownership marker, or for one of the
+            # reference-file subdirectories) -- checked before any of those
+            # destination paths are read, written, or touched below.
+            dest_unsafe = _skill_path_has_unsafe_symlink(root, (*dest_parts, skill.name))
+            if not dest_unsafe:
+                dest_unsafe = _skill_path_has_unsafe_symlink(
+                    root, (*dest_parts, skill.name, "SKILL.md"))
+            if not dest_unsafe:
+                dest_unsafe = _skill_path_has_unsafe_symlink(
+                    root, (*dest_parts, skill.name, _SKILL_DIR_OWNER_MARKER))
+            if not dest_unsafe:
+                for rel, _extra in extras:
+                    if _skill_path_has_unsafe_symlink(root, (*dest_parts, skill.name, *rel.parts)):
+                        dest_unsafe = True
+                        break
+            if dest_unsafe:
+                report["skipped_foreign"].append(label)
+                if not quiet:
+                    print(f"  {_YELLOW}⚠ {label} destination contains a "
+                          f"symlinked path — left untouched{_RESET}")
+                continue
+
+            digest = _skill_pack_digest(source_md, extras)
+            target_dir = root / dest_rel / skill.name
+            target_md = target_dir / "SKILL.md"
+            marker = target_dir / _SKILL_DIR_OWNER_MARKER
+            expected_targets = [target_md] + [target_dir / rel for rel, _extra in extras]
+
+            if target_md.exists() or target_md.is_symlink():
+                provenance = _installed_skill_provenance(target_md)
+                if provenance.get(_SKILL_INSTALLER_KEY) != SKILL_INSTALLER_ID:
+                    report["skipped_foreign"].append(label)
+                    if not quiet:
+                        print(f"  {_YELLOW}⚠ {label} was not installed by synlynk — "
+                              f"left untouched{_RESET}")
+                    continue
+                complete = all(t.is_file() and not t.is_symlink() for t in expected_targets)
+                if (provenance.get(_SKILL_DIGEST_KEY) == digest and complete
+                        and _installed_skill_matches_source(target_md, extras, source_md, digest)):
+                    report["unchanged"].append(label)
+                    continue
+                status = "refreshed"
+            elif target_dir.exists():
+                if _marker_has_recovery_provenance(marker):
+                    # Our own install, interrupted before SKILL.md/provenance
+                    # was written -- safe to pick back up and complete. A
+                    # bare marker file with no (or foreign) provenance is not
+                    # treated as evidence of a synlynk-owned directory.
+                    status = "installed"
+                else:
+                    # A pre-existing directory we never touched -- don't treat
+                    # it as a fresh install target and overwrite its contents.
+                    report["skipped_foreign"].append(label)
+                    if not quiet:
+                        print(f"  {_YELLOW}⚠ {label} already exists and was not "
+                              f"installed by synlynk — left untouched{_RESET}")
+                    continue
+            else:
+                status = "installed"
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            _write_ownership_marker(marker, digest)
+            for rel, extra in extras:
+                copied = target_dir / rel
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                _shutil.copyfile(extra, copied)
+            # Write SKILL.md (the provenance digest) only once every
+            # reference-file copy above has already succeeded.
+            if target_md.is_symlink():
+                target_md.unlink()
+            target_md.write_text(_render_installed_skill(source_md.read_text(), digest))
+            report[status].append(label)
+    return report
+
+
 def init(force: bool = False, agents: list = None,
          org: str = None, repo: str = None, project_id: str = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
@@ -3327,6 +3712,7 @@ def init(force: bool = False, agents: list = None,
         ".github/copilot-instructions.md",
         ".windsurfrules",
         "AI_INSTRUCTIONS.md",
+        *SKILL_INSTALL_DESTS,
     ]):
         # ── Step 3: Create directories + write skeleton ─────────────────────
         dd = _docs_dir()
@@ -3388,6 +3774,17 @@ def init(force: bool = False, agents: list = None,
                 manifest_entries[fpath] = {"tool": tool, "sha": _compute_section_sha(section)}
         if manifest_entries:
             _write_instruction_manifest(manifest_entries)
+
+        # Copy-install the native skill pack into the host skill trees (T27).
+        skill_report = install_skill_pack(repo_root=os.getcwd(), quiet=quiet)
+        _skill_written = len(skill_report["installed"]) + len(skill_report["refreshed"])
+        if _skill_written:
+            print(f"  {_GREEN}\u2713{_RESET} skills installed: {_skill_written} "
+                  f"{_DIM}({len(skill_report['installed'])} new, "
+                  f"{len(skill_report['refreshed'])} refreshed){_RESET}")
+        elif skill_report["unchanged"]:
+            print(f"  {_DIM}Skill pack already current "
+                  f"({len(skill_report['unchanged'])} skills){_RESET}")
 
         install_pre_commit_hook(repo_root=Path.cwd())
 
