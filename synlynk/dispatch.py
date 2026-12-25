@@ -2653,6 +2653,56 @@ def _emit_missing_governs_linkage_warning(sentinel_path: Optional[str] = None) -
     write_alert("WARNING", "GOVERNS_LINKAGE_MISSING", _GOVERNS_LINKAGE_WARNING, path)
 
 
+def _check_story_already_merged_pr_warning(
+    story_id,
+    db_conn=None,
+    sentinel_path=None,
+):
+    """Non-blocking preflight warning when *story_id* already has a merged PR
+    referencing it (gh:#6168 fix 3) — a duplicate-work signal, not a gate.
+
+    Fails soft: any gh failure, timeout, bad JSON, or missing story returns
+    None without raising. Never refuses dispatch or touches story status.
+    """
+    if not story_id:
+        return None
+    try:
+        gh_issue = None
+        if db_conn is not None:
+            row = db_conn.execute(
+                "SELECT gh_issue FROM stories WHERE story_id=?", (story_id,)
+            ).fetchone()
+            if row is None:
+                return None
+            gh_issue = row[0]
+        search = f"{story_id} OR gh:#{gh_issue}" if gh_issue else story_id
+        result = subprocess.run(
+            ["gh", "pr", "list", "--state", "merged", "--search", search, "--json", "number,title"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if result.returncode != 0:
+            return None
+        prs = json.loads(result.stdout or "[]")
+    except Exception:
+        return None
+    if not prs:
+        return None
+    numbers = ", ".join(f"#{pr['number']}" for pr in prs if pr.get("number") is not None)
+    if not numbers:
+        return None
+    message = (
+        f"story {story_id} already has a merged PR ({numbers}) referencing it — "
+        "verify this dispatch is not duplicate work before proceeding"
+    )
+    print(f"  ⚠ {message}")
+    write_alert = _pkg("_write_sentinel_alert", _write_sentinel_alert)
+    path = sentinel_path or os.path.join(".synlynk", "sentinel.md")
+    write_alert("WARNING", "STORY_ALREADY_MERGED_PR", message, path)
+    return message
+
+
 def _explicit_pr_numbers(task: str) -> list[int]:
     """Return PR numbers named in *task*, in first-seen order."""
     found: list[int] = []
@@ -4959,6 +5009,8 @@ def _preflight_dispatch(
     wip_block = _dispatch_wip_preflight(task_type, _task_hint, override_wip)
     if wip_block:
         return wip_block
+
+    _check_story_already_merged_pr_warning(story_id, db_conn)
 
     # A real dispatch carries a task hint. When the caller supplied no
     # --issue/--pr/--story (and none can be read from the task), warn and
