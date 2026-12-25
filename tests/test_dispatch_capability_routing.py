@@ -138,3 +138,139 @@ def test_forced_harness_ignores_role_auto_routing(tmp_path, monkeypatch):
     )
 
     assert resolved == "codex"
+
+
+def test_force_harness_startup_failure_does_not_silently_substitute(monkeypatch, tmp_path):
+    """gh:#2541 -- a forced harness whose CLI fails to start must fail closed,
+    not silently fail over to a different harness (the reported case: forced
+    agy ran on Claude)."""
+    from unittest.mock import MagicMock, patch
+
+    import synlynk.dispatch as dispatch_mod
+
+    with patch("synlynk.dispatch.subprocess.Popen") as mock_popen, \
+         patch.object(dispatch_mod, "_create_job_worktree") as mock_wt, \
+         patch.object(dispatch_mod, "_secondary_harness", return_value="claude"), \
+         patch.object(dispatch_mod, "_worktree_files_touched", return_value=[]), \
+         patch.object(dispatch_mod, "_preflight_dispatch",
+                      return_value={"passed": True, "sentinel": None, "reason": None}):
+        mock_proc = MagicMock()
+        mock_proc.pid = 99999
+        mock_proc.poll.return_value = 127  # startup failure: bad flag / missing binary
+        mock_popen.return_value = mock_proc
+        mock_wt.return_value = {
+            "path": str(tmp_path),
+            "base_branch": "main",
+            "base_sha": "abcd123",
+        }
+
+        with pytest.raises(RuntimeError, match=r"(?i)forced harness 'agy'.*exit 127"):
+            dispatch_mod.dispatch_agent(
+                "agy",
+                task="implement the requested fix",
+                force_agent=True,
+                skip_preflight=True,
+            )
+
+
+def _forced_startup_failure_patches(tmp_path, secondary, touched):
+    """Shared patch set for the forced/non-forced startup-failure cases."""
+    from unittest.mock import MagicMock, patch
+
+    import synlynk.dispatch as dispatch_mod
+
+    patches = [
+        patch("synlynk.dispatch.subprocess.Popen"),
+        patch.object(dispatch_mod, "_create_job_worktree"),
+        patch.object(dispatch_mod, "_secondary_harness", return_value=secondary),
+        patch.object(dispatch_mod, "_worktree_files_touched", return_value=touched),
+        patch.object(
+            dispatch_mod,
+            "_preflight_dispatch",
+            return_value={"passed": True, "sentinel": None, "reason": None},
+        ),
+    ]
+    started = [p.start() for p in patches]
+    mock_popen, mock_wt = started[0], started[1]
+    mock_proc = MagicMock()
+    mock_proc.pid = 99999
+    mock_proc.poll.return_value = 127
+    mock_popen.return_value = mock_proc
+    mock_wt.return_value = {
+        "path": str(tmp_path),
+        "base_branch": "main",
+        "base_sha": "abcd123",
+    }
+    return patches
+
+
+def test_force_harness_startup_failure_fails_closed_without_secondary(tmp_path):
+    """gh:#2541 -- with no eligible secondary harness, a forced startup failure
+    must still fail closed rather than falling through to a 'running' job."""
+    import synlynk.dispatch as dispatch_mod
+
+    patches = _forced_startup_failure_patches(tmp_path, secondary=None, touched=[])
+    try:
+        with pytest.raises(RuntimeError, match=r"(?i)forced harness 'agy'.*exit 127"):
+            dispatch_mod.dispatch_agent(
+                "agy",
+                task="implement the requested fix",
+                force_agent=True,
+                skip_preflight=True,
+            )
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+def test_force_harness_startup_failure_fails_closed_with_worktree_changes(tmp_path):
+    """A forced startup failure must fail closed even when the worktree already
+    has changes -- worktree state governs failover eligibility, not the forced
+    refusal."""
+    import synlynk.dispatch as dispatch_mod
+
+    patches = _forced_startup_failure_patches(
+        tmp_path, secondary="claude", touched=["synlynk/dispatch.py"]
+    )
+    try:
+        with pytest.raises(RuntimeError, match=r"(?i)forced harness 'agy'.*exit 127"):
+            dispatch_mod.dispatch_agent(
+                "agy",
+                task="implement the requested fix",
+                force_agent=True,
+                skip_preflight=True,
+            )
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+
+def test_non_forced_startup_failure_still_fails_over(monkeypatch, tmp_path):
+    """The equivalent non-forced startup failure must still launch the fallback
+    harness rather than raising."""
+    import synlynk.dispatch as dispatch_mod
+
+    patches = _forced_startup_failure_patches(tmp_path, secondary="claude", touched=[])
+    calls = []
+    real_dispatch = dispatch_mod.dispatch_agent
+
+    def recording_dispatch(agent, *args, **kwargs):
+        calls.append(agent)
+        if len(calls) > 1:
+            return {"job_id": "job-failover", "agent": agent}
+        return real_dispatch(agent, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch_mod, "dispatch_agent", recording_dispatch)
+    try:
+        result = recording_dispatch(
+            "agy",
+            task="implement the requested fix",
+            force_agent=False,
+            skip_preflight=True,
+        )
+    finally:
+        for p in reversed(patches):
+            p.stop()
+
+    assert calls == ["agy", "claude"]
+    assert result["agent"] == "claude"
