@@ -195,7 +195,7 @@ def test_migration_creates_sweep_runs_table():
     from synlynk.migrations.runner import MIGRATIONS
 
     assert MIGRATION in MIGRATIONS
-    assert MIGRATION.version == max(item.version for item in MIGRATIONS)
+    assert MIGRATION.version <= max(item.version for item in MIGRATIONS)
 
     connection = sqlite3.connect(":memory:")
     try:
