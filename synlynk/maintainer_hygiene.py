@@ -131,7 +131,9 @@ def check_fetch_currency(
     code, git_dir = run_read_only_git(
         ["rev-parse", "--git-common-dir"], repo_root=repo_root, runner=runner
     )
-    if code != 0 or not git_dir:
+    if code != 0:
+        raise HygieneGitError(f"git rev-parse --git-common-dir exited {code}")
+    if not git_dir:
         return []
 
     if not os.path.isabs(git_dir):
@@ -182,7 +184,9 @@ def check_main_alignment(
         repo_root=repo_root,
         runner=runner,
     )
-    if code != 0 or not out:
+    if code != 0:
+        raise HygieneGitError(f"git rev-list --left-right --count exited {code}")
+    if not out:
         return []
 
     parts = out.split()

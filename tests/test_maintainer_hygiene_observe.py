@@ -356,3 +356,24 @@ def test_stale_branches_treat_merge_base_exit_1_as_unmerged():
 
     findings = mh.check_stale_branches(".", now=lambda: 10_000_000.0, runner=_git_runner(merge_base_code=1))
     assert len(findings) == 1 and findings[0]["merged"] is False
+
+
+@pytest.mark.parametrize("verb", ["rev-parse", "rev-list"])
+def test_run_hygiene_observe_records_failed_run_on_nonzero_git_exit(conn, tmp_path, verb):
+    def runner(args, repo_root):
+        return (128, "") if args[0] == verb else (0, "")
+
+    sentinel = tmp_path / "sentinel.md"
+    with pytest.raises(Exception, match="exited 128"):
+        run_hygiene_observe(
+            repo_root=".",
+            conn=conn,
+            cycle_id=f"cycle-{verb}",
+            now=lambda: 1_000_000.0,
+            sentinel_path=str(sentinel),
+            runner=runner,
+        )
+    row = latest_sweep_run(conn, role="maintainer")
+    assert row["cycle_id"] == f"cycle-{verb}"
+    assert row["outcome"] != SWEEP_OUTCOME_NO_CHANGE
+    assert "SWEEP_CYCLE_FAILED" in sentinel.read_text()
