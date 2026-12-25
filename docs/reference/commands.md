@@ -106,6 +106,13 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `roadmap drop` (secondary) — sustain
 - `goal place` (secondary) — goal
 - `roadmap check` (secondary) — sustain
+- `proposal list` (primary) — visualize
+- `proposal approve` (primary) — release
+- `proposal hold` (secondary) — release
+- `proposal revise` (secondary) — release
+- `proposal drop` (secondary) — release
+- `proposal reorder` (secondary) — release
+- `proposal pin` (secondary) — release
 - `edition show` (secondary) — sustain
 - `edition set` (secondary) — sustain
 - `open` (primary) — open
