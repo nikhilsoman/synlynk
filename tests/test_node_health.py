@@ -222,10 +222,12 @@ def test_prune_old_logs_and_backups_keeps_still_running_job_log(tmp_path, monkey
     assert not done_log.exists()
 
 
-def test_prune_old_logs_and_backups_unaffected_by_db_lookup_failure(tmp_path, monkeypatch):
-    """A failure resolving running-job status must not block the existing
-    age-based pruning behavior (best-effort, matches the rest of this
-    module's failure handling)."""
+def test_prune_old_logs_and_backups_defers_job_logs_on_db_lookup_failure(tmp_path, monkeypatch):
+    """gh:#6170 finding 1: a lookup failure (no DB available, schema mismatch,
+    etc.) is indistinguishable from "no jobs running" if it degrades to an
+    empty set -- that let the pruner delete a still-running job's durable log
+    on a stale mtime. A lookup failure must defer job-log pruning entirely
+    rather than degrade to age-only behavior."""
     synlynk_home = tmp_path / ".synlynk"
     logs_dir = synlynk_home / "logs"
     logs_dir.mkdir(parents=True)
@@ -235,6 +237,13 @@ def test_prune_old_logs_and_backups_unaffected_by_db_lookup_failure(tmp_path, mo
     old_ts = time.time() - 20 * 86400
     os.utime(old_log, (old_ts, old_ts))
 
+    active_log = logs_dir / "job-active.log"
+    active_log.write_text("still working\n", encoding="utf-8")
+    active_exit = logs_dir / "job-active.log.exit"
+    active_exit.write_text("0\n", encoding="utf-8")
+    os.utime(active_log, (old_ts, old_ts))
+    os.utime(active_exit, (old_ts, old_ts))
+
     def _boom():
         raise RuntimeError("no db")
 
@@ -242,8 +251,10 @@ def test_prune_old_logs_and_backups_unaffected_by_db_lookup_failure(tmp_path, mo
 
     res = prune_old_logs_and_backups(str(synlynk_home), log_retention_days=14)
 
-    assert str(old_log) in res["logs_removed"]
-    assert not old_log.exists()
+    assert res["logs_removed"] == []
+    assert old_log.exists()
+    assert active_log.exists()
+    assert active_exit.exists()
 
 
 def test_run_node_health_check_warns_under_20_pct_without_mutating(tmp_path):

@@ -225,6 +225,31 @@ def test_preserve_job_log_destination_stays_under_repo_root_logs_dir(tmp_path):
     assert os.path.isfile(result)
 
 
+def test_preserve_job_log_rejects_symlinked_exit_sidecar(tmp_path):
+    """gh:#6170 finding 2: a `.exit` sidecar that is a symlink must not be
+    followed by `shutil.copy2` -- the sidecar copy must apply the same
+    containment/symlink checks as the main log copy."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-z.log").write_text("raw\n", encoding="utf-8")
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("do not copy\n", encoding="utf-8")
+    (log_dir / "job-z.log.exit").symlink_to(secret)
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-z", repo_root=str(tmp_path / "main"),
+    )
+
+    assert result == str(tmp_path / "main" / ".synlynk" / "logs" / "job-z.log")
+    assert os.path.isfile(result)
+    dest_exit = tmp_path / "main" / ".synlynk" / "logs" / "job-z.log.exit"
+    assert not dest_exit.exists()
+
+
 def test_noop_cleanup_keeps_dirty_worktree(git_worktree_repo):
     import synlynk.jobs as jobs
 

@@ -232,20 +232,22 @@ def _job_id_from_log_filename(name: str) -> str | None:
     return None
 
 
-def _running_job_ids_for_log_retention() -> set[str]:
+def _running_job_ids_for_log_retention() -> set[str] | None:
     """Best-effort set of job_ids still marked 'running' in daemon_jobs.
 
     Retention pruning is purely age-based on mtime and has no visibility into
     whether a log's owning job is still active (gh:#6170 finding 2) -- a
     still-running job's durable log copy can be older than the retention
-    cutoff while the job itself keeps appending to it. A lookup failure (no
-    DB available, schema mismatch, etc.) degrades to the prior age-only
-    behavior rather than blocking pruning.
+    cutoff while the job itself keeps appending to it. Returns ``None`` on a
+    lookup failure (no DB available, schema mismatch, etc.) so the caller can
+    distinguish "no jobs running" from "status unknown" and defer job-log
+    pruning rather than silently treating a lookup failure as if no jobs
+    were running (gh:#6170 finding 1).
     """
     try:
         get_db = _pkg("_get_db")
         if not get_db:
-            return set()
+            return None
         conn = get_db()
         try:
             rows = conn.execute("SELECT job_id FROM daemon_jobs WHERE status='running'").fetchall()
@@ -253,7 +255,7 @@ def _running_job_ids_for_log_retention() -> set[str]:
             conn.close()
         return {row[0] for row in rows if row and row[0]}
     except Exception:
-        return set()
+        return None
 
 
 def prune_old_logs_and_backups(
@@ -275,7 +277,12 @@ def prune_old_logs_and_backups(
     running_job_ids = _running_job_ids_for_log_retention()
 
     logs_dir = home / "logs"
-    if logs_dir.is_dir():
+    if running_job_ids is None:
+        # gh:#6170 finding 1: a lookup failure must not be treated the same
+        # as "no jobs running" -- defer all job-log pruning rather than risk
+        # deleting a still-running job's durable log on a stale mtime.
+        pass
+    elif logs_dir.is_dir():
         for dirpath, dirnames, filenames in os.walk(logs_dir, topdown=False):
             for name in filenames:
                 fpath = Path(dirpath) / name

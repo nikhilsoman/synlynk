@@ -1221,8 +1221,17 @@ def _preserve_job_log_before_worktree_removal(
         os.makedirs(central_dir, exist_ok=True)
         if os.path.abspath(log_path) != os.path.abspath(central_log):
             shutil.copy2(log_path, central_log)
-            if os.path.isfile(log_path + ".exit"):
-                shutil.copy2(log_path + ".exit", central_log + ".exit")
+            exit_src = log_path + ".exit"
+            exit_dest = central_log + ".exit"
+            if (
+                os.path.isfile(exit_src)
+                and not os.path.islink(exit_src)
+                and not os.path.islink(exit_dest)
+                and _path_contained_in(os.path.dirname(os.path.abspath(log_path)), exit_src)
+                is not None
+                and _path_contained_in(central_dir, exit_dest) is not None
+            ):
+                shutil.copy2(exit_src, exit_dest)
     except Exception as exc:
         print(f"  ⚠ could not preserve job log before worktree removal: {exc}")
         return None
