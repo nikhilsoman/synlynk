@@ -339,7 +339,7 @@ _TOP_LEVEL_COMMANDS = (
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
     "backup", "state", "ops", "selftest", "config", "sentinel", "dispatch", "jobs", "relay",
     "logs", "shell", "open", "launch", "run", "story", "pm", "tpm", "score", "charter", "charters", "cost",
-    "roadmap", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
+    "roadmap", "proposal", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
     "shadow-review",
@@ -2026,6 +2026,49 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "check", help="Report decision<->goal<->roadmap-arc drift"
     )
 
+    proposal_parser = subparsers.add_parser(
+        "proposal", help="Act on packaged release proposals (Proposal Studio gestures)"
+    )
+    proposal_sub = proposal_parser.add_subparsers(dest="proposal_action")
+    proposal_list_parser = proposal_sub.add_parser("list", help="List open and held release proposals")
+    proposal_list_parser.add_argument("--json", action="store_true", help="Emit the studio payload as JSON")
+    proposal_approve_parser = proposal_sub.add_parser(
+        "approve", help="Approve a proposal ticket (not a release cut)"
+    )
+    proposal_approve_parser.add_argument("--ticket-id", type=int, required=True, dest="ticket_id")
+    proposal_hold_parser = proposal_sub.add_parser("hold", help="Hold a proposal ticket")
+    proposal_hold_parser.add_argument("--ticket-id", type=int, required=True, dest="ticket_id")
+    proposal_revise_parser = proposal_sub.add_parser("revise", help="Return revision instructions for a ticket")
+    proposal_revise_parser.add_argument("--ticket-id", type=int, required=True, dest="ticket_id")
+    proposal_revise_parser.add_argument("--instructions", required=True)
+    proposal_drop_parser = proposal_sub.add_parser("drop", help="Drop a story out of the proposal pool")
+    proposal_drop_parser.add_argument("--story-id", required=True, dest="story_id")
+    proposal_reorder_parser = proposal_sub.add_parser("reorder", help="Reorder a ticket's constituent stories")
+    proposal_reorder_parser.add_argument("--ticket-id", type=int, required=True, dest="ticket_id")
+    proposal_reorder_parser.add_argument(
+        "--story-id", action="append", default=[], dest="ordered_story_ids",
+        help="Story id in target order; repeat once per story",
+    )
+    proposal_pin_parser = proposal_sub.add_parser("pin", help="Pin a story into a ticket")
+    proposal_pin_parser.add_argument("--ticket-id", type=int, required=True, dest="ticket_id")
+    proposal_pin_parser.add_argument("--story-id", required=True, dest="story_id")
+    for _proposal_subparser in (
+        proposal_list_parser, proposal_approve_parser, proposal_hold_parser, proposal_revise_parser,
+        proposal_drop_parser, proposal_reorder_parser, proposal_pin_parser,
+    ):
+        _proposal_subparser.add_argument(
+            "--role", default="pm", help="Role identity performing the gesture (gated by policy.json)"
+        )
+        # The CLI path carries no invocation-origin concept at all, so there is
+        # no --origin flag to add here. Companion is a separate, in-process,
+        # read-only surface (see companion_proposal_view below), not a mode of
+        # this CLI entrypoint.
+    for _proposal_subparser in (
+        proposal_approve_parser, proposal_hold_parser, proposal_revise_parser,
+        proposal_drop_parser, proposal_reorder_parser, proposal_pin_parser,
+    ):
+        _proposal_subparser.add_argument("--json", action="store_true", help="Emit the receipt as JSON")
+
     edition_parser = subparsers.add_parser("edition", help="View or manage Synlynk edition and hosted capabilities")
     edition_sub = edition_parser.add_subparsers(dest="edition_action")
     edition_sub.add_parser("show", help="Show current edition and enabled hosted capabilities")
@@ -2576,6 +2619,178 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 
     parser.format_help = format_root_help
     return parser
+
+
+PROPOSAL_VERBS = ("list", "approve", "hold", "revise", "drop", "reorder", "pin")
+# Everything but `list` writes, so everything but `list` is gated.
+PROPOSAL_MUTATING_VERBS = tuple(v for v in PROPOSAL_VERBS if v != "list")
+# Companion's own read-only verb set, used only by companion_proposal_view
+# below. This is a separate function surface from cmd_proposal, not a flag on
+# it: there is no "origin" concept anywhere on the CLI path, so there is
+# nothing a caller of cmd_proposal could set, trust, or spoof to reach or
+# escape a Companion gate from here.
+COMPANION_READ_VERBS = ("list",)
+PROPOSAL_ERROR_EXIT = 1
+PROPOSAL_REFUSED_EXIT = 2
+
+
+def check_proposal_authority(verb, role, repo_path=".") -> None:
+    """Apply the Proposal Studio role gate to one mutating verb.
+
+    Raise PermissionError on refusal. Per the native-skill surface spec (T26):
+    mutating verbs need the studio's ``roadmap_edit`` authority. ``approve`` is
+    the proposal's release gesture, so a role carrying merge authority
+    (``can_merge``, default ``qa``) clears it too. Approve is still not
+    ``synlynk release``; it resolves the ticket, it cuts nothing.
+
+    This is the only gate on the CLI path — there is no invocation-origin
+    concept here. Companion read-only access is a different function
+    entirely (companion_proposal_view), not a mode of this one.
+    """
+    from synlynk.policy import check_authority
+
+    if verb not in PROPOSAL_MUTATING_VERBS:
+        return
+
+    actions = ["roadmap_edit"]
+    if verb == "approve":
+        actions.append("merge")
+
+    reasons = []
+    for action in actions:
+        result = check_authority(action, role=role, repo_path=repo_path)
+        if result.allowed:
+            return
+        reasons.append(result.reason or f"role {role!r} is not authorized for {action!r}")
+    raise PermissionError(f"Proposal {verb} refused: " + "; ".join(reasons))
+
+
+def companion_proposal_view(verb="list", *, repo_path=".", conn=None) -> dict:
+    """In-process, read-only entrypoint for the Companion surface.
+
+    Companion is read-only and non-executing by construction: this function's
+    body only ever calls ``roadmap_studio.studio_data`` — there is no branch
+    here that reaches ``approve_ticket``/``hold_ticket``/``revise_ticket``/
+    ``drop_story``/``reorder_stories``/``pin_story``, so no value of ``verb``
+    (nor any flag, env var, or future refactor of this function alone) can
+    make this entrypoint mutate anything. Mutating access is cmd_proposal's
+    job, reached only from the CLI path, never from here.
+    """
+    from synlynk import roadmap_studio
+
+    if verb not in COMPANION_READ_VERBS:
+        raise PermissionError(
+            f"Companion view refused: {verb!r} is not a Companion-readable verb; "
+            f"Companion may only call {', '.join(COMPANION_READ_VERBS)}."
+        )
+    return roadmap_studio.studio_data(repo_path, conn=conn)
+
+
+def cmd_proposal(
+    verb,
+    *,
+    role="pm",
+    repo_path=".",
+    conn=None,
+    ticket_id=None,
+    story_id=None,
+    instructions="",
+    ordered_story_ids=None,
+    as_json=False,
+) -> int:
+    """Thin wrappers around synlynk/roadmap_studio.py for the Proposal Studio gestures."""
+    from synlynk import roadmap_studio
+
+    if verb not in PROPOSAL_VERBS:
+        print(
+            f"Error: unknown proposal verb {verb!r}; expected one of {', '.join(PROPOSAL_VERBS)}",
+            file=sys.stderr,
+        )
+        return PROPOSAL_ERROR_EXIT
+
+    try:
+        check_proposal_authority(verb, role, repo_path=repo_path)
+    except PermissionError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return PROPOSAL_REFUSED_EXIT
+
+    needs_ticket = verb in ("approve", "hold", "revise", "reorder", "pin")
+    if needs_ticket and ticket_id is None:
+        print(f"Error: proposal {verb} requires --ticket-id", file=sys.stderr)
+        return PROPOSAL_ERROR_EXIT
+    if verb in ("drop", "pin") and not story_id:
+        print(f"Error: proposal {verb} requires --story-id", file=sys.stderr)
+        return PROPOSAL_ERROR_EXIT
+    if verb == "reorder" and not ordered_story_ids:
+        print("Error: proposal reorder requires at least one --story-id", file=sys.stderr)
+        return PROPOSAL_ERROR_EXIT
+
+    try:
+        if verb == "list":
+            result = roadmap_studio.studio_data(repo_path, conn=conn)
+        elif verb == "approve":
+            result = roadmap_studio.approve_ticket(ticket_id, repo_path, conn=conn)
+        elif verb == "hold":
+            result = roadmap_studio.hold_ticket(ticket_id, repo_path, conn=conn)
+        elif verb == "revise":
+            result = roadmap_studio.revise_ticket(ticket_id, instructions or "", repo_path, conn=conn)
+        elif verb == "drop":
+            result = roadmap_studio.drop_story(story_id, repo_path, conn=conn)
+        elif verb == "reorder":
+            result = roadmap_studio.reorder_stories(
+                ticket_id, list(ordered_story_ids or []), repo_path, conn=conn
+            )
+        else:  # pin
+            result = roadmap_studio.pin_story(ticket_id, story_id, repo_path, conn=conn)
+    except KeyError as exc:
+        print(f"Error: {exc.args[0] if exc.args else exc}", file=sys.stderr)
+        return PROPOSAL_ERROR_EXIT
+    except (ValueError, TypeError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return PROPOSAL_ERROR_EXIT
+
+    if as_json:
+        print(json.dumps(result, indent=2, default=str))
+        return 0
+    _print_proposal_result(verb, result)
+    return 0
+
+
+def _print_proposal_result(verb, result) -> None:
+    if verb == "list":
+        tickets = result.get("tickets", [])
+        if not tickets:
+            print("No open or held release proposals.")
+        for ticket in tickets:
+            print(f"#{ticket['id']}  {ticket.get('release_version')}  [{ticket.get('status')}]"
+                  f"  {ticket.get('theme') or ''}".rstrip())
+            for story in ticket.get("stories", []):
+                print(f"    {story.get('story_id')}  {story.get('title')}")
+        backlog = result.get("backlog", [])
+        maintainer = result.get("maintainer_proposals", [])
+        print(f"Backlog pool: {len(backlog)} story(ies); maintainer proposals: {len(maintainer)}")
+        return
+    if verb == "approve":
+        print(f"Proposal #{result['ticket_id']} approved; "
+              f"{result.get('promoted_count', 0)} story(ies) promoted. "
+              f"This resolves the ticket; it does not cut a release.")
+        return
+    if verb == "revise":
+        print(f"Proposal #{result['ticket_id']} revision instructions: {result.get('instructions')}")
+        print("Not persisted (mirrors the GitHub-comment /revise path).")
+        return
+    if verb == "hold":
+        print(f"Proposal #{result['ticket_id']} held.")
+        return
+    if verb == "drop":
+        print(f"Story {result['story_id']} dropped from the proposal pool.")
+        return
+    if verb == "reorder":
+        print(f"Proposal #{result['ticket_id']} reordered: "
+              f"{', '.join(result.get('ordered_story_ids', []))}")
+        return
+    print(f"Story {result['story_id']} pinned into proposal #{result['ticket_id']}"
+          + (" (over the 5-story cap)" if result.get("over_cap") else "") + ".")
 
 
 def cmd_home(args) -> None:
@@ -3938,6 +4153,19 @@ def _dispatch_command(argv=None) -> None:
                 sys.exit(1)
             print("Roadmap drop preview complete." if args.dry_run else "Roadmap arc dropped.")
             sys.exit(result)
+    elif args.command == "proposal":
+        if not getattr(args, "proposal_action", None):
+            print("Error: proposal requires a verb: " + ", ".join(PROPOSAL_VERBS), file=sys.stderr)
+            sys.exit(PROPOSAL_ERROR_EXIT)
+        sys.exit(cmd_proposal(
+            args.proposal_action,
+            role=getattr(args, "role", "pm"),
+            ticket_id=getattr(args, "ticket_id", None),
+            story_id=getattr(args, "story_id", None),
+            instructions=getattr(args, "instructions", "") or "",
+            ordered_story_ids=getattr(args, "ordered_story_ids", None),
+            as_json=getattr(args, "json", False),
+        ))
     elif args.command == "edition":
         from synlynk.editions import cmd_edition_set, cmd_edition_show
         if args.edition_action == "set":
