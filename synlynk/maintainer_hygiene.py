@@ -59,6 +59,10 @@ _DAY = 86_400.0
 GitRunner = Callable[[list, str], tuple]
 
 
+class HygieneGitError(RuntimeError):
+    """Raised when a read-only git command exits unexpectedly, so the cycle fails loudly."""
+
+
 class MutatingGitCommand(RuntimeError):
     """Raised when hygiene observe is asked to run a non-read-only git verb."""
 
@@ -235,7 +239,9 @@ def check_stale_branches(
         repo_root=repo_root,
         runner=runner,
     )
-    if code != 0 or not out:
+    if code != 0:
+        raise HygieneGitError(f"git for-each-ref exited {code}")
+    if not out:
         return []
 
     cutoff = _clock(now)() - float(ttl_days) * _DAY
@@ -259,6 +265,10 @@ def check_stale_branches(
             repo_root=repo_root,
             runner=runner,
         )
+        if merged_code not in (0, 1):
+            raise HygieneGitError(
+                f"git merge-base --is-ancestor exited {merged_code} for {branch}"
+            )
         merged = merged_code == 0
         age_days = (_clock(now)() - committed_at) / _DAY
         findings.append(

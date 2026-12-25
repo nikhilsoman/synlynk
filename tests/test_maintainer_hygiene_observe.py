@@ -324,3 +324,35 @@ def test_run_hygiene_observe_records_a_failed_run_when_collection_raises(
     assert row["cycle_id"] == "cycle-hygiene-fail"
     assert row["outcome"] != SWEEP_OUTCOME_NO_CHANGE
     assert "SWEEP_CYCLE_FAILED" in sentinel.read_text()
+
+
+def _git_runner(for_each_ref_code=0, merge_base_code=0):
+    def runner(args, repo_root):
+        if args[0] == "for-each-ref":
+            return for_each_ref_code, "old-branch\t1"
+        if args[0] == "merge-base":
+            return merge_base_code, ""
+        return 0, ""
+
+    return runner
+
+
+def test_stale_branches_raise_when_for_each_ref_fails():
+    import synlynk.maintainer_hygiene as mh
+
+    with pytest.raises(mh.HygieneGitError):
+        mh.check_stale_branches(".", now=lambda: 10_000_000.0, runner=_git_runner(for_each_ref_code=128))
+
+
+def test_stale_branches_raise_on_fatal_merge_base_exit():
+    import synlynk.maintainer_hygiene as mh
+
+    with pytest.raises(mh.HygieneGitError):
+        mh.check_stale_branches(".", now=lambda: 10_000_000.0, runner=_git_runner(merge_base_code=128))
+
+
+def test_stale_branches_treat_merge_base_exit_1_as_unmerged():
+    import synlynk.maintainer_hygiene as mh
+
+    findings = mh.check_stale_branches(".", now=lambda: 10_000_000.0, runner=_git_runner(merge_base_code=1))
+    assert len(findings) == 1 and findings[0]["merged"] is False
