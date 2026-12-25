@@ -92,8 +92,12 @@ def cmd_logs(job_id: str, tail: int = 50) -> None:
         return
     log_file = job.get("log_file", "")
     if not log_file or not os.path.exists(log_file):
-        print(f"Log file not found for job {job_id}.")
-        return
+        durable_log_file = job.get("log_file_durable", "")
+        if durable_log_file and os.path.exists(durable_log_file):
+            log_file = durable_log_file
+        else:
+            print(f"Log file not found for job {job_id}.")
+            return
     print(f"{_pkg('_BOLD')}── logs: {job_id} ({job['agent']}) ─────────────────────────{_pkg('_RESET')}")
     with open(log_file) as f:
         lines = f.readlines()

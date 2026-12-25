@@ -1686,6 +1686,11 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 conn.execute("ALTER TABLE daemon_jobs ADD COLUMN cost_missing_reason TEXT")
             except sqlite3.OperationalError:
                 pass
+        if "log_file_durable" not in daemon_job_cols:
+            try:
+                conn.execute("ALTER TABLE daemon_jobs ADD COLUMN log_file_durable TEXT")
+            except sqlite3.OperationalError:
+                pass
         for _routing_col in ("requested_harness", "actual_harness", "fallback_reason"):
             if _routing_col not in daemon_job_cols:
                 try:
