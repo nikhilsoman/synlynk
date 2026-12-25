@@ -138,3 +138,36 @@ def test_forced_harness_ignores_role_auto_routing(tmp_path, monkeypatch):
     )
 
     assert resolved == "codex"
+
+
+def test_force_harness_startup_failure_does_not_silently_substitute(monkeypatch, tmp_path):
+    """gh:#2541 -- a forced harness whose CLI fails to start must fail closed,
+    not silently fail over to a different harness (the reported case: forced
+    agy ran on Claude)."""
+    from unittest.mock import MagicMock, patch
+
+    import synlynk.dispatch as dispatch_mod
+
+    with patch("synlynk.dispatch.subprocess.Popen") as mock_popen, \
+         patch.object(dispatch_mod, "_create_job_worktree") as mock_wt, \
+         patch.object(dispatch_mod, "_secondary_harness", return_value="claude"), \
+         patch.object(dispatch_mod, "_worktree_files_touched", return_value=[]), \
+         patch.object(dispatch_mod, "_preflight_dispatch",
+                      return_value={"passed": True, "sentinel": None, "reason": None}):
+        mock_proc = MagicMock()
+        mock_proc.pid = 99999
+        mock_proc.poll.return_value = 127  # startup failure: bad flag / missing binary
+        mock_popen.return_value = mock_proc
+        mock_wt.return_value = {
+            "path": str(tmp_path),
+            "base_branch": "main",
+            "base_sha": "abcd123",
+        }
+
+        with pytest.raises(RuntimeError, match=r"(?i)agy.*claude"):
+            dispatch_mod.dispatch_agent(
+                "agy",
+                task="implement the requested fix",
+                force_agent=True,
+                skip_preflight=True,
+            )
