@@ -6233,7 +6233,9 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent == "agy":
         flags = flags + ["--output-format", "json"]
         if "--print-timeout" not in flags:
-            flags = flags + ["--print-timeout", "30m0s"]
+            # Review jobs post their verdict well inside 10m; a longer cap only
+            # extends the post-completion idle wait (gh:#6168 canary).
+            flags = flags + ["--print-timeout", "10m0s" if task_type == "review" else "30m0s"]
     if agent == "codex":
         flags = flags + ["--json"]
         if _CODEX_NETWORK_PERMISSION in permissions and not any(

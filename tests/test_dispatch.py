@@ -3213,6 +3213,32 @@ def test_agy_dispatch_flags_includes_print_timeout(project_dir, monkeypatch):
     assert "--print-timeout 30m0s" in shell_cmd
 
 
+def test_agy_review_dispatch_uses_shorter_print_timeout(project_dir, monkeypatch):
+    import synlynk.dispatch as dispatch_mod
+
+    recorded_cmd = []
+
+    def fake_popen(cmd, *args, **kwargs):
+        if cmd and cmd[0] == "sh":
+            recorded_cmd.append(cmd)
+        return type("DummyProc", (), {"pid": 9999})()
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+
+    dispatch_mod.dispatch_agent(
+        agent="agy",
+        task="review the PR",
+        task_type="review",
+        skip_preflight=True,
+        context_mode="none",
+    )
+
+    assert len(recorded_cmd) == 1
+    shell_cmd = recorded_cmd[0][2]
+    assert "--print-timeout 10m0s" in shell_cmd
+    assert "--print-timeout 30m0s" not in shell_cmd
+
+
 def test_prompt_wrapper_uses_non_reserved_shell_variable(project_dir, monkeypatch):
     import synlynk.dispatch as dispatch_mod
 
