@@ -1771,6 +1771,24 @@ def _hc_fleet_parity() -> HealthCheck:
     )
 
 
+def _hc_sweep_health() -> HealthCheck:
+    from synlynk.cycle_sla import format_sweep_health, sweep_health
+    from contextlib import closing
+
+    try:
+        with closing(_pkg("_get_db")(read_only=True)) as conn:
+            rows = sweep_health(conn, _pkg("load_config")())
+    except Exception as exc:
+        return HealthCheck("sweep_health", "warn", f"sweep health unavailable: {exc}")
+    flags = {flag for row in rows for flag in row["flags"]}
+    status = "fail" if "NO_CHANGE_REPEATED" in flags else "warn" if flags else "ok"
+    return HealthCheck(
+        "sweep_health",
+        status,
+        "; ".join(map(format_sweep_health, rows)),
+    )
+
+
 def _hc_capability_reassessment() -> HealthCheck:
     """Warn when the living harness baseline needs its scheduled review."""
     try:
@@ -2097,6 +2115,7 @@ HEALTH_CHECKS = [
     _hc_product_specialist_apps,
     _hc_fleet_parity,
     _hc_capability_reassessment,
+    _hc_sweep_health,
     _hc_gh_host_auth_audit,
     _hc_spof_audit,
     _hc_memory_leak,

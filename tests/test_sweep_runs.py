@@ -9,6 +9,53 @@ import sqlite3
 
 import pytest
 
+
+def test_sweep_health_stall_and_mode_drift(conn):
+    from synlynk.cycle_sla import sweep_health
+
+    conn.execute("CREATE TABLE workspace_agents (agent_id, role, autonomy_level)")
+    conn.execute("INSERT INTO workspace_agents VALUES ('tpm', 'tpm', 'L3_AUTONOMOUS')")
+    rows = sweep_health(conn, {}, now=100_000, mode="supervised")
+    assert rows[1]["role"] == "tpm"
+    assert rows[1]["flags"] == ["STALLED", "MODE_DRIFT"]
+
+
+def test_sweep_health_distinguishes_idle_and_escalates(conn):
+    from synlynk.cycle_sla import sweep_health
+
+    for index, eligible in enumerate((0, 1, 2)):
+        with sweep_cycle(conn, role="pm", cycle_id=str(index), now=lambda: index) as run:
+            run.add_eligible_work(eligible)
+        result = sweep_health(conn, {}, now=index, mode="manual")[0]
+        assert ("NO_CHANGE" in result["flags"]) == bool(eligible)
+        assert ("NO_CHANGE_REPEATED" in result["flags"]) == (index == 2)
+
+
+def test_doctor_reports_sweep_health(conn, monkeypatch):
+    import synlynk.doctor as doctor
+
+    monkeypatch.setattr(doctor, "_pkg", lambda name: {
+        "_get_db": lambda **kwargs: conn, "load_config": lambda: {},
+    }[name])
+    result = doctor._hc_sweep_health()
+    assert result.status == "warn"
+    assert "pm: last run never" in result.message
+    assert "STALLED" in result.message
+
+
+def test_pm_wake_records_idle_cycle(tmp_path, monkeypatch):
+    from synlynk import coordinator, db, pm_agent
+
+    path = tmp_path / "state.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE backlog_items (id, complexity_tier, status, priority)")
+    monkeypatch.setattr(db, "_get_db", lambda: sqlite3.connect(path))
+    monkeypatch.setattr(coordinator, "enforce_deadlines", lambda conn: None)
+    pm_agent.cmd_pm_wake()
+    conn.row_factory = sqlite3.Row
+    assert latest_sweep_run(conn, "pm")["eligible_count"] == 0
+    conn.close()
+
 from synlynk.cycle_sla import (
     SWEEP_OUTCOME_COMPLETED,
     SWEEP_OUTCOME_FAILED,
