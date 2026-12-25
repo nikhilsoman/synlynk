@@ -3145,6 +3145,13 @@ def cmd_status(json_output: bool = False, platform: bool = False) -> None:
 
     has_alert = bool(sentinel_alerts) or total_usd >= limit_usd or total_requests >= limit_reqs
 
+    from synlynk.cycle_sla import format_sweep_health, workspace_sweep_health
+
+    try:
+        sweeps = workspace_sweep_health(config)
+    except (OSError, _sqlite3.Error):
+        sweeps = []
+
     if json_output:
         data = {
             "schema_version": 1,
@@ -3162,6 +3169,7 @@ def cmd_status(json_output: bool = False, platform: bool = False) -> None:
             },
             "watcher": {"running": watcher_running, "last_trigger_file": last_trigger_file},
             "teammates": teammates,
+            "sweeps": sweeps,
         }
         print(json.dumps(data, indent=2))
         sys.exit(1 if has_alert else 0)
@@ -3202,6 +3210,11 @@ def cmd_status(json_output: bool = False, platform: bool = False) -> None:
     state = "Running" if watcher_running else "Stopped"
     trigger = f"  ·  last trigger {last_trigger_file}" if last_trigger_file else ""
     print(f" WATCHER\n   {icon} {state}{trigger}")
+    print(" SWEEP HEALTH")
+    for sweep in sweeps:
+        print(f"   {format_sweep_health(sweep)}")
+    if not sweeps:
+        print("   Sweep health unavailable")
     sentinel_path = os.path.join(os.getcwd(), ".synlynk", "sentinel.md")
     check_daemon_health(sentinel_path=sentinel_path)
     check_stall(sentinel_path=sentinel_path)
