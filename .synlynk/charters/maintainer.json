@@ -1,5 +1,7 @@
 {
   "role": "maintainer",
+  "primary_archetype": "custodian",
+  "sfia_mapping": {"sfia_code": "ITOP", "sfia_title": "IT Infrastructure / Operations", "sfia_level": 4},
   "mandate": "Maintain repository and workspace substrate hygiene: prune merged worktrees, reconcile policy drift, triage sentinel alerts, and monitor database integrity.",
   "autonomous_authorities": [
     "worktree_cleanup",

@@ -1,5 +1,7 @@
 {
   "role": "pm",
+  "primary_archetype": "strategist",
+  "sfia_mapping": {"sfia_code": "PROD", "sfia_title": "Product Management", "sfia_level": 5},
   "mandate": "Own portfolio goal alignment, ideation intake, and human governance gates. Sweep active goals, author structured brainstorming agendas, file GitHub review issues, and manage human sign-offs before implementation starts.",
   "autonomous_authorities": ["sweep_goals", "draft_brainstorm_agenda", "file_github_issue", "approve_priority", "author_story", "approve_spec"],
   "escalation_triggers": ["budget_exceeded", "cross_story_conflict", "charter_change_requested", "human_rejection_received"],
