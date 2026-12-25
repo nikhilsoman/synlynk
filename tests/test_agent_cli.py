@@ -3409,7 +3409,7 @@ def test_job_lifecycle_epic_fix_didnt_cover_the_daemon_summary_uses_touched_file
     assert captured["files"] == ["real-change.py"]
 
 
-def test_agy_headless_parity_pass_printtimeout_30(project_dir, monkeypatch):
+def test_agy_headless_parity_pass_printtimeout_review(project_dir, monkeypatch):
     import synlynk.dispatch as dispatch_mod
 
     recorded_shell = []
@@ -3430,7 +3430,7 @@ def test_agy_headless_parity_pass_printtimeout_30(project_dir, monkeypatch):
     )
 
     assert len(recorded_shell) == 1
-    assert "--print-timeout 30m0s" in recorded_shell[0]
+    assert "--print-timeout 10m0s" in recorded_shell[0]
     assert "--mode plan" in recorded_shell[0]
 
 
