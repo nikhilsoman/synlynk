@@ -13,7 +13,8 @@ def test_todo_indexes_support_partial_legacy_schema():
 
         run_pending_migrations(conn)
 
-        assert conn.execute("PRAGMA user_version").fetchone() == (52,)
+        # later migrations may bump the version further; m0052 must have applied
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 52
         assert conn.execute("SELECT * FROM stories").fetchall() == [("story-1", "goal-1")]
         indexes = {row[1] for row in conn.execute("PRAGMA index_list(stories)")}
         assert "idx_stories_goal_id" in indexes

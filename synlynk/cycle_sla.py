@@ -1,11 +1,18 @@
-"""Per-stage cycle SLA clock with quota-exhaustion pause and autonomy-gated enforcement."""
+"""Per-stage cycle SLA clock, quota-exhaustion pause, autonomy-gated enforcement,
+and the shared sweep run ledger every sweep cycle writes to."""
 
 from __future__ import annotations
 
-from typing import Optional
+import logging
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Iterator, Optional
 
 from synlynk.autonomy import AutonomyLevel
 from synlynk.sentinel import _write_sentinel_alert
+
+logger = logging.getLogger(__name__)
 
 DEFAULT_STAGE_HOURS = 24.0
 
@@ -216,3 +223,215 @@ def enforce_cycle_slas(
         actions.append(_build_breach_action(goal, verdict, sentinel_result))
 
     return actions
+
+
+# --- Shared sweep run ledger (S1) -------------------------------------------
+#
+# One table for every sweep role (PM, TPM, MAINTAINER) rather than a per-role
+# run table, so runs compare across roles and domains. Rows key on role,
+# archetype and SFIA code; domain vocabulary stays in the workspace profile.
+# Observe-only: writing a run record never changes what a sweep closes or edits.
+
+SWEEP_OUTCOME_COMPLETED = "completed"
+SWEEP_OUTCOME_NO_CHANGE = "completed_without_changes"
+SWEEP_OUTCOME_FAILED = "failed"
+
+SWEEP_RUN_OUTCOMES: tuple[str, ...] = (
+    SWEEP_OUTCOME_COMPLETED,
+    SWEEP_OUTCOME_NO_CHANGE,
+    SWEEP_OUTCOME_FAILED,
+)
+
+SWEEP_CYCLE_FAILED_CODE = "SWEEP_CYCLE_FAILED"
+
+_SWEEP_ON_ERROR_MODES = ("raise", "log")
+
+
+def ensure_sweep_runs_schema(conn: sqlite3.Connection) -> None:
+    """Create the sweep_runs table and its indexes if they are not present."""
+    from synlynk.db_schema import SWEEP_RUNS_SCHEMA
+
+    for statement in SWEEP_RUNS_SCHEMA:
+        conn.execute(statement)
+    conn.commit()
+
+
+def _as_timestamp(value) -> Optional[str]:
+    """Normalize an epoch float or ISO-8601 string into a UTC ISO-8601 string."""
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return moment.astimezone(timezone.utc).isoformat()
+    return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
+
+
+def record_sweep_run(
+    conn: sqlite3.Connection,
+    *,
+    role: str,
+    cycle_id: str,
+    started_at,
+    outcome: str,
+    finished_at=None,
+    archetype: Optional[str] = None,
+    sfia_code: Optional[str] = None,
+    effect_count: int = 0,
+    error: Optional[str] = None,
+) -> None:
+    """Upsert one sweep run record, keyed on (role, cycle_id).
+
+    Idempotent per cycle so a re-entered or resumed cycle updates its own row
+    instead of inflating the ledger with duplicates.
+    """
+    if outcome not in SWEEP_RUN_OUTCOMES:
+        raise ValueError(
+            f"unknown sweep run outcome {outcome!r}; expected one of {SWEEP_RUN_OUTCOMES}"
+        )
+
+    ensure_sweep_runs_schema(conn)
+    conn.execute(
+        """INSERT INTO sweep_runs
+               (role, archetype, sfia_code, cycle_id, started_at,
+                finished_at, outcome, effect_count, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(role, cycle_id) DO UPDATE SET
+               archetype    = excluded.archetype,
+               sfia_code    = excluded.sfia_code,
+               started_at   = excluded.started_at,
+               finished_at  = excluded.finished_at,
+               outcome      = excluded.outcome,
+               effect_count = excluded.effect_count,
+               error        = excluded.error""",
+        (
+            str(role),
+            archetype,
+            sfia_code,
+            str(cycle_id),
+            _as_timestamp(started_at),
+            _as_timestamp(finished_at),
+            outcome,
+            int(effect_count or 0),
+            error,
+        ),
+    )
+    conn.commit()
+
+
+def list_sweep_runs(
+    conn: sqlite3.Connection,
+    role: Optional[str] = None,
+    limit: Optional[int] = None,
+) -> list:
+    """Return sweep run records, newest first, optionally filtered to one role."""
+    ensure_sweep_runs_schema(conn)
+    sql = "SELECT * FROM sweep_runs"
+    params: list = []
+    if role:
+        sql += " WHERE role = ?"
+        params.append(str(role))
+    sql += " ORDER BY started_at DESC, id DESC"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(int(limit))
+    return list(conn.execute(sql, params).fetchall())
+
+
+def latest_sweep_run(conn: sqlite3.Connection, role: Optional[str] = None):
+    """Return the most recent sweep run record, or None when there is none."""
+    rows = list_sweep_runs(conn, role=role, limit=1)
+    return rows[0] if rows else None
+
+
+class SweepRunRecorder:
+    """Effect counter handed to the body of a :func:`sweep_cycle` block."""
+
+    def __init__(self, role: str, cycle_id: str) -> None:
+        self.role = str(role)
+        self.cycle_id = str(cycle_id)
+        self.effect_count = 0
+
+    def add_effects(self, count: int = 1) -> int:
+        """Count effects this cycle produced; returns the running total."""
+        self.effect_count += int(count)
+        return self.effect_count
+
+
+@contextmanager
+def sweep_cycle(
+    conn: sqlite3.Connection,
+    *,
+    role: str,
+    cycle_id: str,
+    archetype: Optional[str] = None,
+    sfia_code: Optional[str] = None,
+    sentinel_path: Optional[str] = None,
+    on_error: str = "raise",
+    now=None,
+) -> Iterator[SweepRunRecorder]:
+    """Wrap one sweep cycle so it always leaves a run record.
+
+    A clean cycle records ``completed`` when it reported effects and
+    ``completed_without_changes`` when it did not. A failing cycle records
+    ``failed`` with the error, raises a sentinel alert, and then either
+    re-raises (``on_error="raise"``, the default) or logs the failure at ERROR
+    (``on_error="log"``). The exception is never silently swallowed.
+
+    The wrapper only reads the clock and writes the row — it adds no waiting of
+    its own, so sweep timing is unchanged.
+    """
+    if on_error not in _SWEEP_ON_ERROR_MODES:
+        raise ValueError(
+            f"unknown on_error mode {on_error!r}; expected one of {_SWEEP_ON_ERROR_MODES}"
+        )
+
+    clock = now if callable(now) else (lambda: datetime.now(timezone.utc).timestamp())
+    started_at = clock()
+    recorder = SweepRunRecorder(role=role, cycle_id=cycle_id)
+
+    try:
+        yield recorder
+    except BaseException as exc:  # noqa: BLE001 - recorded, alerted, then re-raised or logged
+        detail = f"{type(exc).__name__}: {exc}"
+        record_sweep_run(
+            conn,
+            role=role,
+            cycle_id=cycle_id,
+            archetype=archetype,
+            sfia_code=sfia_code,
+            started_at=started_at,
+            finished_at=clock(),
+            outcome=SWEEP_OUTCOME_FAILED,
+            effect_count=recorder.effect_count,
+            error=detail,
+        )
+        _write_sentinel_alert(
+            "CRITICAL",
+            SWEEP_CYCLE_FAILED_CODE,
+            f"Sweep role {role} cycle {cycle_id} failed: {detail}",
+            sentinel_path=sentinel_path,
+        )
+        if on_error == "raise":
+            raise
+        logger.error(
+            "Sweep role %s cycle %s failed: %s", role, cycle_id, detail, exc_info=exc
+        )
+        return
+
+    record_sweep_run(
+        conn,
+        role=role,
+        cycle_id=cycle_id,
+        archetype=archetype,
+        sfia_code=sfia_code,
+        started_at=started_at,
+        finished_at=clock(),
+        outcome=(
+            SWEEP_OUTCOME_COMPLETED
+            if recorder.effect_count > 0
+            else SWEEP_OUTCOME_NO_CHANGE
+        ),
+        effect_count=recorder.effect_count,
+    )
