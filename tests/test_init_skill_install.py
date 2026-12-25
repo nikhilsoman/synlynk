@@ -268,12 +268,17 @@ def test_install_recovers_from_failed_copy(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
 
-    # Simulate a prior run that crashed after copying only "a.md" and the
-    # ownership marker, before copying "b.md" or writing SKILL.md.
+    expected_digest = _skill_pack_digest(skill_dir / "SKILL.md", _extras_for(skill_dir))
+
+    # Simulate a prior run that crashed after writing the ownership marker
+    # (with the real provenance our own code records) and copying only
+    # "a.md", before copying "b.md" or writing SKILL.md.
     dest0 = SKILL_INSTALL_DESTS[0]
     target_dir = tmp_path / dest0 / "demo-skill"
     target_dir.mkdir(parents=True)
-    (target_dir / ".synlynk-owned").touch()
+    (target_dir / ".synlynk-owned").write_text(
+        f"{SKILL_INSTALLER_ID}\n{expected_digest}\n"
+    )
     shutil.copyfile(skill_dir / "a.md", target_dir / "a.md")
     assert not (target_dir / "SKILL.md").exists()
     assert not (target_dir / "b.md").exists()
@@ -285,9 +290,105 @@ def test_install_recovers_from_failed_copy(tmp_path, monkeypatch):
     assert (target_dir / "b.md").read_text() == "b-content\n"
     assert _provenance(
         (target_dir / "SKILL.md").read_text()
-    )["synlynk-source-digest"] == _skill_pack_digest(
-        skill_dir / "SKILL.md", _extras_for(skill_dir)
+    )["synlynk-source-digest"] == expected_digest
+
+
+def test_install_treats_foreign_marker_as_foreign_not_recovery(tmp_path, monkeypatch):
+    """A same-named `.synlynk-owned` file with no/foreign provenance must not
+    be mistaken for an interrupted synlynk install -- including when the
+    foreign directory also happens to contain a file sharing a name with one
+    of the skill's own reference files, which a naive marker-presence check
+    would overwrite."""
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"a.md": "a-content\n"}
     )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    dest0 = SKILL_INSTALL_DESTS[0]
+    target_dir = tmp_path / dest0 / "demo-skill"
+    target_dir.mkdir(parents=True)
+    (target_dir / ".synlynk-owned").write_text("not ours")
+    foreign_ref = target_dir / "a.md"
+    foreign_ref.write_text("do not touch")
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    assert foreign_ref.read_text() == "do not touch"
+    assert (target_dir / ".synlynk-owned").read_text() == "not ours"
+    assert not (target_dir / "SKILL.md").exists()
+    # The other host tree, which had no pre-existing directory, still installs.
+    assert (tmp_path / SKILL_INSTALL_DESTS[1] / "demo-skill" / "SKILL.md").is_file()
+
+
+def test_install_repairs_corrupted_reference_bytes_even_with_matching_digest(
+    tmp_path, monkeypatch
+):
+    """A truncated/corrupted installed file must not be reported unchanged
+    merely because the recorded provenance digest still matches the source
+    -- actual installed bytes have to be verified too."""
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"a.md": "a-content\n"}
+    )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    victim = tmp_path / SKILL_INSTALL_DESTS[0] / "demo-skill" / "a.md"
+    victim.write_text("corrupted")
+    assert victim.read_text() == "corrupted"
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["refreshed"]), (
+        "corrupted installed bytes must force a refresh, not be reported unchanged"
+    )
+    assert victim.read_text() == "a-content\n"
+
+
+def test_install_retry_after_injected_copy_failure_restores_reference(
+    tmp_path, monkeypatch
+):
+    """If the real copy step raises partway through a refresh, a clean
+    retry (no injected failure) must still end up byte-correct -- it must
+    not be short-circuited as already "unchanged" by a half-written file."""
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"a.md": "a-content\n", "b.md": "b-content\n"}
+    )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    # Source changes, triggering a refresh on the next install.
+    (skill_dir / "b.md").write_text("b-content-v2\n")
+
+    real_copyfile = shutil.copyfile
+    calls = {"b.md": 0}
+
+    def flaky_copyfile(src, dst):
+        if str(src).endswith("b.md"):
+            calls["b.md"] += 1
+            if calls["b.md"] <= 1:
+                # Simulate a copy that fails partway, leaving a truncated file.
+                with open(dst, "w") as fh:
+                    fh.write("trunc")
+                raise OSError("simulated repair-copy failure")
+        return real_copyfile(src, dst)
+
+    monkeypatch.setattr(shutil, "copyfile", flaky_copyfile)
+    try:
+        install_skill_pack(repo_root=str(tmp_path), quiet=True)
+    except OSError:
+        pass
+    monkeypatch.setattr(shutil, "copyfile", real_copyfile)
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    victim = tmp_path / SKILL_INSTALL_DESTS[0] / "demo-skill" / "b.md"
+    assert victim.read_text() == "b-content-v2\n", (
+        "retry after an injected repair-copy failure must restore correct bytes"
+    )
+    assert any("demo-skill" in e for e in result["refreshed"] + result["installed"])
 
 
 def test_install_skips_preexisting_foreign_directory_without_skill_md(tmp_path, monkeypatch):
@@ -326,6 +427,44 @@ def test_install_rejects_symlinked_source_reference_path(tmp_path, monkeypatch):
             "a skill reached only through a symlinked source path must not be installed"
         )
     assert secret.read_text() == "outside-pack-secret"
+
+
+def test_install_rejects_symlinked_source_reference_directory(tmp_path, monkeypatch):
+    """A symlinked reference *directory* (not just a symlinked file) inside
+    the source tree must be rejected too -- the earlier is_file()-first scan
+    would silently skip a directory symlink instead of flagging it."""
+    pack_dir, skill_dir = _make_source_pack(tmp_path)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.txt").write_text("outside-pack-secret")
+    (skill_dir / "linked_dir").symlink_to(outside_dir)
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    for dest in SKILL_INSTALL_DESTS:
+        assert not (tmp_path / dest / "demo-skill").exists(), (
+            "a skill with a symlinked reference directory must not be installed"
+        )
+    assert (outside_dir / "secret.txt").read_text() == "outside-pack-secret"
+
+
+def test_install_rejects_dangling_symlink_in_source_tree(tmp_path, monkeypatch):
+    """A dangling symlink (target doesn't exist) inside the source skill
+    directory must be rejected, not silently dropped by an is_file()-first
+    filter that treats it as simply absent."""
+    pack_dir, skill_dir = _make_source_pack(tmp_path)
+    (skill_dir / "dangling.md").symlink_to(tmp_path / "does-not-exist")
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    for dest in SKILL_INSTALL_DESTS:
+        assert not (tmp_path / dest / "demo-skill").exists(), (
+            "a skill with a dangling source symlink must not be installed"
+        )
 
 
 def test_install_rejects_symlinked_destination_component(tmp_path, monkeypatch):
