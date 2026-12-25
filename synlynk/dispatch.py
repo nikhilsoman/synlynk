@@ -6859,10 +6859,26 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         if not os.path.exists(exit_path):
             with open(exit_path, "w", encoding="utf-8") as exit_handle:
                 exit_handle.write(f"{startup_exit}\n")
-    elif _startup_failover and startup_exit not in (None, 0):
-        secondary = _secondary_harness(agent, baselines_map)
-        touched = _worktree_files_touched(worktree_path) if worktree_path else []
-        if secondary and not touched:
+    elif startup_exit not in (None, 0):
+        if force_agent:
+            # gh:#2541 -- a forced harness is binding. A launch-time startup
+            # failure must fail closed, never silently substitute another
+            # harness (the reported case: forced agy ran on Claude). The
+            # refusal is unconditional: it does not depend on whether a
+            # fallback harness happens to be eligible, so a forced dispatch
+            # can never fall through into a normally-recorded running job.
+            raise RuntimeError(
+                f"Dispatch refused: forced harness '{agent}' failed to start "
+                f"(exit {startup_exit}); a forced harness is binding and will "
+                f"not be substituted. requested={agent} exit={startup_exit}"
+            )
+        secondary = _secondary_harness(agent, baselines_map) if _startup_failover else None
+        touched = (
+            _worktree_files_touched(worktree_path)
+            if (_startup_failover and worktree_path)
+            else []
+        )
+        if _startup_failover and secondary and not touched:
             if local_slot_claimed:
                 dconn.rollback()
             if coordination_token:
