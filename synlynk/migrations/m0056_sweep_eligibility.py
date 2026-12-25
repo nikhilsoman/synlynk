@@ -11,4 +11,4 @@ def _up(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sweep_runs ADD COLUMN eligible_count INTEGER")
 
 
-MIGRATION = Migration(version=55, name="sweep_eligibility", up=_up)
+MIGRATION = Migration(version=56, name="sweep_eligibility", up=_up)
