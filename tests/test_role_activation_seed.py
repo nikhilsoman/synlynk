@@ -222,12 +222,25 @@ def test_joins_outer_transaction_without_committing():
 
 
 def test_failure_inside_owned_transaction_rolls_back_and_reraises():
-    conn = sqlite3.connect(":memory:")
+    conn = _fresh_db()
+    # Fail at the ratings INSERT, but only once the seed story row is already
+    # present — so an empty stories table afterwards is evidence of rollback,
+    # not of the seeder bailing out before it wrote anything.
     conn.execute(
-        "CREATE TABLE stories (story_id TEXT PRIMARY KEY, engg_domain TEXT,"
-        " org_domain TEXT, industry TEXT, phase TEXT, estimated_tokens INTEGER)"
+        """
+        CREATE TRIGGER force_ratings_failure
+        BEFORE INSERT ON capability_ratings
+        BEGIN
+            SELECT RAISE(ABORT, 'forced ratings failure')
+            WHERE (
+                SELECT COUNT(*) FROM stories
+                WHERE story_id = 'secops-activation-seed-00'
+            ) = 1;
+        END
+        """
     )
-    # No capability_ratings table: the ratings INSERT must fail.
-    with pytest.raises(Exception):
+    with pytest.raises(sqlite3.IntegrityError, match="forced ratings failure"):
         seed_role_capability_envelope(conn, "secops")
     assert conn.execute("SELECT COUNT(*) FROM stories").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM capability_ratings").fetchone() == (0,)
+    assert not conn.in_transaction
