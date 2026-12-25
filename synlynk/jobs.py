@@ -75,6 +75,12 @@ STATUS_FAILED_NOOP_DENIED = "failed_noop_denied"
 STATUS_FAILED_VERIFICATION = "failed_verification"
 STATUS_UNPUSHED_BRANCH = "unpushed_branch"
 
+# gh:#6168 fix 2: a no-commit job whose log carries an explicit, resolved
+# ALREADY_DONE marker (the work is confirmed merged/ancestor-of-main) is not
+# the same finding as a job that produced nothing verifiable. It is terminal
+# and non-failing, distinct from STATUS_FAILED_NOOP_DENIED.
+STATUS_ALREADY_DONE = "already_done"
+
 _RECONCILE_NOOP_COUNTER = {"count": 0}
 
 # gh:#5930: read-only surfaces (`synlynk jobs`, `synlynk status`) must render
@@ -131,6 +137,7 @@ ALL_JOB_STATUSES = frozenset({
     STATUS_UNPUSHED_BRANCH,
     STATUS_CIRCUIT_BREAKER_TRIPPED,
     STATUS_PENDING_VERIFICATION,
+    STATUS_ALREADY_DONE,
 })
 
 TERMINAL_JOB_STATUSES = frozenset({
@@ -152,6 +159,7 @@ TERMINAL_JOB_STATUSES = frozenset({
     STATUS_FAILED_VERIFICATION,
     STATUS_UNPUSHED_BRANCH,
     STATUS_CIRCUIT_BREAKER_TRIPPED,
+    STATUS_ALREADY_DONE,
 })
 
 NOOP_JOB_STATUSES = frozenset({

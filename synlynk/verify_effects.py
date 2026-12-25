@@ -11,6 +11,7 @@ import subprocess
 from typing import Any, Dict, List, Optional
 
 from synlynk.jobs import (
+    STATUS_ALREADY_DONE,
     STATUS_COMPLETED,
     STATUS_COMPLETED_WITHOUT_CHANGES,
     STATUS_FAILED_NOOP_DENIED,
@@ -108,6 +109,81 @@ def extract_transcript_gh_evidence(log_text: Optional[str]) -> Dict[str, Any]:
 
     return res
 
+
+# gh:#6168 fix 2: a no-commit gh_write/review job that explicitly reports its
+# work is already on main (e.g. a prior job already merged the same PR) must
+# not be flattened into the generic STATUS_FAILED_NOOP_DENIED finding. The
+# marker is only trusted once it resolves against GitHub/git, never on text
+# alone.
+_ALREADY_DONE_MARKER_RE = re.compile(r"ALREADY_DONE:\s*(\S+)", re.IGNORECASE)
+_ALREADY_DONE_PR_RE = re.compile(r"^#?(\d+)$")
+_ALREADY_DONE_SHA_RE = re.compile(r"^[0-9a-f]{7,40}$", re.IGNORECASE)
+
+
+def extract_already_done_marker(log_text: Optional[str]) -> Optional[str]:
+    """Pull the raw ``ALREADY_DONE: <ref>`` reference out of a job transcript, if present."""
+    if not log_text:
+        return None
+    match = _ALREADY_DONE_MARKER_RE.search(log_text)
+    if not match:
+        return None
+    ref = match.group(1).strip().strip(".,;")
+    return ref or None
+
+
+def _already_done_pr_is_merged(pr_number: str, timeout: int = 10) -> bool:
+    """Check a PR number's merge state directly via `gh`."""
+    try:
+        result = subprocess.run(
+            ["gh", "pr", "view", pr_number, "--json", "state"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
+    try:
+        import json as _json
+        payload = _json.loads(result.stdout or "{}")
+    except (TypeError, ValueError):
+        return False
+    return isinstance(payload, dict) and payload.get("state") == "MERGED"
+
+
+def _already_done_sha_is_ancestor_of_main(sha: str, worktree_path: Optional[str], timeout: int = 10) -> bool:
+    """Check a commit sha is reachable from origin/main in the job's worktree."""
+    if not worktree_path or not os.path.isdir(worktree_path):
+        return False
+    try:
+        result = subprocess.run(
+            ["git", "-C", worktree_path, "merge-base", "--is-ancestor", sha, "origin/main"],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0
+
+
+def already_done_marker_resolved(marker: Optional[str], worktree_path: Optional[str] = None) -> bool:
+    """Resolve an ALREADY_DONE marker against GitHub/git; False on any ambiguity.
+
+    Only a PR number that `gh` confirms MERGED, or a commit sha confirmed as
+    an ancestor of origin/main, counts as resolved. Anything else (unknown
+    ref, malformed marker, lookup failure) is treated as unresolved so the
+    caller keeps the current (unchanged) status label.
+    """
+    if not marker:
+        return False
+    pr_match = _ALREADY_DONE_PR_RE.match(marker)
+    if pr_match:
+        return _already_done_pr_is_merged(pr_match.group(1))
+    if _ALREADY_DONE_SHA_RE.match(marker):
+        return _already_done_sha_is_ancestor_of_main(marker, worktree_path)
+    return False
 
 
 def _get_worktree_changed_files(
@@ -325,6 +401,16 @@ def verify_job_effects(
                 )
 
         if not gh_ok:
+            already_done_marker = extract_already_done_marker(log_text)
+            if already_done_marker and already_done_marker_resolved(already_done_marker, worktree_path):
+                evidence["already_done_marker"] = already_done_marker
+                return EffectVerificationResult(
+                    verified=False,
+                    status=STATUS_ALREADY_DONE,
+                    gh_verified=False,
+                    reason=f"Job reported work already on main (ALREADY_DONE: {already_done_marker}), confirmed merged/ancestor",
+                    evidence=evidence,
+                )
             return EffectVerificationResult(
                 verified=False,
                 status=STATUS_FAILED_NOOP_DENIED,
