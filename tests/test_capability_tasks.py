@@ -2,7 +2,8 @@
 
 import sqlite3
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime, timezone
+from unittest.mock import patch
 
 import pytest
 
@@ -77,14 +78,16 @@ def test_seed_assigns_unique_task_ids(conn):
 
 
 def test_seed_created_at_is_parseable_timestamp(conn):
-    before = datetime.now().astimezone()
-    seed_calibration_tasks(conn)
+    frozen = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    with patch("synlynk.capability_tasks.datetime") as mock_datetime:
+        mock_datetime.now.return_value = frozen
+        seed_calibration_tasks(conn)
     rows = _all_rows(conn)
     assert rows
     for row in rows:
         parsed = datetime.fromisoformat(row[5])
         assert parsed.tzinfo is not None
-        assert parsed >= before - timedelta(seconds=60)
+        assert parsed == frozen
 
 
 def test_seed_is_idempotent(conn):
