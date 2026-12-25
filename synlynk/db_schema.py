@@ -42,6 +42,25 @@ CREATE TABLE IF NOT EXISTS greenfield_sessions (
 CREATE INDEX IF NOT EXISTS idx_greenfield_project ON greenfield_sessions(project_name);
 """
 
+SWEEP_RUNS_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS sweep_runs (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        role         TEXT NOT NULL,
+        archetype    TEXT,
+        sfia_code    TEXT,
+        cycle_id     TEXT NOT NULL,
+        started_at   TEXT NOT NULL,
+        finished_at  TEXT,
+        outcome      TEXT NOT NULL,
+        effect_count INTEGER NOT NULL DEFAULT 0,
+        error        TEXT
+    )""",
+    """CREATE UNIQUE INDEX IF NOT EXISTS idx_sweep_runs_role_cycle
+        ON sweep_runs(role, cycle_id)""",
+    """CREATE INDEX IF NOT EXISTS idx_sweep_runs_role_started
+        ON sweep_runs(role, started_at)""",
+)
+
 COORDINATOR_SCHEMA = (
     """CREATE TABLE IF NOT EXISTS coordinator_meta (
         key TEXT PRIMARY KEY NOT NULL,
