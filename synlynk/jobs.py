@@ -1221,6 +1221,14 @@ def _preserve_job_log_before_worktree_removal(
         os.makedirs(central_dir, exist_ok=True)
         if os.path.abspath(log_path) != os.path.abspath(central_log):
             shutil.copy2(log_path, central_log)
+    except Exception as exc:
+        print(f"  ⚠ could not preserve job log before worktree removal: {exc}")
+        return None
+
+    # The .exit sidecar is optional: its failure must never hide the durable
+    # pointer for an already-copied primary log (gh:#6170 review).
+    try:
+        if os.path.abspath(log_path) != os.path.abspath(central_log):
             exit_src = log_path + ".exit"
             exit_dest = central_log + ".exit"
             if (
@@ -1233,8 +1241,7 @@ def _preserve_job_log_before_worktree_removal(
             ):
                 shutil.copy2(exit_src, exit_dest)
     except Exception as exc:
-        print(f"  ⚠ could not preserve job log before worktree removal: {exc}")
-        return None
+        print(f"  ⚠ could not preserve job log sidecar: {exc}")
 
     if job is not None:
         job["log_file_durable"] = central_log

@@ -250,6 +250,40 @@ def test_preserve_job_log_rejects_symlinked_exit_sidecar(tmp_path):
     assert not dest_exit.exists()
 
 
+def test_preserve_job_log_sidecar_copy_failure_keeps_durable_pointer(tmp_path, monkeypatch):
+    """gh:#6170 review: a failing optional `.exit` sidecar copy must not hide
+    the durable pointer for an already-copied primary log."""
+    import shutil
+
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-s.log").write_text("raw\n", encoding="utf-8")
+    (log_dir / "job-s.log.exit").write_text("0\n", encoding="utf-8")
+
+    real_copy2 = shutil.copy2
+
+    def flaky_copy2(src, dst, *args, **kwargs):
+        if str(src).endswith(".exit"):
+            raise OSError("sidecar copy failed")
+        return real_copy2(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", flaky_copy2)
+    job = {"id": "job-s"}
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-s", job, repo_root=str(tmp_path / "main"),
+    )
+
+    expected = str(tmp_path / "main" / ".synlynk" / "logs" / "job-s.log")
+    assert result == expected
+    assert job["log_file_durable"] == expected
+    assert os.path.isfile(expected)
+    assert not os.path.exists(expected + ".exit")
+
+
 def test_noop_cleanup_keeps_dirty_worktree(git_worktree_repo):
     import synlynk.jobs as jobs
 
