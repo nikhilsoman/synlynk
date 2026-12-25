@@ -4319,6 +4319,7 @@ def test_dispatch_persists_context_mode_and_bytes(project_dir, monkeypatch):
     # Fake Popen
     proc = MagicMock()
     proc.pid = 424242
+    proc.poll.return_value = None  # still running; a MagicMock poll() reads as a startup failure
     monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **k: proc)
 
     # Avoid heavy preflight
