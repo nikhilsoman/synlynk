@@ -3,6 +3,7 @@ and the shared sweep run ledger every sweep cycle writes to."""
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from contextlib import contextmanager
@@ -253,6 +254,11 @@ def ensure_sweep_runs_schema(conn: sqlite3.Connection) -> None:
 
     for statement in SWEEP_RUNS_SCHEMA:
         conn.execute(statement)
+    # A table created before the findings column existed is widened in place;
+    # ALTER TABLE ADD COLUMN leaves existing rows untouched.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sweep_runs)")}
+    if "findings" not in columns:
+        conn.execute("ALTER TABLE sweep_runs ADD COLUMN findings TEXT")
     conn.commit()
 
 
@@ -268,6 +274,17 @@ def _as_timestamp(value) -> Optional[str]:
     return datetime.fromtimestamp(float(value), tz=timezone.utc).isoformat()
 
 
+def _as_findings_json(findings) -> Optional[str]:
+    """Serialize observe-only findings; None and empty collections stay NULL."""
+    if findings is None:
+        return None
+    if isinstance(findings, str):
+        return findings
+    if not findings:
+        return None
+    return json.dumps(findings, default=str)
+
+
 def record_sweep_run(
     conn: sqlite3.Connection,
     *,
@@ -280,8 +297,13 @@ def record_sweep_run(
     sfia_code: Optional[str] = None,
     effect_count: int = 0,
     error: Optional[str] = None,
+    findings=None,
 ) -> None:
     """Upsert one sweep run record, keyed on (role, cycle_id).
+
+    ``findings`` carries observe-only output (what the cycle saw but did not
+    act on) and is serialized to JSON. Findings are not effects: recording them
+    never changes ``effect_count`` or the outcome.
 
     Idempotent per cycle so a re-entered or resumed cycle updates its own row
     instead of inflating the ledger with duplicates.
@@ -295,8 +317,8 @@ def record_sweep_run(
     conn.execute(
         """INSERT INTO sweep_runs
                (role, archetype, sfia_code, cycle_id, started_at,
-                finished_at, outcome, effect_count, error)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                finished_at, outcome, effect_count, error, findings)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(role, cycle_id) DO UPDATE SET
                archetype    = excluded.archetype,
                sfia_code    = excluded.sfia_code,
@@ -304,7 +326,8 @@ def record_sweep_run(
                finished_at  = excluded.finished_at,
                outcome      = excluded.outcome,
                effect_count = excluded.effect_count,
-               error        = excluded.error""",
+               error        = excluded.error,
+               findings     = excluded.findings""",
         (
             str(role),
             archetype,
@@ -315,6 +338,7 @@ def record_sweep_run(
             outcome,
             int(effect_count or 0),
             error,
+            _as_findings_json(findings),
         ),
     )
     conn.commit()
@@ -352,11 +376,21 @@ class SweepRunRecorder:
         self.role = str(role)
         self.cycle_id = str(cycle_id)
         self.effect_count = 0
+        self.findings: list = []
 
     def add_effects(self, count: int = 1) -> int:
         """Count effects this cycle produced; returns the running total."""
         self.effect_count += int(count)
         return self.effect_count
+
+    def add_findings(self, findings) -> list:
+        """Attach observe-only findings to this cycle's run record.
+
+        Findings describe what the cycle saw without acting on it, so they
+        deliberately do not touch the effect count or the outcome.
+        """
+        self.findings.extend(findings or [])
+        return self.findings
 
 
 @contextmanager
@@ -406,6 +440,7 @@ def sweep_cycle(
             outcome=SWEEP_OUTCOME_FAILED,
             effect_count=recorder.effect_count,
             error=detail,
+            findings=recorder.findings,
         )
         _write_sentinel_alert(
             "CRITICAL",
@@ -434,4 +469,5 @@ def sweep_cycle(
             else SWEEP_OUTCOME_NO_CHANGE
         ),
         effect_count=recorder.effect_count,
+        findings=recorder.findings,
     )

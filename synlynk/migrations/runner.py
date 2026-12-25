@@ -45,6 +45,7 @@ from synlynk.migrations.m0050_attempt_fencing import MIGRATION as M0050
 from synlynk.migrations.m0051_write_reservations import MIGRATION as M0051
 from synlynk.migrations.m0052_todo_projection_indexes import MIGRATION as M0052
 from synlynk.migrations.m0053_sweep_runs import MIGRATION as M0053
+from synlynk.migrations.m0054_sweep_run_findings import MIGRATION as M0054
 from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
@@ -54,7 +55,7 @@ MIGRATIONS: list[Migration] = [
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
-    M0053,
+    M0053, M0054,
 ]
 
 

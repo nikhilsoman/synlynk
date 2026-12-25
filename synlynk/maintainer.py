@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 
 from synlynk.autonomy import AutonomyLevel, get_agent_autonomy_level
 from synlynk.cycle_sla import enforce_cycle_slas
+from synlynk.maintainer_hygiene import run_hygiene_observe
 from synlynk.maintainer_taxonomy import cluster_keywords, remediation_topics
 from synlynk.node_health import run_node_health_check
 from synlynk.sentinel import _iter_sentinel_alerts, _normalize_sentinel_severity
@@ -1086,6 +1087,31 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
         )
     except Exception as exc:
         results["worktree_hygiene"] = {"error": str(exc)}
+
+    # Hygiene observe (v0.41.3, S6): fetch currency, stale branches and main
+    # alignment are reported onto this cycle's sweep run row. Report-only --
+    # nothing is fetched, pruned, deleted or pushed; acting is v0.41.4 work.
+    try:
+        conn = None
+        try:
+            from synlynk import _get_db
+
+            conn = _get_db()
+        except Exception:
+            conn = None
+        try:
+            results["hygiene_observe"] = run_hygiene_observe(
+                repo_root=repo_root,
+                conn=conn,
+                cycle_id=cycle_id,
+                config=maintainer_cfg,
+                sentinel_path=sentinel_path,
+            )
+        finally:
+            if conn is not None:
+                conn.close()
+    except Exception as exc:
+        results["hygiene_observe"] = {"error": str(exc)}
 
     sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
     try:
