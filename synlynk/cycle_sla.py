@@ -250,9 +250,11 @@ _SWEEP_ON_ERROR_MODES = ("raise", "log")
 def ensure_sweep_runs_schema(conn: sqlite3.Connection) -> None:
     """Create the sweep_runs table and its indexes if they are not present."""
     from synlynk.db_schema import SWEEP_RUNS_SCHEMA
+    from synlynk.migrations.m0055_sweep_eligibility import MIGRATION
 
     for statement in SWEEP_RUNS_SCHEMA:
         conn.execute(statement)
+    MIGRATION.up(conn)
     conn.commit()
 
 
@@ -279,6 +281,7 @@ def record_sweep_run(
     archetype: Optional[str] = None,
     sfia_code: Optional[str] = None,
     effect_count: int = 0,
+    eligible_count: Optional[int] = None,
     error: Optional[str] = None,
 ) -> None:
     """Upsert one sweep run record, keyed on (role, cycle_id).
@@ -295,8 +298,8 @@ def record_sweep_run(
     conn.execute(
         """INSERT INTO sweep_runs
                (role, archetype, sfia_code, cycle_id, started_at,
-                finished_at, outcome, effect_count, error)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                finished_at, outcome, effect_count, eligible_count, error)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(role, cycle_id) DO UPDATE SET
                archetype    = excluded.archetype,
                sfia_code    = excluded.sfia_code,
@@ -304,6 +307,7 @@ def record_sweep_run(
                finished_at  = excluded.finished_at,
                outcome      = excluded.outcome,
                effect_count = excluded.effect_count,
+               eligible_count = excluded.eligible_count,
                error        = excluded.error""",
         (
             str(role),
@@ -314,6 +318,7 @@ def record_sweep_run(
             _as_timestamp(finished_at),
             outcome,
             int(effect_count or 0),
+            eligible_count,
             error,
         ),
     )
@@ -352,6 +357,11 @@ class SweepRunRecorder:
         self.role = str(role)
         self.cycle_id = str(cycle_id)
         self.effect_count = 0
+        self.eligible_count = None
+
+    def add_eligible_work(self, count: int = 1) -> None:
+        """Record work eligible for processing, including a known empty queue."""
+        self.eligible_count = (self.eligible_count or 0) + count
 
     def add_effects(self, count: int = 1) -> int:
         """Count effects this cycle produced; returns the running total."""
@@ -405,6 +415,7 @@ def sweep_cycle(
             finished_at=clock(),
             outcome=SWEEP_OUTCOME_FAILED,
             effect_count=recorder.effect_count,
+            eligible_count=recorder.eligible_count,
             error=detail,
         )
         _write_sentinel_alert(
@@ -434,4 +445,85 @@ def sweep_cycle(
             else SWEEP_OUTCOME_NO_CHANGE
         ),
         effect_count=recorder.effect_count,
+        eligible_count=recorder.eligible_count,
+    )
+
+
+SWEEP_ROLES = ("pm", "tpm", "maintainer")
+
+
+def sweep_health(conn: sqlite3.Connection, config: dict, *, now=None, mode=None) -> list[dict]:
+    """Read sweep health without migrating or writing to the workspace."""
+    from synlynk.autonomy import AutonomyMode, LEVEL_ORDER, get_autonomy_mode
+
+    mode = AutonomyMode(mode) if mode is not None else get_autonomy_mode()
+    mode_ceiling = {
+        AutonomyMode.MANUAL: 1,
+        AutonomyMode.SUPERVISED: 2,
+        AutonomyMode.AUTONOMOUS: 3,
+    }[mode]
+    clock = datetime.now(timezone.utc).timestamp() if now is None else now
+    per_sweep_hours = _extract_sla_config(config).get("per_sweep_hours") or {}
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sweep_runs)")}
+    agent_columns = {row[1] for row in conn.execute("PRAGMA table_info(workspace_agents)")}
+    eligibility = "eligible_count" if "eligible_count" in columns else "NULL"
+    results = []
+    for role in SWEEP_ROLES:
+        cutoff = clock - float(per_sweep_hours.get(role, DEFAULT_STAGE_HOURS)) * 3600
+        runs = conn.execute(
+            f"""SELECT started_at, outcome, {eligibility}
+                FROM sweep_runs WHERE role = ?
+                ORDER BY julianday(started_at) DESC, id DESC LIMIT 2""",
+            (role,),
+        ).fetchall() if columns else []
+        latest = runs[0] if runs else (None, None, None)
+        started, outcome, eligible = latest
+        flags = []
+        moment = datetime.fromisoformat(started) if started else None
+        if moment is None or moment.replace(tzinfo=moment.tzinfo or timezone.utc).timestamp() < cutoff:
+            flags.append("STALLED")
+        if outcome == SWEEP_OUTCOME_NO_CHANGE:
+            if eligible:
+                flags.append("NO_CHANGE")
+            if (
+                len(runs) == 2
+                and runs[1][1] == SWEEP_OUTCOME_NO_CHANGE
+                and runs[1][2] != 0
+                and eligible != 0
+            ):
+                flags.append("NO_CHANGE_REPEATED")
+        levels = conn.execute(
+            "SELECT autonomy_level FROM workspace_agents WHERE lower(role) = ?",
+            (role,),
+        ).fetchall() if {"role", "autonomy_level"} <= agent_columns else []
+        rank = max((LEVEL_ORDER.get(row[0], 1) for row in levels), default=1)
+        if rank > mode_ceiling:
+            flags.append("MODE_DRIFT")
+        if min(rank, mode_ceiling) > 1 and eligible and outcome == SWEEP_OUTCOME_NO_CHANGE:
+            prior_effect = conn.execute(
+                "SELECT 1 FROM sweep_runs WHERE role = ? AND effect_count > 0 LIMIT 1",
+                (role,),
+            ).fetchone()
+            if prior_effect is None:
+                flags.append("UNUSED_EFFECT_PERMISSION")
+        results.append({
+            "role": role, "last_run": started, "outcome": outcome, "flags": flags,
+        })
+    return results
+
+
+def workspace_sweep_health(config: dict) -> list[dict]:
+    """Read the current workspace ledger through a read-only connection."""
+    from contextlib import closing
+    from synlynk import _get_db
+
+    with closing(_get_db(read_only=True)) as conn:
+        return sweep_health(conn, config)
+
+
+def format_sweep_health(row: dict) -> str:
+    flags = ", ".join(row["flags"]) or "no flags"
+    return (
+        f"{row['role']}: last run {row['last_run'] or 'never'}, "
+        f"outcome {row['outcome'] or 'unknown'} ({flags})"
     )

@@ -255,14 +255,24 @@ def cmd_pm_wake() -> dict:
     resolves a missing goal link.
     """
     from synlynk.db import _get_db
+    from synlynk.cycle_sla import sweep_cycle
+    from contextlib import closing
+    from uuid import uuid4
+
+    with closing(_get_db()) as conn:
+        with sweep_cycle(conn, role="pm", cycle_id=uuid4().hex) as run:
+            return _run_pm_wake(conn, run)
+
+
+def _run_pm_wake(conn, run) -> dict:
     from synlynk.coordinator import enforce_deadlines
 
-    conn = _get_db()
     enforce_deadlines(conn)
     rows = conn.execute(
         "SELECT id, complexity_tier FROM backlog_items "
         "WHERE status IN ('tpm_drafted', 'needs_pm_priority_input')"
     ).fetchall()
+    run.add_eligible_work(len(rows))
 
     approved = 0
     for row_id, tier in rows:
@@ -273,6 +283,7 @@ def cmd_pm_wake() -> dict:
         )
         approved += 1
     conn.commit()
+    run.add_effects(approved)
 
     escalated = 0
     pending_architect = conn.execute(
