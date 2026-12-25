@@ -5,19 +5,24 @@ Install contract (docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface
 
 - Copies, not symlinks, into ``.claude/skills/<skill>/`` and ``.agents/skills/<skill>/``.
 - Each installed ``SKILL.md`` carries ``metadata.synlynk-installer: synlynk-init`` and
-  ``metadata.synlynk-source-digest`` = sha256 of the source ``SKILL.md``.
+  ``metadata.synlynk-source-digest`` = sha256 covering SKILL.md and every reference file.
 - A stale copy carrying that provenance is refreshed; a foreign same-name skill is warned
   about and left untouched.
 - No ``.github/skills/`` install path and no ``synlynk skills install`` command.
+- A symlinked source or destination path component is treated as untrustworthy and skipped,
+  never followed.
+- A pre-existing destination directory without synlynk provenance (and no in-progress
+  install marker) is left alone, even when it has no SKILL.md of its own.
 """
 
-import hashlib
 import os
+import shutil
 
 import synlynk
 from synlynk import (
     SKILL_INSTALLER_ID,
     SKILL_INSTALL_DESTS,
+    _skill_pack_digest,
     _skill_pack_source_dir,
     install_skill_pack,
 )
@@ -26,6 +31,18 @@ from synlynk import (
 def _source_skill_dirs():
     src = _skill_pack_source_dir()
     return sorted(p for p in src.iterdir() if (p / "SKILL.md").is_file())
+
+
+def _extras_for(skill):
+    return sorted(
+        (p.relative_to(skill), p)
+        for p in skill.rglob("*")
+        if p.is_file() and p != skill / "SKILL.md"
+    )
+
+
+def _expected_digest(skill):
+    return _skill_pack_digest(skill / "SKILL.md", _extras_for(skill))
 
 
 def _frontmatter(text: str) -> str:
@@ -45,6 +62,24 @@ def _provenance(text: str) -> dict:
             if stripped.startswith(key + ":"):
                 found[key] = stripped.split(":", 1)[1].strip().strip('"')
     return found
+
+
+def _make_source_pack(tmp_path, skill_name="demo-skill", refs=None):
+    """A synthetic one-skill pack tree, isolated from the repo's real skills/synlynk/."""
+    pack_dir = tmp_path / "pack"
+    skill_dir = pack_dir / skill_name
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\n"
+        f"name: {skill_name}\n"
+        "description: a synthetic skill for install_skill_pack tests\n"
+        "---\n\n# demo\n"
+    )
+    for rel, content in (refs or {}).items():
+        ref_path = skill_dir / rel
+        ref_path.parent.mkdir(parents=True, exist_ok=True)
+        ref_path.write_text(content)
+    return pack_dir, skill_dir
 
 
 def test_source_tree_is_discoverable():
@@ -68,10 +103,9 @@ def test_install_copies_pack_into_both_host_trees(tmp_path):
             text = installed.read_text()
             # Body content is copied verbatim; only frontmatter gains provenance.
             assert _body(text) == _body(source_text)
-            digest = hashlib.sha256((skill / "SKILL.md").read_bytes()).hexdigest()
             assert _provenance(text) == {
                 "synlynk-installer": SKILL_INSTALLER_ID,
-                "synlynk-source-digest": digest,
+                "synlynk-source-digest": _expected_digest(skill),
             }
 
 
@@ -81,6 +115,7 @@ def test_install_copies_reference_files(tmp_path):
         p for skill in _source_skill_dirs()
         for p in skill.rglob("*") if p.is_file() and p.name != "SKILL.md"
     ]
+    assert extras, "fixture assumption: at least one shipped skill has reference files"
     install_skill_pack(repo_root=str(tmp_path), quiet=True)
     for extra in extras:
         rel = extra.relative_to(src)
@@ -116,8 +151,7 @@ def test_install_refreshes_stale_synlynk_provenance_copy(tmp_path):
     result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
 
     text = stale.read_text()
-    digest = hashlib.sha256((skill / "SKILL.md").read_bytes()).hexdigest()
-    assert _provenance(text)["synlynk-source-digest"] == digest
+    assert _provenance(text)["synlynk-source-digest"] == _expected_digest(skill)
     assert _body(text) == _body((skill / "SKILL.md").read_text())
     assert any(skill.name in entry for entry in result["refreshed"])
 
@@ -182,3 +216,132 @@ def test_init_installs_skill_pack_into_temp_home(tmp_path, monkeypatch):
     for dest in SKILL_INSTALL_DESTS:
         assert os.path.isfile(os.path.join(dest, skill, "SKILL.md"))
     assert not os.path.exists(os.path.join(".github", "skills"))
+
+
+# ── Freshness must cover the whole installed skill, not just SKILL.md ──────
+
+def test_install_detects_reference_only_change(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"reference.md": "reference v1\n"}
+    )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    first = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+    assert any("demo-skill" in e for e in first["installed"])
+
+    # SKILL.md is untouched; only the reference file's source content changes.
+    (skill_dir / "reference.md").write_text("reference v2\n")
+
+    second = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+    assert any("demo-skill" in e for e in second["refreshed"]), (
+        "a reference-only source change must not be reported unchanged"
+    )
+    for dest in SKILL_INSTALL_DESTS:
+        copied = tmp_path / dest / "demo-skill" / "reference.md"
+        assert copied.read_text() == "reference v2\n"
+
+
+def test_install_restores_missing_reference_file(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"reference.md": "reference v1\n"}
+    )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    victim = tmp_path / SKILL_INSTALL_DESTS[0] / "demo-skill" / "reference.md"
+    victim.unlink()
+    assert not victim.exists()
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["refreshed"]), (
+        "a missing reference file must not be reported unchanged"
+    )
+    assert victim.is_file()
+    assert victim.read_text() == "reference v1\n"
+
+
+def test_install_recovers_from_failed_copy(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(
+        tmp_path, refs={"a.md": "a-content\n", "b.md": "b-content\n"}
+    )
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    # Simulate a prior run that crashed after copying only "a.md" and the
+    # ownership marker, before copying "b.md" or writing SKILL.md.
+    dest0 = SKILL_INSTALL_DESTS[0]
+    target_dir = tmp_path / dest0 / "demo-skill"
+    target_dir.mkdir(parents=True)
+    (target_dir / ".synlynk-owned").touch()
+    shutil.copyfile(skill_dir / "a.md", target_dir / "a.md")
+    assert not (target_dir / "SKILL.md").exists()
+    assert not (target_dir / "b.md").exists()
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["installed"])
+    assert (target_dir / "SKILL.md").is_file()
+    assert (target_dir / "b.md").read_text() == "b-content\n"
+    assert _provenance(
+        (target_dir / "SKILL.md").read_text()
+    )["synlynk-source-digest"] == _skill_pack_digest(
+        skill_dir / "SKILL.md", _extras_for(skill_dir)
+    )
+
+
+def test_install_skips_preexisting_foreign_directory_without_skill_md(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(tmp_path)
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    dest0 = SKILL_INSTALL_DESTS[0]
+    target_dir = tmp_path / dest0 / "demo-skill"
+    target_dir.mkdir(parents=True)
+    foreign_file = target_dir / "random.txt"
+    foreign_file.write_text("do not touch")
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    assert foreign_file.read_text() == "do not touch"
+    assert not (target_dir / "SKILL.md").exists()
+    # The other host tree, which had no pre-existing directory, still installs.
+    assert (tmp_path / SKILL_INSTALL_DESTS[1] / "demo-skill" / "SKILL.md").is_file()
+
+
+# ── Symlinked source/destination components must be rejected, not followed ─
+
+def test_install_rejects_symlinked_source_reference_path(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(tmp_path)
+    secret = tmp_path / "secret.txt"
+    secret.write_text("outside-pack-secret")
+    (skill_dir / "leak.md").symlink_to(secret)
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    for dest in SKILL_INSTALL_DESTS:
+        assert not (tmp_path / dest / "demo-skill").exists(), (
+            "a skill reached only through a symlinked source path must not be installed"
+        )
+    assert secret.read_text() == "outside-pack-secret"
+
+
+def test_install_rejects_symlinked_destination_component(tmp_path, monkeypatch):
+    pack_dir, skill_dir = _make_source_pack(tmp_path)
+    monkeypatch.setattr(synlynk, "_skill_pack_source_dir", lambda: pack_dir)
+
+    dest0 = SKILL_INSTALL_DESTS[0]
+    outside_dir = tmp_path / "outside"
+    (tmp_path / dest0).mkdir(parents=True)
+    planted = tmp_path / dest0 / "demo-skill"
+    planted.symlink_to(outside_dir)
+
+    result = install_skill_pack(repo_root=str(tmp_path), quiet=True)
+
+    assert any("demo-skill" in e for e in result["skipped_foreign"])
+    assert planted.is_symlink(), "the planted symlink itself must be left alone"
+    assert not outside_dir.exists(), "nothing should be written through the symlink"
+    # The other host tree, unaffected by the planted symlink, still installs.
+    assert (tmp_path / SKILL_INSTALL_DESTS[1] / "demo-skill" / "SKILL.md").is_file()
