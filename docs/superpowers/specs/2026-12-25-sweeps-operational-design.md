@@ -36,7 +36,7 @@
 - Domain packs fill the profile later. Not in this release.
 
 ### Waves
-**Wave 1: observe and guard (all sweeps dry-run, no new effects)**
+**Wave 1 (v0.41.3): observe and guard (all sweeps dry-run, no new effects)**
 1. `sweep_runs` table plus writer (additive migration).
 2. Scheduler stops swallowing errors; failures write a run row and a sentinel alert.
 3. Stall detection from #6000: level drift, two missed wakes, two no-change wakes with eligible work, repeated `completed_without_changes`.
@@ -44,31 +44,30 @@
 5. Close-rule guard for #6158: label exclusions, own-triage-only, dry-run default, audit row per closure.
 6. Charter v-next: archetype/SFIA enforcement and the four hygiene SOP steps; profile loader (slice 1).
 
-**Wave 2: enable effects, one sweep at a time, behind the narrow `maintainer_hygiene` grant**
+**Wave 2 (v0.41.4): enable effects, one sweep at a time, behind the narrow `maintainer_hygiene` grant**
 - PM: finish the remaining Stage 1 stories; enable coordination pilot per the acceptance run.
 - TPM: #5950 staging verb, #5952 authority fix, batch reconciliation of `tpm_drafted` preserving approved and active work, ledger-dependency launch guard.
 - MAINTAINER: fetch-first managed checkout, main alignment, branch prune with archive-before-delete, `release_channel` and install currency, triage route-verify-close loop.
 
-**Wave 3: soak, then tag** via the Named Release checklist.
+**Wave 3 (v0.41.4): soak, then tag** via the Named Release checklist. Wave 1 ships in v0.41.3; Waves 2 and 3 are deferred.
 
-### Exit criteria for the tag (per sweep)
-- At least N consecutive scheduled cycles (proposed N = 5, spanning at least 72 hours) each with a `sweep_runs` row.
-- At least one verified real effect per sweep in the window, shown in the record.
-- Zero swallowed errors and zero false closes.
-- Drift line clean in `status` and `doctor`.
-- Role levels consistent with the global mode, or explicitly granted.
+### Permitted effects
+- **v0.41.3 (observe + guard):** no GitHub writes by any sweep beyond what exists today. The MAINTAINER `verified-fixed` label and evidence comment are recorded as **dry-run findings** in the run record, not applied. Remediation evidence means a merged PR that changes code or tests relevant to the ticket (not a docs-only PR that merely references the issue) plus the failure signature absent for the guard window.
+- **v0.41.4 (act):** the label and comment become real writes under the narrow `maintainer_hygiene` grant; MAINTAINER may auto-close only its own `[Maintainer Triage]` tickets.
+
+### Acceptance criteria by version
+**v0.41.3 (observe + guard):**
+- Every scheduled cycle of PM, TPM and MAINTAINER writes a `sweep_runs` row.
+- A failing cycle writes a run row and raises a sentinel alert; no exception is swallowed.
+- Stall detection flags a missing run record, an eligible-work cycle with no change, and role-level versus global-mode drift, each visible in `status` and `doctor`.
+- No sweep closes or edits an issue as a result of this release.
+
+**v0.41.4 (act + soak):**
+- Five consecutive scheduled cycles per sweep, each with a `sweep_runs` row and at least one verified real effect in that cycle; no minimum duration.
+- Zero swallowed errors and zero false closes; drift line clean; role levels consistent with the global mode or explicitly granted.
 
 ### Out of scope
 Global `autonomy_mode` change (stays supervised, #6000 decision); domain-pack-driven behaviour; client-workspace rollout (slices 2 and 3); automatic editable-install conversion.
-
-### Open questions for the owner
-1. Is N = 5 cycles over at least 72 hours the right soak, or longer?
-2. First task before any story is created: confirm the status of the 12 PM Stage 1 stories against the goal. OK to run that audit and record the result here?
-
-**How to answer:** tick a box below or comment `/approve`, `/revise <what>`, `/hold`, `/drop`.
-- [ ] **A. Approve scope as drafted; write the plan next (architect, in this issue).**
-- [ ] **B. Revise (comment what).**
-- [ ] **C. Hold.**
 
 ## Decided (interactive session, 2026-12-25)
 - **v0.41.3 ships observe + guard only.** Act (MAINTAINER auto-close of its own triage tickets) and the 5-cycle soak move to v0.41.4.
