@@ -1,4 +1,4 @@
-"""Migration 53: continuous-eval Phase 1 trace tables.
+"""Migration 54: continuous-eval Phase 1 trace tables.
 
 Creates the two derived, observe-only tables from
 docs/superpowers/specs/2026-12-16-continuous-eval-framework-design.md:
@@ -54,4 +54,4 @@ def _up(conn: sqlite3.Connection) -> None:
     )
 
 
-MIGRATION = Migration(version=53, name="eval_trace_tables", up=_up)
+MIGRATION = Migration(version=54, name="eval_trace_tables", up=_up)

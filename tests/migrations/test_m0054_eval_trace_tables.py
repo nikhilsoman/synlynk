@@ -1,4 +1,4 @@
-"""Migration 53: eval_stage_event and eval_finding trace tables."""
+"""Migration 54: eval_stage_event and eval_finding trace tables."""
 
 import sqlite3
 from contextlib import closing
@@ -17,7 +17,7 @@ def conn(tmp_path, monkeypatch):
 
 
 def test_fresh_database_creates_eval_stage_event(conn):
-    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 53
+    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 54
 
     columns = {
         row[1]: (row[2], row[3])
@@ -115,7 +115,7 @@ def test_migration_is_idempotent(conn):
         ),
     )
     conn.commit()
-    history_query = "SELECT name, applied_at FROM migration_history WHERE version = 53"
+    history_query = "SELECT name, applied_at FROM migration_history WHERE version = 54"
     history = conn.execute(history_query).fetchall()
     assert [row[0] for row in history] == ["eval_trace_tables"]
 

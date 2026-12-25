@@ -1,0 +1,220 @@
+"""S1: shared sweep_runs ledger and the cycle wrapper in synlynk.cycle_sla.
+
+Observe-only: these tests assert that every sweep cycle leaves a run record and
+that a failing cycle is never swallowed. No sweep close/edit behaviour is
+exercised here.
+"""
+
+import sqlite3
+
+import pytest
+
+from synlynk.cycle_sla import (
+    SWEEP_OUTCOME_COMPLETED,
+    SWEEP_OUTCOME_FAILED,
+    SWEEP_OUTCOME_NO_CHANGE,
+    ensure_sweep_runs_schema,
+    latest_sweep_run,
+    list_sweep_runs,
+    record_sweep_run,
+    sweep_cycle,
+)
+
+
+@pytest.fixture()
+def conn():
+    connection = sqlite3.connect(":memory:")
+    connection.row_factory = sqlite3.Row
+    ensure_sweep_runs_schema(connection)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
+def test_sweep_runs_row_keys_on_role_archetype_and_sfia_code(conn):
+    record_sweep_run(
+        conn,
+        role="maintainer",
+        archetype="custodian",
+        sfia_code="ASUP:3",
+        cycle_id="cycle-1",
+        started_at=1_000.0,
+        finished_at=1_012.5,
+        outcome=SWEEP_OUTCOME_COMPLETED,
+        effect_count=2,
+    )
+
+    row = latest_sweep_run(conn, role="maintainer")
+    assert row["role"] == "maintainer"
+    assert row["archetype"] == "custodian"
+    assert row["sfia_code"] == "ASUP:3"
+    assert row["cycle_id"] == "cycle-1"
+    assert row["outcome"] == SWEEP_OUTCOME_COMPLETED
+    assert row["effect_count"] == 2
+    assert row["error"] is None
+    assert row["started_at"].startswith("1970-01-01T00:16:40")
+    assert row["finished_at"] is not None
+
+
+def test_record_sweep_run_is_idempotent_per_role_and_cycle(conn):
+    for effects in (0, 3):
+        record_sweep_run(
+            conn,
+            role="tpm",
+            cycle_id="cycle-7",
+            started_at=1.0,
+            finished_at=2.0,
+            outcome=SWEEP_OUTCOME_COMPLETED,
+            effect_count=effects,
+        )
+
+    rows = list_sweep_runs(conn, role="tpm")
+    assert len(rows) == 1
+    assert rows[0]["effect_count"] == 3
+
+
+def test_record_sweep_run_rejects_unknown_outcome(conn):
+    with pytest.raises(ValueError):
+        record_sweep_run(
+            conn,
+            role="pm",
+            cycle_id="cycle-9",
+            started_at=1.0,
+            finished_at=2.0,
+            outcome="definitely-not-an-outcome",
+        )
+
+
+def test_sweep_cycle_records_completed_run_with_effect_count(conn, tmp_path):
+    sentinel_file = tmp_path / "sentinel.md"
+
+    with sweep_cycle(
+        conn,
+        role="pm",
+        cycle_id="cycle-2",
+        archetype="strategist",
+        sfia_code="ITSP:5",
+        sentinel_path=str(sentinel_file),
+    ) as run:
+        run.add_effects(4)
+
+    row = latest_sweep_run(conn, role="pm")
+    assert row["outcome"] == SWEEP_OUTCOME_COMPLETED
+    assert row["effect_count"] == 4
+    assert row["error"] is None
+    assert not sentinel_file.exists()
+
+
+def test_sweep_cycle_with_no_effects_records_no_change(conn, tmp_path):
+    with sweep_cycle(
+        conn,
+        role="tpm",
+        cycle_id="cycle-3",
+        sentinel_path=str(tmp_path / "sentinel.md"),
+    ):
+        pass
+
+    assert latest_sweep_run(conn, role="tpm")["outcome"] == SWEEP_OUTCOME_NO_CHANGE
+
+
+def test_failing_sweep_cycle_writes_run_row_sentinel_alert_and_reraises(conn, tmp_path):
+    sentinel_file = tmp_path / "sentinel.md"
+
+    with pytest.raises(RuntimeError, match="sweep blew up"):
+        with sweep_cycle(
+            conn,
+            role="maintainer",
+            cycle_id="cycle-4",
+            archetype="custodian",
+            sfia_code="ASUP:3",
+            sentinel_path=str(sentinel_file),
+        ) as run:
+            run.add_effects(1)
+            raise RuntimeError("sweep blew up")
+
+    row = latest_sweep_run(conn, role="maintainer")
+    assert row["outcome"] == SWEEP_OUTCOME_FAILED
+    assert row["effect_count"] == 1
+    assert "RuntimeError" in row["error"]
+    assert "sweep blew up" in row["error"]
+    assert row["finished_at"] is not None
+
+    alert_text = sentinel_file.read_text()
+    assert "SWEEP_CYCLE_FAILED" in alert_text
+    assert "maintainer" in alert_text
+
+
+def test_failing_sweep_cycle_in_log_mode_still_records_and_alerts(conn, tmp_path, caplog):
+    sentinel_file = tmp_path / "sentinel.md"
+
+    with caplog.at_level("ERROR"):
+        with sweep_cycle(
+            conn,
+            role="pm",
+            cycle_id="cycle-5",
+            sentinel_path=str(sentinel_file),
+            on_error="log",
+        ):
+            raise ValueError("degraded but contained")
+
+    row = latest_sweep_run(conn, role="pm")
+    assert row["outcome"] == SWEEP_OUTCOME_FAILED
+    assert "degraded but contained" in row["error"]
+    assert "SWEEP_CYCLE_FAILED" in sentinel_file.read_text()
+    assert any("cycle-5" in record.getMessage() for record in caplog.records)
+
+
+def test_sweep_cycle_rejects_unknown_on_error_mode(conn):
+    with pytest.raises(ValueError):
+        with sweep_cycle(conn, role="pm", cycle_id="cycle-6", on_error="swallow"):
+            pass
+
+
+def test_list_sweep_runs_returns_newest_first_and_filters_by_role(conn):
+    for index, role in enumerate(("pm", "tpm", "pm"), start=1):
+        record_sweep_run(
+            conn,
+            role=role,
+            cycle_id=f"cycle-{index}",
+            started_at=float(index),
+            finished_at=float(index) + 1,
+            outcome=SWEEP_OUTCOME_NO_CHANGE,
+        )
+
+    all_rows = list_sweep_runs(conn)
+    assert [row["cycle_id"] for row in all_rows] == ["cycle-3", "cycle-2", "cycle-1"]
+
+    pm_rows = list_sweep_runs(conn, role="pm")
+    assert [row["cycle_id"] for row in pm_rows] == ["cycle-3", "cycle-1"]
+    assert latest_sweep_run(conn, role="qa") is None
+
+
+def test_migration_creates_sweep_runs_table():
+    from synlynk.migrations.m0053_sweep_runs import MIGRATION
+    from synlynk.migrations.runner import MIGRATIONS
+
+    assert MIGRATION in MIGRATIONS
+    assert MIGRATION.version <= max(item.version for item in MIGRATIONS)
+
+    connection = sqlite3.connect(":memory:")
+    try:
+        MIGRATION.up(connection)
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(sweep_runs)")
+        }
+    finally:
+        connection.close()
+
+    assert columns == {
+        "id",
+        "role",
+        "archetype",
+        "sfia_code",
+        "cycle_id",
+        "started_at",
+        "finished_at",
+        "outcome",
+        "effect_count",
+        "error",
+    }
