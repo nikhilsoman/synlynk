@@ -3231,6 +3231,171 @@ def cmd_status(json_output: bool = False, platform: bool = False) -> None:
     print(sep)
     sys.exit(1 if has_alert else 0)
 
+# ── Native skill pack copy-install (T27) ──────────────────────────────────
+# `synlynk init` is the only installer for the native skill pack.  The
+# canonical tree stays `skills/synlynk/<skill>/SKILL.md`; hosts do not scan it,
+# so init copies each skill into the two trees they do scan.  Copies, not
+# symlinks.  Provenance lives in the Agent Skills `metadata` map so a later
+# init can tell its own copy from a foreign skill of the same name.
+SKILL_INSTALLER_ID = "synlynk-init"
+SKILL_INSTALL_DESTS = (
+    os.path.join(".claude", "skills"),   # Claude Code, Grok, Muse (trusted workspace)
+    os.path.join(".agents", "skills"),   # Codex, Cursor, Antigravity, Muse
+)
+_SKILL_INSTALLER_KEY = "synlynk-installer"
+_SKILL_DIGEST_KEY = "synlynk-source-digest"
+_SKILL_PROVENANCE_KEYS = (_SKILL_INSTALLER_KEY, _SKILL_DIGEST_KEY)
+
+
+def _skill_pack_source_dir():
+    """Canonical skill pack tree, resolved relative to the installed package."""
+    from pathlib import Path as _Path
+
+    return _Path(__file__).resolve().parents[1] / "skills" / "synlynk"
+
+
+def _skill_source_digest(path) -> str:
+    """sha256 of the source SKILL.md bytes (the provenance digest)."""
+    import hashlib
+    from pathlib import Path as _Path
+
+    return hashlib.sha256(_Path(path).read_bytes()).hexdigest()
+
+
+def _split_skill_frontmatter(text: str):
+    """Return (frontmatter, body) for a SKILL.md, or (None, text) when absent."""
+    if not text.startswith("---\n"):
+        return None, text
+    parts = text.split("---\n", 2)
+    if len(parts) < 3:
+        return None, text
+    return parts[1], parts[2]
+
+
+def _render_installed_skill(source_text: str, digest: str) -> str:
+    """Copy of a source SKILL.md carrying synlynk installer provenance.
+
+    The body is byte-identical to the source; only the frontmatter gains a
+    `metadata:` map.  Any other metadata keys the source carries are kept.
+    """
+    frontmatter, body = _split_skill_frontmatter(source_text)
+    if frontmatter is None:
+        # Nothing to attach provenance to — copy the file verbatim.
+        return source_text
+
+    top_lines = []
+    metadata_children = []
+    in_metadata = False
+    for line in frontmatter.splitlines():
+        if in_metadata:
+            if not line.strip():
+                continue
+            if line.startswith((" ", "\t")):
+                key = line.strip().split(":", 1)[0].strip()
+                if key not in _SKILL_PROVENANCE_KEYS:
+                    metadata_children.append("  " + line.strip())
+                continue
+            in_metadata = False
+        if line.strip() == "metadata:":
+            in_metadata = True
+            continue
+        top_lines.append(line)
+
+    metadata_children.append(f"  {_SKILL_INSTALLER_KEY}: {SKILL_INSTALLER_ID}")
+    metadata_children.append(f"  {_SKILL_DIGEST_KEY}: {digest}")
+    while top_lines and not top_lines[-1].strip():
+        top_lines.pop()
+    rendered = "\n".join(top_lines + ["metadata:"] + metadata_children)
+    return "---\n" + rendered + "\n---\n" + body
+
+
+def _installed_skill_provenance(path) -> dict:
+    """Read the synlynk provenance keys from an installed SKILL.md."""
+    from pathlib import Path as _Path
+
+    try:
+        text = _Path(path).read_text()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    frontmatter, _ = _split_skill_frontmatter(text)
+    if frontmatter is None:
+        return {}
+    found = {}
+    in_metadata = False
+    for line in frontmatter.splitlines():
+        if in_metadata:
+            if line.startswith((" ", "\t")):
+                stripped = line.strip()
+                if ":" in stripped:
+                    key, value = stripped.split(":", 1)
+                    if key.strip() in _SKILL_PROVENANCE_KEYS:
+                        found[key.strip()] = value.strip().strip('"').strip("'")
+                continue
+            if line.strip():
+                in_metadata = False
+        if line.strip() == "metadata:":
+            in_metadata = True
+    return found
+
+
+def install_skill_pack(repo_root: str = ".", quiet: bool = False) -> dict:
+    """Copy-install the native skill pack into the host skill trees.
+
+    Returns a report keyed ``installed`` / ``refreshed`` / ``unchanged`` /
+    ``skipped_foreign``, each a list of ``<dest>/<skill>`` labels.  A same-name
+    skill without synlynk provenance (including an installed Superpowers
+    ceremony) is reported and left untouched.
+    """
+    from pathlib import Path as _Path
+    import shutil as _shutil
+
+    report = {"installed": [], "refreshed": [], "unchanged": [], "skipped_foreign": []}
+    source_dir = _skill_pack_source_dir()
+    if not source_dir.is_dir():
+        # Installed without the skill pack (e.g. a wheel without the tree).
+        return report
+    skills = sorted(p for p in source_dir.iterdir() if (p / "SKILL.md").is_file())
+    if not skills:
+        return report
+
+    root = _Path(repo_root)
+    for dest_rel in SKILL_INSTALL_DESTS:
+        for skill in skills:
+            source_md = skill / "SKILL.md"
+            digest = _skill_source_digest(source_md)
+            target_dir = root / dest_rel / skill.name
+            target_md = target_dir / "SKILL.md"
+            label = os.path.join(dest_rel, skill.name)
+
+            if target_md.exists() or target_md.is_symlink():
+                provenance = _installed_skill_provenance(target_md)
+                if provenance.get(_SKILL_INSTALLER_KEY) != SKILL_INSTALLER_ID:
+                    report["skipped_foreign"].append(label)
+                    if not quiet:
+                        print(f"  {_YELLOW}⚠ {label} was not installed by synlynk — "
+                              f"left untouched{_RESET}")
+                    continue
+                if provenance.get(_SKILL_DIGEST_KEY) == digest:
+                    report["unchanged"].append(label)
+                    continue
+                status = "refreshed"
+            else:
+                status = "installed"
+
+            target_dir.mkdir(parents=True, exist_ok=True)
+            if target_md.is_symlink():
+                target_md.unlink()
+            target_md.write_text(_render_installed_skill(source_md.read_text(), digest))
+            for extra in sorted(p for p in skill.rglob("*") if p.is_file()):
+                if extra == source_md:
+                    continue
+                copied = target_dir / extra.relative_to(skill)
+                copied.parent.mkdir(parents=True, exist_ok=True)
+                _shutil.copyfile(extra, copied)
+            report[status].append(label)
+    return report
+
+
 def init(force: bool = False, agents: list = None,
          org: str = None, repo: str = None, project_id: str = None,
          mode: str = "solo", dry_run: bool = False, quiet: bool = False,
@@ -3327,6 +3492,7 @@ def init(force: bool = False, agents: list = None,
         ".github/copilot-instructions.md",
         ".windsurfrules",
         "AI_INSTRUCTIONS.md",
+        *SKILL_INSTALL_DESTS,
     ]):
         # ── Step 3: Create directories + write skeleton ─────────────────────
         dd = _docs_dir()
@@ -3388,6 +3554,17 @@ def init(force: bool = False, agents: list = None,
                 manifest_entries[fpath] = {"tool": tool, "sha": _compute_section_sha(section)}
         if manifest_entries:
             _write_instruction_manifest(manifest_entries)
+
+        # Copy-install the native skill pack into the host skill trees (T27).
+        skill_report = install_skill_pack(repo_root=os.getcwd(), quiet=quiet)
+        _skill_written = len(skill_report["installed"]) + len(skill_report["refreshed"])
+        if _skill_written:
+            print(f"  {_GREEN}\u2713{_RESET} skills installed: {_skill_written} "
+                  f"{_DIM}({len(skill_report['installed'])} new, "
+                  f"{len(skill_report['refreshed'])} refreshed){_RESET}")
+        elif skill_report["unchanged"]:
+            print(f"  {_DIM}Skill pack already current "
+                  f"({len(skill_report['unchanged'])} skills){_RESET}")
 
         install_pre_commit_hook(repo_root=Path.cwd())
 
