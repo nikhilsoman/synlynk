@@ -20,4 +20,4 @@ def _up(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE sweep_runs ADD COLUMN findings TEXT")
 
 
-MIGRATION = Migration(version=54, name="sweep_run_findings", up=_up)
+MIGRATION = Migration(version=55, name="sweep_run_findings", up=_up)
