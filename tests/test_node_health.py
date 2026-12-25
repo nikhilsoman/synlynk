@@ -1,6 +1,8 @@
 import os
+import sqlite3
 import sys
 import time
+import synlynk
 from synlynk.autonomy import AutonomyLevel
 from synlynk.node_health import (
     check_pytest_ini_retention,
@@ -184,6 +186,64 @@ def test_preserved_job_logs_are_pruned_by_retention_pass(tmp_path):
     assert durable_old in res["logs_removed"]
     assert not os.path.exists(durable_old)
     assert os.path.exists(durable_fresh)
+
+
+def test_prune_old_logs_and_backups_keeps_still_running_job_log(tmp_path, monkeypatch):
+    """gh:#6170 finding 2: retention pruning must not delete a durable job
+    log whose job_id is still marked 'running' in daemon_jobs, even when the
+    log file's mtime is past the retention cutoff."""
+    synlynk_home = tmp_path / ".synlynk"
+    logs_dir = synlynk_home / "logs"
+    logs_dir.mkdir(parents=True)
+
+    running_log = logs_dir / "job-running.log"
+    running_log.write_text("still working\n", encoding="utf-8")
+    old_ts = time.time() - 20 * 86400
+    os.utime(running_log, (old_ts, old_ts))
+
+    done_log = logs_dir / "job-done.log"
+    done_log.write_text("finished\n", encoding="utf-8")
+    os.utime(done_log, (old_ts, old_ts))
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY, status TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-running', 'running')")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-done', 'succeeded')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(str(db_path)))
+
+    res = prune_old_logs_and_backups(str(synlynk_home), log_retention_days=14)
+
+    assert str(running_log) not in res["logs_removed"]
+    assert running_log.exists()
+    assert str(done_log) in res["logs_removed"]
+    assert not done_log.exists()
+
+
+def test_prune_old_logs_and_backups_unaffected_by_db_lookup_failure(tmp_path, monkeypatch):
+    """A failure resolving running-job status must not block the existing
+    age-based pruning behavior (best-effort, matches the rest of this
+    module's failure handling)."""
+    synlynk_home = tmp_path / ".synlynk"
+    logs_dir = synlynk_home / "logs"
+    logs_dir.mkdir(parents=True)
+
+    old_log = logs_dir / "old.log"
+    old_log.write_text("x", encoding="utf-8")
+    old_ts = time.time() - 20 * 86400
+    os.utime(old_log, (old_ts, old_ts))
+
+    def _boom():
+        raise RuntimeError("no db")
+
+    monkeypatch.setattr(synlynk, "_get_db", _boom)
+
+    res = prune_old_logs_and_backups(str(synlynk_home), log_retention_days=14)
+
+    assert str(old_log) in res["logs_removed"]
+    assert not old_log.exists()
 
 
 def test_run_node_health_check_warns_under_20_pct_without_mutating(tmp_path):

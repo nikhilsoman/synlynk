@@ -1,3 +1,4 @@
+import os
 import shutil
 import subprocess
 
@@ -158,6 +159,70 @@ def test_preserve_job_log_copy_failure_returns_none(tmp_path, monkeypatch):
         str(worktree), "job-x", repo_root=str(tmp_path / "main"),
     )
     assert result is None
+
+
+def test_preserve_job_log_rejects_traversal_job_id(tmp_path):
+    """gh:#6170 finding 1: a job_id with path-traversal segments must not let
+    the fallback candidate path escape <worktree>/.synlynk/logs/."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.log").write_text("do not copy\n", encoding="utf-8")
+
+    # Compute the traversal depth dynamically so the exploit actually reaches
+    # outside_dir regardless of tmp_path's own nesting depth.
+    rel = os.path.relpath(outside_dir, log_dir)
+    traversal_job_id = f"{rel}/secret"
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), traversal_job_id, repo_root=str(tmp_path / "main"),
+    )
+
+    assert result is None
+    assert not (tmp_path / "main" / ".synlynk" / "logs").exists()
+
+
+def test_preserve_job_log_rejects_absolute_job_id(tmp_path):
+    """gh:#6170 finding 1: an absolute job_id must not be joined verbatim --
+    os.path.join silently discards the worktree prefix for an absolute second
+    argument, which would otherwise let the candidate resolve to an arbitrary
+    absolute path."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    (worktree / ".synlynk" / "logs").mkdir(parents=True)
+    planted = tmp_path / "elsewhere" / "secret"
+    planted.parent.mkdir(parents=True)
+    (planted.parent / "secret.log").write_text("do not copy\n", encoding="utf-8")
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), str(planted), repo_root=str(tmp_path / "main"),
+    )
+
+    assert result is None
+    assert not (tmp_path / "main" / ".synlynk" / "logs").exists()
+
+
+def test_preserve_job_log_destination_stays_under_repo_root_logs_dir(tmp_path):
+    """gh:#6170 finding 1: the durable destination path must also be
+    validated to stay under <repo_root>/.synlynk/logs/ before copying."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-y.log").write_text("raw\n", encoding="utf-8")
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-y", repo_root=str(tmp_path / "main"),
+    )
+
+    assert result == str(tmp_path / "main" / ".synlynk" / "logs" / "job-y.log")
+    assert os.path.isfile(result)
 
 
 def test_noop_cleanup_keeps_dirty_worktree(git_worktree_repo):

@@ -1149,6 +1149,26 @@ def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str])
     return head.returncode == base.returncode == 0 and head.stdout == base.stdout
 
 
+_SAFE_LOG_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _path_contained_in(base_dir: str, candidate: str) -> Optional[str]:
+    """Return the realpath of *candidate* if it resolves inside *base_dir*, else None.
+
+    Guards against a traversal or absolute-path *candidate* escaping *base_dir*
+    (gh:#6170 finding 1) -- os.path.join silently discards its first argument
+    when the second is absolute, and "../.." segments resolve outward, so the
+    containment check must happen on the realpath, not the joined string.
+    """
+    resolved_base = os.path.realpath(base_dir)
+    resolved_candidate = os.path.realpath(candidate)
+    if resolved_candidate == resolved_base:
+        return resolved_candidate
+    if resolved_candidate.startswith(resolved_base + os.sep):
+        return resolved_candidate
+    return None
+
+
 def _preserve_job_log_before_worktree_removal(
     worktree_path: str,
     job_id: str,
@@ -1167,24 +1187,38 @@ def _preserve_job_log_before_worktree_removal(
     ``job["log_file_durable"]`` (leaving ``log_file``/``log_path`` untouched)
     and best-effort mirrors it to the ``daemon_jobs`` row. A copy failure is
     logged and swallowed: it must never block worktree removal or fail the job.
+
+    *job_id* is caller-supplied and only trusted as a single safe path
+    component (gh:#6170 finding 1); a traversal or absolute job_id is
+    rejected rather than joined into the fallback candidate path, and the
+    durable destination path is likewise verified to stay under its own
+    logs directory before anything is copied.
     """
     import shutil
 
     log_path = (job or {}).get("log_file") or (job or {}).get("log_path")
     if not log_path or not os.path.isfile(log_path):
-        candidate = os.path.join(worktree_path, ".synlynk", "logs", f"{job_id}.log")
+        logs_dir = os.path.join(worktree_path, ".synlynk", "logs")
+        if not job_id or not _SAFE_LOG_JOB_ID_RE.match(job_id):
+            return None
+        candidate = os.path.join(logs_dir, f"{job_id}.log")
+        if _path_contained_in(logs_dir, candidate) is None:
+            return None
         log_path = candidate if os.path.isfile(candidate) else None
     if not log_path:
         return None
 
     try:
         if repo_root:
-            central_log = os.path.join(repo_root, ".synlynk", "logs", os.path.basename(log_path))
+            central_dir = os.path.join(repo_root, ".synlynk", "logs")
         else:
             from synlynk.daemon import _daemon_state_path
 
-            central_log = _daemon_state_path("logs", os.path.basename(log_path))
-        os.makedirs(os.path.dirname(central_log), exist_ok=True)
+            central_dir = _daemon_state_path("logs")
+        central_log = os.path.join(central_dir, os.path.basename(log_path))
+        if _path_contained_in(central_dir, central_log) is None:
+            return None
+        os.makedirs(central_dir, exist_ok=True)
         if os.path.abspath(log_path) != os.path.abspath(central_log):
             shutil.copy2(log_path, central_log)
             if os.path.isfile(log_path + ".exit"):
