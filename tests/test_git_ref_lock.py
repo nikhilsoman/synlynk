@@ -170,28 +170,45 @@ def test_lock_resolves_symlinked_repo_path(tmp_path):
     assert (repo / ".git" / "synlynk-ref-operations.lock").exists()
 
 
+def _isolated_git_env():
+    """Build a subprocess env safe for running git against a throwaway tmp_path repo.
+
+    Strips repo-location overrides (GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, etc.) that
+    the test runner's own environment may carry, so these git invocations operate on
+    the tmp_path repo rather than whatever repo the runner process is sitting in.
+    Global/system config and hooks/signing are also disabled so host machine config
+    cannot change command behavior. Local (repo-level) identity config is untouched.
+    """
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    env["GIT_CONFIG_SYSTEM"] = "/dev/null"
+    env["GIT_CONFIG_NOSYSTEM"] = "1"
+    return env
+
+
+def _run_git(args, cwd):
+    cmd = ["git", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", *args]
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        check=True,
+        capture_output=True,
+        env=_isolated_git_env(),
+    )
+
+
 @pytest.mark.skipif(shutil.which("git") is None, reason="git binary not available")
 def test_lock_on_real_git_repo_with_linked_worktree(tmp_path):
     main = tmp_path / "main"
     main.mkdir()
-    subprocess.run(["git", "init", "-b", "main"], cwd=str(main), check=True, capture_output=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=str(main), check=True, capture_output=True)
-    subprocess.run(
-        ["git", "config", "user.email", "test@example.com"],
-        cwd=str(main),
-        check=True,
-        capture_output=True,
-    )
+    _run_git(["init", "-b", "main"], cwd=main)
+    _run_git(["config", "user.name", "Test"], cwd=main)
+    _run_git(["config", "user.email", "test@example.com"], cwd=main)
     (main / "f.txt").write_text("hi", encoding="utf-8")
-    subprocess.run(["git", "add", "."], cwd=str(main), check=True, capture_output=True)
-    subprocess.run(["git", "commit", "-m", "init"], cwd=str(main), check=True, capture_output=True)
+    _run_git(["add", "."], cwd=main)
+    _run_git(["commit", "-m", "init"], cwd=main)
     wt = tmp_path / "wt"
-    subprocess.run(
-        ["git", "worktree", "add", str(wt)],
-        cwd=str(main),
-        check=True,
-        capture_output=True,
-    )
+    _run_git(["worktree", "add", str(wt)], cwd=main)
 
     with git_ref_operation_lock(str(wt)):
         pass
