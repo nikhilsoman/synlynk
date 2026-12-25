@@ -2059,10 +2059,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         _proposal_subparser.add_argument(
             "--role", default="pm", help="Role identity performing the gesture (gated by policy.json)"
         )
-        _proposal_subparser.add_argument(
-            "--origin", default=None,
-            help="Invocation origin; a Companion origin is refused for mutating verbs",
-        )
+        # No public --origin flag: invocation origin must never be a caller-controlled
+        # self-report (see resolve_invocation_origin below). A Companion integration
+        # marks itself only via the trusted SYNLYNK_INVOCATION_ORIGIN environment
+        # channel it controls, or by calling cmd_proposal() in-process.
     for _proposal_subparser in (
         proposal_approve_parser, proposal_hold_parser, proposal_revise_parser,
         proposal_drop_parser, proposal_reorder_parser, proposal_pin_parser,
@@ -2630,10 +2630,23 @@ PROPOSAL_REFUSED_EXIT = 2
 
 
 def resolve_invocation_origin(explicit=None) -> str:
-    """Resolve who is driving this invocation: an explicit flag, else the environment."""
+    """Resolve who is driving this invocation.
+
+    There is no public, caller-controlled flag for this — a caller that wants to
+    be gated as Companion cannot also be trusted to honestly declare so, and a
+    caller that wants to escape the gate must not be able to simply say it is not
+    Companion. The environment variable is the trusted channel a Companion
+    integration's own wrapper controls when it shells out; once that channel
+    marks the invocation as Companion-originated, no explicit argument (used only
+    by trusted in-process callers, e.g. tests or a future direct Companion call)
+    may clear that marking back to something else.
+    """
+    env_origin = (os.environ.get("SYNLYNK_INVOCATION_ORIGIN") or "").strip().lower()
+    if env_origin == COMPANION_ORIGIN:
+        return COMPANION_ORIGIN
     if explicit:
         return str(explicit).strip().lower()
-    return (os.environ.get("SYNLYNK_INVOCATION_ORIGIN") or "cli").strip().lower()
+    return env_origin or "cli"
 
 
 def check_proposal_authority(verb, role, repo_path=".", origin=None) -> None:
@@ -4152,7 +4165,6 @@ def _dispatch_command(argv=None) -> None:
             story_id=getattr(args, "story_id", None),
             instructions=getattr(args, "instructions", "") or "",
             ordered_story_ids=getattr(args, "ordered_story_ids", None),
-            origin=getattr(args, "origin", None),
             as_json=getattr(args, "json", False),
         ))
     elif args.command == "edition":

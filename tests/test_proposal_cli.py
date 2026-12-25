@@ -202,6 +202,26 @@ def test_companion_refusal_precedes_any_studio_write(studio_conn, monkeypatch):
     assert called == []
 
 
+def test_environment_companion_marking_cannot_be_overridden_by_explicit_origin(
+    studio_conn, monkeypatch, capsys
+):
+    """A trusted wrapper marks the environment as Companion-originated; nothing
+    downstream (including an explicit origin argument) may clear that marking to
+    escape the gate. This is the Companion-surface bypass the gate exists for."""
+    monkeypatch.setenv("SYNLYNK_INVOCATION_ORIGIN", "companion")
+    rc = cli.cmd_proposal("hold", role="pm", conn=studio_conn, ticket_id=1, origin="cli")
+    assert rc == cli.PROPOSAL_REFUSED_EXIT
+    assert "companion" in capsys.readouterr().err.lower()
+
+
+def test_cli_has_no_public_origin_override_flag():
+    """The CLI must never expose a way for a caller to self-report origin —
+    that is the caller-controlled override the Companion gate must not trust."""
+    parser = cli.build_parser()
+    with pytest.raises(SystemExit):
+        parser.parse_args(["proposal", "hold", "--ticket-id", "1", "--origin", "cli"])
+
+
 # --- Thin-wrapper behaviour -------------------------------------------------
 
 
