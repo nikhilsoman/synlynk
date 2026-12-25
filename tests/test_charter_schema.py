@@ -30,6 +30,15 @@ def _valid_charter(role="dev", extra_frontmatter="", extra_body=""):
     )
 
 
+# pm/tpm/maintainer are sweep roles: the schema requires archetype + SFIA from them.
+_SWEEP_FRONTMATTER = (
+    "primary_archetype: custodian\n"
+    "sfia_mapping:\n"
+    "  sfia_code: ITOP\n"
+    "  sfia_level: 3\n"
+)
+
+
 def test_split_frontmatter_returns_frontmatter_and_body():
     content = "---\nrole: dev\n---\n\n## Instructions\n\nbody text\n"
     frontmatter_text, body = charter_schema.split_frontmatter(content)
@@ -266,7 +275,7 @@ def test_parse_frontmatter_nested_flat_dict():
 
 
 def test_validate_charter_accepts_maintainer_role():
-    content = _valid_charter(role="maintainer")
+    content = _valid_charter(role="maintainer", extra_frontmatter=_SWEEP_FRONTMATTER)
     data = charter_schema.validate_charter(content)
     assert data["role"] == "maintainer"
 
@@ -285,7 +294,7 @@ def test_validate_charter_accepts_v2_schema_with_expanded_keys():
         "  - wake_cycle: read sentinel -> deduplicate -> probe\n"
         "verification_contracts:\n"
         "  - mandatory_reproduction_test\n"
-    )
+    ) + _SWEEP_FRONTMATTER
     content = _valid_charter(role="maintainer", extra_frontmatter=extra)
     data = charter_schema.validate_charter(content)
     assert data["role"] == "maintainer"

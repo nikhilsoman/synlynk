@@ -137,9 +137,16 @@ def test_e2e_non_regression_across_all_ten_software_roles():
     expected_software_roles = [
         "pm", "architect", "tpm", "dev", "designer", "qa", "marketing", "maintainer", "secops", "infra-devops"
     ]
+    # Sweep roles must additionally declare archetype + SFIA category/level.
+    sweep_frontmatter = {
+        "pm": "primary_archetype: strategist\nsfia_mapping:\n  sfia_code: PROD\n  sfia_level: 5\n",
+        "tpm": "primary_archetype: orchestrator\nsfia_mapping:\n  sfia_code: PGMG\n  sfia_level: 4\n",
+        "maintainer": "primary_archetype: custodian\nsfia_mapping:\n  sfia_code: ITOP\n  sfia_level: 3\n",
+    }
     for role in expected_software_roles:
         assert role in KNOWN_ROLES
 
+        extra = sweep_frontmatter.get(role, "")
         charter = f"""---
 schema_version: 1
 role: {role}
@@ -147,7 +154,7 @@ description: Standard {role} role
 durability: durable
 tools: []
 credentials: []
----
+{extra}---
 
 ## Instructions
 Operational instructions for {role}.

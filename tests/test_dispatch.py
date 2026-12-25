@@ -1201,6 +1201,7 @@ def test_exec_command_context_includes_charter(project_dir, tmp_path, monkeypatc
     agent_store.propose_charter_revision(
         "pm-primary",
         "---\nschema_version: 1\nrole: pm\ndescription: test\n"
+        "primary_archetype: strategist\nsfia_mapping:\n  sfia_code: PROD\n  sfia_level: 5\n"
         "durability: dispatch-only\ntools: []\ncredentials: []\n---\n\n"
         "## Instructions\n\nDo PM things.\n\n"
         "## Authority & Escalation\n\nEscalates per policy.\n\n"

@@ -119,6 +119,10 @@ SEED_CHARTERS = {
         "---\n"
         "schema_version: 1\n"
         "role: maintainer\n"
+        "primary_archetype: custodian\n"
+        "sfia_mapping:\n"
+        "  sfia_code: ITOP\n"
+        "  sfia_level: 3\n"
         'description: "Repository and workspace substrate hygiene."\n'
         "durability: durable\n"
         "tools: []\n"
@@ -161,6 +165,10 @@ SEED_CHARTERS = {
         "---\n"
         "schema_version: 1\n"
         "role: pm\n"
+        "primary_archetype: strategist\n"
+        "sfia_mapping:\n"
+        "  sfia_code: PROD\n"
+        "  sfia_level: 5\n"
         'description: "Program management — roadmap, brainstorming, issue triage."\n'
         "durability: durable\n"
         "tools: []\n"
@@ -214,6 +222,10 @@ SEED_CHARTERS = {
         "---\n"
         "schema_version: 1\n"
         "role: tpm\n"
+        "primary_archetype: orchestrator\n"
+        "sfia_mapping:\n"
+        "  sfia_code: PGMG\n"
+        "  sfia_level: 4\n"
         'description: "Technical program management — cross-cutting coordination, GOVERNS integration."\n'
         "durability: durable\n"
         "tools: []\n"

@@ -148,6 +148,10 @@ def test_load_charter_from_markdown_frontmatter(tmp_path, monkeypatch):
         "---\n"
         "schema_version: 2\n"
         "role: maintainer\n"
+        "primary_archetype: custodian\n"
+        "sfia_mapping:\n"
+        "  sfia_code: ITOP\n"
+        "  sfia_level: 3\n"
         'description: "Autonomous maintenance and sentinel triage."\n'
         'mandate: "Maintain substrate health and triage sentinel alerts."\n'
         "durability: durable\n"
