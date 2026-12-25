@@ -49,6 +49,9 @@ def test_decision_goal_placement_statuses(tmp_path, monkeypatch):
             ("active", "unresolved"),
             ("done", "unplaced"),
             ("historical", "unplaced"),
+            ("shipped", "unplaced"),
+            ("archived", "unplaced"),
+            ("cancelled", "unplaced"),
         ):
             goal_id = f"goal-{goal_status}-{placement}"
             conn.execute(
@@ -162,6 +165,33 @@ def test_arc_with_historical_goal_exempt_from_arc_no_decision(tmp_path, monkeypa
             "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
             "VALUES ('goal-active-phase-2', 'ship Z1', 'Z1 ships', 'active', 'v9.9.2', 'Phase 1', 'placed')"
         )
+        conn.commit()
+
+        findings = find_roadmap_drift(conn)
+    finally:
+        conn.close()
+
+    assert [f for f in findings if f["kind"] == "ARC_NO_DECISION"] == []
+
+
+def test_arc_with_shipped_archived_cancelled_goal_exempt_from_arc_no_decision(tmp_path, monkeypatch):
+    from synlynk.roadmap_drift import find_roadmap_drift
+
+    conn = _fresh_db(tmp_path, monkeypatch)
+    try:
+        for status in ("shipped", "archived", "cancelled"):
+            goal_id = f"goal-{status}-arc"
+            arc_version = f"v9.9.{status}"
+            conn.execute(
+                "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, placement_status) "
+                "VALUES (?, 'ship Z', 'Z ships', ?, ?, 'placed')",
+                (goal_id, status, arc_version),
+            )
+            conn.execute(
+                "INSERT INTO goals (goal_id, outcome, criterion, status, arc_version, phase_title, placement_status) "
+                "VALUES (?, 'ship Z1', 'Z1 ships', 'active', ?, 'Phase 1', 'placed')",
+                (f"goal-active-phase-{status}", arc_version),
+            )
         conn.commit()
 
         findings = find_roadmap_drift(conn)
