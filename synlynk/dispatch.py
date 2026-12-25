@@ -4586,9 +4586,25 @@ def _cleanup_rejected_dispatch_worktree(info: dict, job_id: str, agent: str) -> 
         ["git", "-C", path, "ls-files", "--others", "--ignored", "--exclude-standard", "-z"],
         capture_output=True,
     )
-    if ignored.returncode or ignored.stdout:
+    if ignored.returncode:
         print(f"  warning: rejected dispatch worktree retained at {path}: ignored files may contain user work", file=sys.stderr)
         return
+    # The job's own raw log/exit sidecar live under the gitignored .synlynk/
+    # dir; copy them out (gh:#6168) and don't let their mere presence block
+    # cleanup the way other ignored (possibly real user) content should.
+    own_log_names = {f"{job_id}.log", f"{job_id}.log.exit"}
+    extraneous_ignored = [
+        entry for entry in ignored.stdout.split(b"\0") if entry
+        and os.path.basename(entry.decode("utf-8", "replace")) not in own_log_names
+    ]
+    if extraneous_ignored:
+        print(f"  warning: rejected dispatch worktree retained at {path}: ignored files may contain user work", file=sys.stderr)
+        return
+    try:
+        from synlynk.jobs import _preserve_job_log_before_worktree_removal
+        _preserve_job_log_before_worktree_removal(path, job_id)
+    except Exception:
+        pass
     result = subprocess.run(["git", "worktree", "remove", path], capture_output=True, text=True)
     if result.returncode:
         print(f"  warning: rejected dispatch worktree retained at {path}: {result.stderr.strip()}", file=sys.stderr)

@@ -504,6 +504,34 @@ def test_rejected_dispatch_cleanup_preserves_ignored_user_file(tmp_path, monkeyp
     assert (path / "private.txt").read_text() == "keep"
 
 
+def test_rejected_dispatch_cleanup_preserves_log_before_removal(tmp_path, monkeypatch):
+    """gh:#6168: the raw job log inside a rejected dispatch's worktree must be
+    copied to a durable location before the worktree is removed."""
+    import subprocess
+    from synlynk.dispatch import _cleanup_rejected_dispatch_worktree
+
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".gitignore").write_text(".synlynk/*\n")
+    subprocess.run(["git", "-C", str(tmp_path), "add", ".gitignore"], check=True)
+    subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-qm", "initial"], check=True)
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "worktrees" / "job-test"
+    branch = "dispatch/codex/job-test"
+    monkeypatch.setattr("synlynk.dispatch._job_worktree_details", lambda job, agent: (str(path), branch))
+    monkeypatch.setattr("synlynk.worktree_lease.release_worktree_lease", lambda *args, **kwargs: True)
+    subprocess.run(["git", "worktree", "add", "-qb", branch, str(path)], check=True)
+    log_dir = path / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-test.log").write_text("rejected dispatch raw log\n", encoding="utf-8")
+
+    _cleanup_rejected_dispatch_worktree({"path": str(path), "branch": branch}, "job-test", "codex")
+
+    assert not path.exists()
+    durable = tmp_path / ".synlynk" / "logs" / "job-test.log"
+    assert durable.exists()
+    assert durable.read_text(encoding="utf-8") == "rejected dispatch raw log\n"
+
+
 def test_preflight_warns_tool_pressure(db, tmp_path, monkeypatch):
     from synlynk.dispatch import _preflight_dispatch
     from synlynk.status import estimate_dispatch_tokens
