@@ -1,3 +1,5 @@
+import os
+import shutil
 import subprocess
 
 
@@ -108,6 +110,178 @@ def test_noop_cleanup_imports_shutil_for_isolated_job_module(git_worktree_repo, 
     }
 
     assert jobs._cleanup_noop_worktree(job) is True
+
+
+def test_noop_cleanup_removes_worktree_when_log_copy_fails(git_worktree_repo, monkeypatch):
+    """gh:#6168: a failed log-preservation copy must not block the worktree
+    removal or fail the job (unlike the old inline copy, which returned False)."""
+    import synlynk.jobs as jobs
+
+    repo = git_worktree_repo
+    path = _job_worktree(repo)
+    log_dir = path / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    log_path = log_dir / "job-noop.log"
+    log_path.write_text("merge log\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", _boom, raising=False)
+    job = {
+        "id": "job-noop",
+        "worktree_path": str(path),
+        "worktree_branch": "dispatch/codex/noop",
+        "log_file": str(log_path),
+        "base_sha": _git(path, "rev-parse", "HEAD").stdout.strip(),
+    }
+
+    assert jobs._cleanup_noop_worktree(job) is True
+    assert not path.exists()
+    assert "log_file_durable" not in job
+
+
+def test_preserve_job_log_copy_failure_returns_none(tmp_path, monkeypatch):
+    """The shared helper itself must swallow a copy failure and return None."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-x.log").write_text("raw\n", encoding="utf-8")
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(shutil, "copy2", _boom, raising=False)
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-x", repo_root=str(tmp_path / "main"),
+    )
+    assert result is None
+
+
+def test_preserve_job_log_rejects_traversal_job_id(tmp_path):
+    """gh:#6170 finding 1: a job_id with path-traversal segments must not let
+    the fallback candidate path escape <worktree>/.synlynk/logs/."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    outside_dir = tmp_path / "outside"
+    outside_dir.mkdir()
+    (outside_dir / "secret.log").write_text("do not copy\n", encoding="utf-8")
+
+    # Compute the traversal depth dynamically so the exploit actually reaches
+    # outside_dir regardless of tmp_path's own nesting depth.
+    rel = os.path.relpath(outside_dir, log_dir)
+    traversal_job_id = f"{rel}/secret"
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), traversal_job_id, repo_root=str(tmp_path / "main"),
+    )
+
+    assert result is None
+    assert not (tmp_path / "main" / ".synlynk" / "logs").exists()
+
+
+def test_preserve_job_log_rejects_absolute_job_id(tmp_path):
+    """gh:#6170 finding 1: an absolute job_id must not be joined verbatim --
+    os.path.join silently discards the worktree prefix for an absolute second
+    argument, which would otherwise let the candidate resolve to an arbitrary
+    absolute path."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    (worktree / ".synlynk" / "logs").mkdir(parents=True)
+    planted = tmp_path / "elsewhere" / "secret"
+    planted.parent.mkdir(parents=True)
+    (planted.parent / "secret.log").write_text("do not copy\n", encoding="utf-8")
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), str(planted), repo_root=str(tmp_path / "main"),
+    )
+
+    assert result is None
+    assert not (tmp_path / "main" / ".synlynk" / "logs").exists()
+
+
+def test_preserve_job_log_destination_stays_under_repo_root_logs_dir(tmp_path):
+    """gh:#6170 finding 1: the durable destination path must also be
+    validated to stay under <repo_root>/.synlynk/logs/ before copying."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-y.log").write_text("raw\n", encoding="utf-8")
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-y", repo_root=str(tmp_path / "main"),
+    )
+
+    assert result == str(tmp_path / "main" / ".synlynk" / "logs" / "job-y.log")
+    assert os.path.isfile(result)
+
+
+def test_preserve_job_log_rejects_symlinked_exit_sidecar(tmp_path):
+    """gh:#6170 finding 2: a `.exit` sidecar that is a symlink must not be
+    followed by `shutil.copy2` -- the sidecar copy must apply the same
+    containment/symlink checks as the main log copy."""
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-z.log").write_text("raw\n", encoding="utf-8")
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("do not copy\n", encoding="utf-8")
+    (log_dir / "job-z.log.exit").symlink_to(secret)
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-z", repo_root=str(tmp_path / "main"),
+    )
+
+    assert result == str(tmp_path / "main" / ".synlynk" / "logs" / "job-z.log")
+    assert os.path.isfile(result)
+    dest_exit = tmp_path / "main" / ".synlynk" / "logs" / "job-z.log.exit"
+    assert not dest_exit.exists()
+
+
+def test_preserve_job_log_sidecar_copy_failure_keeps_durable_pointer(tmp_path, monkeypatch):
+    """gh:#6170 review: a failing optional `.exit` sidecar copy must not hide
+    the durable pointer for an already-copied primary log."""
+    import shutil
+
+    import synlynk.jobs as jobs
+
+    worktree = tmp_path / "wt"
+    log_dir = worktree / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-s.log").write_text("raw\n", encoding="utf-8")
+    (log_dir / "job-s.log.exit").write_text("0\n", encoding="utf-8")
+
+    real_copy2 = shutil.copy2
+
+    def flaky_copy2(src, dst, *args, **kwargs):
+        if str(src).endswith(".exit"):
+            raise OSError("sidecar copy failed")
+        return real_copy2(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "copy2", flaky_copy2)
+    job = {"id": "job-s"}
+
+    result = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-s", job, repo_root=str(tmp_path / "main"),
+    )
+
+    expected = str(tmp_path / "main" / ".synlynk" / "logs" / "job-s.log")
+    assert result == expected
+    assert job["log_file_durable"] == expected
+    assert os.path.isfile(expected)
+    assert not os.path.exists(expected + ".exit")
 
 
 def test_noop_cleanup_keeps_dirty_worktree(git_worktree_repo):

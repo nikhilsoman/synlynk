@@ -305,6 +305,49 @@ def test_l3_quarantine_failure_preserves_worktree_zero_loss(tmp_path):
     assert any(item["category"] == "quarantine_failed" for item in res["needs_review"])
 
 
+def test_remove_worktree_and_branch_preserves_log_before_removal(tmp_path):
+    """gh:#6168: a dispatch worktree's raw job log must be copied to the main
+    workspace before the tiered-hygiene sweep force-removes the worktree."""
+    from synlynk.worktree import WorktreeEntry
+    from synlynk.worktree_hygiene import _remove_worktree_and_branch
+
+    repo = _init_repo(tmp_path)
+    wt = tmp_path / "wt_job"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-b", "dispatch/codex/job-abc123", str(wt), "main"],
+        check=True,
+        capture_output=True,
+    )
+    log_dir = wt / ".synlynk" / "logs"
+    log_dir.mkdir(parents=True)
+    (log_dir / "job-abc123.log").write_text("hygiene raw log\n", encoding="utf-8")
+
+    entry = WorktreeEntry(path=str(wt), branch="dispatch/codex/job-abc123")
+    assert _remove_worktree_and_branch(str(repo), entry) is True
+    assert not wt.exists()
+    durable = repo / ".synlynk" / "logs" / "job-abc123.log"
+    assert durable.exists()
+    assert durable.read_text(encoding="utf-8") == "hygiene raw log\n"
+
+
+def test_remove_worktree_and_branch_ignores_non_dispatch_branches(tmp_path):
+    """A non-dispatch branch has no job id to resolve a log for -- no copy attempted, removal still works."""
+    from synlynk.worktree import WorktreeEntry
+    from synlynk.worktree_hygiene import _remove_worktree_and_branch
+
+    repo = _init_repo(tmp_path)
+    wt = tmp_path / "wt_feat"
+    subprocess.run(
+        ["git", "-C", str(repo), "worktree", "add", "-b", "feat/something", str(wt), "main"],
+        check=True,
+        capture_output=True,
+    )
+
+    entry = WorktreeEntry(path=str(wt), branch="feat/something")
+    assert _remove_worktree_and_branch(str(repo), entry) is True
+    assert not wt.exists()
+
+
 def test_run_tiered_hygiene_defaults_autonomy_via_maintainer_lookup(tmp_path):
     repo = _init_repo(tmp_path)
     with patch("synlynk.worktree_hygiene.get_agent_autonomy_level", return_value=AutonomyLevel.L1_ADVISORY) as mock_lvl:

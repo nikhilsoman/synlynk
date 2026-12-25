@@ -1,6 +1,8 @@
 import os
+import sqlite3
 import sys
 import time
+import synlynk
 from synlynk.autonomy import AutonomyLevel
 from synlynk.node_health import (
     check_pytest_ini_retention,
@@ -147,6 +149,112 @@ def test_prune_old_logs_and_backups_keeps_latest_two_backups(tmp_path):
     assert len(res["backups_removed"]) == 1
     assert (tmp_path / "state.db.pre-migration-1.bak").exists()
     assert (tmp_path / "state.db.pre-migration-2.bak").exists()
+
+
+def test_preserved_job_logs_are_pruned_by_retention_pass(tmp_path):
+    """gh:#6168: durable job logs copied out of removed worktrees land in the
+    same .synlynk/logs/ directory the existing retention pass already prunes
+    by age -- an old one is pruned, a fresh (e.g. still-running job's) one is
+    kept."""
+    import synlynk.jobs as jobs
+
+    repo_root = tmp_path / "repo"
+    worktree = tmp_path / "repo" / "worktrees" / "job-old"
+    old_log_dir = worktree / ".synlynk" / "logs"
+    old_log_dir.mkdir(parents=True)
+    (old_log_dir / "job-old.log").write_text("stale job output\n", encoding="utf-8")
+
+    fresh_worktree = tmp_path / "repo" / "worktrees" / "job-fresh"
+    fresh_log_dir = fresh_worktree / ".synlynk" / "logs"
+    fresh_log_dir.mkdir(parents=True)
+    (fresh_log_dir / "job-fresh.log").write_text("still running\n", encoding="utf-8")
+
+    durable_old = jobs._preserve_job_log_before_worktree_removal(
+        str(worktree), "job-old", repo_root=str(repo_root),
+    )
+    durable_fresh = jobs._preserve_job_log_before_worktree_removal(
+        str(fresh_worktree), "job-fresh", repo_root=str(repo_root),
+    )
+    assert durable_old and os.path.exists(durable_old)
+    assert durable_fresh and os.path.exists(durable_fresh)
+
+    old_ts = time.time() - 20 * 86400
+    os.utime(durable_old, (old_ts, old_ts))
+
+    res = prune_old_logs_and_backups(str(repo_root / ".synlynk"), log_retention_days=14)
+
+    assert durable_old in res["logs_removed"]
+    assert not os.path.exists(durable_old)
+    assert os.path.exists(durable_fresh)
+
+
+def test_prune_old_logs_and_backups_keeps_still_running_job_log(tmp_path, monkeypatch):
+    """gh:#6170 finding 2: retention pruning must not delete a durable job
+    log whose job_id is still marked 'running' in daemon_jobs, even when the
+    log file's mtime is past the retention cutoff."""
+    synlynk_home = tmp_path / ".synlynk"
+    logs_dir = synlynk_home / "logs"
+    logs_dir.mkdir(parents=True)
+
+    running_log = logs_dir / "job-running.log"
+    running_log.write_text("still working\n", encoding="utf-8")
+    old_ts = time.time() - 20 * 86400
+    os.utime(running_log, (old_ts, old_ts))
+
+    done_log = logs_dir / "job-done.log"
+    done_log.write_text("finished\n", encoding="utf-8")
+    os.utime(done_log, (old_ts, old_ts))
+
+    db_path = tmp_path / "state.db"
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY, status TEXT)")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-running', 'running')")
+    conn.execute("INSERT INTO daemon_jobs VALUES ('job-done', 'succeeded')")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(str(db_path)))
+
+    res = prune_old_logs_and_backups(str(synlynk_home), log_retention_days=14)
+
+    assert str(running_log) not in res["logs_removed"]
+    assert running_log.exists()
+    assert str(done_log) in res["logs_removed"]
+    assert not done_log.exists()
+
+
+def test_prune_old_logs_and_backups_defers_job_logs_on_db_lookup_failure(tmp_path, monkeypatch):
+    """gh:#6170 finding 1: a lookup failure (no DB available, schema mismatch,
+    etc.) is indistinguishable from "no jobs running" if it degrades to an
+    empty set -- that let the pruner delete a still-running job's durable log
+    on a stale mtime. A lookup failure must defer job-log pruning entirely
+    rather than degrade to age-only behavior."""
+    synlynk_home = tmp_path / ".synlynk"
+    logs_dir = synlynk_home / "logs"
+    logs_dir.mkdir(parents=True)
+
+    old_log = logs_dir / "old.log"
+    old_log.write_text("x", encoding="utf-8")
+    old_ts = time.time() - 20 * 86400
+    os.utime(old_log, (old_ts, old_ts))
+
+    active_log = logs_dir / "job-active.log"
+    active_log.write_text("still working\n", encoding="utf-8")
+    active_exit = logs_dir / "job-active.log.exit"
+    active_exit.write_text("0\n", encoding="utf-8")
+    os.utime(active_log, (old_ts, old_ts))
+    os.utime(active_exit, (old_ts, old_ts))
+
+    def _boom():
+        raise RuntimeError("no db")
+
+    monkeypatch.setattr(synlynk, "_get_db", _boom)
+
+    res = prune_old_logs_and_backups(str(synlynk_home), log_retention_days=14)
+
+    assert res["logs_removed"] == []
+    assert old_log.exists()
+    assert active_log.exists()
+    assert active_exit.exists()
 
 
 def test_run_node_health_check_warns_under_20_pct_without_mutating(tmp_path):

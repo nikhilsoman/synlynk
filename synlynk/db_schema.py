@@ -277,6 +277,7 @@ CREATE TABLE IF NOT EXISTS daemon_jobs (
     completed_at TEXT,
     exit_code    INTEGER,
     log_path     TEXT,
+    log_file_durable TEXT,
     worktree_path TEXT,
     worktree_branch TEXT,
     terminal_claim_token TEXT,

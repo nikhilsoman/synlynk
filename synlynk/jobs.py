@@ -1149,10 +1149,121 @@ def _worktree_matches_recorded_base(worktree_path: str, base_sha: Optional[str])
     return head.returncode == base.returncode == 0 and head.stdout == base.stdout
 
 
-def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
-    """Remove a no-op worktree after checking its branch and base, allowing dirty sweeps."""
+_SAFE_LOG_JOB_ID_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
+def _path_contained_in(base_dir: str, candidate: str) -> Optional[str]:
+    """Return the realpath of *candidate* if it resolves inside *base_dir*, else None.
+
+    Guards against a traversal or absolute-path *candidate* escaping *base_dir*
+    (gh:#6170 finding 1) -- os.path.join silently discards its first argument
+    when the second is absolute, and "../.." segments resolve outward, so the
+    containment check must happen on the realpath, not the joined string.
+    """
+    resolved_base = os.path.realpath(base_dir)
+    resolved_candidate = os.path.realpath(candidate)
+    if resolved_candidate == resolved_base:
+        return resolved_candidate
+    if resolved_candidate.startswith(resolved_base + os.sep):
+        return resolved_candidate
+    return None
+
+
+def _preserve_job_log_before_worktree_removal(
+    worktree_path: str,
+    job_id: str,
+    job: Optional[dict] = None,
+    repo_root: Optional[str] = None,
+) -> Optional[str]:
+    """Best-effort copy of a job's raw log out of *worktree_path* before removal.
+
+    Dispatch writes the raw per-job log inside the worktree
+    (``<worktree>/.synlynk/logs/<job_id>.log``). Deleting a no-op, rejected, or
+    stale-hygiene worktree took that log with it, leaving only a 3-line
+    ``.summary`` behind (gh:#6168). Copies to a durable per-workspace
+    directory -- *repo_root*'s ``.synlynk/logs/`` when given, else the
+    cwd-resolved main workspace via ``_daemon_state_path`` -- which is never
+    inside the worktree being removed, so it survives cleanup. Sets
+    ``job["log_file_durable"]`` (leaving ``log_file``/``log_path`` untouched)
+    and best-effort mirrors it to the ``daemon_jobs`` row. A copy failure is
+    logged and swallowed: it must never block worktree removal or fail the job.
+
+    *job_id* is caller-supplied and only trusted as a single safe path
+    component (gh:#6170 finding 1); a traversal or absolute job_id is
+    rejected rather than joined into the fallback candidate path, and the
+    durable destination path is likewise verified to stay under its own
+    logs directory before anything is copied.
+    """
     import shutil
 
+    log_path = (job or {}).get("log_file") or (job or {}).get("log_path")
+    if not log_path or not os.path.isfile(log_path):
+        logs_dir = os.path.join(worktree_path, ".synlynk", "logs")
+        if not job_id or not _SAFE_LOG_JOB_ID_RE.match(job_id):
+            return None
+        candidate = os.path.join(logs_dir, f"{job_id}.log")
+        if _path_contained_in(logs_dir, candidate) is None:
+            return None
+        log_path = candidate if os.path.isfile(candidate) else None
+    if not log_path:
+        return None
+
+    try:
+        if repo_root:
+            central_dir = os.path.join(repo_root, ".synlynk", "logs")
+        else:
+            from synlynk.daemon import _daemon_state_path
+
+            central_dir = _daemon_state_path("logs")
+        central_log = os.path.join(central_dir, os.path.basename(log_path))
+        if _path_contained_in(central_dir, central_log) is None:
+            return None
+        os.makedirs(central_dir, exist_ok=True)
+        if os.path.abspath(log_path) != os.path.abspath(central_log):
+            shutil.copy2(log_path, central_log)
+    except Exception as exc:
+        print(f"  ⚠ could not preserve job log before worktree removal: {exc}")
+        return None
+
+    # The .exit sidecar is optional: its failure must never hide the durable
+    # pointer for an already-copied primary log (gh:#6170 review).
+    try:
+        if os.path.abspath(log_path) != os.path.abspath(central_log):
+            exit_src = log_path + ".exit"
+            exit_dest = central_log + ".exit"
+            if (
+                os.path.isfile(exit_src)
+                and not os.path.islink(exit_src)
+                and not os.path.islink(exit_dest)
+                and _path_contained_in(os.path.dirname(os.path.abspath(log_path)), exit_src)
+                is not None
+                and _path_contained_in(central_dir, exit_dest) is not None
+            ):
+                shutil.copy2(exit_src, exit_dest)
+    except Exception as exc:
+        print(f"  ⚠ could not preserve job log sidecar: {exc}")
+
+    if job is not None:
+        job["log_file_durable"] = central_log
+    try:
+        get_db = _pkg("_get_db")
+        if get_db:
+            conn = get_db()
+            try:
+                conn.execute(
+                    "UPDATE daemon_jobs SET log_file_durable=? WHERE job_id=?",
+                    (central_log, (job or {}).get("id") or job_id),
+                )
+                conn.commit()
+            finally:
+                conn.close()
+    except Exception:
+        pass
+    return central_log
+
+
+def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
+    """Remove a no-op worktree after checking its branch and base, allowing dirty sweeps."""
     from synlynk.worktree import WorktreeEntry
     from synlynk.worktree_hygiene import _is_protected_entry
 
@@ -1217,35 +1328,9 @@ def _cleanup_noop_worktree(job: Optional[dict]) -> bool:
         if diff.returncode != 0:
             return False
 
-    # Keep completion diagnostics accessible after deleting their containing worktree.
-    log_path = job.get("log_file") or job.get("log_path")
-    if log_path and os.path.isfile(log_path):
-        try:
-            from synlynk.daemon import _daemon_state_path
-
-            central_log = _daemon_state_path("logs", os.path.basename(log_path))
-            os.makedirs(os.path.dirname(central_log), exist_ok=True)
-            if os.path.abspath(log_path) != os.path.abspath(central_log):
-                shutil.copy2(log_path, central_log)
-                if os.path.isfile(log_path + ".exit"):
-                    shutil.copy2(log_path + ".exit", central_log + ".exit")
-            job["log_file"] = central_log
-            if job.get("log_path"):
-                job["log_path"] = central_log
-            get_db = _pkg("_get_db")
-            if get_db:
-                conn = get_db()
-                try:
-                    conn.execute(
-                        "UPDATE daemon_jobs SET log_path=? WHERE job_id=?",
-                        (central_log, job.get("id", "")),
-                    )
-                    conn.commit()
-                finally:
-                    conn.close()
-        except Exception as exc:
-            print(f"  ⚠ no-op worktree kept because its job log could not be preserved: {exc}")
-            return False
+    # Keep completion diagnostics accessible after deleting their containing
+    # worktree (gh:#6168) -- best-effort; a copy failure must not block cleanup.
+    _preserve_job_log_before_worktree_removal(worktree_path, job.get("id", ""), job)
 
     remove_command = ["git", "-C", repo_root, "worktree", "remove"]
     if capability_sweep:

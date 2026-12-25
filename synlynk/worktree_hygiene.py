@@ -392,7 +392,19 @@ def _load_noise_files(repo_root: str) -> tuple[str, ...]:
     return BOOKKEEPING_NOISE_FILES
 
 
+_DISPATCH_JOB_BRANCH_RE = re.compile(r"^dispatch/[^/]+/(job-[0-9a-f-]+)$")
+
+
 def _remove_worktree_and_branch(repo_root: str, entry: WorktreeEntry) -> bool:
+    match = _DISPATCH_JOB_BRANCH_RE.match(entry.branch or "")
+    if match:
+        try:
+            from synlynk.jobs import _preserve_job_log_before_worktree_removal
+            _preserve_job_log_before_worktree_removal(
+                entry.path, match.group(1), repo_root=repo_root,
+            )
+        except Exception:
+            pass
     wt_res = subprocess.run(
         ["git", "-C", repo_root, "worktree", "remove", "--force", entry.path],
         capture_output=True,

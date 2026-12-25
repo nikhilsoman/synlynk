@@ -6087,6 +6087,36 @@ def test_cmd_logs_error_for_missing_job(project_dir, capsys):
     assert "not found" in out.lower() or "no job" in out.lower()
 
 
+def test_cmd_logs_falls_back_to_durable_copy_when_worktree_log_gone(project_dir, capsys):
+    """gh:#6168: the worktree log is gone (removed with the worktree), but a
+    durable copy preserved before removal must still be readable."""
+    import synlynk as sl
+    os.makedirs(".synlynk/logs", exist_ok=True)
+    durable_log = ".synlynk/logs/job-ccc.log"
+    open(durable_log, "w").write("Durable copy line 1\nDurable copy line 2\n")
+    job = {"id": "job-ccc", "agent": "claude", "status": "failed",
+           "log_file": "worktrees/job-ccc/.synlynk/logs/job-ccc.log",
+           "log_file_durable": durable_log, "pid": 1,
+           "story_id": "", "task": "t", "started_at": "2026-06-14T10:00:00",
+           "ended_at": None, "exit_code": 1, "prompt_file": ""}
+    sl._save_jobs([job])
+    sl.cmd_logs("job-ccc")
+    out = capsys.readouterr().out
+    assert "Durable copy line 1" in out
+
+
+def test_cmd_logs_missing_without_durable_fallback_still_errors(project_dir, capsys):
+    import synlynk as sl
+    job = {"id": "job-ddd", "agent": "claude", "status": "failed",
+           "log_file": "worktrees/job-ddd/.synlynk/logs/job-ddd.log",
+           "pid": 1, "story_id": "", "task": "t", "started_at": "2026-06-14T10:00:00",
+           "ended_at": None, "exit_code": 1, "prompt_file": ""}
+    sl._save_jobs([job])
+    sl.cmd_logs("job-ddd")
+    out = capsys.readouterr().out
+    assert "not found" in out.lower()
+
+
 def test_redact_active_tokens_uses_on_disk_redaction_cache(tmp_path, monkeypatch):
     import synlynk as sl
     from synlynk import github_app_auth as gh_auth
