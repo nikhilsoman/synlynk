@@ -28,7 +28,7 @@ def commits_present(pull, local_count):
 
 
 def _timestamp(value):
-    parsed = datetime.fromisoformat(value)
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
 
 
