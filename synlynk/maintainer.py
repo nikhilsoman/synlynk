@@ -339,8 +339,35 @@ def run_backlog_burndown_sweep(
     conn=None,
     dry_run: bool = True,
     limit: int = 50,
+    pr_lookup=None,
+    allow_close: bool = False,
+    cycle_id: str = "",
 ) -> dict:
-    """Execute backlog burndown sweep: identify remediated issues and cluster remaining work."""
+    """Execute backlog burndown sweep: identify remediated issues and cluster remaining work.
+
+    A commit message mentioning an issue number is a *candidate* signal, never a
+    licence to close: every candidate closure goes through
+    :func:`synlynk.maintainer_guard.closure_guard_verdict`, and every inspected
+    issue is recorded as a dry-run ``verified-fixed`` finding with an audit row.
+    ``allow_close`` defaults to False, so the observe + guard slice closes
+    nothing even when ``dry_run`` is False (the 2026-12-18 false-close rule).
+    """
+    from synlynk.maintainer_guard import (
+        closure_guard_verdict,
+        collect_verified_fixed_findings,
+        fetch_merged_prs_for_issue,
+    )
+
+    raw_pr_lookup = pr_lookup or (
+        lambda number: fetch_merged_prs_for_issue(number, repo_root=repo_root)
+    )
+    _pr_cache: dict = {}
+
+    def pr_for_issue(number):
+        """Memoized so each issue costs at most one evidence lookup per sweep."""
+        if number not in _pr_cache:
+            _pr_cache[number] = raw_pr_lookup(number)
+        return _pr_cache[number]
     commit_messages = []
     try:
         res = subprocess.run(
@@ -360,6 +387,8 @@ def run_backlog_burndown_sweep(
     open_issues = fetch_open_github_issues(limit=limit)
     remediated = []
     remaining = []
+    guard_blocked: list[dict] = []
+    closed: list[int] = []
 
     for iss in open_issues:
         num = iss.get("number")
@@ -369,7 +398,15 @@ def run_backlog_burndown_sweep(
 
         if is_issue_remediated(text, commit_messages, issue_number=num):
             remediated.append(iss)
-            if not dry_run and num:
+            verdict = closure_guard_verdict(
+                iss,
+                pr_for_issue(num),
+                dry_run=dry_run,
+                allow_close=allow_close,
+            )
+            if not verdict["may_close"]:
+                guard_blocked.append(verdict)
+            elif num:
                 try:
                     subprocess.run(
                         [
@@ -381,10 +418,21 @@ def run_backlog_burndown_sweep(
                         capture_output=True,
                         timeout=15,
                     )
+                    closed.append(num)
                 except Exception:
                     pass
         else:
             remaining.append(iss)
+
+    # Findings are gathered only for the candidates a commit message pointed at:
+    # an issue with no such signal has nothing to propose against, and probing
+    # every open issue for pull-request evidence would cost one lookup each.
+    guard_findings = collect_verified_fixed_findings(
+        remediated,
+        pr_lookup=pr_for_issue,
+        repo_root=repo_root,
+        cycle_id=cycle_id,
+    )
 
     clusters = cluster_open_issues(remaining)
 
@@ -408,6 +456,12 @@ def run_backlog_burndown_sweep(
         "clusters": {k: len(v) for k, v in clusters.items()},
         "sprint_staged": sprint_staged,
         "dry_run": dry_run,
+        "allow_close": allow_close,
+        "closed": closed,
+        "closed_count": len(closed),
+        "guard_blocked": guard_blocked,
+        "guard_findings": guard_findings,
+        "proposed_verified_fixed": [f for f in guard_findings if f["eligible"]],
     }
 
 
@@ -885,7 +939,14 @@ def _run_sentinel_triage_action(mode: str, repo_root: str = ".", cycle_id: str =
 
 
 def _run_backlog_burndown_action(mode: str, repo_root: str = ".", cycle_id: str = "") -> dict:
-    result = run_backlog_burndown_sweep(repo_root=repo_root, dry_run=(mode != "promote"))
+    # allow_close is deliberately not passed: promote mode still performs no
+    # issue close in the observe + guard slice. Only the narrow hygiene grant
+    # of a later release may turn it on.
+    result = run_backlog_burndown_sweep(
+        repo_root=repo_root,
+        dry_run=(mode != "promote"),
+        cycle_id=cycle_id,
+    )
     sprint = result.get("sprint_staged")
     proposals = []
     if sprint:
