@@ -6451,6 +6451,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                     _release_reservation(dconn, capacity_reservation_id)
             except Exception as exc:
                 print(f"  warning: could not release dispatch reservation: {exc}", file=sys.stderr)
+            try:
+                if coordination_token is not None:
+                    from synlynk import coordinator as _coordinator
+                    _coordinator.abandon_dispatch(dconn, coordination_token)
+            except Exception as exc:
+                print(f"  warning: could not release coordinator claim: {exc}", file=sys.stderr)
             finally:
                 if owns_dconn:
                     dconn.close()
