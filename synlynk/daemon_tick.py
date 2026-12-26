@@ -240,10 +240,10 @@ def _today(now: float | None = None) -> str:
 
 
 def daily_spend_usd(conn, *, today: str | None = None) -> float:
-    """Total recorded spend for one UTC day, from `cost_entries`."""
+    """Total recorded spend for one UTC day, from `cost_entries_effective`."""
     try:
         row = conn.execute(
-            "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries WHERE session_date = ?",
+            "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective WHERE session_date = ?",
             (today or _today(),),
         ).fetchone()
     except Exception:
