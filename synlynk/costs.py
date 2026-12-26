@@ -1344,7 +1344,7 @@ def check_budgets() -> bool:
     conn = _pkg("_get_db")()
     try:
         payment_rows = conn.execute(
-            "SELECT agent, payment_mode, actual_usd FROM cost_entries_effective "
+            "SELECT agent, payment_mode, COALESCE(actual_usd, 0.0) FROM cost_entries_effective "
             "WHERE payment_mode IS NOT NULL ORDER BY id"
         ).fetchall()
     finally:

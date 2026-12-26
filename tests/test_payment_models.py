@@ -550,3 +550,53 @@ def test_check_budgets_prints_payment_model_rollup(tmp_path, monkeypatch, capsys
     assert "subscription" in captured.out
     assert "agy" in captured.out
     assert "14.20" in captured.out
+
+
+def test_check_budgets_subscription_null_actual_usd_does_not_raise(tmp_path, monkeypatch, capsys):
+    """gh:#6198 regression: NULL actual_usd on a subscription row must not raise TypeError."""
+    monkeypatch.chdir(tmp_path)
+    import os
+
+    os.makedirs(".synlynk", exist_ok=True)
+    import synlynk as sl
+
+    _write_config(
+        tmp_path,
+        {
+            "codex": {
+                "mode": "subscription",
+                "tier_quota_tokens_in": 1000000,
+                "tier_quota_tokens_out": 1000000,
+                "overage_rate_per_1k_in": 0.003,
+                "overage_rate_per_1k_out": 0.015,
+            },
+        },
+    )
+    conn = sl._get_db()
+    sl._migrate_db(conn)
+    conn.close()
+
+    monkeypatch.setattr(sl, "_is_migrated", lambda: True)
+    from synlynk.db import _insert_cost_row
+
+    _insert_cost_row(
+        session_date="2026-12-26 10:30",
+        agent="codex",
+        model="unknown",
+        input_tokens=0,
+        output_tokens=0,
+        cache_read_tokens=0,
+        cost_source="actual",
+        estimate_basis=None,
+        total_cost_usd=0.0,
+        api_equivalent_usd=0.0,
+        actual_usd=None,
+        payment_mode="subscription",
+        notes="gh:#6198 regression: NULL actual_usd",
+    )
+
+    sl.check_budgets()
+    captured = capsys.readouterr()
+    assert "Payment Models" in captured.out
+    assert "codex" in captured.out
+    assert "subscription" in captured.out
