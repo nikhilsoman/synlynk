@@ -5,10 +5,19 @@ from synlynk.context import generate_context
 
 
 def _valid_charter(role, marker):
+    sweep = (
+        "primary_archetype: strategist\n"
+        "sfia_mapping:\n"
+        "  sfia_code: PROD\n"
+        "  sfia_level: 5\n"
+        if role in ("pm", "tpm", "maintainer")
+        else ""
+    )
     return (
         "---\n"
         "schema_version: 1\n"
         f"role: {role}\n"
+        f"{sweep}"
         f'description: "{marker}"\n'
         "durability: dispatch-only\n"
         "tools: []\n"

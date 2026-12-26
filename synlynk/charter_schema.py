@@ -25,6 +25,11 @@ REQUIRED_SECTIONS = ("Instructions", "Authority & Escalation", "Workflow Ownersh
 REQUIRED_FRONTMATTER_KEYS = (
     "schema_version", "role", "description", "durability", "tools", "credentials",
 )
+# Roles that drive an autonomous sweep cycle. Sweep code keys its run records on
+# the role's archetype plus its SFIA category and level so runs stay comparable
+# across domains, so those fields are mandatory for these roles only.
+# See docs/superpowers/specs/2026-12-25-sweeps-operational-design.md.
+SWEEP_ROLES = ("pm", "tpm", "maintainer")
 
 _SFIA_CACHE: Optional[dict] = None
 
@@ -242,6 +247,8 @@ def validate_charter(content: str, known_roles=KNOWN_ROLES) -> dict:
                     except (ValueError, TypeError):
                         errors.append("sfia_mapping.sfia_level must be an integer between 1 and 7")
 
+    _validate_sweep_role_contract(data, errors)
+
     missing_sections = []
     for section in REQUIRED_SECTIONS:
         header = f"## {section}"
@@ -259,6 +266,52 @@ def validate_charter(content: str, known_roles=KNOWN_ROLES) -> dict:
     if errors:
         raise CharterValidationError(errors)
     return data
+
+
+def _validate_sweep_role_contract(data: dict, errors: list) -> None:
+    """Enforce the sweep-role charter contract on `data`, appending to `errors`.
+
+    A sweep role must declare `primary_archetype` and an `sfia_mapping` from
+    which both an SFIA category and an SFIA level can be read. The category is
+    taken from an explicit `sfia_category`, or resolved from `sfia_code` via the
+    bundled taxonomy. Non-sweep roles are unaffected.
+    """
+    role = data.get("role")
+    if role not in SWEEP_ROLES:
+        return
+
+    prefix = f"sweep role {role!r} charter"
+
+    if not str(data.get("primary_archetype") or "").strip():
+        errors.append(
+            f"{prefix} must declare primary_archetype "
+            f"(one of {', '.join(VALID_ARCHETYPES)})"
+        )
+
+    mapping = data.get("sfia_mapping")
+    if not isinstance(mapping, dict) or not mapping:
+        errors.append(
+            f"{prefix} must declare sfia_mapping with an SFIA category "
+            "(sfia_code or sfia_category) and sfia_level"
+        )
+        return
+
+    code = str(mapping.get("sfia_code") or "").strip()
+    category = str(mapping.get("sfia_category") or "").strip()
+    if not code and not category:
+        errors.append(
+            f"{prefix} must declare sfia_mapping.sfia_code "
+            "(or an explicit sfia_mapping.sfia_category) so its SFIA category is known"
+        )
+    elif not category and get_sfia_skill(code) is None:
+        errors.append(
+            f"{prefix} declares unknown sfia_mapping.sfia_code {code!r}, so its SFIA "
+            "category cannot be resolved; use a code from the bundled taxonomy or set "
+            "sfia_mapping.sfia_category explicitly"
+        )
+
+    if str(mapping.get("sfia_level") or "").strip() == "":
+        errors.append(f"{prefix} must declare sfia_mapping.sfia_level (1-7)")
 
 
 def _render_task_allocation(task_allocation: dict) -> str:
