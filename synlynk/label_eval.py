@@ -196,3 +196,33 @@ def evaluate_terminal_jobs(conn, repo, *, read=_read, window="7d"):
                                     (finding_id,)).fetchone():
                     raise
     return results
+
+
+def summarize_terminal_labels(conn, repo, *, read=_read, window="7d"):
+    """Count observe-only samples and label contradictions for a window."""
+    results = evaluate_terminal_jobs(conn, repo, read=read, window=window)
+    samples = len(results)
+    contradictions = sum(1 for row in results if row["verdict"] == "mismatch")
+    rate = (contradictions / samples) if samples else 0.0
+    return {
+        "window": window,
+        "samples": samples,
+        "contradictions": contradictions,
+        "mismatch_rate": rate,
+    }
+
+
+def format_label_eval_report(summary) -> str:
+    return (
+        f"label-eval window={summary['window']} samples={summary['samples']} "
+        f"contradictions={summary['contradictions']} "
+        f"mismatch_rate={summary['mismatch_rate']:.3f}"
+    )
+
+
+def cmd_jobs_label_eval(conn, repo, *, read=_read, window="7d") -> int:
+    """Print the observe-only terminal label report. Does not change job status."""
+    print(format_label_eval_report(
+        summarize_terminal_labels(conn, repo, read=read, window=window)
+    ))
+    return 0

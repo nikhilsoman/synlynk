@@ -495,6 +495,12 @@ COMMAND_TAXONOMY = [
          "accept aged cleanup uncertainty",
          "release capacity after unverified cleanup",
      ], "hook_event": None},
+    {"command": "jobs label-eval", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": [
+         "observe terminal label mismatch rate",
+         "print observe-only label evaluation",
+     ], "hook_event": None},
     {"command": "gc", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["garbage collect merged worktrees", "clean up orphaned state shards"],
