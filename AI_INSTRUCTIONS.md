@@ -101,6 +101,23 @@ gh api graphql -f query='{ node(id: "TODO: PROJECT_ID") { ... on ProjectV2 { fie
 
 **Merge authority is enforced from `.synlynk/policy.json` (`merge_authority`)** — a reviewer must run `synlynk policy check-merge --role <role>` before `gh pr merge`; a non-zero exit means do not merge.
 
+## Release Roles (named releases)
+
+Derived from the v0.41.1 and v0.41.2 release record and enforced by `.synlynk/policy.json` `release_authority`. Each named release is split across roles; no role does the whole thing.
+
+| Step | Role | Notes |
+|---|---|---|
+| Cut and request approval (`synlynk release`, `request-approval`) | **pm** | `can_cut_release: [pm]`. Any other role is refused (`Release refused: role '<role>' is not authorized to cut a release`), including dev and maintainer. Run `synlynk release --check-docs`, then `--dry-run --role pm`. |
+| Prepare collateral PR (CHANGELOG, VERSION, README, regenerated docs) | **dev** | Opens the `release/vX.Y.0` PR. No tag, publish or deploy in it. |
+| Review, merge, tag and publish the GitHub Release | **qa** | Merges as qa after `policy check-merge --role qa` and `pr check`; the tag and release are published under the qa identity. |
+| Approve the release candidate | **human approver** | `requires_human_approval: true`, `approval_gate_mode: enforce`, approvers listed in policy. Never inferred or self-granted. |
+
+Rules:
+1. `README.md` must pass `synlynk release --check-docs` before any dry-run or cut (see Named Release README Sync in CLAUDE.md). `version` cannot be waived.
+2. Dry-run first, as pm. A refusal for another role is the policy working, not a bug: switch roles, do not edit policy to get around it.
+3. Release prep is always its own `release/vX.Y.0` branch, separate from code and docs PRs.
+4. This section is referenced by the governed-workspace control plane series (gh:#6145), the Native Skill work (gh:#5371) and any Governance work that touches release, merge or approval authority. Those designs must model release as a multi-role capability split like this one, not a single-role grant.
+
 ## Multi-Task & Multi-Goal Series Tracking Protocol
 1. **Parent GitHub Issue Mandate:** Every multi-task, multi-goal series or epic must have a dedicated parent tracking issue created on GitHub prior to or immediately upon kickoff.
 2. **Standard Structure:** The parent issue body must lead with:
