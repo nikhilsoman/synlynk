@@ -1090,10 +1090,23 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
     promote (real side effects) mode per its settings-registry config."""
     import time
     import uuid
-
-    from synlynk.maintainer_registry import registered_actions
+    from contextlib import closing
+    from synlynk import _get_db
+    from synlynk.cycle_sla import sweep_cycle
 
     cycle_id = f"cycle-{int(time.time())}-{uuid.uuid4().hex[:8]}"
+    with closing(_get_db()) as conn:
+        with sweep_cycle(
+            conn, role="maintainer", cycle_id=cycle_id,
+            sentinel_path=os.path.join(repo_root, ".synlynk", "sentinel.md"),
+        ) as run:
+            return _run_maintainer_wake(repo_root, run)
+
+
+def _run_maintainer_wake(repo_root, run) -> dict:
+    import time
+
+    from synlynk.maintainer_registry import registered_actions
 
     results: dict = {}
     for action_id, action in registered_actions(role_slug="maintainer").items():
@@ -1102,14 +1115,17 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
             results[action.name] = {"skipped": True}
             continue
         mode = config.get("mode", "dry_run")
-        outcome = action.run_fn(mode=mode, repo_root=repo_root, cycle_id=cycle_id)
+        outcome = action.run_fn(mode=mode, repo_root=repo_root, cycle_id=run.cycle_id)
         results[action.name] = outcome
 
     all_proposals = []
     for action_name, outcome in results.items():
         for proposal in (outcome.get("proposals") or []):
             all_proposals.append({**proposal, "action": action_name})
+    prior_proposals = load_maintainer_proposals(repo_root=repo_root)
     _persist_maintainer_proposals(all_proposals, repo_root=repo_root)
+    run.add_eligible_work(len(all_proposals))
+    run.add_effects(sum(proposal not in prior_proposals for proposal in all_proposals))
 
     try:
         from synlynk import _get_db, _write_sentinel_alert
@@ -1152,28 +1168,13 @@ def run_maintainer_wake_cycle(repo_root: str = ".") -> dict:
     # Hygiene observe (v0.41.3, S6): fetch currency, stale branches and main
     # alignment are reported onto this cycle's sweep run row. Report-only --
     # nothing is fetched, pruned, deleted or pushed; acting is v0.41.4 work.
-    try:
-        conn = None
-        try:
-            from synlynk import _get_db
-
-            conn = _get_db()
-        except Exception as db_exc:
-            conn = None
-            results["hygiene_observe_db_error"] = str(db_exc)
-        try:
-            results["hygiene_observe"] = run_hygiene_observe(
-                repo_root=repo_root,
-                conn=conn,
-                cycle_id=cycle_id,
-                config=maintainer_cfg,
-                sentinel_path=sentinel_path,
-            )
-        finally:
-            if conn is not None:
-                conn.close()
-    except Exception as exc:
-        results["hygiene_observe"] = {"error": str(exc)}
+    # A failure propagates so the enclosing sweep cycle records itself failed.
+    results["hygiene_observe"] = run_hygiene_observe(
+        repo_root=repo_root,
+        cycle_id=run.cycle_id,
+        config=maintainer_cfg,
+        recorder=run,
+    )
 
     sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
     try:

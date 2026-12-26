@@ -360,6 +360,7 @@ def run_hygiene_observe(
     sentinel_path: Optional[str] = None,
     now=None,
     runner: Optional[GitRunner] = None,
+    recorder=None,
 ) -> dict:
     """Collect hygiene findings and record them on this cycle's sweep run row.
 
@@ -371,7 +372,15 @@ def run_hygiene_observe(
 
     resolved_cycle_id = cycle_id or f"cycle-{int(_clock(now)())}-{uuid.uuid4().hex[:8]}"
     recorded = False
-    if conn is not None:
+    if recorder is not None:
+        # The caller's own sweep cycle owns the lifecycle: findings attach to its
+        # run, and a collection failure propagates so that cycle records it failed.
+        findings = collect_hygiene_findings(
+            repo_root, config=config, now=now, runner=runner
+        )
+        recorder.add_findings(findings)
+        recorded = True
+    elif conn is not None:
         # Collection runs inside the lifecycle so a failure lands as a failed
         # run row and a SWEEP_CYCLE_FAILED alert; the exception still propagates.
         with sweep_cycle(

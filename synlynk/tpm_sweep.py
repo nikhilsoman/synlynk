@@ -268,7 +268,7 @@ def route_ready_story(story: dict, harness: str, task_type: str, *,
     return {"admitted": True, "queued": False, "spawned": True, "admission": admission, "result": result}
 
 
-def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
+def run_sweep_pass(assignee: str = "nikhilsoman", *, recorder=None) -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
     summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
     repo_path = os.getcwd()
@@ -284,6 +284,8 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
     except Exception:
         pass
 
+    if recorder is not None:
+        recorder.add_eligible_work(0)
     for story in _ready_stories():
         story_role = story.get("role") or "dev"
         task_type = _resolve_task_type_for_role(story_role)
@@ -339,6 +341,8 @@ def run_sweep_pass(assignee: str = "nikhilsoman") -> Dict[str, Any]:
                 continue
 
         try:
+            if recorder is not None:
+                recorder.add_eligible_work()
             harness = _resolve_harness(story_role, repo_path)
             routed = route_ready_story(story, harness, task_type)
             if not routed["admitted"]:
@@ -438,6 +442,17 @@ def run_tpm_wake_cycle() -> dict:
     existing sweep pass then runs unchanged for downstream tracking.
     """
     from synlynk.db import _get_db
+    from synlynk.cycle_sla import sweep_cycle
+    from contextlib import closing
+    from uuid import uuid4
+
+    with closing(_get_db()) as conn:
+        with sweep_cycle(conn, role="tpm", cycle_id=uuid4().hex) as run:
+            return _run_tpm_wake(run)
+
+
+def _run_tpm_wake(run) -> dict:
+    from synlynk.db import _get_db
 
     routed = {
         "needs_architect_input": 0,
@@ -450,6 +465,7 @@ def run_tpm_wake_cycle() -> dict:
         archive_superseded_stories(conn=conn)
         ingest_backlog(db_conn=conn)
         triaged_items = triage_backlog(auto_promote=False, db_conn=conn, intake_only=True)
+        run.add_eligible_work(len(triaged_items))
 
         decide_resolved = 0
         for item in triaged_items:
@@ -474,6 +490,7 @@ def run_tpm_wake_cycle() -> dict:
             routed[new_status] += 1
         routed["decide_resolved"] = decide_resolved
         conn.commit()
+        run.add_effects(len(triaged_items))
     finally:
         conn.close()
 
@@ -505,7 +522,7 @@ def run_tpm_wake_cycle() -> dict:
                     break
 
         if has_approved_ready:
-            sweep_result = run_sweep_pass()
+            sweep_result = run_sweep_pass(recorder=run)
         else:
             # Package release-scale proposal and file tracking issue for human gate
             proposal_url = dispatch_tpm_advisory_proposal()
@@ -517,7 +534,9 @@ def run_tpm_wake_cycle() -> dict:
             }
     else:
         # In L2 Gated / L3 Autonomous: run sweep pass
-        sweep_result = run_sweep_pass()
+        sweep_result = run_sweep_pass(recorder=run)
+
+    run.add_effects((sweep_result or {}).get("advanced", 0))
 
     return {
         "autonomy_level": autonomy_level.value,

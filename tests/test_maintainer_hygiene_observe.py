@@ -284,7 +284,7 @@ def test_wake_cycle_runs_hygiene_observe_and_keeps_its_findings(tmp_path):
     assert hygiene.call_args.kwargs["cycle_id"].startswith("cycle-")
 
 
-def test_wake_cycle_survives_a_failing_hygiene_observe(tmp_path):
+def test_wake_cycle_fails_loudly_when_hygiene_observe_fails(tmp_path):
     from unittest.mock import patch
 
     from synlynk.autonomy import AutonomyLevel
@@ -295,9 +295,8 @@ def test_wake_cycle_survives_a_failing_hygiene_observe(tmp_path):
          patch("synlynk.maintainer.enforce_cycle_slas", return_value=[]), \
          patch("synlynk.maintainer.run_node_health_check", return_value={"status": "ok"}), \
          patch("synlynk.maintainer.run_hygiene_observe", side_effect=RuntimeError("git unavailable")):
-        result = run_maintainer_wake_cycle(str(tmp_path))
-
-    assert result["hygiene_observe"]["error"] == "git unavailable"
+        with pytest.raises(RuntimeError, match="git unavailable"):
+            run_maintainer_wake_cycle(str(tmp_path))
 
 
 def test_run_hygiene_observe_records_a_failed_run_when_collection_raises(
