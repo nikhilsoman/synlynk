@@ -89,7 +89,50 @@ def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
         d._run_loop()
     assert heartbeat.exists(), "heartbeat must still be recorded when reconcile raises"
     assert before <= float(heartbeat.read_text()) <= time.time()
+    # gh:#6176 PR review: token refresh is a separate, independently
+    # try/except-guarded statement later in the loop body (not inside the
+    # reconcile/heartbeat try), so it already ran on every tick regardless
+    # of reconcile's outcome even before this fix -- this assertion does
+    # not exercise a behavior this PR changed, it just documents that the
+    # fix does not regress it.
     assert token_refresh_calls, "token refresh must still run when reconcile raises"
+
+
+def test_loop_stops_on_emfile_during_heartbeat_write(tmp_path, monkeypatch, capsys):
+    """gh:#6176 PR review: splitting the heartbeat write into its own
+    try/except (so a raising reconcile no longer skips it) must not drop
+    the pre-existing EMFILE-specific handling that used to wrap the
+    heartbeat write together with reconcile and dispatch -- a heartbeat
+    write that fails with EMFILE must still log the reason and raise
+    SystemExit(1) rather than being swallowed by a bare `except Exception`.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: (lambda: {"watch_interval_seconds": 0}) if name == "load_config" else default)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+    monkeypatch.setattr(d, "_get_mtimes", lambda path: {})
+    monkeypatch.setattr(d, "_refresh_github_tokens", lambda: None)
+    monkeypatch.setattr(d, "_run_capability_watch_tick", lambda config: None)
+    monkeypatch.setattr(d, "_run_quota_calibration_tick", lambda config: None)
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", lambda: None)
+
+    def exploding_heartbeat():
+        raise OSError(daemon_mod.errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(d, "_record_heartbeat", exploding_heartbeat)
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: (_ for _ in ()).throw(AssertionError("dispatch must not run after heartbeat EMFILE")))
+
+    class FakeServer:
+        def __init__(self, *args): pass
+        def serve_forever(self): pass
+
+    monkeypatch.setattr("http.server.HTTPServer", FakeServer)
+    with pytest.raises(SystemExit) as excinfo:
+        d._run_loop()
+    assert excinfo.value.code == 1
+    assert "too many open files (EMFILE)" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("age,wedged", [(0, False), (300, True)])
