@@ -40,6 +40,58 @@ def test_loop_records_heartbeat_after_reconcile(tmp_path, monkeypatch):
     assert before <= float(heartbeat.read_text()) <= time.time()
 
 
+def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
+    """gh:#6176: a persistently-failing _reconcile_daemon_jobs() must not
+
+    block the dead-man's-switch heartbeat or GitHub token refresh for the
+    tick -- those are sequenced after it inside the same try block, so an
+    unguarded exception there (unlike every sibling step, which already has
+    its own try/except) silently skips both every tick until whatever is
+    raising is fixed, even though the daemon process itself stays alive.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    heartbeat = tmp_path / "daemon.heartbeat"
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: (lambda: {"watch_interval_seconds": 0}) if name == "load_config" else default)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+    monkeypatch.setattr(d, "_get_mtimes", lambda path: {})
+    token_refresh_calls = []
+    monkeypatch.setattr(d, "_refresh_github_tokens", lambda: token_refresh_calls.append(1))
+    d.token_refresh_interval_seconds = 0
+    monkeypatch.setattr(d, "_run_capability_watch_tick", lambda config: None)
+    monkeypatch.setattr(d, "_run_quota_calibration_tick", lambda config: None)
+    monkeypatch.setattr("synlynk.quota_capture.poll_once", lambda: None)
+
+    reconcile_calls = []
+
+    def exploding_reconcile():
+        reconcile_calls.append(1)
+        # Safety net: on unfixed code this raise is swallowed by the loop's
+        # broad outer except and the loop spins forever (reconcile is never
+        # given its own try/except), so bail out deterministically after a
+        # few ticks rather than hanging the test suite.
+        if len(reconcile_calls) >= 3:
+            raise KeyboardInterrupt()
+        raise RuntimeError("simulated persistent reconcile failure")
+
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", exploding_reconcile)
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
+
+    class FakeServer:
+        def __init__(self, *args): pass
+        def serve_forever(self): pass
+
+    monkeypatch.setattr("http.server.HTTPServer", FakeServer)
+    before = time.time()
+    with pytest.raises(KeyboardInterrupt):
+        d._run_loop()
+    assert heartbeat.exists(), "heartbeat must still be recorded when reconcile raises"
+    assert before <= float(heartbeat.read_text()) <= time.time()
+    assert token_refresh_calls, "token refresh must still run when reconcile raises"
+
+
 @pytest.mark.parametrize("age,wedged", [(0, False), (300, True)])
 def test_status_reports_heartbeat_age(tmp_path, monkeypatch, capsys, age, wedged):
     monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))

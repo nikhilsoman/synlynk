@@ -545,7 +545,11 @@ def test_synlynk_daemon_run_loop_survives_job_tick_exception(tmp_path, monkeypat
         pass
 
     assert len(reconcile_calls) >= 2
-    assert dispatch_calls == [4]
+    # gh:#6176: dispatch (like the heartbeat) now runs every tick regardless
+    # of whether reconcile raised that tick, so it fires on both the failing
+    # tick and the following one -- previously it was skipped on the
+    # failing tick because it shared reconcile's try block.
+    assert dispatch_calls == [4, 4]
     assert "transient reconciliation failure" in capsys.readouterr().err
 
 

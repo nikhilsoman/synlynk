@@ -1889,9 +1889,28 @@ class SynlynkDaemon(WatchDaemon):
                     self._run_quota_calibration_tick(config)
                 except Exception:
                     _traceback.print_exc()
+                # gh:#6176: _reconcile_daemon_jobs() and _dispatch_ready_jobs()
+                # get their own try/except (like every sibling tick step
+                # above) so a persistent failure in either one can no longer
+                # swallow the dead-man's-switch heartbeat and GitHub token
+                # refresh below -- previously those were sequenced after
+                # reconcile inside the same try, so a repeatedly-raising
+                # reconcile silently froze both every tick while the process
+                # itself stayed alive and the loop kept spinning.
                 try:
                     _reconcile_daemon_jobs()
-                    self._record_heartbeat()
+                except OSError as exc:
+                    if exc.errno == errno.EMFILE:
+                        print(
+                            f"  ✗ daemon loop stopping: too many open files (EMFILE): {exc}",
+                            file=sys.stderr,
+                        )
+                        raise SystemExit(1) from exc
+                    _traceback.print_exc()
+                except Exception:
+                    _traceback.print_exc()
+                self._record_heartbeat()
+                try:
                     launched = _dispatch_ready_jobs(max_parallel=max_parallel)
                 except OSError as exc:
                     if exc.errno == errno.EMFILE:
