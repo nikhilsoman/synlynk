@@ -100,11 +100,20 @@ def _host_auth_audit_events() -> list[dict]:
 
 
 def _estimate_target_diff_size(prompt: str) -> int:
-    """Infer a conservative changed-file count when dispatch metadata is absent."""
+    """Infer a changed-file count only from an explicit scope marker.
+
+    Bare phrases such as "14 files" describe a problem, not the work to do
+    (gh:#2218). Count a number only when it follows touching/modify/affecting
+    or "scope to".
+    """
     import re
 
     lower = (prompt or "").lower()
-    match = re.search(r"\b(\d+)(?:\s+|-\s*)(?:file|files|fichier)\b", lower)
+    match = re.search(
+        r"\b(?:touching|modifying|modify|affecting|scoped?\s+to)\s+"
+        r"(\d+)(?:\s+|-\s*)(?:file|files|fichier)\b",
+        lower,
+    )
     if match:
         return max(1, int(match.group(1)))
     if any(word in lower for word in ("large", "complex", "many files", "broad")):
