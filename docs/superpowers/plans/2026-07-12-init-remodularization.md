@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # `__init__.py` Re-modularization (Pass 2) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. This plan is written for a single Codex dispatch job (mirrors the original modularization, `job-421b7f01`) — do not split across multiple agents.
