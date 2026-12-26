@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # v0.12.0 Docs Refresh — Plan 2: Canonical HTML/PDF Doc Bundles Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
