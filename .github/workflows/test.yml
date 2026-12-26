@@ -108,7 +108,7 @@ jobs:
 
       - name: Install pytest & pytest-xdist
         if: steps.diff.outputs.bookkeeping_only != 'true'
-        run: pip install pytest pytest-xdist
+        run: pip install pytest pytest-xdist pytest-timeout
 
       - name: Syntax check
         if: steps.diff.outputs.bookkeeping_only != 'true'
@@ -130,6 +130,7 @@ jobs:
               sys.executable, "-m", "pytest", "-q", *test_paths,
               "-m", "not local_hardware and not performance and not soak",
               "-n", "4", "--dist", "loadfile", "--durations=25",
+              "--timeout=300", "--timeout-method=thread",
           ], check=True)
           PY
 
