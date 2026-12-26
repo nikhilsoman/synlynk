@@ -43,11 +43,18 @@ def test_loop_records_heartbeat_after_reconcile(tmp_path, monkeypatch):
 def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
     """gh:#6176: a persistently-failing _reconcile_daemon_jobs() must not
 
-    block the dead-man's-switch heartbeat or GitHub token refresh for the
-    tick -- those are sequenced after it inside the same try block, so an
-    unguarded exception there (unlike every sibling step, which already has
-    its own try/except) silently skips both every tick until whatever is
-    raising is fixed, even though the daemon process itself stays alive.
+    block the dead-man's-switch heartbeat for the tick -- the heartbeat
+    write used to be sequenced after reconcile inside the same try block,
+    so an unguarded exception there (unlike every sibling step, which
+    already has its own try/except) silently skipped the heartbeat every
+    tick until whatever is raising is fixed, even though the daemon
+    process itself stays alive. GitHub token refresh is a separate,
+    independently try/except-guarded statement later in the loop body, so
+    it was never blocked by reconcile raising -- this test also lets the
+    loop run a bounded number of ticks (instead of ending the first tick
+    via dispatch itself raising) so it can assert that later refresh step
+    still runs after a reconcile failure, not just the one-off refresh
+    before the loop starts.
     """
     monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
@@ -77,7 +84,11 @@ def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
         raise RuntimeError("simulated persistent reconcile failure")
 
     monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", exploding_reconcile)
-    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: (_ for _ in ()).throw(KeyboardInterrupt()))
+    # Dispatch must return normally here (not raise) so the loop actually
+    # reaches the later time-based token-refresh check within the same
+    # tick as a reconcile failure. reconcile's own safety net above still
+    # bounds the test deterministically after 3 ticks.
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: 0)
 
     class FakeServer:
         def __init__(self, *args): pass
@@ -89,13 +100,14 @@ def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
         d._run_loop()
     assert heartbeat.exists(), "heartbeat must still be recorded when reconcile raises"
     assert before <= float(heartbeat.read_text()) <= time.time()
-    # gh:#6176 PR review: token refresh is a separate, independently
-    # try/except-guarded statement later in the loop body (not inside the
-    # reconcile/heartbeat try), so it already ran on every tick regardless
-    # of reconcile's outcome even before this fix -- this assertion does
-    # not exercise a behavior this PR changed, it just documents that the
-    # fix does not regress it.
-    assert token_refresh_calls, "token refresh must still run when reconcile raises"
+    assert len(reconcile_calls) >= 2, "reconcile must keep running on later ticks too"
+    # token_refresh_calls[0] is the one-off refresh before the loop starts;
+    # anything beyond that happened inside a tick where reconcile had
+    # already raised, proving token refresh isn't blocked by it.
+    assert len(token_refresh_calls) > 1, (
+        "token refresh must run again during the loop, after a reconcile "
+        "failure, not just once before the loop starts"
+    )
 
 
 def test_loop_stops_on_emfile_during_heartbeat_write(tmp_path, monkeypatch, capsys):
