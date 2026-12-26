@@ -141,10 +141,51 @@ def test_review_estimate_does_not_count_digit_attached_to_file_text():
     from synlynk.status import estimate_dispatch_tokens
 
     attached = estimate_dispatch_tokens("review the 2file marker", "", "codex")
-    separated = estimate_dispatch_tokens("review 2 files", "", "codex")
+    separated = estimate_dispatch_tokens("review scope to 2 files", "", "codex")
 
     assert attached["target_diff_size"] == 1
     assert separated["target_diff_size"] == 2
+
+
+def test_problem_file_count_prose_does_not_inflate_diff_estimate():
+    """gh:#2218 — digits+'file' that describe a bug are not a scope marker."""
+    from synlynk.status import estimate_dispatch_tokens
+
+    prose = estimate_dispatch_tokens(
+        "review why the diff touched 14 files when it should have touched 2",
+        "",
+        "codex",
+        task_type="review",
+    )
+    scoped = estimate_dispatch_tokens(
+        "review scope to 2 files",
+        "",
+        "codex",
+        task_type="review",
+    )
+
+    assert prose["target_diff_size"] == 1
+    assert prose["input"] < scoped["input"] + 20_000 * 10
+    assert scoped["target_diff_size"] == 2
+
+
+def test_explicit_implement_task_type_ignores_review_keywords(db, tmp_path, monkeypatch):
+    """gh:#2233 — --task-type implement must not be reclassified from prompt text."""
+    from synlynk.dispatch import _dispatch_capacity_check
+
+    monkeypatch.chdir(tmp_path)
+    db.execute(
+        "INSERT OR REPLACE INTO harness_status "
+        "(harness_name, read_budget_tokens, write_budget_tokens, tool_budget_count) "
+        "VALUES (?,?,?,?)",
+        ("codex", 110_000, 16_000, 128),
+    )
+    db.commit()
+    prompt = "review the PR thoroughly; the bug report mentions 14 files"
+    result = _dispatch_capacity_check(
+        "codex", prompt, prompt, db, task_type="implement",
+    )
+    assert result["passed"] is True
 
 
 def test_get_avg_tool_calls_default():
