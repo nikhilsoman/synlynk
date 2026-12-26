@@ -128,12 +128,12 @@ def _run_auto_publish(
     import fcntl
     from pathlib import Path
 
-    git_dir = Path(_release_git(root, "rev-parse", "--absolute-git-dir").strip())
+    git_dir = Path(root) / _release_git(root, "rev-parse", "--git-common-dir").strip()
     with (git_dir / "synlynk-release.lock").open("a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as exc:
-            raise RuntimeError("Auto-publish is already running in this worktree") from exc
+            raise RuntimeError("Auto-publish is already running in this repository") from exc
         _publish_release_from_worktree(root, git_dir / "synlynk-release-pending", requested_version, minor,
                                        waivers, pr_mode, candidate)
 
@@ -149,14 +149,18 @@ def _publish_release_from_worktree(
         validate_local_release_tag,
     )
 
-    if _release_git(root, "branch", "--show-current").strip() != "main":
+    if not candidate and _release_git(root, "branch", "--show-current").strip() != "main":
         raise RuntimeError("Auto-publish requires the main release branch")
     if _release_git(root, "status", "--porcelain", "--untracked-files=all").strip():
         raise RuntimeError("Auto-publish requires a clean Git worktree before release generation")
 
     head = _release_git(root, "rev-parse", "HEAD").strip()
-    if candidate and head != candidate.commit_sha:
-        raise RuntimeError("HEAD changed after release approval verification")
+    if candidate:
+        if head != candidate.commit_sha:
+            raise RuntimeError("HEAD changed after release approval verification")
+        remote_main = _release_git(root, "ls-remote", "--exit-code", "origin", "refs/heads/main")
+        if remote_main.split() != [head, "refs/heads/main"]:
+            raise RuntimeError("Approved release commit does not match live origin main")
     base = head
     if pending.exists():
         base, version = pending.read_text(encoding="utf-8").split()
@@ -199,11 +203,11 @@ def _publish_release_from_worktree(
             raise
 
     validate_local_release_tag(version, repo_root=root)
-    try:
-        _release_git(root, "push", "--no-follow-tags", "origin",
-                     f"{candidate.commit_sha if candidate else 'HEAD'}:refs/heads/main")
-    except RuntimeError as exc:
-        raise RuntimeError(f"release branch push failed: {exc}") from exc
+    if not candidate:
+        try:
+            _release_git(root, "push", "--no-follow-tags", "origin", "HEAD:refs/heads/main")
+        except RuntimeError as exc:
+            raise RuntimeError(f"release branch push failed: {exc}") from exc
     tag_ok, tag_msg = create_and_push_git_tag(version, repo_root=root, push=True, candidate=candidate)
     if not tag_ok:
         raise RuntimeError(tag_msg)
