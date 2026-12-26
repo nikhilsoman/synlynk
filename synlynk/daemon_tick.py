@@ -1,10 +1,9 @@
 """Durable autonomy tick: the PR-flow pass, run from the daemon wake cycle.
 
-Until now the tick -- check open PRs, update BEHIND branches, dispatch a
-cross-harness review once CI is green, merge once approved and gated, report
-status -- lived in a session-only cron that expired after seven days. This
-module is the same pass with no session attached, hooked into the daemon's
-existing MAINTAINER/TPM wake cycle (GA autonomy ladder T8).
+Until now the tick -- check open PRs, dispatch a cross-harness review once CI
+is green, report status -- lived in a session-only cron that expired after
+seven days. This module is the same pass with no session attached, hooked
+into the daemon's existing MAINTAINER/TPM wake cycle (GA autonomy ladder T8).
 
 Design constraints, each pinned by a test in ``tests/test_daemon_tick.py``:
 
@@ -14,15 +13,25 @@ Design constraints, each pinned by a test in ``tests/test_daemon_tick.py``:
   every open PR and records what it *would* do, touching nothing. ``act`` has
   to be written into config explicitly; an unrecognised mode falls back to
   observe rather than failing open.
-* **Role tokens only.** Every GitHub write goes through
-  ``synlynk gh --role <role>`` with ``SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH=0``.
-  The tick never touches a personal token.
-* **Gates are not bypassed.** A merge is re-checked against
-  ``policy.json``'s merge authority immediately before it is performed, and a
-  PR is only merged when it is already approved and green -- the tick is a
-  scheduler for the existing gates, not a way around them.
-* **Cost-capped.** The only spending action (dispatching a review) is held
-  behind both a per-job and a per-day cap read from config.
+* **Role tokens only.** The one GitHub write the tick performs (dispatching a
+  review) goes through ``synlynk gh --role <role>`` /
+  ``synlynk dispatch --as-agent <role>`` with
+  ``SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH=0``. The tick never touches a personal
+  token.
+* **No autonomous merges or branch updates.** The tick classifies a PR as
+  ``update_branch``, ``merge`` or ``escalate`` and reports that classification,
+  but never performs the write itself -- updating a BEHIND branch and merging
+  stay with the qa/dev role flow (``synlynk pr check`` /
+  ``synlynk policy check-merge``), which re-checks the gates at the moment it
+  actually acts. The tick is a scheduler and reporter for that flow, not a
+  second path around it.
+* **Cost-capped, fail closed.** The only spending action (dispatching a
+  review) is held behind both a per-job and a per-day cap read from config.
+  When the day's recorded spend cannot be read at all (missing view, SQLite
+  error), the tick treats that as "cannot prove there's room" and refuses to
+  dispatch rather than defaulting to zero spent. Within one cycle, every
+  review already dispatched (or about to be) counts against the same day's
+  cap before the next candidate is evaluated.
 * **Idempotent across restarts.** State lives in ``sweep_runs``, not in
   memory: both the inter-cycle interval and the "did I already do this to
   this head SHA" check are derived from the ledger, so a daemon restart
@@ -41,12 +50,23 @@ from datetime import datetime, timezone
 
 TICK_ROLE = "tick"
 
+
+class CostUnavailableError(Exception):
+    """Raised when today's recorded spend cannot be read at all.
+
+    A query failure (missing ``cost_entries_effective`` view, locked/corrupt
+    database) must never be read as "nothing spent today" -- that would turn
+    an outage into unlimited autonomous spend. Callers must fail closed.
+    """
+
+
 MODE_OBSERVE = "observe"
 MODE_ACT = "act"
 _MODES = (MODE_OBSERVE, MODE_ACT)
 
-#: Actions that change something outside the ledger.
-_EFFECTFUL = ("update_branch", "dispatch_review", "merge")
+#: Actions the tick itself performs (everything else is reported only --
+#: `update_branch` and `merge` stay with the qa/dev role flow).
+_EFFECTFUL = ("dispatch_review",)
 #: Actions whose cost must clear the caps before they run.
 _SPENDING = ("dispatch_review",)
 
@@ -223,41 +243,48 @@ def _gh(args: list, *, role: str):
 # ---------------------------------------------------------------------------
 
 
-def _merge_authority_ok(role: str, repo_root: str) -> bool:
-    """Re-check policy.json merge authority immediately before merging."""
-    try:
-        from synlynk.policy import check_authority
-
-        result = check_authority("merge", role=role, repo_path=repo_root)
-    except Exception:
-        return False
-    return bool(result.allowed) and not getattr(result, "requires_approval", False)
-
-
 def _today(now: float | None = None) -> str:
     moment = datetime.fromtimestamp(now, tz=timezone.utc) if now else datetime.now(timezone.utc)
     return moment.date().isoformat()
 
 
 def daily_spend_usd(conn, *, today: str | None = None) -> float:
-    """Total recorded spend for one UTC day, from `cost_entries_effective`."""
+    """Total recorded spend for one UTC day, from `cost_entries_effective`.
+
+    Raises `CostUnavailableError` on any read failure (missing view, SQLite
+    error) instead of returning 0.0 -- an unreadable ledger is not evidence
+    that nothing was spent, and must not be treated as room to spend more.
+    """
     try:
+        from synlynk.db_schema import ensure_cost_entries_effective_view
+
+        ensure_cost_entries_effective_view(conn)
         row = conn.execute(
-            "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective WHERE session_date = ?",
+            "SELECT COALESCE(SUM(total_cost_usd), 0) FROM cost_entries_effective "
+            "WHERE session_date = ?",
             (today or _today(),),
         ).fetchone()
-    except Exception:
-        return 0.0
+    except Exception as exc:
+        raise CostUnavailableError(str(exc)) from exc
     return float(row[0] or 0.0) if row else 0.0
 
 
-def _cost_block(conn, cfg: dict, *, now: float | None) -> str | None:
-    """Return the cap that blocks a spending action, or None when clear."""
+def _cost_block(conn, cfg: dict, *, now: float | None, committed_usd: float = 0.0) -> str | None:
+    """Return the cap that blocks a spending action, or None when clear.
+
+    `committed_usd` is the estimated cost of spending actions already
+    planned-and-cleared earlier in this same cycle, so a second candidate
+    cannot pass the daily cap just because the first one's spend has not
+    been recorded to the ledger yet.
+    """
     estimate = float(cfg["review_cost_estimate_usd"])
     if estimate > float(cfg["max_cost_per_job_usd"]):
         return "per_job_cost_cap"
-    spent = daily_spend_usd(conn, today=_today(now))
-    if spent + estimate > float(cfg["max_cost_per_day_usd"]):
+    try:
+        spent = daily_spend_usd(conn, today=_today(now))
+    except CostUnavailableError:
+        return "cost_unavailable"
+    if spent + committed_usd + estimate > float(cfg["max_cost_per_day_usd"]):
         return "daily_cost_cap"
     return None
 
@@ -344,22 +371,22 @@ def _update_cycles(history: list[dict], pr: dict) -> int:
 
 
 def apply_action(action: str, pr: dict, *, repo: str, cfg: dict) -> bool:
-    """Perform one effectful action. Returns whether it succeeded."""
+    """Perform one effectful action. Returns whether it succeeded.
+
+    The tick only ever writes one thing: a review dispatch. Updating a
+    BEHIND/DIRTY branch and merging are reported (see `classify_pr`) but
+    never performed here -- they stay with the qa/dev role flow, which
+    re-checks the gates immediately before it acts.
+    """
     number = str(pr.get("number"))
-    if action == "update_branch":
-        return _gh(["pr", "update-branch", number, "--repo", repo],
-                   role=cfg["gh_role"]).returncode == 0
-    if action == "merge":
-        return _gh(["pr", "merge", number, "--repo", repo, "--squash"],
-                   role=cfg["gh_role"]).returncode == 0
     if action == "dispatch_review":
         env = dict(os.environ)
         env["SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH"] = "0"
         result = _dispatch_runner(
             ["synlynk", "dispatch", "--as-agent", cfg["review_role"],
              "--requires-gh-write", "--task",
-             f"Review pull request {number} in {repo}: run `synlynk pr check`, "
-             "post the review verdict, and merge it if every gate passes."],
+             f"Review pull request {number} in {repo}: run `synlynk pr check` "
+             "and post the review verdict."],
             capture_output=True, text=True, timeout=120, env=env,
         )
         return result.returncode == 0
@@ -412,6 +439,10 @@ def _run_cycle(conn, cfg: dict, *, repo_root: str, repo: str | None, now: float)
 
     planned: list[dict] = []
     applied: list[dict] = []
+    # Estimated spend of every spending action already cleared earlier in
+    # this cycle, so a second review dispatch candidate sees the first
+    # one's cost even though nothing has hit `cost_entries` yet.
+    cycle_committed_usd = 0.0
 
     with sweep_cycle(
         conn, role=TICK_ROLE, cycle_id=cycle_id, on_error="log",
@@ -437,14 +468,16 @@ def _run_cycle(conn, cfg: dict, *, repo_root: str, repo: str | None, now: float)
                 "blocked": None,
             }
             entry["blocked"] = _blocking_gate(conn, cfg, pr, action, history,
-                                              repo_root=repo_root, now=now)
+                                              now=now, committed_usd=cycle_committed_usd)
+            if action in _SPENDING and entry["blocked"] is None:
+                cycle_committed_usd += float(cfg["review_cost_estimate_usd"])
             if (mode == MODE_ACT and action in _EFFECTFUL and entry["blocked"] is None
                     and apply_action(action, pr, repo=repo, cfg=cfg)):
                 entry["applied"] = True
                 applied.append(entry)
                 run.add_effects(1)
                 # Keep in-cycle history current so a second PR in the same
-                # cycle sees this pass's update-branch count.
+                # cycle sees this pass's dispatch_review count.
                 history.append(entry)
             planned.append(entry)
 
@@ -455,7 +488,7 @@ def _run_cycle(conn, cfg: dict, *, repo_root: str, repo: str | None, now: float)
 
 
 def _blocking_gate(conn, cfg: dict, pr: dict, action: str, history: list[dict], *,
-                   repo_root: str, now: float) -> str | None:
+                   now: float, committed_usd: float = 0.0) -> str | None:
     """Name the gate that stops this action, or None when it is clear.
 
     Evaluated in observe mode too, so the audit record shows not just what the
@@ -466,11 +499,9 @@ def _blocking_gate(conn, cfg: dict, pr: dict, action: str, history: list[dict], 
     if _already_applied(history, pr, action):
         return "already_applied"
     if action in _SPENDING:
-        cost_block = _cost_block(conn, cfg, now=now)
+        cost_block = _cost_block(conn, cfg, now=now, committed_usd=committed_usd)
         if cost_block:
             return cost_block
-    if action == "merge" and not _merge_authority_ok(cfg["gh_role"], repo_root):
-        return "merge_authority"
     return None
 
 

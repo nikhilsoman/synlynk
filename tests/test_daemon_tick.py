@@ -156,9 +156,8 @@ def test_held_pr_is_skipped():
 
 
 def _run(conn, monkeypatch, prs, *, mode="observe", gh=None, dispatch=None,
-         config=None, now=1_000_000.0, authority=True):
+         config=None, now=1_000_000.0):
     monkeypatch.setattr(daemon_tick, "list_open_prs", lambda **kw: prs)
-    monkeypatch.setattr(daemon_tick, "_merge_authority_ok", lambda role, repo_root: authority)
     if gh is not None:
         monkeypatch.setattr(daemon_tick, "_gh_runner", gh)
     if dispatch is not None:
@@ -196,39 +195,33 @@ def test_observe_mode_does_not_dispatch_reviews(conn, monkeypatch):
 # --------------------------------------------------------------------------
 
 
-def test_act_mode_merges_through_the_role_token(conn, monkeypatch):
+def test_act_mode_never_merges_directly(conn, monkeypatch):
+    """Merging stays with the qa/dev role flow; the tick only reports it."""
     gh = FakeRunner()
     result = _run(conn, monkeypatch, [_pr()], mode="act", gh=gh)
-    assert [a["action"] for a in result["applied"]] == ["merge"]
-    argv = gh.calls[0]
-    assert argv[:4] == ["synlynk", "gh", "--role", daemon_tick.DEFAULT_TICK_CONFIG["gh_role"]]
-    assert "merge" in argv
+    assert [p["action"] for p in result["planned"]] == ["merge"]
+    assert result["applied"] == []
+    assert gh.calls == []
 
 
-def test_act_mode_never_uses_host_github_auth(conn, monkeypatch):
+def test_act_mode_never_updates_a_behind_branch_directly(conn, monkeypatch):
+    """Branch updates stay with the qa/dev role flow; the tick only reports it."""
+    gh = FakeRunner()
+    result = _run(conn, monkeypatch, [_pr(merge_state="BEHIND")], mode="act", gh=gh)
+    assert [p["action"] for p in result["planned"]] == ["update_branch"]
+    assert result["applied"] == []
+    assert gh.calls == []
+
+
+def test_act_mode_never_uses_host_github_auth_for_review_dispatch(conn, monkeypatch):
     captured = {}
 
     def runner(argv, **kwargs):
         captured["env"] = kwargs.get("env") or {}
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    _run(conn, monkeypatch, [_pr()], mode="act", gh=runner)
+    _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=runner)
     assert captured["env"].get("SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH") == "0"
-
-
-def test_merge_is_blocked_when_policy_authority_denies_it(conn, monkeypatch):
-    gh = FakeRunner()
-    result = _run(conn, monkeypatch, [_pr()], mode="act", gh=gh, authority=False)
-    assert [a["action"] for a in result["applied"]] == []
-    assert result["planned"][0]["blocked"] == "merge_authority"
-    assert gh.calls == []
-
-
-def test_act_mode_updates_a_behind_branch(conn, monkeypatch):
-    gh = FakeRunner()
-    result = _run(conn, monkeypatch, [_pr(merge_state="BEHIND")], mode="act", gh=gh)
-    assert [a["action"] for a in result["applied"]] == ["update_branch"]
-    assert "update-branch" in " ".join(gh.argv_strings())
 
 
 def test_act_mode_dispatches_a_cross_harness_review(conn, monkeypatch):
@@ -236,6 +229,13 @@ def test_act_mode_dispatches_a_cross_harness_review(conn, monkeypatch):
     result = _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=dispatch)
     assert [a["action"] for a in result["applied"]] == ["dispatch_review"]
     assert "dispatch" in " ".join(dispatch.argv_strings())
+
+
+def test_review_dispatch_prompt_does_not_instruct_a_merge(conn, monkeypatch):
+    dispatch = FakeRunner()
+    _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=dispatch)
+    task_text = " ".join(dispatch.argv_strings())
+    assert "merge" not in task_text.lower()
 
 
 # --------------------------------------------------------------------------
@@ -277,11 +277,51 @@ def test_per_job_cap_blocks_a_review_dispatch(conn, monkeypatch):
     assert result["planned"][0]["blocked"] == "per_job_cost_cap"
 
 
-def test_cost_cap_does_not_block_a_zero_cost_merge(conn, monkeypatch):
+def test_cost_cap_does_not_block_a_non_spending_action(conn, monkeypatch):
+    """The cost cap only gates spending actions; merge/update_branch aren't one."""
     _log_cost(conn, 999.0, daemon_tick._today(1_000_000.0))
-    gh = FakeRunner()
-    result = _run(conn, monkeypatch, [_pr()], mode="act", gh=gh)
-    assert [a["action"] for a in result["applied"]] == ["merge"]
+    result = _run(conn, monkeypatch, [_pr()], mode="act")
+    assert result["planned"][0]["action"] == "merge"
+    assert result["planned"][0]["blocked"] is None
+
+
+def test_cost_unavailable_blocks_a_review_dispatch_instead_of_defaulting_to_zero(
+    conn, monkeypatch
+):
+    def _boom(*args, **kwargs):
+        raise daemon_tick.CostUnavailableError("cost_entries_effective missing")
+
+    monkeypatch.setattr(daemon_tick, "daily_spend_usd", _boom)
+    dispatch = FakeRunner()
+    result = _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=dispatch)
+    assert result["applied"] == []
+    assert result["planned"][0]["blocked"] == "cost_unavailable"
+    assert dispatch.calls == []
+
+
+def test_daily_spend_usd_fails_closed_when_the_ledger_cannot_be_read():
+    """A query failure must raise, never silently report zero spend."""
+    raw = sqlite3.connect(":memory:")
+    try:
+        with pytest.raises(daemon_tick.CostUnavailableError):
+            daemon_tick.daily_spend_usd(raw, today="2026-12-26")
+    finally:
+        raw.close()
+
+
+def test_two_review_dispatches_in_one_cycle_share_the_daily_cap(conn, monkeypatch):
+    """A second candidate must see the first one's committed spend this cycle."""
+    dispatch = FakeRunner()
+    result = _run(
+        conn, monkeypatch,
+        [_pr(number=1, approved=False, head="sha-1"),
+         _pr(number=2, approved=False, head="sha-2")],
+        mode="act", dispatch=dispatch,
+        config={"max_cost_per_day_usd": 1.0, "review_cost_estimate_usd": 1.0},
+    )
+    assert [a["action"] for a in result["applied"]] == ["dispatch_review"]
+    assert len(dispatch.calls) == 1
+    assert [p["blocked"] for p in result["planned"]] == [None, "daily_cost_cap"]
 
 
 # --------------------------------------------------------------------------
@@ -302,35 +342,40 @@ def test_tick_runs_again_once_the_interval_elapses(conn, monkeypatch):
     assert again["ran"] is True
 
 
-def test_the_same_merge_is_not_applied_twice_across_restarts(conn, monkeypatch):
-    gh = FakeRunner()
-    first = _run(conn, monkeypatch, [_pr()], mode="act", gh=gh, now=1_000_000.0)
-    assert [a["action"] for a in first["applied"]] == ["merge"]
+def test_the_same_review_dispatch_is_not_applied_twice_across_restarts(conn, monkeypatch):
+    dispatch = FakeRunner()
+    first = _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=dispatch,
+                 now=1_000_000.0)
+    assert [a["action"] for a in first["applied"]] == ["dispatch_review"]
 
     # A restart loses in-memory state; the ledger in state.db must not.
-    second = _run(conn, monkeypatch, [_pr()], mode="act", gh=gh, now=1_000_000.0 + 1_000)
+    second = _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=dispatch,
+                  now=1_000_000.0 + 1_000)
     assert second["applied"] == []
     assert second["planned"][0]["blocked"] == "already_applied"
-    assert len(gh.calls) == 1
+    assert len(dispatch.calls) == 1
 
 
 def test_a_new_head_sha_is_actionable_again(conn, monkeypatch):
-    gh = FakeRunner()
-    _run(conn, monkeypatch, [_pr(head="sha-1")], mode="act", gh=gh, now=1_000_000.0)
-    second = _run(conn, monkeypatch, [_pr(head="sha-2")], mode="act", gh=gh,
-                  now=1_000_000.0 + 1_000)
-    assert [a["action"] for a in second["applied"]] == ["merge"]
+    dispatch = FakeRunner()
+    _run(conn, monkeypatch, [_pr(approved=False, head="sha-1")], mode="act", dispatch=dispatch,
+         now=1_000_000.0)
+    second = _run(conn, monkeypatch, [_pr(approved=False, head="sha-2")], mode="act",
+                  dispatch=dispatch, now=1_000_000.0 + 1_000)
+    assert [a["action"] for a in second["applied"]] == ["dispatch_review"]
 
 
-def test_update_branch_escalates_after_two_recorded_cycles(conn, monkeypatch):
-    gh = FakeRunner()
-    for index in range(2):
-        _run(conn, monkeypatch, [_pr(merge_state="BEHIND", head=f"sha-{index}")],
-             mode="act", gh=gh, now=1_000_000.0 + index * 1_000)
-    third = _run(conn, monkeypatch, [_pr(merge_state="BEHIND", head="sha-9")],
-                 mode="act", gh=gh, now=1_000_000.0 + 9_000)
-    assert [p["action"] for p in third["planned"]] == ["escalate"]
-    assert len(gh.calls) == 2
+def test_update_branch_is_reported_every_cycle_since_the_tick_never_applies_it(
+    conn, monkeypatch
+):
+    """Without the tick performing update-branch itself, the retry-cap counter
+    it feeds (derived from *applied* history) never advances -- the retry
+    cap lives in the qa/dev role flow now, not here."""
+    for index in range(3):
+        result = _run(conn, monkeypatch, [_pr(merge_state="BEHIND", head=f"sha-{index}")],
+                       mode="act", now=1_000_000.0 + index * 1_000)
+        assert [p["action"] for p in result["planned"]] == ["update_branch"]
+        assert result["applied"] == []
 
 
 # --------------------------------------------------------------------------
@@ -367,7 +412,8 @@ def test_observe_cycle_records_no_effects(conn, monkeypatch):
 def test_act_cycle_records_its_effects(conn, monkeypatch):
     from synlynk.cycle_sla import latest_sweep_run
 
-    _run(conn, monkeypatch, [_pr()], mode="act", gh=FakeRunner(), now=1_000_000.0)
+    _run(conn, monkeypatch, [_pr(approved=False)], mode="act", dispatch=FakeRunner(),
+         now=1_000_000.0)
     assert latest_sweep_run(conn, role=daemon_tick.TICK_ROLE)["effect_count"] == 1
 
 
