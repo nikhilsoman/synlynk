@@ -153,6 +153,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `jobs reap` (secondary) — execute
 - `jobs reconcile` (secondary) — execute
 - `jobs cleanup-resolve` (secondary) — execute
+- `jobs label-eval` (secondary) — execute
 - `gc` (secondary) — sustain
 - `schedule` (primary) — execute
 - `tpm sweep` (primary) — execute
