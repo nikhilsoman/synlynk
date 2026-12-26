@@ -235,3 +235,20 @@ def test_renewal_and_promotion_are_owner_only(tmp_path):
         _auth(conn, envelope_id, rung=1)
     cut = _auth(conn, envelope_id, rung=2)
     assert cut["status"] == "cut"
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), "abc", None])
+def test_invalid_reservation_amounts_refuse(tmp_path, bad):
+    conn = connect(tmp_path / "state.db")
+    envelope_id = _open(conn, spend_cap_usd=10)
+    with pytest.raises(EnvelopeRefused, match="invalid_amount"):
+        reserve_spend(conn, envelope_id, bad, owner_secret="owner-secret", now=_now())
+
+
+@pytest.mark.parametrize("bad", [-1.0, float("nan"), float("inf"), "abc", None])
+def test_invalid_release_cost_refuses_without_recording(tmp_path, bad):
+    conn = connect(tmp_path / "state.db")
+    envelope_id = _open(conn, spend_cap_usd=10)
+    with pytest.raises(EnvelopeRefused, match="invalid_amount"):
+        _auth(conn, envelope_id, cost_usd=bad)
+    assert release_rows(conn, envelope_id) == []

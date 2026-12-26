@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import math
 import sqlite3
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -162,7 +163,7 @@ def create_envelope(
 def reserve_spend(conn, envelope_id: int, amount: float, *, owner_secret: str, now: datetime) -> None:
     row = _load(conn, envelope_id)
     _require_operable(row, owner_secret, now)
-    amount = float(amount)
+    amount = _require_valid_amount(amount)
     if row["spent_usd"] + row["reserved_usd"] + amount > row["spend_cap_usd"]:
         raise EnvelopeRefused("over_budget")
     conn.execute(
@@ -187,6 +188,7 @@ def authorize_release(
     orphan_lease_recurrence: bool = False,
     scorecard_stale: bool = False,
 ) -> dict:
+    cost_usd = _require_valid_amount(cost_usd)
     row = _load(conn, envelope_id)
     _require_operable(row, owner_secret, now)
     _apply_freeze_signals(
@@ -313,6 +315,17 @@ def release_rows(conn, envelope_id: int) -> list[dict]:
         (envelope_id,),
     ).fetchall()
     return [dict(row) for row in rows]
+
+
+def _require_valid_amount(value) -> float:
+    """Fail closed on non-numeric, non-finite or negative monetary amounts."""
+    try:
+        amount = float(value)
+    except (TypeError, ValueError):
+        raise EnvelopeRefused("invalid_amount") from None
+    if not math.isfinite(amount) or amount < 0:
+        raise EnvelopeRefused("invalid_amount")
+    return amount
 
 
 def _canonical(*, scope, rung, workspaces, operations, spend_cap_usd, expires_at, daily_release_cap) -> str:
