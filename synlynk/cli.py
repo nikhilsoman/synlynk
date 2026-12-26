@@ -1651,6 +1651,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         dest="all_projects",
         help="Scan every ~/.synlynk/projects/*/state.db (default: current project only)",
     )
+    jobs_sub.add_parser(
+        "label-eval",
+        help="Print observe-only terminal label sample, contradiction, and mismatch rate",
+    )
 
     relay_parser = subparsers.add_parser("relay", help="Relay event broker commands")
     relay_sub = relay_parser.add_subparsers(dest="relay_action")
@@ -3783,6 +3787,14 @@ def _dispatch_command(argv=None) -> None:
                 accept_risk=getattr(args, "accept_risk", False),
                 reason=getattr(args, "reason", None),
             ))
+        elif getattr(args, "jobs_cmd", None) == "label-eval":
+            from synlynk.db import _get_db
+            from synlynk.label_eval import cmd_jobs_label_eval
+            label_conn = _get_db()
+            try:
+                raise SystemExit(cmd_jobs_label_eval(label_conn, os.getcwd()))
+            finally:
+                label_conn.close()
         else:
             cmd_jobs(all_jobs=getattr(args, "all_jobs", False),
                      watch=getattr(args, "watch", False),
