@@ -87,6 +87,8 @@ panel: [claude, codex, agy, grok]
 status: approved
 ---
 
+> **Note:** the schedule reproduced below is historical. The mobile verification fix pass was later moved ahead of the replay trials (see the design spec and plan, which govern).
+
 ## Topic
 Review the roadmap proposal in gh:#6197 (autonomy-gated ladder to GA by 3 Jan 2027 for a pilot on 4 Jan). Judge: (1) feasibility of the 8-day, 5-rung plan with the revised pre-GA scope (WINGMAN L1, Native Skill minimal subset, mobile domain pack with replay/calibration), (2) ordering and what to cut or pull forward, (3) scorecard metrics and promotion gates, (4) standing release envelope risks, (5) GA go/no-go criteria. Full proposal text: ## Summary
 Draft roadmap to GA by 3 Jan 2027 as a stable daily driver for the first external pilot (starts the next day), reached through 8 daily releases (27 Dec to 3 Jan). Each release adds measured autonomy, speed, capability or devex. The owner role shrinks to a standing release envelope (decided in the interactive session). Public announcement is out of scope for the GA date; a pilot-grade public surface ships by GA and the full rebuild follows. This supersedes the cadence table in #6196 (that issue stays open for the owner to close).
