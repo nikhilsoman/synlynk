@@ -53,7 +53,8 @@ SWEEP_RUNS_SCHEMA = (
         finished_at  TEXT,
         outcome      TEXT NOT NULL,
         effect_count INTEGER NOT NULL DEFAULT 0,
-        error        TEXT
+        error        TEXT,
+        findings     TEXT
     )""",
     """CREATE UNIQUE INDEX IF NOT EXISTS idx_sweep_runs_role_cycle
         ON sweep_runs(role, cycle_id)""",

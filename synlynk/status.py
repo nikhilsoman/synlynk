@@ -461,6 +461,9 @@ def cmd_status(
             db_conn = None
 
     config = load_config()
+    from synlynk.cycle_sla import format_sweep_health, sweep_health
+
+    sweeps = sweep_health(db_conn, config) if db_conn is not None else []
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
     # Annotate fleet operability tier (Supported / Proven / Experimental / …)
@@ -499,8 +502,12 @@ def cmd_status(
         capability_reassessment=reassessment,
         host_auth_events=host_auth_events,
     )
-    if not json_output:
-        extra_lines = []
+    if json_output:
+        payload = json.loads(output)
+        payload["sweeps"] = sweeps
+        output = json.dumps(payload, indent=2)
+    else:
+        extra_lines = ["Sweep health:", *(format_sweep_health(row) for row in sweeps)]
         if reassessment["overdue"]:
             extra_lines.append(
                 "⚠ capability sweep overdue - run `synlynk capability sweep --story <linked-story-id>` "
