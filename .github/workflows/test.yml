@@ -7,7 +7,7 @@ on:
     # so matrix-plan below keeps the full four-leg matrix.
     tags: ["v*"]
   pull_request:
-    branches: [main, unstable]
+    branches: [main, unstable, "epic/**"]
   workflow_dispatch: {}
 
 jobs:
