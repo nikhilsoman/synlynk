@@ -37,6 +37,50 @@ def test_dispatch_rejects_oversized_assembled_prompt_before_spawn(project_dir, i
     conn.close()
 
 
+def test_dispatch_capacity_rejection_releases_coordinator_claim_for_retry(project_dir, isolated_db, monkeypatch):
+    """gh:#6194: a story-scoped dispatch rejected by the capacity preflight
+    (which runs after the coordinator attempt is already admitted) must not
+    leave that attempt 'active' — otherwise an immediate retry on the same
+    story is blocked by the ux_attempts_active unique index.
+    """
+    import synlynk.dispatch as dispatch_mod
+    from synlynk import coordinator
+
+    monkeypatch.setattr(dispatch_mod, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_preflight_dispatch", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(dispatch_mod, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True})
+    monkeypatch.setattr(sl, "_dispatch_capability_preflight", lambda *a, **kw: {"passed": True}, raising=False)
+    monkeypatch.setattr(dispatch_mod, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000)
+    monkeypatch.setattr(sl, "_format_prompt_for_agent", lambda *a, **kw: "pack " * 160_000, raising=False)
+
+    conn = sl._get_db()
+    conn.execute("INSERT INTO stories (story_id) VALUES ('story-capacity-retry')")
+    conn.commit()
+
+    with pytest.raises(RuntimeError, match="CAPACITY_EXCEEDED_INPUT|input tokens"):
+        dispatch_mod.dispatch_agent(
+            "codex", "implement a feature", story_id="story-capacity-retry",
+            force_agent=True, context_mode="none", job_id="job-capacity-retry-test",
+            db_conn=conn,
+        )
+
+    leaked = conn.execute(
+        """SELECT COUNT(*) FROM attempts a
+           JOIN work_item_aliases al ON al.work_item_id=a.work_item_id
+           WHERE al.alias='story-capacity-retry' AND al.kind='story'
+             AND a.purpose='build' AND a.status='active'"""
+    ).fetchone()[0]
+    assert leaked == 0, "rejected dispatch left an active coordinator attempt behind"
+
+    retry = coordinator.gate_dispatch(
+        conn, alias="story-capacity-retry", owner_session="retry-session",
+        request_key="retry-key", role="dev", purpose="build", harness="codex",
+        legacy_story=True,
+    )
+    assert retry["admitted"] is True
+    conn.close()
+
+
 @pytest.mark.parametrize("mode", ["none", "task", "full"])
 def test_dispatch_uses_final_prompt_with_stale_snapshot_and_truncated_context(project_dir, isolated_db, monkeypatch, mode):
     import synlynk.dispatch as dispatch_mod
