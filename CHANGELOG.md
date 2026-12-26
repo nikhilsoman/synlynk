@@ -9,6 +9,23 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.4] - 2026-12-26
+### Added
+- feat: epic integration branch support, `dispatch --base epic/<name>` and `synlynk epic open|rollup` (#6207)
+- feat: observe-only terminal label mismatch report, `synlynk jobs label-eval` (#6205)
+- ci: run tests on PRs into epic/** branches (#6206)
+
+### Fixed
+- fix: daemon heartbeat freeze when reconcile raises (gh:#6176) (#6202)
+- fix: release coordinator attempt when capacity preflight rejects dispatch (gh:#6194) (#6204)
+- fix: stop prompt wording from inflating dispatch token estimates (#6201)
+- fix: coalesce NULL actual_usd in check_budgets Payment Models rollup (#6199)
+
+### Documentation
+- docs: GA autonomy ladder spec, plan and DECIDE record (gh:#6197) (#6200)
+- docs: regenerate v0.41.3 docs bundle PDFs (#6193)
+- docs: codify release roles (pm cuts, dev prepares, qa merges and publishes) (#6189)
+
 ## [v0.41.3] - 2026-12-26
 ### Added
 - feat(charters): sweep roles must declare archetype and SFIA category/level (S3) (#6180)
