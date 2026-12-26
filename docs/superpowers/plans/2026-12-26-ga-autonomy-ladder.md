@@ -22,7 +22,7 @@
 - [ ] **Prep:** envelope design in an issue body; fleet-upgrade dry-run on the first workspace (#2154). **Public:** pilot onboarding outline; docs inventory against `COMMAND_TAXONOMY`.
 
 ## Release v0.41.5 (12-28, rung 0 to 1 Envelope and lanes)
-- [ ] **T7 standing release envelope.** Extend `approval_tickets`: scope, rung, named workspaces, permitted operations, cumulative spend including reservations, expiry. Fails closed. Auto-freeze on red main, orphan-lease recurrence, stale scorecard, exhausted budget. Kill switch with tested rollback; per-day release cap; duplicate-release prevention across restarts; auditable release record. Excludes policy, security, merge authority and destructive upgrades. Renewal and promotion owner-only.
+- [ ] **T7 standing release envelope.** Extend `approval_tickets`: scope, rung, named workspaces, permitted operations, cumulative spend including reservations, expiry. Fails closed. Auto-freeze on red main, orphan-lease recurrence, stale scorecard, exhausted budget. Requires an owner-signed envelope (signature verified before any release is cut; unsigned or expired envelopes fail closed) and automatic rollback on a failed release or freeze trigger, each covered by a test. Kill switch with tested rollback; per-day release cap; duplicate-release prevention across restarts; auditable release record. Excludes policy, security, merge authority and destructive upgrades. Renewal and promotion owner-only.
 - [ ] **T8 tick in the daemon wake cycle.** Move the tick out of the session cron into the MAINTAINER/TPM wake cycle.
 - [ ] **T9 epic branch and roll-up flow.** `epic/<name>` branches, lane PRs target the epic branch, one roll-up PR to `main`; CI trigger for epic branches (#5821).
 - [ ] **T10 non-destructive fleet upgrade** (#2154, #4916): dry-run, rollback, one workspace at a time; adopt rxcc.
@@ -34,7 +34,7 @@
 - [ ] **T13 TPM slotting patches** and **T14 PM sweep guard.**
 - [ ] **T15 workspace adoption:** vdowrx and hitchcock, non-destructive, one at a time.
 - [ ] **T16 Codex CLI gateway smoke test** with a soft-fail generic profile.
-- [ ] **T17 mobile pack replay trials start** (#6033, #6077; $15 cap; requires the #6077 plan and the verification fix pass).
+- [ ] **T17 mobile pack replay trials start** (#6033, #6077; $15 cap). Depends on the #6077 plan and the verification fix pass: the fix pass (first part of T23) is pulled forward to land before T17 starts; T17 is skipped for the day, not run on an unfixed pack, if it has not landed.
 - [ ] **Prep:** gateway provider profile design. **Public:** Codex CLI plugin and skill pack draft.
 
 ## Release v0.42.0 (12-30, rung 2 Gateway)
@@ -47,7 +47,7 @@
 
 ## Release v0.42.1 (12-31, rung 2 Measured)
 - [ ] **T22 WINGMAN L1** (#6083, #6155), only if T11 merged.
-- [ ] **T23 mobile pack verification fix pass and replay results** (#6033, #6077).
+- [ ] **T23 mobile pack replay results** (#6033, #6077). The verification fix pass is a prerequisite of T17 and is delivered before it.
 - [ ] **T24 capability and cost metric; continuous-eval first slice; scheduler promotion decision.**
 - [ ] **T25 adopt ccmyca; first multi-workspace scorecard.**
 - [ ] **Public:** plugin packaging.
