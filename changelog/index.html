@@ -45,6 +45,22 @@
 Versioning follows <a href="https://semver.org/spec/v2.0.0.html">Semantic Versioning</a>.</p>
 <hr>
 <h2><a href="https://github.com/nikhilsoman/synlynk/compare/v0.3.0...HEAD">Unreleased</a></h2>
+<div class="changelog-version-header"><span class="changelog-version">vv0.41.4</span><span class="changelog-date">2026-12-26</span></div>
+<h3 class="tag-added">Added</h3>
+- feat: epic integration branch support, `dispatch --base epic/<name>` and `synlynk epic open|rollup` (#6207)
+- feat: observe-only terminal label mismatch report, `synlynk jobs label-eval` (#6205)
+- ci: run tests on PRs into epic/** branches (#6206)
+<h3 class="tag-fixed">Fixed</h3>
+- fix: daemon heartbeat freeze when reconcile raises (gh:#6176) (#6202)
+- fix: release coordinator attempt when capacity preflight rejects dispatch (gh:#6194) (#6204)
+- fix: stop prompt wording from inflating dispatch token estimates (#6201)
+- fix: coalesce NULL actual_usd in check_budgets Payment Models rollup (#6199)
+<h3>Documentation</h3>
+<ul>
+<li>docs: GA autonomy ladder spec, plan and DECIDE record (gh:#6197) (#6200)</li>
+<li>docs: regenerate v0.41.3 docs bundle PDFs (#6193)</li>
+<li>docs: codify release roles (pm cuts, dev prepares, qa merges and publishes) (#6189)</li>
+</ul>
 <div class="changelog-version-header"><span class="changelog-version">vv0.41.3</span><span class="changelog-date">2026-12-26</span></div>
 <h3 class="tag-added">Added</h3>
 - feat(charters): sweep roles must declare archetype and SFIA category/level (S3) (#6180)
