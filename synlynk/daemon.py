@@ -1398,6 +1398,16 @@ class SynlynkDaemon(WatchDaemon):
             _traceback.print_exc()
 
         try:
+            # GA autonomy ladder T8: the PR-flow tick used to live in a
+            # session-only cron that expired after 7 days. It is opt-in and
+            # observe-only unless .synlynk/config.json enables act mode.
+            from synlynk.daemon_tick import tick_wake_hook
+            tick_wake_hook()
+        except Exception as exc:
+            errors.append(f"daemon_tick: {exc}")
+            _traceback.print_exc()
+
+        try:
             from contextlib import closing
             from synlynk import _get_db, coordinator
 
