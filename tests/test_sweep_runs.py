@@ -5,6 +5,7 @@ that a failing cycle is never swallowed. No sweep close/edit behaviour is
 exercised here.
 """
 
+import json
 import sqlite3
 
 import pytest
@@ -242,6 +243,7 @@ def test_migration_creates_sweep_runs_table():
     from synlynk.migrations.runner import MIGRATIONS
 
     assert MIGRATION in MIGRATIONS
+    # later migrations may extend the table; m0053 must still create it
     assert MIGRATION.version <= max(item.version for item in MIGRATIONS)
 
     connection = sqlite3.connect(":memory:")
@@ -264,4 +266,37 @@ def test_migration_creates_sweep_runs_table():
         "outcome",
         "effect_count",
         "error",
+        "findings",
     }
+
+
+def test_record_sweep_run_stores_findings_as_json(conn):
+    record_sweep_run(
+        conn,
+        role="maintainer",
+        cycle_id="cycle-findings",
+        started_at=1_000.0,
+        finished_at=1_001.0,
+        outcome=SWEEP_OUTCOME_NO_CHANGE,
+        findings=[{"check": "fetch", "kind": "fetch_stale", "action": "none"}],
+    )
+
+    row = latest_sweep_run(conn, role="maintainer")
+    assert json.loads(row["findings"]) == [
+        {"check": "fetch", "kind": "fetch_stale", "action": "none"}
+    ]
+
+
+def test_sweep_cycle_records_findings_without_counting_them_as_effects(conn, tmp_path):
+    with sweep_cycle(
+        conn,
+        role="maintainer",
+        cycle_id="cycle-observe",
+        sentinel_path=str(tmp_path / "sentinel.md"),
+    ) as recorder:
+        recorder.add_findings([{"check": "main_alignment", "kind": "main_behind"}])
+
+    row = latest_sweep_run(conn, role="maintainer")
+    assert row["outcome"] == SWEEP_OUTCOME_NO_CHANGE
+    assert row["effect_count"] == 0
+    assert json.loads(row["findings"])[0]["kind"] == "main_behind"

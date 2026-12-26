@@ -10,6 +10,7 @@ from typing import List, Optional, Tuple
 
 from synlynk.autonomy import AutonomyLevel, get_agent_autonomy_level
 from synlynk.cycle_sla import enforce_cycle_slas
+from synlynk.maintainer_hygiene import run_hygiene_observe
 from synlynk.maintainer_taxonomy import cluster_keywords, remediation_topics
 from synlynk.node_health import run_node_health_check
 from synlynk.sentinel import _iter_sentinel_alerts, _normalize_sentinel_severity
@@ -1163,6 +1164,21 @@ def _run_maintainer_wake(repo_root, run) -> dict:
         )
     except Exception as exc:
         results["worktree_hygiene"] = {"error": str(exc)}
+
+    # Hygiene observe (v0.41.3, S6): fetch currency, stale branches and main
+    # alignment are reported onto this cycle's sweep run row. Report-only --
+    # nothing is fetched, pruned, deleted or pushed; acting is v0.41.4 work.
+    # A failure propagates so the enclosing sweep cycle records itself failed.
+    if os.path.exists(os.path.join(repo_root, ".git")):
+        results["hygiene_observe"] = run_hygiene_observe(
+            repo_root=repo_root,
+            cycle_id=run.cycle_id,
+            config=maintainer_cfg,
+            recorder=run,
+        )
+    else:
+        # Not a git checkout: nothing to observe, which is not a failure.
+        results["hygiene_observe"] = {"skipped": "not a git checkout"}
 
     sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
     try:
