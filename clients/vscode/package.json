@@ -2,7 +2,7 @@
   "name": "synlynk-vscode",
   "displayName": "Synlynk Multi-Agent Engineering",
   "description": "Multi-agent orchestration, leased worktree isolation, adversarial verification, and goal tracking for Synlynk.",
-  "version": "0.41.2",
+  "version": "0.41.3",
   "publisher": "SynlynkAI",
   "license": "Apache-2.0",
   "repository": {
