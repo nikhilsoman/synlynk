@@ -40,6 +40,113 @@ def test_loop_records_heartbeat_after_reconcile(tmp_path, monkeypatch):
     assert before <= float(heartbeat.read_text()) <= time.time()
 
 
+def test_loop_records_heartbeat_when_reconcile_raises(tmp_path, monkeypatch):
+    """gh:#6176: a persistently-failing _reconcile_daemon_jobs() must not
+
+    block the dead-man's-switch heartbeat for the tick -- the heartbeat
+    write used to be sequenced after reconcile inside the same try block,
+    so an unguarded exception there (unlike every sibling step, which
+    already has its own try/except) silently skipped the heartbeat every
+    tick until whatever is raising is fixed, even though the daemon
+    process itself stays alive. GitHub token refresh is a separate,
+    independently try/except-guarded statement later in the loop body, so
+    it was never blocked by reconcile raising -- this test also lets the
+    loop run a bounded number of ticks (instead of ending the first tick
+    via dispatch itself raising) so it can assert that later refresh step
+    still runs after a reconcile failure, not just the one-off refresh
+    before the loop starts.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    heartbeat = tmp_path / "daemon.heartbeat"
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: (lambda: {"watch_interval_seconds": 0}) if name == "load_config" else default)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+    monkeypatch.setattr(d, "_get_mtimes", lambda path: {})
+    token_refresh_calls = []
+    monkeypatch.setattr(d, "_refresh_github_tokens", lambda: token_refresh_calls.append(1))
+    d.token_refresh_interval_seconds = 0
+    monkeypatch.setattr(d, "_run_capability_watch_tick", lambda config: None)
+    monkeypatch.setattr(d, "_run_quota_calibration_tick", lambda config: None)
+    monkeypatch.setattr("synlynk.quota_capture.poll_once", lambda: None)
+
+    reconcile_calls = []
+
+    def exploding_reconcile():
+        reconcile_calls.append(1)
+        # Safety net: on unfixed code this raise is swallowed by the loop's
+        # broad outer except and the loop spins forever (reconcile is never
+        # given its own try/except), so bail out deterministically after a
+        # few ticks rather than hanging the test suite.
+        if len(reconcile_calls) >= 3:
+            raise KeyboardInterrupt()
+        raise RuntimeError("simulated persistent reconcile failure")
+
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", exploding_reconcile)
+    # Dispatch must return normally here (not raise) so the loop actually
+    # reaches the later time-based token-refresh check within the same
+    # tick as a reconcile failure. reconcile's own safety net above still
+    # bounds the test deterministically after 3 ticks.
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: 0)
+
+    class FakeServer:
+        def __init__(self, *args): pass
+        def serve_forever(self): pass
+
+    monkeypatch.setattr("http.server.HTTPServer", FakeServer)
+    before = time.time()
+    with pytest.raises(KeyboardInterrupt):
+        d._run_loop()
+    assert heartbeat.exists(), "heartbeat must still be recorded when reconcile raises"
+    assert before <= float(heartbeat.read_text()) <= time.time()
+    assert len(reconcile_calls) >= 2, "reconcile must keep running on later ticks too"
+    # token_refresh_calls[0] is the one-off refresh before the loop starts;
+    # anything beyond that happened inside a tick where reconcile had
+    # already raised, proving token refresh isn't blocked by it.
+    assert len(token_refresh_calls) > 1, (
+        "token refresh must run again during the loop, after a reconcile "
+        "failure, not just once before the loop starts"
+    )
+
+
+def test_loop_stops_on_emfile_during_heartbeat_write(tmp_path, monkeypatch, capsys):
+    """gh:#6176 PR review: splitting the heartbeat write into its own
+    try/except (so a raising reconcile no longer skips it) must not drop
+    the pre-existing EMFILE-specific handling that used to wrap the
+    heartbeat write together with reconcile and dispatch -- a heartbeat
+    write that fails with EMFILE must still log the reason and raise
+    SystemExit(1) rather than being swallowed by a bare `except Exception`.
+    """
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
+    d = SynlynkDaemon()
+    d.pidfile = str(tmp_path / "daemon.pid")
+    monkeypatch.setattr(daemon_mod, "_pkg", lambda name, default=None: (lambda: {"watch_interval_seconds": 0}) if name == "load_config" else default)
+    monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+    monkeypatch.setattr(d, "_get_mtimes", lambda path: {})
+    monkeypatch.setattr(d, "_refresh_github_tokens", lambda: None)
+    monkeypatch.setattr(d, "_run_capability_watch_tick", lambda config: None)
+    monkeypatch.setattr(d, "_run_quota_calibration_tick", lambda config: None)
+    monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", lambda: None)
+
+    def exploding_heartbeat():
+        raise OSError(daemon_mod.errno.EMFILE, "Too many open files")
+
+    monkeypatch.setattr(d, "_record_heartbeat", exploding_heartbeat)
+    monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda **kwargs: (_ for _ in ()).throw(AssertionError("dispatch must not run after heartbeat EMFILE")))
+
+    class FakeServer:
+        def __init__(self, *args): pass
+        def serve_forever(self): pass
+
+    monkeypatch.setattr("http.server.HTTPServer", FakeServer)
+    with pytest.raises(SystemExit) as excinfo:
+        d._run_loop()
+    assert excinfo.value.code == 1
+    assert "too many open files (EMFILE)" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("age,wedged", [(0, False), (300, True)])
 def test_status_reports_heartbeat_age(tmp_path, monkeypatch, capsys, age, wedged):
     monkeypatch.setattr(daemon_mod, "_repo_common_dir", lambda strict=True: str(tmp_path))
