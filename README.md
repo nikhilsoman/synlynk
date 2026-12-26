@@ -15,7 +15,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 
 **v0.41.2:** Coordination ledger and domain pack grounding upgrades, with improved release parity, dispatch routing, quota handling, and mobile application support.
 
-7833 tests collected.
+8507 tests collected.
 
 ## Install
 
