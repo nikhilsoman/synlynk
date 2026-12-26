@@ -17,6 +17,8 @@ def repo_with_origin(tmp_path):
     repo.mkdir()
     _git(["init", "-q"], repo)
     _git(["checkout", "-q", "-b", "main"], repo)
+    _git(["config", "user.name", "test"], repo)
+    _git(["config", "user.email", "test@example.com"], repo)
     _git(["commit", "-q", "--allow-empty", "-m", "init"], repo)
 
     bare = tmp_path / "origin.git"
