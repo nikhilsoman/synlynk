@@ -245,6 +245,24 @@ def create_and_push_git_tag(
             version, repo_root, expected_sha=candidate.commit_sha if candidate else None,
         )
         if candidate and push:
+            remote_tags = dict(
+                (ref, sha)
+                for sha, ref in (
+                    line.split() for line in subprocess.check_output(
+                        ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"],
+                        cwd=repo_root, text=True, timeout=15,
+                    ).splitlines()
+                )
+            )
+            release_ref = f"refs/tags/{tag_name}"
+            for ref, sha in remote_tags.items():
+                if ref.endswith("^{}"):
+                    continue
+                target = remote_tags.get(ref + "^{}", sha)
+                if ref != release_ref and target == candidate.commit_sha:
+                    return False, f"refusing to tag {tag_name}: origin already carries {ref} at HEAD"
+                if ref == release_ref and target != candidate.commit_sha:
+                    return False, f"refusing to tag {tag_name}: origin {ref} points to a different commit"
             _claim_release(candidate, repo_root, approval)
         if not tag_exists:
             head_sha_res = subprocess.run(
@@ -271,13 +289,14 @@ def create_and_push_git_tag(
                 return False, f"git tag failed: {create_res.stderr.strip()}"
             logger.info("Created local git tag %s", tag_name)
 
-        if push:
+        if push and not candidate:
             branch_push = subprocess.run(
                 ["git", "-c", "push.default=upstream", "push", "--no-follow-tags"], cwd=repo_root,
                 capture_output=True, text=True, timeout=30,
             )
             if branch_push.returncode:
                 return False, f"release branch push failed: {branch_push.stderr.strip()}"
+        if push:
             push_res = subprocess.run(
                 ["git", "push", "--no-follow-tags", "origin", f"refs/tags/{tag_name}:refs/tags/{tag_name}"],
                 cwd=repo_root,
