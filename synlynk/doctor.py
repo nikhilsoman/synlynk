@@ -2152,6 +2152,26 @@ def _print_health_check_report(checks: _List) -> bool:
     return bool(failed)
 
 
+def emit_label_eval_line(db_conn, repo=".", *, read=None, window="7d") -> str:
+    """Print one observe-only terminal-label mismatch line. Never changes status."""
+    from synlynk.label_eval import format_label_eval_report, summarize_terminal_labels
+
+    kwargs = {"window": window}
+    if read is not None:
+        kwargs["read"] = read
+    try:
+        line = format_label_eval_report(
+            summarize_terminal_labels(db_conn, repo, **kwargs)
+        )
+    except Exception:
+        line = (
+            f"label-eval window={window} samples=0 contradictions=0 "
+            "mismatch_rate=unavailable"
+        )
+    print(f"  {line}")
+    return line
+
+
 def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
     """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
     from synlynk.governs_cli import (
@@ -2243,6 +2263,7 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     agent_filter = getattr(args, "agent", None) if args is not None else None
     db_conn = _pkg("_get_db")()
     emit_goal_bucket_drift_warnings(db_conn)
+    emit_label_eval_line(db_conn, os.getcwd())
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False
