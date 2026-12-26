@@ -97,7 +97,7 @@ def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
 
     assert trigger["push"]["branches"] == ["main", "unstable"]
     assert "v*" in trigger["push"]["tags"]
-    assert trigger["pull_request"]["branches"] == ["main", "unstable"]
+    assert trigger["pull_request"]["branches"] == ["main", "unstable", "epic/**"]
     assert "workflow_dispatch" in trigger
     # A trigger-level paths-ignore skips qa-gate and leaves required checks
     # stuck on Expected (gh:#2505). Exemption is in-job instead.
