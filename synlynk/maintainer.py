@@ -1169,12 +1169,16 @@ def _run_maintainer_wake(repo_root, run) -> dict:
     # alignment are reported onto this cycle's sweep run row. Report-only --
     # nothing is fetched, pruned, deleted or pushed; acting is v0.41.4 work.
     # A failure propagates so the enclosing sweep cycle records itself failed.
-    results["hygiene_observe"] = run_hygiene_observe(
-        repo_root=repo_root,
-        cycle_id=run.cycle_id,
-        config=maintainer_cfg,
-        recorder=run,
-    )
+    if os.path.exists(os.path.join(repo_root, ".git")):
+        results["hygiene_observe"] = run_hygiene_observe(
+            repo_root=repo_root,
+            cycle_id=run.cycle_id,
+            config=maintainer_cfg,
+            recorder=run,
+        )
+    else:
+        # Not a git checkout: nothing to observe, which is not a failure.
+        results["hygiene_observe"] = {"skipped": "not a git checkout"}
 
     sla_cfg = ws_config.get("cycle_sla") if isinstance(ws_config.get("cycle_sla"), dict) else {}
     try:

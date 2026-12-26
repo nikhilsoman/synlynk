@@ -270,6 +270,7 @@ def test_wake_cycle_runs_hygiene_observe_and_keeps_its_findings(tmp_path):
         "recorded": True,
     }
 
+    (tmp_path / ".git").mkdir()
     with patch("synlynk.maintainer.get_agent_autonomy_level", return_value=AutonomyLevel.L1_ADVISORY), \
          patch("synlynk.maintainer.run_tiered_worktree_hygiene", return_value={"removed": 0}), \
          patch("synlynk.maintainer.enforce_cycle_slas", return_value=[]), \
@@ -290,6 +291,7 @@ def test_wake_cycle_fails_loudly_when_hygiene_observe_fails(tmp_path):
     from synlynk.autonomy import AutonomyLevel
     from synlynk.maintainer import run_maintainer_wake_cycle
 
+    (tmp_path / ".git").mkdir()
     with patch("synlynk.maintainer.get_agent_autonomy_level", return_value=AutonomyLevel.L1_ADVISORY), \
          patch("synlynk.maintainer.run_tiered_worktree_hygiene", return_value={"removed": 0}), \
          patch("synlynk.maintainer.enforce_cycle_slas", return_value=[]), \
