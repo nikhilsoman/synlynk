@@ -3901,7 +3901,9 @@ def _resolve_explicit_base_ref(repo_path: Optional[str], explicit_base: str) -> 
 # Auto mode stacks only on short-lived task branches. A long-lived workspace
 # branch (for example docs/claude/...) is not a task base: inheriting it makes
 # the job diff and the opened PR contain that branch's unrelated history (#2229).
-_AUTO_STACK_BRANCH_PREFIXES = ("feat/", "fix/", "chore/", "dispatch/", "release/")
+# "epic/" is included so lane dispatches checked out on an epic integration
+# branch stack on it instead of silently falling back to mainline (GA T9).
+_AUTO_STACK_BRANCH_PREFIXES = ("feat/", "fix/", "chore/", "dispatch/", "release/", "epic/")
 
 
 def _is_auto_stackable_task_branch(branch: str) -> bool:
