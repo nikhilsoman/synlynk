@@ -1,3 +1,7 @@
+---
+status: future-intent
+---
+
 # Dev Preview Launch Checklist — synlynk
 
 **Target:** `v0.10.0 — Developer Preview`  
