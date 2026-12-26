@@ -132,6 +132,8 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 2 — Execute
 
+- `epic open` (primary) — execute
+- `epic rollup` (primary) — execute
 - `swarm dispatch` (primary) — execute
 - `swarm lease` (primary) — execute
 - `swarm status` (secondary) — visualize

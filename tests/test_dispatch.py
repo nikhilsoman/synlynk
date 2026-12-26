@@ -4218,6 +4218,44 @@ def test_auto_base_still_stacks_on_task_branch(git_worktree_repo, tmp_path, monk
     ).stdout.strip()
 
 
+def test_auto_base_stacks_on_epic_integration_branch(git_worktree_repo, tmp_path, monkeypatch):
+    """GA T9: lane dispatches checked out on an epic/<name> branch stack on
+    it instead of silently falling back to origin/main (gh:#6194 pattern)."""
+    import subprocess
+    from pathlib import Path
+    import synlynk.dispatch as dispatch_mod
+
+    repo = Path(git_worktree_repo)
+    monkeypatch.chdir(repo)
+    subprocess.run(["git", "branch", "-M", "main"], cwd=repo, capture_output=True, check=True)
+    _push_main_to_local_origin(repo, tmp_path / "origin.git")
+    subprocess.run(
+        ["git", "checkout", "-b", "epic/example"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    (repo / "epic-lane.txt").write_text("epic lane commit\n")
+    subprocess.run(["git", "add", "epic-lane.txt"], cwd=repo, capture_output=True, check=True)
+    subprocess.run(
+        ["git", "commit", "-m", "epic lane work"],
+        cwd=repo, capture_output=True, check=True,
+    )
+    tip = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+    base_ref = dispatch_mod._resolve_dispatch_worktree_base_ref(
+        str(repo), stacking_mode="auto"
+    )
+    assert base_ref == "epic/example"
+    assert tip != subprocess.run(
+        ["git", "rev-parse", "origin/main"], cwd=repo, capture_output=True, text=True, check=True,
+    ).stdout.strip()
+
+    wt = dispatch_mod._create_job_worktree("job-epic-lane", "codex")
+    assert wt["base_branch"] == "epic/example"
+    assert wt["base_sha"] == tip
+
+
 def test_explicit_base_origin_main_still_works(git_worktree_repo, tmp_path, monkeypatch):
     import subprocess
     from pathlib import Path

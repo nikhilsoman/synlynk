@@ -1980,6 +1980,17 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     backfill_cmd = cost_sub.add_parser("backfill-native", help="Backfill native sessions replacing estimated_manual rows with transcripts")
     backfill_cmd.add_argument("--apply", action="store_true", help="Apply backfill changes (default: dry-run)")
 
+    epic_parser = subparsers.add_parser("epic", help="Manage epic integration branches")
+    epic_sub = epic_parser.add_subparsers(dest="epic_action")
+    epic_open_parser = epic_sub.add_parser(
+        "open", help="Create epic/<name> from origin/main if it does not exist"
+    )
+    epic_open_parser.add_argument("name")
+    epic_rollup_parser = epic_sub.add_parser(
+        "rollup", help="Print the gh pr create arguments for the epic roll-up PR (no network write)"
+    )
+    epic_rollup_parser.add_argument("name")
+
     roadmap_parser = subparsers.add_parser("roadmap", help="Manage the roadmap")
     roadmap_sub = roadmap_parser.add_subparsers(dest="roadmap_action")
     roadmap_drop_parser = roadmap_sub.add_parser("drop", help="Drop a roadmap arc")
@@ -4113,6 +4124,15 @@ def _dispatch_command(argv=None) -> None:
                     print(f"  row {c.row_id} ({c.session_date}): {c.old_basis} -> {new}")
                 print("Dry-run only. Pass --apply to execute.")
                 return 0
+    elif args.command == "epic":
+        from synlynk.epic import cmd_epic_open, cmd_epic_rollup
+        if args.epic_action == "open":
+            sys.exit(cmd_epic_open(args.name))
+        elif args.epic_action == "rollup":
+            sys.exit(cmd_epic_rollup(args.name))
+        else:
+            parser.print_help()
+            sys.exit(1)
     elif args.command == "roadmap":
         if args.roadmap_action == "add":
             try:
