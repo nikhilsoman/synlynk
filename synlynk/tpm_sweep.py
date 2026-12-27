@@ -63,13 +63,17 @@ def process_comments(conn, comments, *, owner, role_directive_mode="observe", re
         _record_role_event(conn, event, comment, directive)
 
 def _record_role_event(conn, kind, comment, directive):
-    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    if "events" in tables:
-        import json
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
-        payload = json.dumps({"issue": comment.get("issue"), "role": directive.role, "instruction": directive.instruction})
-        if {"event_type", "payload_json"} <= cols:
-            conn.execute("INSERT INTO events(event_type,payload_json) VALUES(?,?)", (kind, payload)); conn.commit()
+    payload = json.dumps({
+        "issue": comment.get("issue"), "role": directive.role,
+        "instruction": directive.instruction, "author": directive.author,
+        "authorized": directive.authorized,
+    })
+    conn.execute(
+        "INSERT INTO events(event_type,payload_json,created_at,emitted_by) "
+        "VALUES(?,?,CURRENT_TIMESTAMP,'tpm')", (kind, payload),
+    )
+    conn.commit()
+
 
 
 def archive_superseded_stories(conn=None) -> list[str]:
