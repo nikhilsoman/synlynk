@@ -2116,3 +2116,26 @@ footer a:hover {
   background: rgba(233,233,238,0.04);
   border-top: 1px solid rgba(233,233,238,0.1);
 }
+
+@media print {
+  nav,
+  footer,
+  .site-nav,
+  .site-footer {
+    display: none !important;
+  }
+
+  *,
+  *::before,
+  *::after {
+    background: none !important;
+    box-shadow: none !important;
+    text-shadow: none !important;
+  }
+
+  body {
+    color: #000 !important;
+    background: #fff !important;
+    font-size: 11pt;
+  }
+}
