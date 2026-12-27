@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -652,6 +653,155 @@ def run_matrix_live(
         results.append(cell)
         remaining = remaining[1:]
     return results
+
+
+_FLEET_UPGRADE_FILES = ("CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md")
+_START_FENCE = re.compile(r"<!-- synlynk:start\b.*?-->", re.DOTALL)
+_END_FENCE = "<!-- synlynk:end -->"
+_PROTECTED_BRANCHES = {"main", "master"}
+
+
+def _human_outside_fences(text: str) -> str:
+    """Drop complete managed blocks so human prose can be compared."""
+    remaining = text
+    while True:
+        start = _START_FENCE.search(remaining)
+        if not start:
+            return remaining
+        end_at = remaining.find(_END_FENCE, start.end())
+        if end_at < 0:
+            return text
+        remaining = remaining[: start.start()] + remaining[end_at + len(_END_FENCE) :]
+
+
+def _refresh_fence_text(text: str, version: str) -> tuple[str, str]:
+    """Return updated text and an action name. Human prose outside fences stays put."""
+    match = _START_FENCE.search(text)
+    if not match:
+        block = (
+            f'<!-- synlynk:start version="{version}" tool="fleet-upgrade" -->\n'
+            f"{_END_FENCE}\n"
+        )
+        sep = "" if text.endswith("\n") or text == "" else "\n"
+        return text + sep + block, "insert_fence"
+    tag = match.group(0)
+    if f'version="{version}"' in tag:
+        return text, "unchanged"
+    if 'version="' in tag:
+        new_tag = re.sub(r'version="[^"]*"', f'version="{version}"', tag, count=1)
+    else:
+        new_tag = tag.replace("<!-- synlynk:start", f'<!-- synlynk:start version="{version}"', 1)
+    return text[: match.start()] + new_tag + text[match.end() :], "refresh_fence"
+
+
+def _git_branch(repo: Path) -> str | None:
+    try:
+        result = subprocess.run(
+            ["git", "rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=repo,
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def plan_nondestructive_upgrade(repo_root: str | Path) -> dict:
+    """Report fence refreshes for one adopted repo. Does not write or create a ledger."""
+    repo = Path(repo_root)
+    from synlynk._constants import VERSION
+
+    changes = []
+    for name in _FLEET_UPGRADE_FILES:
+        path = repo / name
+        if not path.is_file():
+            continue
+        original = path.read_text(encoding="utf-8")
+        _updated, action = _refresh_fence_text(original, VERSION)
+        if action == "unchanged":
+            continue
+        changes.append({"path": name, "action": action, "to_version": VERSION})
+    branch = _git_branch(repo)
+    return {
+        "repo": str(repo),
+        "dry_run": True,
+        "applied": False,
+        "would_commit": False,
+        "create_ledger": False,
+        "branch": branch,
+        "refused": branch if branch in _PROTECTED_BRANCHES else None,
+        "changes": changes,
+    }
+
+
+def _snapshot_files(repo: Path, names: list[str]) -> dict:
+    files = {}
+    for name in names:
+        path = repo / name
+        files[name] = path.read_text(encoding="utf-8") if path.is_file() else None
+    return {"repo": str(repo), "files": files}
+
+
+def _write_upgrade_file(path: Path, text: str) -> None:
+    path.write_text(text, encoding="utf-8")
+
+
+def rollback_nondestructive_upgrade(repo_root: str | Path, manifest: dict) -> None:
+    """Restore instruction files captured before an adopted-repo upgrade."""
+    repo = Path(repo_root)
+    for name, content in (manifest or {}).get("files", {}).items():
+        path = repo / name
+        if content is None:
+            if path.is_file():
+                path.unlink()
+            continue
+        path.write_text(content, encoding="utf-8")
+
+
+def apply_nondestructive_upgrade(repo_root: str | Path, *, dry_run: bool = True) -> dict:
+    """Refresh managed fences in one adopted repo.
+
+    Dry-run reports changes only. Apply never commits, never edits prose outside
+    managed fences, and never creates ``state.db``. A failed write restores the
+    pre-upgrade bytes. Checkouts of ``main`` or ``master`` are refused.
+    """
+    repo = Path(repo_root)
+    plan = plan_nondestructive_upgrade(repo)
+    plan["dry_run"] = bool(dry_run)
+    if dry_run:
+        return plan
+    if plan["refused"]:
+        plan["applied"] = False
+        return plan
+
+    from synlynk._constants import VERSION
+
+    names = [item["path"] for item in plan["changes"]]
+    manifest = _snapshot_files(repo, names)
+    originals = {
+        name: _human_outside_fences(manifest["files"][name] or "")
+        for name in names
+    }
+    try:
+        for name in names:
+            path = repo / name
+            updated, _action = _refresh_fence_text(manifest["files"][name] or "", VERSION)
+            if _human_outside_fences(updated) != originals[name]:
+                raise RuntimeError(f"human text outside managed fences would change in {name}")
+            _write_upgrade_file(path, updated)
+    except Exception:
+        rollback_nondestructive_upgrade(repo, manifest)
+        raise
+    plan["applied"] = True
+    plan["dry_run"] = False
+    plan["rollback"] = manifest
+    plan["would_commit"] = False
+    plan["create_ledger"] = False
+    return plan
 
 
 def record_matrix_run(conn, run_id: str, results: list[MatrixCellResult]) -> None:
