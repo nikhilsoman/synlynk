@@ -45,7 +45,7 @@ agy 7.58 (n=89); `local` (n=2) and `muse` (n=1) stayed out
   flags. Calibration uses small-to-medium implement / test / refactor /
   CLI-plumbing stories with committed tests; architect specs,
   interactive UX, and infra provisioning are out
-  (`docs/calibration/muse-story-fit.md`).
+  (scoping judgment from the calibration runs, gh:#5848; not a standalone doc).
 - Review is excluded in `calibration_overrides` (shadow-review hold):
   Muse appears only as an implement/test fallback until its spec rolls
   out (`docs/strategy/2026-12-18-dispatch-routing-policy-proposal.md` P4).
@@ -62,7 +62,7 @@ agy 7.58 (n=89); `local` (n=2) and `muse` (n=1) stayed out
 - Known Muse gap: dispatch pre-flight estimates run ~60x too low because
   they price one prompt+completion pass instead of a 10–50-step tool
   loop, undercount output/reasoning tokens, and ignore cache pricing
-  (`docs/calibration/muse-cost-estimator.md`).
+  (observed in calibration rungs 1-4, gh:#5848; not a standalone doc).
 - Recommended fix from that note: model-resolved bottom-up estimate
   (`estimate = (input_tokens * input_rate + output_tokens * output_rate)`
   x `expected_steps(task_type)`, with `pricing_basis` recorded), enforced
@@ -73,8 +73,8 @@ agy 7.58 (n=89); `local` (n=2) and `muse` (n=1) stayed out
 
 ## Sources
 
-All facts above come from `docs/` only: `docs/harness-capability-baseline.md`,
+Facts above come from these docs: `docs/harness-capability-baseline.md`,
 `docs/strategy/2026-12-18-dispatch-routing-policy-proposal.md`,
 `docs/superpowers/specs/2026-10-18-governs-autonomy-control-plane-design.md`,
 `docs/archive/worktree-hygiene-2026-10-15/docs/superpowers/plans/2026-10-10-capability-report.md`,
-`docs/calibration/muse-story-fit.md`, `docs/calibration/muse-cost-estimator.md`.
+and the calibration runs tracked in gh:#5848.
