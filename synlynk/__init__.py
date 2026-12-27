@@ -682,12 +682,13 @@ def _get_db(
                     product_identity(slug, _project_root()),
                     repo_path=repo_root,
                 )
-                if entry.get("repo_path") != str(repo_root.resolve()):
+                if entry and entry.get("repo_path") != str(repo_root.resolve()):
                     from synlynk.state_registry import update_registered_product
 
                     update_registered_product(slug, repo_path=str(repo_root.resolve()))
-                identity_metadata(conn, product_id=entry["product_id"], mode="canonical", path=Path(path))
-                conn.commit()
+                if entry:
+                    identity_metadata(conn, product_id=entry["product_id"], mode="canonical", path=Path(path))
+                    conn.commit()
         except Exception:
             conn.close()
             raise

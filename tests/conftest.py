@@ -8,6 +8,7 @@ import atexit
 import pytest
 
 os.environ.setdefault("SYNLYNK_REGISTRY_PATH", f"/tmp/synlynk-test-reg-{os.getpid()}.json")
+os.environ["SYNLYNK_ALLOW_TEMP_WORKSPACE"] = "1"
 
 
 @pytest.fixture(autouse=True)

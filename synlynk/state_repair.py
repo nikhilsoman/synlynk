@@ -91,6 +91,8 @@ def register_existing_state(
         product_id or product_identity(slug),
         repo_path=Path(repo_path) if repo_path else None,
     )
+    if entry is None:
+        return {"disposition": "registration-skipped", "path": str(source)}
     with sqlite3.connect(str(source), timeout=30.0) as conn:
         identity_metadata(conn, product_id=entry["product_id"], mode="canonical", path=source)
         conn.commit()
@@ -123,6 +125,8 @@ def promote_state_db(
                 product_id or product_identity(slug),
                 repo_path=Path(repo_path) if repo_path else None,
             )
+            if entry is None:
+                return {"disposition": "registration-skipped", "source": str(source_path), "destination": str(destination_path)}
             return {
                 "disposition": "already-complete",
                 "source": str(source_path),
@@ -150,6 +154,8 @@ def promote_state_db(
                 product_id or product_identity(slug),
                 repo_path=Path(repo_path) if repo_path else None,
             )
+            if entry is None:
+                return {"disposition": "registration-skipped", "source": str(source_path), "destination": str(destination_path)}
             return {
                 "disposition": disposition,
                 "source": str(source_path),
@@ -261,6 +267,9 @@ def restore_state_db(
                 product_id or product_identity(slug),
                 repo_path=Path(repo_path) if repo_path else None,
             )
+            if entry is None:
+                result.update({"disposition": "registration-skipped"})
+                return result
             generation = int(entry.get("lineage_generation", 1)) + 1
             update_registered_product(
                 slug,
