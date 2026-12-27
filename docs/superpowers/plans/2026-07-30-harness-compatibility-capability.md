@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Harness Compatibility & Capability — Implementation Plan
 
 **Status:** APPROVED spec, plan ready for dispatch.
