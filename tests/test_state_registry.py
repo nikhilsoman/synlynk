@@ -168,3 +168,27 @@ def test_product_identity_falls_back_to_legacy_config_json(tmp_path):
     with open(tmp_path / ".synlynk" / "config.json", "w", encoding="utf-8") as f:
         json.dump({"product_id": "legacy-product-abc"}, f)
     assert product_identity("some-slug", repo_path=str(tmp_path)) == "legacy-product-abc"
+
+
+def test_unsafe_repo_registration_is_skipped(tmp_path, monkeypatch, capsys):
+    from pathlib import Path
+
+    from synlynk.state_registry import ensure_registered_product, registry_path
+    monkeypatch.delenv('SYNLYNK_ALLOW_TEMP_WORKSPACE', raising=False)
+    for repo in (tmp_path, Path('/'), Path('/Users/example/repo/.worktrees/job')):
+        assert ensure_registered_product('unsafe', tmp_path / 'state.db', repo_path=repo) is None
+    assert not registry_path().exists()
+    assert len(capsys.readouterr().err.splitlines()) == 3
+
+
+def test_normal_repo_registers_and_override_allows_temp(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from synlynk.state_registry import ensure_registered_product
+    monkeypatch.delenv('SYNLYNK_ALLOW_TEMP_WORKSPACE', raising=False)
+    home_repo = Path("/Users/example/dev/parent-x/repo-x")
+    assert ensure_registered_product('normal', tmp_path / 'state.db', repo_path=home_repo) is not None
+    assert ensure_registered_product('worktrees-named', tmp_path / 'state.db', repo_path=Path("/Users/example/dev/worktrees/app")) is not None
+    assert ensure_registered_product('tmp', tmp_path / 'state2.db', repo_path=tmp_path) is None
+    monkeypatch.setenv('SYNLYNK_ALLOW_TEMP_WORKSPACE', '1')
+    assert ensure_registered_product('tmp', tmp_path / 'state2.db', repo_path=tmp_path) is not None

@@ -10,6 +10,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -190,8 +191,16 @@ def ensure_registered_product(
     product_id: Optional[str] = None,
     *,
     repo_path: Optional[Path] = None,
-) -> dict:
+) -> Optional[dict]:
     """Idempotently register a canonical product path and return its entry."""
+    if repo_path is not None and os.environ.get("SYNLYNK_ALLOW_TEMP_WORKSPACE") != "1":
+        repo = Path(repo_path).expanduser().resolve()
+        roots = [Path(p).resolve() for p in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir())]
+        if os.environ.get("TMPDIR"):
+            roots.append(Path(os.environ["TMPDIR"]).expanduser().resolve())
+        if repo == Path("/") or ".worktrees" in repo.parts or (repo / ".git").is_file() or any(repo.is_relative_to(root) for root in roots):
+            print(f"Skipping registry registration for unsafe workspace: {repo}", file=sys.stderr)
+            return None
     registry = registry_path()
     path = path.expanduser().resolve()
     with registry_lock(registry):

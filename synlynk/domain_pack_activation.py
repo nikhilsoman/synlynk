@@ -165,7 +165,7 @@ def enroll(root: str | Path) -> Path:
             if not os.path.lexists(db):
                 fd = os.open(db, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
                 os.close(fd)
-            ensure_registered_product(slug, db)
+            ensure_registered_product(slug, db, repo_path=Path(_workspace(root)))
             with closing(_connect(db, write=True)) as conn, conn:
                 conn.executescript("""
                     CREATE TABLE IF NOT EXISTS domain_pack_enrollment (
