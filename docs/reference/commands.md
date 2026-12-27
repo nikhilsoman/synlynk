@@ -132,6 +132,14 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 2 — Execute
 
+- `plan stage` (secondary) — goal
+- `plan seal` (secondary) — execute
+- `plan verify` (secondary) — visualize
+- `plan show` (secondary) — visualize
+- `plan link` (secondary) — goal
+- `plan reconcile` (secondary) — goal
+- `plan consolidate` (secondary) — goal
+- `plan publish` (secondary) — execute
 - `epic open` (primary) — execute
 - `epic rollup` (primary) — execute
 - `swarm dispatch` (primary) — execute
