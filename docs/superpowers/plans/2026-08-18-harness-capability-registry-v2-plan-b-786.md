@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Capability Registry v2 (Plan B of #786) Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **Prerequisite: Plan A (`docs/superpowers/plans/2026-08-18-harness-rename-plan-a-786.md`) must be merged first** — this plan builds new tables/functions on the renamed `harness_*` vocabulary and would create fresh conflation if run first.
