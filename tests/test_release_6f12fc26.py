@@ -314,3 +314,42 @@ Path({str(p2_out_file)!r}).write_text(
     assert p2_data["res"][0]["changes"] == []
     assert f'version="{VERSION}"' in (repo / "GROK.md").read_text(encoding="utf-8")
     assert not (repo / ".synlynk" / "state.db").exists()
+
+
+def test_surface_binding_preserves_existing_files_and_is_idempotent(tmp_path):
+    from synlynk.surface import bind_surface_rules
+
+    originals = {
+        'GEMINI.md': '# Custom\n\n## Project\nKeep every line.\n',
+        '.replitrules': '# Custom\n\n## Project\nKeep every line.\n',
+        '.cursor/rules/synlynk.mdc': 'custom cursor rules\n',
+        '.warp/workflows/synlynk.yaml': 'custom: warp\n',
+        '.emergent/synlynk.json': '{"custom": true}\n',
+    }
+    for name, content in originals.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content)
+    surfaces = ['antigravity', 'replit', 'cursor', 'warp', 'emergent']
+    bind_surface_rules(str(tmp_path), surfaces)
+    first = {name: (tmp_path / name).read_text() for name in originals}
+    for name, content in originals.items():
+        assert content in first[name]
+    for name in ('GEMINI.md', '.replitrules'):
+        assert first[name].count('<!-- synlynk:harness -->') == 1
+    bind_surface_rules(str(tmp_path), surfaces)
+    assert first == {name: (tmp_path / name).read_text() for name in originals}
+
+
+def test_surface_binding_new_files_are_idempotent(tmp_path):
+    from synlynk.surface import bind_surface_rules
+
+    names = ('GEMINI.md', '.replitrules')
+    surfaces = ['antigravity', 'replit']
+    bind_surface_rules(str(tmp_path), surfaces)
+    first = {name: (tmp_path / name).read_bytes() for name in names}
+    bind_surface_rules(str(tmp_path), surfaces)
+    assert first == {name: (tmp_path / name).read_bytes() for name in names}
+    for content in first.values():
+        assert content.count(b'<!-- synlynk:harness -->') == 1
+        assert content.count(b'<!-- /synlynk:harness -->') == 1
