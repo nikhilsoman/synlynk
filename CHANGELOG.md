@@ -9,6 +9,22 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.5] - 2026-12-27
+### Added
+- feat: issue-first planning foundation, plan registry, consolidation, ingest and publish, with the `synlynk plan` command (gh:#6078) (#6230, #6240)
+- feat: durable autonomy tick in the daemon wake cycle (story-a93c8470) (#6217)
+- feat: non-destructive fleet upgrade for adopted repos (#6229)
+
+### Fixed
+- fix: standing release envelope fails closed (story-4a378716) (#6215)
+
+### Changed
+- docs: backfill status headers on 75 plans (gh:#6153, batches 1-3) (#6222, #6224, #6227)
+- test: extend capability_tasks, role activation seed and git_ref_lock coverage (#6225, #6226, #6228)
+- release: v0.41.5 epic roll-up of the five lane PRs above (#6252)
+
+---
+
 ## [v0.41.4] - 2026-12-26
 ### Added
 - feat: epic integration branch support, `dispatch --base epic/<name>` and `synlynk epic open|rollup` (#6207)
