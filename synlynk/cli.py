@@ -416,6 +416,10 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     if selected_command is not None:
         subparsers = _LazySubparsers(subparsers, selected_command)
 
+    from synlynk.planning.cli import configure_parser as configure_plan_parser
+
+    configure_plan_parser(subparsers.add_parser("plan", help="Manage issue-first plans"))
+
     help_parser = subparsers.add_parser("help", help="Show tiered command help from the command taxonomy")
     help_parser._synlynk_skip_taxonomy = True
     from synlynk.taxonomy import HELP_GROUPS
@@ -2953,6 +2957,10 @@ def _dispatch_command(argv=None) -> None:
         return
 
     selected_command = _command_from_argv(cli_tokens)
+    if selected_command == "plan":
+        from synlynk.planning.cli import run as run_plan
+
+        return run_plan(build_parser(selected_command="plan").parse_args(cli_tokens))
     if selected_command == "init":
         from synlynk.wizard import ensure_safe_init_cwd
 
