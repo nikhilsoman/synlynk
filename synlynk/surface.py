@@ -32,11 +32,11 @@ def detect_developer_surfaces(repo_root: str) -> List[str]:
 
 
 def _write_managed_instructions(path: Path, content: str) -> None:
+    block = "<!-- synlynk:harness -->\n" + content + "<!-- /synlynk:harness -->"
     if not path.exists():
-        path.write_text(content)
+        path.write_text(block + "\n")
         return
     existing = path.read_text()
-    block = "<!-- synlynk:harness -->\n" + content + "<!-- /synlynk:harness -->"
     pattern = r"<!-- synlynk:harness(?:\s+[^>]*)?\s*-->.*?<!-- /synlynk:harness -->"
     if re.search(pattern, existing, flags=re.DOTALL):
         updated = re.sub(pattern, lambda _: block, existing, count=1, flags=re.DOTALL)

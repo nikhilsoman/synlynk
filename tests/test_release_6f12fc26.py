@@ -339,3 +339,17 @@ def test_surface_binding_preserves_existing_files_and_is_idempotent(tmp_path):
         assert first[name].count('<!-- synlynk:harness -->') == 1
     bind_surface_rules(str(tmp_path), surfaces)
     assert first == {name: (tmp_path / name).read_text() for name in originals}
+
+
+def test_surface_binding_new_files_are_idempotent(tmp_path):
+    from synlynk.surface import bind_surface_rules
+
+    names = ('GEMINI.md', '.replitrules')
+    surfaces = ['antigravity', 'replit']
+    bind_surface_rules(str(tmp_path), surfaces)
+    first = {name: (tmp_path / name).read_bytes() for name in names}
+    bind_surface_rules(str(tmp_path), surfaces)
+    assert first == {name: (tmp_path / name).read_bytes() for name in names}
+    for content in first.values():
+        assert content.count(b'<!-- synlynk:harness -->') == 1
+        assert content.count(b'<!-- /synlynk:harness -->') == 1
