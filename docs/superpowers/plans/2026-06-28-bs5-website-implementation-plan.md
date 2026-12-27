@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # BS-5: synlynk.com Website Redesign — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:brainstorming (if visuals needed), superpowers:writing-plans (already used), then subagent-driven-development or executing-plans for impl. Steps use checkbox (`- [ ]`) syntax. Claude reviews only — never authors.

@@ -170,6 +170,88 @@ def test_lock_resolves_symlinked_repo_path(tmp_path):
     assert (repo / ".git" / "synlynk-ref-operations.lock").exists()
 
 
+def test_common_git_dir_empty_gitfile_raises(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write(repo / ".git", "\n")
+    with pytest.raises(RuntimeError):
+        _common_git_dir(str(repo))
+
+
+def test_common_git_dir_gitdir_line_whitespace_tolerant(tmp_path):
+    target = tmp_path / "real-gitdir"
+    target.mkdir()
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _write(repo / ".git", f"  gitdir: {target}  \n")
+    assert _common_git_dir(str(repo)) == os.path.realpath(str(target))
+
+
+def test_common_git_dir_commondir_absolute_path(tmp_path):
+    common = tmp_path / "common"
+    common.mkdir()
+    worktree_gitdir = tmp_path / "worktrees" / "wt1"
+    worktree_gitdir.mkdir(parents=True)
+    _write(worktree_gitdir / "commondir", f"{common}\n")
+
+    repo = tmp_path / "wt-checkout"
+    repo.mkdir()
+    _write(repo / ".git", f"gitdir: {worktree_gitdir}\n")
+
+    assert _common_git_dir(str(repo)) == os.path.realpath(str(common))
+
+
+def test_common_git_dir_commondir_whitespace_stripped(tmp_path):
+    common = tmp_path / "common"
+    common.mkdir()
+    worktree_gitdir = tmp_path / "worktrees" / "wt1"
+    worktree_gitdir.mkdir(parents=True)
+    rel = os.path.relpath(str(common), str(worktree_gitdir))
+    _write(worktree_gitdir / "commondir", f"  {rel}  \n")
+
+    repo = tmp_path / "wt-checkout"
+    repo.mkdir()
+    _write(repo / ".git", f"gitdir: {worktree_gitdir}\n")
+
+    assert _common_git_dir(str(repo)) == os.path.realpath(str(common))
+
+
+def test_lock_context_yields_none_and_runs_body(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    seen = []
+    with git_ref_operation_lock(str(repo)) as value:
+        seen.append("body")
+    assert value is None
+    assert seen == ["body"]
+
+
+def test_lock_for_worktree_checkout_lands_in_common_dir(tmp_path):
+    common = tmp_path / "common"
+    common.mkdir()
+    worktree_gitdir = tmp_path / "worktrees" / "wt1"
+    worktree_gitdir.mkdir(parents=True)
+    _write(worktree_gitdir / "commondir", os.path.relpath(str(common), str(worktree_gitdir)))
+
+    repo = tmp_path / "wt-checkout"
+    repo.mkdir()
+    _write(repo / ".git", f"gitdir: {worktree_gitdir}\n")
+
+    with git_ref_operation_lock(str(repo)):
+        pass
+    assert (common / "synlynk-ref-operations.lock").exists()
+    assert not (worktree_gitdir / "synlynk-ref-operations.lock").exists()
+
+
+def test_lock_body_mutation_visible_after_exit(tmp_path):
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    marker = repo / "marker.txt"
+    with git_ref_operation_lock(str(repo)):
+        marker.write_text("done", encoding="utf-8")
+    assert marker.read_text(encoding="utf-8") == "done"
+
+
 def _isolated_git_env():
     """Build a controlled env for test-owned git subprocesses.
 

@@ -15,7 +15,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 
 **v0.41.4:** Truth and parallel lanes: the daemon heartbeat and orphan-lease stalls are fixed, terminal job labels get an observe-only mismatch report, and epic integration branches with roll-up PRs are now supported.
 
-8522 tests collected.
+8531 tests collected.
 
 ## Install
 
