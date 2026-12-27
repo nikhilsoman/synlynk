@@ -1,6 +1,7 @@
 """Run one policy-gated autonomous TPM sweep pass."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -14,6 +15,7 @@ from synlynk.db import _find_ticket, _insert_ticket, _mark_ticket_consumed
 from synlynk.dispatch import dispatch_agent
 from synlynk.events import emit_awaiting_approval
 from synlynk.policy import check_authority, load_policy
+from synlynk.planning.ingest import parse_role_directive
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +29,51 @@ SUPERSEDED_STORY_IDS = [
     "story-360c0d73",
     "story-dda00e7b",
 ]
+
+def process_comments(conn, comments, *, owner, role_directive_mode="observe", repo=""):
+    """Observe or safely propose work from owner-authored ``@role`` comments.
+
+    This deliberately has no dispatch side effect; proposed stories enter the
+    normal readiness and dispatch gates.
+    """
+    if role_directive_mode == "off":
+        return
+    for comment in comments:
+        directive = parse_role_directive(comment.get("body", ""), author=comment.get("author", ""), owner=owner)
+        if not directive:
+            continue
+        issue = str(comment.get("issue", ""))
+        cid = str(comment.get("id", ""))
+        event = "role_directive_observed"
+        with conn:
+            if role_directive_mode == "enforce" and directive.authorized and issue and cid:
+                goal = conn.execute(
+                    "SELECT DISTINCT goal_id FROM stories WHERE gh_issue=? AND goal_id IS NOT NULL",
+                    (issue,),
+                ).fetchall()
+                if len(goal) == 1:
+                    key = json.dumps([repo, issue, cid], separators=(",", ":"))
+                    sid = "story-directive-" + hashlib.sha256(key.encode()).hexdigest()
+                    conn.execute(
+                        "INSERT INTO stories(story_id,title,role,status,goal_id,gh_issue) "
+                        "VALUES(?,?,?,'proposed',?,?) ON CONFLICT(story_id) DO NOTHING",
+                        (sid, directive.instruction, directive.role, goal[0][0], issue),
+                    )
+                else:
+                    event = "role_directive_unlinked"
+            _record_role_event(conn, event, comment, directive)
+
+
+def _record_role_event(conn, kind, comment, directive):
+    payload = json.dumps({
+        "issue": comment.get("issue"), "role": directive.role,
+        "instruction": directive.instruction, "author": directive.author,
+        "authorized": directive.authorized,
+    })
+    conn.execute(
+        "INSERT INTO events(event_type,payload_json,created_at,emitted_by) "
+        "VALUES(?,?,CURRENT_TIMESTAMP,'tpm')", (kind, payload),
+    )
 
 
 def archive_superseded_stories(conn=None) -> list[str]:
@@ -841,6 +888,24 @@ def poll_and_process_proposal_comments(conn=None) -> Optional[dict]:
 
         if not comments:
             return None
+
+        from urllib.parse import urlparse
+
+        owner, repo, *_ = urlparse(issue_url).path.strip("/").split("/")
+        directives = []
+        proposal_comments = []
+        for comment in comments:
+            author = (comment.get("author") or {}).get("login", "")
+            if parse_role_directive(comment.get("body"), author=author, owner=owner):
+                directives.append(dict(comment, author=author, issue=issue_number))
+            else:
+                proposal_comments.append(comment)
+        if directives:
+            mode = load_policy(repo_path=os.getcwd()).get("planning", {}).get(
+                "act_on_role_directives_mode", "observe",
+            )
+            process_comments(conn, directives, owner=owner, role_directive_mode=mode, repo=f"{owner}/{repo}")
+        comments = proposal_comments
 
         # Resolve constituent story IDs for the release
         constituent_story_ids = None
