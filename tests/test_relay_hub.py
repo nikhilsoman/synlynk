@@ -167,20 +167,27 @@ def test_bridge_recovers_after_real_bounded_queue_overflow(bridge, monkeypatch):
     publish = client.publish
     def blocked_publish(subject, data):
         entered.set()
-        assert release.wait(10)
+        # Wait indefinitely: a fixed timeout here lets the pump thread die
+        # under load (270 sqlite-backed publishes can exceed it), which loses
+        # the hub_disconnected marker and surfaces as queue.Empty below.
+        # The try/finally guarantees release.
+        release.wait()
         publish(subject, data)
     monkeypatch.setattr(client, 'publish', blocked_publish)
     try:
         broker.publish(hub_event())
-        assert entered.wait(2)
+        assert entered.wait(timeout=30), 'bridge pump did not start forwarding'
         old = adapter._local_subscriber
         assert old.maxsize == 256
         for _ in range(270):
             broker.publish(hub_event())
         assert old not in broker._subscribers
+        # The pump must still be parked in blocked_publish; if it timed out
+        # and died, the marker below would be lost before the observer exists.
+        assert adapter._bridge_thread.is_alive(), 'bridge pump died while blocked'
         observer = broker.subscribe()
         release.set()
-        marker = json.loads(observer.get(timeout=3))
+        marker = json.loads(observer.get(timeout=30))
         assert marker['event_type'] == 'hub_disconnected'
         assert marker['payload']['origin_device_id'] == 'desktop'
         assert marker['sender']['member_id'] == 'desktop'
@@ -188,7 +195,7 @@ def test_bridge_recovers_after_real_bounded_queue_overflow(bridge, monkeypatch):
         later = hub_event()
         broker.publish(later)
         for _ in range(260):
-            subject, data = client.published.get(timeout=3)
+            subject, data = client.published.get(timeout=30)
             forwarded = json.loads(data)
             assert forwarded['event_type'] != 'hub_disconnected'
             if forwarded['event_id'] == later.event_id:
