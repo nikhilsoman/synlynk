@@ -132,6 +132,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 
 ## Tier 2 — Execute
 
+- `plan` (secondary) — goal
 - `plan stage` (secondary) — goal
 - `plan seal` (secondary) — execute
 - `plan verify` (secondary) — visualize

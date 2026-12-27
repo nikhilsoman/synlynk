@@ -133,6 +133,8 @@ def iter_leaf_commands(parser: argparse.ArgumentParser, prefix: tuple = ()):
 
 
 COMMAND_TAXONOMY = [
+    {"command": "plan", "governs_stage": "goal", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human", "trigger_phrases": ["manage issue-first plans"], "hook_event": None},
     {"command": "plan stage", "governs_stage": "goal", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human", "trigger_phrases": ["record plan stage evidence"], "hook_event": None},
     {"command": "plan seal", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",
