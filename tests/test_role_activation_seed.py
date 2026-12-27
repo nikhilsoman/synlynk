@@ -221,6 +221,53 @@ def test_joins_outer_transaction_without_committing():
     assert conn.execute("SELECT COUNT(*) FROM capability_ratings").fetchone() == (0,)
 
 
+def test_failure_inside_outer_transaction_reraises_without_rolling_back():
+    conn = _fresh_db()
+    conn.execute("BEGIN IMMEDIATE")
+    conn.execute(
+        "INSERT INTO stories (story_id) VALUES ('outer-marker')"
+    )
+    conn.execute(
+        """
+        CREATE TRIGGER force_ratings_failure_outer
+        BEFORE INSERT ON capability_ratings
+        BEGIN
+            SELECT RAISE(ABORT, 'forced outer failure');
+        END
+        """
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="forced outer failure"):
+        seed_role_capability_envelope(conn, "secops")
+    # Caller still owns the transaction: nothing auto-committed or rolled back.
+    assert conn.in_transaction
+    conn.rollback()
+    assert conn.execute("SELECT COUNT(*) FROM stories").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM capability_ratings").fetchone() == (0,)
+
+
+def test_all_roles_seed_independently_in_shared_db():
+    conn = _fresh_db()
+    for role in ("secops", "infra-devops", "maintainer"):
+        seed_role_capability_envelope(conn, role)
+    assert conn.execute("SELECT COUNT(*) FROM stories").fetchone() == (3,)
+    assert conn.execute(
+        "SELECT COUNT(*) FROM capability_ratings WHERE signal_source='seed'"
+    ).fetchone() == (3,)
+    assert conn.execute(
+        "SELECT COUNT(DISTINCT agent) FROM capability_ratings"
+    ).fetchone() == (3,)
+
+
+def test_empty_coordinate_list_is_noop(monkeypatch):
+    import synlynk.role_activation_seed as seed_mod
+
+    monkeypatch.setitem(seed_mod.ROLE_STARTER_COORDINATES, "empty-role", [])
+    conn = _fresh_db()
+    assert seed_role_capability_envelope(conn, "empty-role") is None
+    assert conn.execute("SELECT COUNT(*) FROM stories").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM capability_ratings").fetchone() == (0,)
+
+
 def test_failure_inside_owned_transaction_rolls_back_and_reraises():
     conn = _fresh_db()
     # Fail at the ratings INSERT, but only once the seed story row is already
