@@ -12,7 +12,12 @@ class Overlap:
 
 def versions(conn, plan_id):
     rows = conn.execute("SELECT * FROM plan_seals WHERE plan_id=? ORDER BY revision", (plan_id,)).fetchall()
-    return [dict(zip([d[0] for d in conn.execute('SELECT * FROM plan_seals LIMIT 0').description], row)) for row in rows]
+    columns = [column[0] for column in conn.execute("SELECT * FROM plan_seals LIMIT 0").description]
+    successor = conn.execute(
+        "SELECT plan_id FROM plan_links WHERE other_plan_id=? AND kind='supersedes' ORDER BY at, plan_id",
+        (plan_id,),
+    ).fetchone()
+    return [dict(zip(columns, row), superseded_by=successor[0] if successor else None) for row in rows]
 
 def _reachable(conn, start, target, seen=None):
     seen = seen or set()
@@ -51,6 +56,9 @@ def reconcile(conn, plans_dir):
     return result
 
 def consolidate(conn, *, into, sources, body, approval, actor, source_ref='consolidation'):
+    sources = tuple(dict.fromkeys(sources))
+    if not sources or into in sources:
+        raise ValueError("consolidation needs at least one distinct source")
     for source in sources:
         if conn.execute("SELECT 1 FROM plan_links WHERE other_plan_id=? AND kind='supersedes'", (source,)).fetchone():
             raise ValueError(f"plan already superseded: {source}")
@@ -60,4 +68,4 @@ def consolidate(conn, *, into, sources, body, approval, actor, source_ref='conso
         link(conn, into, source, 'supersedes')
     conn.execute("UPDATE plan_seals SET supersedes_plan_id=? WHERE plan_id=? AND revision=?", (','.join(sources), into, sealed['revision']))
     conn.commit()
-    return sealed
+    return dict(sealed, supersedes_plan_id=",".join(sources))
