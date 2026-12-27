@@ -1,5 +1,7 @@
 {
   "schema_version": 1,
+  "capability_grants": {"plan:publish": ["pm", "architect", "tpm", "wingman"]},
+  "planning": {"publish_path": "docs_pr", "publish_direct_mode": "off", "act_on_role_directives_mode": "observe"},
   "repo_id": "synlynk",
   "policy_inheritance": {
     "mode": "standalone",

@@ -245,6 +245,53 @@ def _compute_section_sha(content: str) -> str:
     import hashlib
     return hashlib.sha256(content.encode()).hexdigest()[:16]
 
+def render_instruction_file_text(
+    existing: Optional[str],
+    tool: str,
+    content: str,
+    marker_style: str = "html",
+    version: Optional[str] = None,
+    *,
+    append_blank_line: bool = True,
+) -> str:
+    """Return rendered instruction file text with fence-scoped replacement."""
+    if marker_style == "none":
+        return content
+
+    ver = VERSION if version is None else version
+    if marker_style == "hash":
+        start = f'# synlynk:start version="{ver}"'
+        end = "# synlynk:end"
+        start_pattern = "# synlynk:start"
+        fence_pattern = r'^[ \t]*# synlynk:start[^\n]*$.*?^[ \t]*# synlynk:end[ \t]*$'
+    else:
+        start = f'<!-- synlynk:start version="{ver}" tool="{tool}" -->'
+        end = "<!-- synlynk:end -->"
+        start_pattern = "<!-- synlynk:start"
+        fence_pattern = r'^[ \t]*<!-- synlynk:start[^>]* -->[ \t]*$.*?^[ \t]*<!-- synlynk:end -->[ \t]*$'
+
+    block = f"{start}\n{content}\n{end}"
+    if existing is None:
+        return f"{block}\n"
+
+    if start_pattern in existing:
+        # Replace section between markers — anchored to line boundaries so inline
+        # mentions of the marker strings (e.g. in prose or code blocks) are ignored.
+        return re.sub(
+            fence_pattern,
+            lambda _m: block,
+            existing,
+            flags=re.DOTALL | re.MULTILINE,
+        )
+
+    if not existing and not append_blank_line:
+        return f"{block}\n"
+    if append_blank_line:
+        return f"{existing}\n{block}\n"
+    sep = "" if existing.endswith("\n") else "\n"
+    return f"{existing}{sep}{block}\n"
+
+
 def _write_instruction_file(path: str, tool: str, content: str,
                              marker_style: str = "html") -> bool:
     """Write or update the synlynk block in an instruction file.
@@ -266,38 +313,19 @@ def _write_instruction_file(path: str, tool: str, content: str,
             f.write(content)
         return True
 
-    start = f'<!-- synlynk:start version="{VERSION}" tool="{tool}" -->'
-    end = "<!-- synlynk:end -->"
-    start_pattern = "<!-- synlynk:start"
-    if marker_style == "hash":
-        start = f'# synlynk:start version="{VERSION}"'
-        end = "# synlynk:end"
-        start_pattern = "# synlynk:start"
-
     if not os.path.exists(path):
         with open(path, "w") as f:
-            f.write(f"{start}\n{content}\n{end}\n")
+            f.write(render_instruction_file_text(None, tool, content, marker_style))
         return True
 
     with open(path) as f:
         existing = f.read()
 
-    if start_pattern in existing:
-        # Replace section between markers — anchored to line boundaries so inline
-        # mentions of the marker strings (e.g. in prose or code blocks) are ignored.
-        if marker_style == "html":
-            pattern = r'^[ \t]*<!-- synlynk:start[^>]* -->[ \t]*$.*?^[ \t]*<!-- synlynk:end -->[ \t]*$'
-        else:
-            pattern = r'^[ \t]*# synlynk:start[^\n]*$.*?^[ \t]*# synlynk:end[ \t]*$'
-        replacement = f"{start}\n{content}\n{end}"
-        new_content = re.sub(pattern, replacement, existing, flags=re.DOTALL | re.MULTILINE)
-        with open(path, "w") as f:
-            f.write(new_content)
-        return True
-
-    # Append block
-    with open(path, "a") as f:
-        f.write(f"\n{start}\n{content}\n{end}\n")
+    new_content = render_instruction_file_text(
+        existing, tool, content, marker_style, append_blank_line=True
+    )
+    with open(path, "w") as f:
+        f.write(new_content)
     return True
 
 def _find_existing_doc(basename: str, target_dir: str, project_name: str) -> Optional[str]:
