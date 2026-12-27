@@ -194,3 +194,92 @@ def test_seed_works_when_table_already_complete(conn):
     seed_calibration_tasks(conn)
     seed_calibration_tasks(conn)
     assert sorted(_all_rows(conn)) == snapshot
+
+
+def test_seed_single_call_shares_one_created_at(conn):
+    seed_calibration_tasks(conn)
+    rows = _all_rows(conn)
+    assert rows
+    created_values = {row[5] for row in rows}
+    assert len(created_values) == 1
+
+
+def test_seed_backfilled_rows_get_fresh_timestamp(conn):
+    first = datetime(2026, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    second = datetime(2026, 2, 2, 12, 0, 0, tzinfo=timezone.utc)
+    with patch("synlynk.capability_tasks.datetime") as mock_datetime:
+        mock_datetime.now.return_value = first
+        seed_calibration_tasks(conn)
+    conn.execute("DELETE FROM capability_calibration_tasks WHERE role = 'qa' AND difficulty = 'advanced'")
+    conn.commit()
+    with patch("synlynk.capability_tasks.datetime") as mock_datetime:
+        mock_datetime.now.return_value = second
+        seed_calibration_tasks(conn)
+    kept = conn.execute(
+        "SELECT created_at FROM capability_calibration_tasks WHERE role = 'pm' AND difficulty = 'basic'"
+    ).fetchone()
+    assert kept == (first.isoformat(),)
+    refilled = conn.execute(
+        "SELECT created_at FROM capability_calibration_tasks WHERE role = 'qa' AND difficulty = 'advanced'"
+    ).fetchone()
+    assert refilled == (second.isoformat(),)
+
+
+def test_seed_skips_same_pair_with_different_skill(conn):
+    conn.execute(
+        "INSERT INTO capability_calibration_tasks"
+        " (task_id, role, skill, difficulty, prompt_template, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        ("other-skill-id", "dev", "custom-skill", "basic", "custom", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    seed_calibration_tasks(conn)
+    rows = _all_rows(conn)
+    assert len(rows) == len(EXPECTED_ROLES) * len(EXPECTED_DIFFICULTIES)
+    dev_basic = conn.execute(
+        "SELECT task_id, skill, prompt_template FROM capability_calibration_tasks"
+        " WHERE role = 'dev' AND difficulty = 'basic'"
+    ).fetchall()
+    assert dev_basic == [("other-skill-id", "custom-skill", "custom")]
+
+
+def test_seed_uses_utc_now(conn):
+    with patch("synlynk.capability_tasks.datetime") as mock_datetime:
+        mock_datetime.now.return_value = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        seed_calibration_tasks(conn)
+        assert mock_datetime.now.call_count >= 1
+        for call in mock_datetime.now.call_args_list:
+            assert call.args == (timezone.utc,) or call.kwargs.get("tz") == timezone.utc
+
+
+def test_templates_format_with_context_kwarg():
+    for role in EXPECTED_ROLES:
+        for difficulty in EXPECTED_DIFFICULTIES:
+            template = _ROLE_TASK_TEMPLATES[role][difficulty]
+            rendered = template.format(context="demo feature")
+            assert "{" not in rendered and "}" not in rendered
+            assert "demo feature" in rendered or "{context}" not in template
+
+
+def test_seed_does_not_mutate_templates(conn):
+    import copy
+
+    before = copy.deepcopy(_ROLE_TASK_TEMPLATES)
+    seed_calibration_tasks(conn)
+    assert _ROLE_TASK_TEMPLATES == before
+
+
+def test_seed_inserts_one_uuid_per_missing_row(conn):
+    conn.execute(
+        "INSERT INTO capability_calibration_tasks"
+        " (task_id, role, skill, difficulty, prompt_template, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?)",
+        ("kept-id", "dev", "general", "basic", "kept", "2026-01-01T00:00:00+00:00"),
+    )
+    conn.commit()
+    missing = len(EXPECTED_ROLES) * len(EXPECTED_DIFFICULTIES) - 1
+    with patch("synlynk.capability_tasks.uuid.uuid4", side_effect=[uuid.UUID(int=i + 1) for i in range(missing)]) as mock_uuid:
+        seed_calibration_tasks(conn)
+        assert mock_uuid.call_count == missing
+    rows = _all_rows(conn)
+    assert len(rows) == len(EXPECTED_ROLES) * len(EXPECTED_DIFFICULTIES)
