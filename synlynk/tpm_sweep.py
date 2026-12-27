@@ -14,6 +14,7 @@ from synlynk.db import _find_ticket, _insert_ticket, _mark_ticket_consumed
 from synlynk.dispatch import dispatch_agent
 from synlynk.events import emit_awaiting_approval
 from synlynk.policy import check_authority, load_policy
+from synlynk.planning.ingest import parse_role_directive
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,48 @@ SUPERSEDED_STORY_IDS = [
     "story-360c0d73",
     "story-dda00e7b",
 ]
+
+def process_comments(conn, comments, *, owner, role_directive_mode="observe", repo=""):
+    """Observe or safely propose work from owner-authored ``@role`` comments.
+
+    This deliberately has no dispatch side effect; proposed stories enter the
+    normal readiness and dispatch gates.
+    """
+    if role_directive_mode == "off":
+        return
+    for comment in comments:
+        directive = parse_role_directive(comment.get("body", ""), author=comment.get("author", ""), owner=owner)
+        if not directive:
+            continue
+        issue = str(comment.get("issue", ""))
+        cid = str(comment.get("id", ""))
+        event = "role_directive_observed"
+        if role_directive_mode == "enforce" and directive.authorized:
+            goal = conn.execute(
+                "SELECT goal_id FROM stories WHERE gh_issue=? AND goal_id IS NOT NULL LIMIT 1", (issue,)
+            ).fetchone()
+            if goal:
+                import hashlib
+                sid = "story-directive-" + hashlib.sha256(f"{repo}:{issue}:{cid}".encode()).hexdigest()[:16]
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(stories)")}
+                if "story_id" in cols and not conn.execute("SELECT 1 FROM stories WHERE story_id=?", (sid,)).fetchone():
+                    values = {"story_id": sid, "title": f"[{directive.role}] {directive.instruction}", "role": directive.role,
+                              "status": "proposed", "goal_id": goal[0], "gh_issue": issue}
+                    usable = {k:v for k,v in values.items() if k in cols}
+                    conn.execute(f"INSERT INTO stories ({','.join(usable)}) VALUES ({','.join('?' for _ in usable)})", tuple(usable.values()))
+                    conn.commit()
+            else:
+                event = "role_directive_unlinked"
+        _record_role_event(conn, event, comment, directive)
+
+def _record_role_event(conn, kind, comment, directive):
+    tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    if "events" in tables:
+        import json
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(events)")}
+        payload = json.dumps({"issue": comment.get("issue"), "role": directive.role, "instruction": directive.instruction})
+        if {"event_type", "payload_json"} <= cols:
+            conn.execute("INSERT INTO events(event_type,payload_json) VALUES(?,?)", (kind, payload)); conn.commit()
 
 
 def archive_superseded_stories(conn=None) -> list[str]:

@@ -55,6 +55,7 @@ _PERMISSION_TO_TOOL_MAP = {
     "write:docs/": ["Edit", "Write"],
     "run:tests": ["Bash(pytest:*)"],
     "run:shell": ["Bash"],
+    "plan:publish": ["PublishPlan"],
 }
 
 # Explicit grant required to enable Codex workspace network egress.
