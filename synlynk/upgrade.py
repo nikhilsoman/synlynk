@@ -504,21 +504,15 @@ def _registered_workspace_repos() -> list:
 def upgrade_adopted_repos(repo_roots: list, *, dry_run: bool = True) -> list:
     """Upgrade already-adopted repos one workspace at a time.
 
-    Overlapping calls raise. This path does not create a product ledger and
-    does not commit. ``dry_run`` defaults to true.
+    Mutating applies serialize per workspace via a workspace lockfile. This path
+    does not create a product ledger and does not commit. ``dry_run`` defaults
+    to true.
     """
     from synlynk.fleet import apply_nondestructive_upgrade
 
-    if getattr(upgrade_adopted_repos, "_busy", False):
-        raise RuntimeError("fleet upgrade already processing a workspace")
-
     results = []
     for repo in repo_roots:
-        upgrade_adopted_repos._busy = True
-        try:
-            results.append(apply_nondestructive_upgrade(repo, dry_run=dry_run))
-        finally:
-            upgrade_adopted_repos._busy = False
+        results.append(apply_nondestructive_upgrade(repo, dry_run=dry_run))
     return results
 
 

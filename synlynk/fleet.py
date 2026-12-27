@@ -7,11 +7,18 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, List, Optional, Sequence
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - POSIX-only file locking
+    fcntl = None
 
 from synlynk._constants import (
     AGENT_BUILDER_ONLY,
@@ -655,43 +662,154 @@ def run_matrix_live(
     return results
 
 
-_FLEET_UPGRADE_FILES = ("CLAUDE.md", "GEMINI.md", "AGENTS.md", "GROK.md")
-_START_FENCE = re.compile(r"<!-- synlynk:start\b.*?-->", re.DOTALL)
-_END_FENCE = "<!-- synlynk:end -->"
+_FLEET_UPGRADE_TOOLS = {
+    "CLAUDE.md": "claude",
+    "GEMINI.md": "agy",
+    "AGENTS.md": "codex",
+    "GROK.md": "grok",
+}
+_FLEET_UPGRADE_FILES = tuple(_FLEET_UPGRADE_TOOLS)
+_START_FENCE_LINE = re.compile(r"^[ \t]*<!-- synlynk:start[^>]* -->[ \t]*$", re.MULTILINE)
+_END_FENCE_LINE = re.compile(r"^[ \t]*<!-- synlynk:end -->[ \t]*$", re.MULTILINE)
+_HARNESS_START_LINE = re.compile(r"^[ \t]*<!-- synlynk:harness\b[^>]* -->[ \t]*$")
+_HARNESS_END_LINE = re.compile(r"^[ \t]*<!-- /synlynk:harness -->[ \t]*$")
+_HASH_MARKER_LINE = re.compile(r"^[ \t]*# synlynk:(?:start|end)\b", re.MULTILINE)
 _PROTECTED_BRANCHES = {"main", "master"}
+_WORKSPACE_LOCK_GUARD = threading.Lock()
+_WORKSPACE_THREAD_LOCKS: dict[str, threading.Lock] = {}
+
+
+def _get_workspace_thread_lock(key: str) -> threading.Lock:
+    with _WORKSPACE_LOCK_GUARD:
+        lock = _WORKSPACE_THREAD_LOCKS.get(key)
+        if lock is None:
+            lock = threading.Lock()
+            _WORKSPACE_THREAD_LOCKS[key] = lock
+        return lock
+
+
+@contextmanager
+def _workspace_upgrade_lock(repo: Path):
+    """Serialize mutating fleet upgrades per workspace across threads and processes."""
+    from synlynk.instructions import _resolve_git_dir
+
+    resolved = repo.resolve()
+    if (resolved / ".git").exists():
+        lock_dir = _resolve_git_dir(resolved)
+    else:
+        lock_dir = resolved / ".synlynk"
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = lock_dir / "synlynk-fleet-upgrade.lock"
+    key = os.path.realpath(lock_path)
+
+    with _get_workspace_thread_lock(key):
+        handle = open(lock_path, "a+", encoding="utf-8")
+        try:
+            if fcntl is not None:
+                fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            yield lock_path
+        finally:
+            if fcntl is not None:
+                try:
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
+            handle.close()
+
+
+def _inspect_instruction_fences(text: str) -> Optional[str]:
+    """Return a skip reason if managed fences are unterminated or use a variant marker."""
+    if "<!-- /synlynk:end" in text or "<!-- /synlynk:start" in text:
+        return "unsupported marker variant: <!-- /synlynk:end -->"
+    if _HASH_MARKER_LINE.search(text):
+        return "unsupported marker variant: hash fence"
+
+    in_start = False
+    start_count = 0
+    in_harness = False
+    for line in text.splitlines():
+        if "<!-- synlynk:start" in line:
+            if not _START_FENCE_LINE.match(line):
+                return "malformed synlynk:start fence"
+            if in_start:
+                return "unterminated synlynk:start fence"
+            in_start = True
+            start_count += 1
+        elif "<!-- synlynk:end" in line:
+            if not _END_FENCE_LINE.match(line):
+                return "malformed synlynk:end fence"
+            if not in_start:
+                return "unmatched synlynk:end fence"
+            in_start = False
+        elif "<!-- synlynk:harness" in line:
+            if not _HARNESS_START_LINE.match(line):
+                return "malformed synlynk:harness fence"
+            if in_harness:
+                return "unterminated synlynk:harness fence"
+            in_harness = True
+        elif "<!-- /synlynk:harness" in line:
+            if not _HARNESS_END_LINE.match(line):
+                return "malformed /synlynk:harness fence"
+            if not in_harness:
+                return "unmatched /synlynk:harness fence"
+            in_harness = False
+
+    if in_start:
+        return "unterminated synlynk:start fence"
+    if in_harness:
+        return "unterminated synlynk:harness fence"
+    if start_count == 0 and "<!-- synlynk:harness" in text:
+        return "unsupported marker variant: synlynk:harness without synlynk:start"
+    return None
 
 
 def _human_outside_fences(text: str) -> str:
-    """Drop complete managed blocks so human prose can be compared."""
+    """Drop complete managed blocks (and their trailing newline) so human prose can be compared."""
     remaining = text
     while True:
-        start = _START_FENCE.search(remaining)
+        start = _START_FENCE_LINE.search(remaining)
         if not start:
             return remaining
-        end_at = remaining.find(_END_FENCE, start.end())
-        if end_at < 0:
+        end = _END_FENCE_LINE.search(remaining, start.end())
+        if not end:
             return text
-        remaining = remaining[: start.start()] + remaining[end_at + len(_END_FENCE) :]
+        end_pos = end.end()
+        if remaining[end_pos : end_pos + 2] == "\r\n":
+            end_pos += 2
+        elif remaining[end_pos : end_pos + 1] == "\n":
+            end_pos += 1
+        remaining = remaining[: start.start()] + remaining[end_pos:]
 
 
-def _refresh_fence_text(text: str, version: str) -> tuple[str, str]:
-    """Return updated text and an action name. Human prose outside fences stays put."""
-    match = _START_FENCE.search(text)
-    if not match:
-        block = (
-            f'<!-- synlynk:start version="{version}" tool="fleet-upgrade" -->\n'
-            f"{_END_FENCE}\n"
-        )
-        sep = "" if text.endswith("\n") or text == "" else "\n"
-        return text + sep + block, "insert_fence"
-    tag = match.group(0)
-    if f'version="{version}"' in tag:
-        return text, "unchanged"
-    if 'version="' in tag:
-        new_tag = re.sub(r'version="[^"]*"', f'version="{version}"', tag, count=1)
-    else:
-        new_tag = tag.replace("<!-- synlynk:start", f'<!-- synlynk:start version="{version}"', 1)
-    return text[: match.start()] + new_tag + text[match.end() :], "refresh_fence"
+def _refresh_fence_text(
+    text: str,
+    version: str,
+    *,
+    filename: str = "GROK.md",
+    templates: Optional[dict] = None,
+) -> tuple[str, str, Optional[str]]:
+    """Return ``(updated_text, action, skip_reason)`` for one instruction file."""
+    skip_reason = _inspect_instruction_fences(text)
+    if skip_reason is not None:
+        return text, "skip", skip_reason
+
+    from synlynk.instructions import _build_templates, render_instruction_file_text
+
+    tmpl = templates if templates is not None else _build_templates()
+    tool = _FLEET_UPGRADE_TOOLS.get(filename, "fleet-upgrade")
+    body = tmpl.get(filename, "")
+    has_fence = bool(_START_FENCE_LINE.search(text))
+    updated = render_instruction_file_text(
+        text,
+        tool,
+        body,
+        marker_style="html",
+        version=version,
+        append_blank_line=False,
+    )
+    if updated == text:
+        return text, "unchanged", None
+    return updated, ("refresh_fence" if has_fence else "insert_fence"), None
 
 
 def _git_branch(repo: Path) -> str | None:
@@ -714,14 +832,22 @@ def plan_nondestructive_upgrade(repo_root: str | Path) -> dict:
     """Report fence refreshes for one adopted repo. Does not write or create a ledger."""
     repo = Path(repo_root)
     from synlynk._constants import VERSION
+    from synlynk.instructions import _build_templates
 
+    templates = _build_templates()
     changes = []
+    skipped = []
     for name in _FLEET_UPGRADE_FILES:
         path = repo / name
         if not path.is_file():
             continue
         original = path.read_text(encoding="utf-8")
-        _updated, action = _refresh_fence_text(original, VERSION)
+        _updated, action, skip_reason = _refresh_fence_text(
+            original, VERSION, filename=name, templates=templates
+        )
+        if action == "skip":
+            skipped.append({"path": name, "action": "skip", "reason": skip_reason})
+            continue
         if action == "unchanged":
             continue
         changes.append({"path": name, "action": action, "to_version": VERSION})
@@ -735,6 +861,7 @@ def plan_nondestructive_upgrade(repo_root: str | Path) -> dict:
         "branch": branch,
         "refused": branch if branch in _PROTECTED_BRANCHES else None,
         "changes": changes,
+        "skipped": skipped,
     }
 
 
@@ -770,38 +897,58 @@ def apply_nondestructive_upgrade(repo_root: str | Path, *, dry_run: bool = True)
     pre-upgrade bytes. Checkouts of ``main`` or ``master`` are refused.
     """
     repo = Path(repo_root)
-    plan = plan_nondestructive_upgrade(repo)
-    plan["dry_run"] = bool(dry_run)
     if dry_run:
-        return plan
-    if plan["refused"]:
-        plan["applied"] = False
+        plan = plan_nondestructive_upgrade(repo)
+        plan["dry_run"] = True
         return plan
 
     from synlynk._constants import VERSION
+    from synlynk.instructions import _build_templates
 
-    names = [item["path"] for item in plan["changes"]]
-    manifest = _snapshot_files(repo, names)
-    originals = {
-        name: _human_outside_fences(manifest["files"][name] or "")
-        for name in names
-    }
-    try:
-        for name in names:
-            path = repo / name
-            updated, _action = _refresh_fence_text(manifest["files"][name] or "", VERSION)
-            if _human_outside_fences(updated) != originals[name]:
-                raise RuntimeError(f"human text outside managed fences would change in {name}")
-            _write_upgrade_file(path, updated)
-    except Exception:
-        rollback_nondestructive_upgrade(repo, manifest)
-        raise
-    plan["applied"] = True
-    plan["dry_run"] = False
-    plan["rollback"] = manifest
-    plan["would_commit"] = False
-    plan["create_ledger"] = False
-    return plan
+    with _workspace_upgrade_lock(repo):
+        plan = plan_nondestructive_upgrade(repo)
+        plan["dry_run"] = False
+        if plan["refused"]:
+            plan["applied"] = False
+            return plan
+
+        templates = _build_templates()
+        actions_by_name = {item["path"]: item["action"] for item in plan["changes"]}
+        names = [item["path"] for item in plan["changes"]]
+        manifest = _snapshot_files(repo, names)
+        originals = {
+            name: _human_outside_fences(manifest["files"][name] or "")
+            for name in names
+        }
+        try:
+            for name in names:
+                path = repo / name
+                original_text = manifest["files"][name] or ""
+                updated, action, skip_reason = _refresh_fence_text(
+                    original_text, VERSION, filename=name, templates=templates
+                )
+                if action == "skip":
+                    plan["skipped"].append({"path": name, "action": "skip", "reason": skip_reason})
+                    continue
+                expected_human = originals[name]
+                if (
+                    actions_by_name.get(name) == "insert_fence"
+                    and expected_human
+                    and not expected_human.endswith("\n")
+                ):
+                    expected_human += "\n"
+                if _human_outside_fences(updated) != expected_human:
+                    raise RuntimeError(f"human text outside managed fences would change in {name}")
+                _write_upgrade_file(path, updated)
+        except Exception:
+            rollback_nondestructive_upgrade(repo, manifest)
+            raise
+        plan["applied"] = True
+        plan["dry_run"] = False
+        plan["rollback"] = manifest
+        plan["would_commit"] = False
+        plan["create_ledger"] = False
+        return plan
 
 
 def record_matrix_run(conn, run_id: str, results: list[MatrixCellResult]) -> None:
