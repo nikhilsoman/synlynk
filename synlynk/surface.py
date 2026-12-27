@@ -1,5 +1,6 @@
 import json
 import os
+import re
 from pathlib import Path
 from typing import List, Dict, Any
 
@@ -29,6 +30,20 @@ def detect_developer_surfaces(repo_root: str) -> List[str]:
     return surfaces
 
 
+
+def _write_managed_instructions(path: Path, content: str) -> None:
+    if not path.exists():
+        path.write_text(content)
+        return
+    existing = path.read_text()
+    block = "<!-- synlynk:harness -->\n" + content + "<!-- /synlynk:harness -->"
+    pattern = r"<!-- synlynk:harness(?:\s+[^>]*)?\s*-->.*?<!-- /synlynk:harness -->"
+    if re.search(pattern, existing, flags=re.DOTALL):
+        updated = re.sub(pattern, lambda _: block, existing, count=1, flags=re.DOTALL)
+    else:
+        updated = existing + ("\n" if existing and not existing.endswith("\n") else "") + block + "\n"
+    path.write_text(updated)
+
 def bind_surface_rules(repo_root: str, surfaces: List[str]) -> Dict[str, Any]:
     """Inject non-destructive rules, workflows, and MCP configs for detected surfaces."""
     p = Path(repo_root)
@@ -38,7 +53,8 @@ def bind_surface_rules(repo_root: str, surfaces: List[str]) -> Dict[str, Any]:
         rules_dir = p / ".cursor" / "rules"
         rules_dir.mkdir(parents=True, exist_ok=True)
         mdc_path = rules_dir / "synlynk.mdc"
-        mdc_path.write_text("""---
+        if not mdc_path.exists():
+            mdc_path.write_text("""---
 description: synlynk project protocol — Home Conductor, task tracking, worktree discipline
 alwaysApply: true
 ---
@@ -59,7 +75,8 @@ You are operating inside a synlynk-managed repository. You are the Home Conducto
         warp_wf_dir = p / ".warp" / "workflows"
         warp_wf_dir.mkdir(parents=True, exist_ok=True)
         wf_path = warp_wf_dir / "synlynk.yaml"
-        wf_path.write_text("""name: synlynk start
+        if not wf_path.exists():
+            wf_path.write_text("""name: synlynk start
 description: Launch synlynk autonomous developer onboarding or workspace session
 command: synlynk start
 tags:
@@ -77,7 +94,7 @@ tags:
 
     if "replit" in surfaces:
         replit_rules = p / ".replitrules"
-        replit_rules.write_text("""<!-- synlynk:start version="0.21.0" tool="replit" -->
+        _write_managed_instructions(replit_rules, """<!-- synlynk:start version="0.21.0" tool="replit" -->
 # synlynk Replit Agent Instructions
 You are operating as a Synlynk Home Conductor inside Replit.
 - Synlynk daemon is running at http://localhost:27471.
@@ -91,7 +108,8 @@ You are operating as a Synlynk Home Conductor inside Replit.
         emergent_dir = p / ".emergent"
         emergent_dir.mkdir(parents=True, exist_ok=True)
         cfg_path = emergent_dir / "synlynk.json"
-        cfg_path.write_text(json.dumps({
+        if not cfg_path.exists():
+            cfg_path.write_text(json.dumps({
             "mcp_gateway": "http://localhost:27471/mcp",
             "autonomous_mode": True,
             "worktree_isolation": True
@@ -100,7 +118,7 @@ You are operating as a Synlynk Home Conductor inside Replit.
 
     if "antigravity" in surfaces:
         gemini_md = p / "GEMINI.md"
-        gemini_md.write_text("""<!-- synlynk:start version="0.21.0" tool="agy" -->
+        _write_managed_instructions(gemini_md, """<!-- synlynk:start version="0.21.0" tool="agy" -->
 # synlynk AntiGravity Instructions
 You are the primary Home Harness and Project Conductor.
 - Context window: 1M-2M tokens (ingest `.synlynk/context.md` in full).
