@@ -1,6 +1,8 @@
 import os
 import stat
 import subprocess
+import tempfile
+from pathlib import Path
 import pytest
 
 import synlynk
@@ -59,25 +61,28 @@ def test_write_generated_project_doc_dual_writes_both_locations(tmp_path, monkey
 
 def test_cmd_migrate_locks_all_four_generated_docs(tmp_path, monkeypatch):
     """cmd_migrate must lock todo.md, roadmap.md, memory.md, costs.md to read-only."""
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("HOME", str(tmp_path))
+    # gh:#6086: isolate in a unique per-test dir instead of sharing tmp_path
+    # itself, so parallel runs or reruns cannot collide with FileExistsError.
+    repo = Path(tempfile.mkdtemp(prefix="migrate-lock-", dir=str(tmp_path)))
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(repo))
 
     # Initialize a git repo
-    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.name", "Test"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True)
 
-    docs = tmp_path / "project-docs"
-    docs.mkdir()
+    docs = repo / "project-docs"
+    docs.mkdir(parents=True, exist_ok=True)
     (docs / "todo.md").write_text("# Tasks\n- [ ] Task 1\n")
     (docs / "roadmap.md").write_text("# Roadmap\n## v0.1.0\n")
     (docs / "memory.md").write_text("# Memory\n## Section\nContent\n")
     (docs / "costs.md").write_text("# Costs\n| Date | Agent | Cost |\n")
 
-    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
-    subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo, check=True)
 
-    (tmp_path / ".synlynk").mkdir()
+    (repo / ".synlynk").mkdir(parents=True, exist_ok=True)
 
     synlynk.cmd_migrate()
 
