@@ -1,6 +1,7 @@
 """Run one policy-gated autonomous TPM sweep pass."""
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
@@ -44,23 +45,24 @@ def process_comments(conn, comments, *, owner, role_directive_mode="observe", re
         issue = str(comment.get("issue", ""))
         cid = str(comment.get("id", ""))
         event = "role_directive_observed"
-        if role_directive_mode == "enforce" and directive.authorized:
-            goal = conn.execute(
-                "SELECT goal_id FROM stories WHERE gh_issue=? AND goal_id IS NOT NULL LIMIT 1", (issue,)
-            ).fetchone()
-            if goal:
-                import hashlib
-                sid = "story-directive-" + hashlib.sha256(f"{repo}:{issue}:{cid}".encode()).hexdigest()[:16]
-                cols = {r[1] for r in conn.execute("PRAGMA table_info(stories)")}
-                if "story_id" in cols and not conn.execute("SELECT 1 FROM stories WHERE story_id=?", (sid,)).fetchone():
-                    values = {"story_id": sid, "title": f"[{directive.role}] {directive.instruction}", "role": directive.role,
-                              "status": "proposed", "goal_id": goal[0], "gh_issue": issue}
-                    usable = {k:v for k,v in values.items() if k in cols}
-                    conn.execute(f"INSERT INTO stories ({','.join(usable)}) VALUES ({','.join('?' for _ in usable)})", tuple(usable.values()))
-                    conn.commit()
-            else:
-                event = "role_directive_unlinked"
-        _record_role_event(conn, event, comment, directive)
+        with conn:
+            if role_directive_mode == "enforce" and directive.authorized and issue and cid:
+                goal = conn.execute(
+                    "SELECT DISTINCT goal_id FROM stories WHERE gh_issue=? AND goal_id IS NOT NULL",
+                    (issue,),
+                ).fetchall()
+                if len(goal) == 1:
+                    key = json.dumps([repo, issue, cid], separators=(",", ":"))
+                    sid = "story-directive-" + hashlib.sha256(key.encode()).hexdigest()
+                    conn.execute(
+                        "INSERT INTO stories(story_id,title,role,status,goal_id,gh_issue) "
+                        "VALUES(?,?,?,'proposed',?,?) ON CONFLICT(story_id) DO NOTHING",
+                        (sid, directive.instruction, directive.role, goal[0][0], issue),
+                    )
+                else:
+                    event = "role_directive_unlinked"
+            _record_role_event(conn, event, comment, directive)
+
 
 def _record_role_event(conn, kind, comment, directive):
     payload = json.dumps({
@@ -72,8 +74,6 @@ def _record_role_event(conn, kind, comment, directive):
         "INSERT INTO events(event_type,payload_json,created_at,emitted_by) "
         "VALUES(?,?,CURRENT_TIMESTAMP,'tpm')", (kind, payload),
     )
-    conn.commit()
-
 
 
 def archive_superseded_stories(conn=None) -> list[str]:
@@ -888,6 +888,24 @@ def poll_and_process_proposal_comments(conn=None) -> Optional[dict]:
 
         if not comments:
             return None
+
+        from urllib.parse import urlparse
+
+        owner, repo, *_ = urlparse(issue_url).path.strip("/").split("/")
+        directives = []
+        proposal_comments = []
+        for comment in comments:
+            author = (comment.get("author") or {}).get("login", "")
+            if parse_role_directive(comment.get("body"), author=author, owner=owner):
+                directives.append(dict(comment, author=author, issue=issue_number))
+            else:
+                proposal_comments.append(comment)
+        if directives:
+            mode = load_policy(repo_path=os.getcwd()).get("planning", {}).get(
+                "act_on_role_directives_mode", "observe",
+            )
+            process_comments(conn, directives, owner=owner, role_directive_mode=mode, repo=f"{owner}/{repo}")
+        comments = proposal_comments
 
         # Resolve constituent story IDs for the release
         constituent_story_ids = None

@@ -221,6 +221,9 @@ def load_policy(repo_path: str, workspace_name: str = None) -> Dict[str, Any]:
     if repo_raw:
         if "policy_inheritance" in repo_raw:
             merged["policy_inheritance"] = repo_raw["policy_inheritance"]
+        for key in ("planning", "capability_grants"):
+            if key in repo_raw:
+                merged[key] = repo_raw[key]
         for key, value in repo_raw.get("overrides", {}).items():
             if key in {"merge_authority", "connector_authority"}:
                 continue
