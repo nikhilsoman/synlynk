@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Ephemeral Swarm Cloud Runner Drivers (Fly.io, K8s, Hetzner)
 
 **Issue:** [#1341](https://github.com/nikhilsoman/synlynk/issues/1341)  

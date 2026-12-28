@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Wave 6 workspace identity slice
 
 ## Scope

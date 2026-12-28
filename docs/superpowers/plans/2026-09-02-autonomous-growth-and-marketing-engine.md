@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Autonomous Growth & Marketing Engine
 
 **Spec:** `docs/superpowers/specs/2026-09-02-autonomous-growth-and-marketing-engine-design.md`  

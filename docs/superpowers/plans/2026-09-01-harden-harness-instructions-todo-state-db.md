@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Harden Harness Instructions to Prohibit Hand-Editing Generated todo.md (#1317)
 
 - **Tracking Story:** `story-5cc37133`

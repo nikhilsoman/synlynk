@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Invariant 4 Implementation Plan: Single-Writer SQLite WAL Ledger with Leased Worktree Locks
 
 **Issue:** [#1812](https://github.com/nikhilsoman/synlynk/issues/1812)  
