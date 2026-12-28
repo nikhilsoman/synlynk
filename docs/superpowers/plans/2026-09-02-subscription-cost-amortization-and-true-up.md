@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Subscription Cost Amortization, Extra Usage, and End-of-Month True-Up
 
 **Issue:** [#787](https://github.com/nikhilsoman/synlynk/issues/787)  
