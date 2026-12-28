@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Dispatch Capacity Implementation Plan
 
 > **For agentic workers:** Use superpowers:executing-plans to implement this plan task-by-task.
