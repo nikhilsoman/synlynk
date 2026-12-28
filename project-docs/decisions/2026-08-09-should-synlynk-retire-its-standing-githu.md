@@ -26,7 +26,7 @@ A narrow allowlist for api.github.com is theoretically possible, but workspace-w
 
 ### agy
 1. **Last completed task:** Code review of PR #51 (Codex Headless Dispatch).
-2. **Next task:** Refine decision flow templates for agents (from [`todo.md`](file:///Users/nikhilsoman/.gemini/antigravity-cli/scratch/synlynk/project-docs/todo.md)).
+2. **Next task:** Refine decision flow templates for agents (from [`todo.md`](project-docs/todo.md)).
 
 ---
 

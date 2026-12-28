@@ -32,8 +32,8 @@ The spec is implementation-ready as written, pending that one cap-enforcement cl
 ### agy
 [model=default; version=1.5.9]
 
-**Last completed task:** Added Roadmap Studio visual proposal UI design spec ([2026-11-15-roadmap-studio-visual-proposal-ui-design.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+autonomy-models-framework-spec/docs/superpowers/specs/2026-11-15-roadmap-studio-visual-proposal-ui-design.md)).  
-**Next task from [todo.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+autonomy-models-framework-spec/project-docs/todo.md):** Fix TPM release-proposal loop: dedup filing, wire comment consumer, instrument silent insert failure (#5246).
+**Last completed task:** Added Roadmap Studio visual proposal UI design spec ([2026-11-15-roadmap-studio-visual-proposal-ui-design.md](.claude/worktrees/chore+autonomy-models-framework-spec/docs/superpowers/specs/2026-11-15-roadmap-studio-visual-proposal-ui-design.md)).  
+**Next task from [todo.md](.claude/worktrees/chore+autonomy-models-framework-spec/project-docs/todo.md):** Fix TPM release-proposal loop: dedup filing, wire comment consumer, instrument silent insert failure (#5246).
 
 ---
 

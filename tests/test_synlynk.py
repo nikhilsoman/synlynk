@@ -6970,6 +6970,31 @@ def test_decide_record_writes_md_and_json(project_dir, monkeypatch):
     assert record["status"] == "approved"
 
 
+def test_decide_record_rewrites_absolute_checkout_paths(project_dir, monkeypatch):
+    """Recorded decisions never expose local home-directory paths."""
+    import synlynk, json as _json
+
+    monkeypatch.setattr(
+        synlynk,
+        "_run_agent_sync",
+        lambda agent, prompt, timeout=120: (
+            "See [the design](file:///Users/example/dev/synlynk/docs/design.md) "
+            "and /home/example/dev/synlynk/project-docs/todo.md. Decision: proceed."
+        ),
+    )
+    synlynk.cmd_decide("Path safety", panel=["claude"], record=True)
+
+    decisions_dir = project_dir / "project-docs" / "decisions"
+    contents = "\n".join(path.read_text() for path in decisions_dir.iterdir())
+    contents += "\n" + "\n".join(
+        _json.dumps(_json.loads(path.read_text())) for path in decisions_dir.glob("*.json")
+    )
+    assert "/Users/" not in contents
+    assert "/home/" not in contents
+    assert "docs/design.md" in contents
+    assert "project-docs/todo.md" in contents
+
+
 def test_decide_record_uses_unique_stem_for_slug_collision(project_dir, monkeypatch):
     """Repeated records with the same 40-character slug prefix do not overwrite."""
     import synlynk, json as _json

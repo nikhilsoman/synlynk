@@ -46,7 +46,7 @@ Approve design docs/superpowers/specs/2026-12-15-governed-release-approval-gate-
 
 **Analysis**
 
-The design in [2026-12-15-governed-release-approval-gate-design.md](file:///Users/nikhilsoman/dev/synlynk/worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md) establishes a sound, fail-closed release gate. Binding approval to `sha256(version \n commit_sha \n changelog_digest)` prevents stale sign-offs across rebases or changelog edits, while requiring `author.type == User` against `release_authority.approvers` blocks agent or App self-approval. Sharing one verifier between `assert_release_publication_enabled()` and CI `approval-check`, defaulting `approval_gate_mode` to `off`, and staging rollout through a `dry_run` rehearsal before an owner-authored `enforce` change cleanly avoids premature unlock risk.
+The design in [2026-12-15-governed-release-approval-gate-design.md](worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md) establishes a sound, fail-closed release gate. Binding approval to `sha256(version \n commit_sha \n changelog_digest)` prevents stale sign-offs across rebases or changelog edits, while requiring `author.type == User` against `release_authority.approvers` blocks agent or App self-approval. Sharing one verifier between `assert_release_publication_enabled()` and CI `approval-check`, defaulting `approval_gate_mode` to `off`, and staging rollout through a `dry_run` rehearsal before an owner-authored `enforce` change cleanly avoids premature unlock risk.
 
 **Open Items**
 
@@ -56,12 +56,12 @@ The design in [2026-12-15-governed-release-approval-gate-design.md](file:///User
 
 **Position**
 
-I **approve** [2026-12-15-governed-release-approval-gate-design.md](file:///Users/nikhilsoman/dev/synlynk/worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md) for implementation, resolving the open items as: **72h default TTL**, **`tpm` permitted to run `request-approval`**, and **CI verification via direct GitHub API fetch** rather than uploaded attestations.
+I **approve** [2026-12-15-governed-release-approval-gate-design.md](worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md) for implementation, resolving the open items as: **72h default TTL**, **`tpm` permitted to run `request-approval`**, and **CI verification via direct GitHub API fetch** rather than uploaded attestations.
 
 ### codex
 [model=default; version=codex-cli 0.174.0]
 
-Binding human approval to the version, full commit SHA, and changelog digest gives the approver a specific publication decision. A shared verifier keeps the Python and CI rules aligned, and defaulting to `off` preserves the current publication hold while `dry_run` lets the owner rehearse the process. [Design spec](/Users/nikhilsoman/dev/synlynk/worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md)
+Binding human approval to the version, full commit SHA, and changelog digest gives the approver a specific publication decision. A shared verifier keeps the Python and CI rules aligned, and defaulting to `off` preserves the current publication hold while `dry_run` lets the owner rehearse the process. [Design spec](worktrees/chore+release-approval-gate-spec/docs/superpowers/specs/2026-12-15-governed-release-approval-gate-design.md)
 
 **Keep the 72-hour default.** It gives the team time to recover from a failed run while limiting how long approval remains valid. Start the clock at GitHub’s comment creation time, require a fresh comment after expiry, and specify that edits cannot renew approval. Let both `pm` and `tpm` request approval through their role App identities. Keep release-cut authority with `pm` and approval authority with the named humans on the allowlist.
 

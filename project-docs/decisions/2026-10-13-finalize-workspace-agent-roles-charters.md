@@ -32,8 +32,8 @@ Finalize workspace agent roles, charters, responsibilities, and SOPs (story-0ad6
 ### agy
 [model=default; version=1.3.3]
 
-**Last Completed Task:** `docs: file gh:#2243 tracking issue, link back from the design spec` ([`14d811f8`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization))  
-**Next Task from [`todo.md`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]` (`story-bs7-interop`)
+**Last Completed Task:** `docs: file gh:#2243 tracking issue, link back from the design spec` ([`14d811f8`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization))  
+**Next Task from [`todo.md`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]` (`story-bs7-interop`)
 
 ---
 
@@ -41,22 +41,22 @@ Finalize workspace agent roles, charters, responsibilities, and SOPs (story-0ad6
 
 To close the reality gap while strictly complying with the Empirical Capability Assessment Policy (harness-agnostic execution dynamically mapped via empirical telemetry), the workspace must codify **three durable daemon roles** and **four on-call specialist roles** (`synlynk-bot` remains an automation identity, not a role charter):
 
-1. **[`maintainer`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/maintainer.json) (Durable – Platform Maintenance Owner):**
+1. **[`maintainer`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/maintainer.json) (Durable – Platform Maintenance Owner):**
    - **Mandate & SOP:** Owns workspace hygiene, policy sync, worktree pruning, and release plumbing. Wake cycle runs `synlynk doctor`, prunes stale worktrees, and verifies manifest integrity.
    - **Quota Backfill:** During idle periods, runs proactive dependency audits and dead-code sweeps.
    - **Authorities & Escalation:** Autonomously prunes orphaned worktrees and syncs policies; escalates merge conflicts or policy violations.
 
-2. **[`tpm`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/docs/superpowers/specs/2026-06-23-tpm-agent-design.md) (Durable – Triage & Dispatch Driver):**
+2. **[`tpm`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/docs/superpowers/specs/2026-06-23-tpm-agent-design.md) (Durable – Triage & Dispatch Driver):**
    - **Mandate & SOP:** Owns the intake-to-dispatch loop. Wake cycle polls GitHub issues, clusters duplicates, drafts verification specs, and schedules executable tasks via `synlynk tpm suggest`.
    - **Quota Backfill:** Proactively triages the 150+ backlog into structured reproduction briefs when active dispatch queues run dry.
-   - **Authorities & Escalation:** Autonomously tags, labels, and enqueues plan-backed stories; escalates architectural scope changes to [`architect`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/architect.json) and resource bottlenecks to human conductors.
+   - **Authorities & Escalation:** Autonomously tags, labels, and enqueues plan-backed stories; escalates architectural scope changes to [`architect`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/architect.json) and resource bottlenecks to human conductors.
 
-3. **[`qa`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/qa.json) (Durable – Support & Verification):**
-   - **Mandate & SOP:** Operates [`Support Engineer`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/synlynk/support_engineer.py) triage and test suite health. Wake cycle inspects bug tickets and validates CI flakiness.
+3. **[`qa`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/qa.json) (Durable – Support & Verification):**
+   - **Mandate & SOP:** Operates [`Support Engineer`](support_engineer.py) triage and test suite health. Wake cycle inspects bug tickets and validates CI flakiness.
    - **Quota Backfill:** Runs background mutation testing and property test generation against open issues.
    - **Authorities & Escalation:** Closes invalid bug tickets, conducts non-author PR reviews; escalates systemic regressions.
 
-4. **On-Call Roles ([`pm`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/docs/superpowers/specs/2026-08-09-synlynk-agent-roles-charters-design.md), [`architect`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/architect.json), [`dev`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/dev.json), `designer`):**
+4. **On-Call Roles ([`pm`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/docs/superpowers/specs/2026-08-09-synlynk-agent-roles-charters-design.md), [`architect`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/architect.json), [`dev`](.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/.claude/worktrees/docs+claude+dev-preview-roadmap-execution/worktrees/docs-context-window-optimization/dev.json), `designer`):**
    - Dispatched strictly on demand for spec authoring, plan review, and TDD implementation.
 
 ### Position on TPM Intake Scope

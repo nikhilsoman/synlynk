@@ -21,7 +21,7 @@ Author formal Design Spec and Plan adhering strictly to these standalone boundar
 
 ## 2. Strategic Context & Motivation
 
-In investigating Sev1 RCA [LIVE-35](file:///Users/nikhilsoman/dev/synlynk/docs/rca/2026-11-23-LIVE-35-native-session-cost-capture.md), the founder directed that the session extraction and cost engine be engineered not merely as an internal synlynk utility, but as a **reusable, standalone open-source library and CLI tool** (`tokentrail`) with an independent lifecycle and PyPI publication target.
+In investigating Sev1 RCA [LIVE-35](docs/rca/2026-11-23-LIVE-35-native-session-cost-capture.md), the founder directed that the session extraction and cost engine be engineered not merely as an internal synlynk utility, but as a **reusable, standalone open-source library and CLI tool** (`tokentrail`) with an independent lifecycle and PyPI publication target.
 
 Additionally, the panel was tasked with evaluating:
 1. Whether the **Model Billing & Pricing Engine** should also be an independent standalone package (`tokenprice`).
@@ -72,9 +72,9 @@ Additionally, the panel was tasked with evaluating:
 > - `effective_cost`: Actual cash out (accounting for flat subscriptions or negotiated enterprise discounts).
 > 
 > **Other Standalone Package Candidates Identified in Synlynk:**
-> 1. **`synlynk-worktree` (`packages/worktree-lease`):** High-reliability atomic git worktree leasing, isolation, and auto-cleanup engine ([synlynk/worktree.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/worktree.py)).
-> 2. **`synlynk-harness-spec` (`packages/harness-spec`):** Protocol for detecting, probing, and sandboxing CLI coding agents ([synlynk/probe.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/probe.py)).
-> 3. **`synlynk-circuit-breaker` (`packages/token-breaker`):** Active in-flight token circuit breaker and budget limiter ([synlynk/circuit_breaker.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/circuit_breaker.py)).
+> 1. **`synlynk-worktree` (`packages/worktree-lease`):** High-reliability atomic git worktree leasing, isolation, and auto-cleanup engine ([synlynk/worktree.py](worktree.py)).
+> 2. **`synlynk-harness-spec` (`packages/harness-spec`):** Protocol for detecting, probing, and sandboxing CLI coding agents ([synlynk/probe.py](probe.py)).
+> 3. **`synlynk-circuit-breaker` (`packages/token-breaker`):** Active in-flight token circuit breaker and budget limiter ([synlynk/circuit_breaker.py](circuit_breaker.py)).
 
 ---
 

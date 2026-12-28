@@ -88,7 +88,7 @@ The 4-cluster root cause analysis clearly demonstrates why prior point fixes (su
 #### Recommended Sequencing Strategy
 I recommend a **phased hybrid approach (Stopgap Approach 1 → Authoritative Approach 2 Migration)**:
 
-1. **Immediate Stopgap (Approach 1)**: Wrap `_verify_daemon_terminal_status`'s call to `_apply_gh_write_verification` in [synlynk/jobs.py](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+tpm-daemon-autonomy-fix-design/worktrees/job-0d1aba31/synlynk/jobs.py#L3968-L4035) with the existing retry-cap helper to stop active field failures (#2137/#2138/#2139).
+1. **Immediate Stopgap (Approach 1)**: Wrap `_verify_daemon_terminal_status`'s call to `_apply_gh_write_verification` in [synlynk/jobs.py](jobs.py#L3968-L4035) with the existing retry-cap helper to stop active field failures (#2137/#2138/#2139).
 2. **Shadow Data De-risking**: Analyze logged `record_shadow_comparison` metrics from existing shadow runs to verify `job_truth` projection accuracy against ground truth.
 3. **Oracle Promotion (Approach 2)**: Wire `rollout_mode()` checks into `cmd_jobs` and `cmd_dispatch`, promoting `job_truth` to authoritative state authority.
 4. **Independent Cluster Fixes**: Update `_task_delivery_has_corroborating_activity` for zero-diff GH-write tasks (Cluster B) and adjust cost circuit breaker bounds for long-context runs (Cluster C).

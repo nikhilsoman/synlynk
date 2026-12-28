@@ -54,7 +54,7 @@ Provide a structured, rigorous assessment with a definitive recommendation.
 ### agy
 [model=default; version=1.5.4]
 
-**Last completed task:** Drafted autonomous fleet orchestrator and organogram designer design spec ([40aeb9ac](file:///Users/nikhilsoman/dev/synlynk/.worktrees/feat-agy-autonomous-fleet-organogram-spec/docs/superpowers/specs/2026-11-10-autonomous-fleet-orchestrator-and-organogram-designer-design.md))  
+**Last completed task:** Drafted autonomous fleet orchestrator and organogram designer design spec ([40aeb9ac](.worktrees/feat-agy-autonomous-fleet-organogram-spec/docs/superpowers/specs/2026-11-10-autonomous-fleet-orchestrator-and-organogram-designer-design.md))  
 **Next task:** Decide Panel: Autonomous Fleet Orchestrator, Archetype Abstraction & Visual Organogram Designer evaluation
 
 ---
@@ -71,7 +71,7 @@ Provide a structured, rigorous assessment with a definitive recommendation.
 
 ### Definitive Recommendation
 
-**Position: Strongly Approve for Immediate Implementation.** The design spec ([`40aeb9ac`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/feat-agy-autonomous-fleet-organogram-spec/docs/superpowers/specs/2026-11-10-autonomous-fleet-orchestrator-and-organogram-designer-design.md)) delivers the foundational abstraction required for Horizon 3 multi-domain autonomy without introducing technical debt or architectural bloat. I recommend ratifying the spec and immediately proceeding to Phase 1 schema migration and archetype core implementation.
+**Position: Strongly Approve for Immediate Implementation.** The design spec ([`40aeb9ac`](.worktrees/feat-agy-autonomous-fleet-organogram-spec/docs/superpowers/specs/2026-11-10-autonomous-fleet-orchestrator-and-organogram-designer-design.md)) delivers the foundational abstraction required for Horizon 3 multi-domain autonomy without introducing technical debt or architectural bloat. I recommend ratifying the spec and immediately proceeding to Phase 1 schema migration and archetype core implementation.
 
 ### codex
 [model=default; version=codex-cli 0.167.0]

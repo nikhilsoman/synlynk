@@ -18,7 +18,7 @@ Adopt Dual-Track Acceleration: Concurrently land surgical TDD fixes for the 6 co
 
 ## 2. Background & Strategic Context
 
-An external product, market, and architecture review on 2026-11-21 ([Review Evidence Register](file:///Users/nikhilsoman/dev/synlynk/worktrees/product-review-2026-11-21/docs/reviews/2026-11-21-review-evidence-register.md) and [Product Review](file:///Users/nikhilsoman/dev/synlynk/worktrees/product-review-2026-11-21/docs/reviews/2026-11-21-product-and-architecture-review.md)) audited synlynk's 109 canonical goals and revealed:
+An external product, market, and architecture review on 2026-11-21 ([Review Evidence Register](worktrees/product-review-2026-11-21/docs/reviews/2026-11-21-review-evidence-register.md) and [Product Review](worktrees/product-review-2026-11-21/docs/reviews/2026-11-21-product-and-architecture-review.md)) audited synlynk's 109 canonical goals and revealed:
 1. **6 High/Medium Technical Liabilities:** Database migration dropping legacy tables, positional milestone joins corrupting roadmap alignment, dependency gate child job deadlock on parent timeouts, and schedule replay double reservations.
 2. **Competitive Risk:** Rapid advances by GitHub Agent HQ, Anthropic Agent Teams, and OpenAI Symphony.
 3. **The Recommended Conservative Pivot:** The external review recommended deferring cloud swarms, Hetzner runners, and Fly Dev Boost until v0.44–v0.47, focusing exclusively on a local-first Task Receipt & Handover Ledger.

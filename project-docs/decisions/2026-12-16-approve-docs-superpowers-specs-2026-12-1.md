@@ -44,7 +44,7 @@ I recommend approving the spec. Land the default-off PRs first, and treat the is
 ### codex
 [model=default; version=codex-cli 0.174.0]
 
-The design closes a real gap. `cmd_shadow_review_run` checks an estimate and then refuses to launch, while dispatch lacks a dedicated shadow purpose. An explicit Muse pin with no routing or failover, a `shadow_review` tag persisted before launch, and a private verdict tied to the full PR head SHA give QA an auditable comparison against an independently verified binding review. [Design spec](/Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md) · [Issue #5821 design update](https://github.com/nikhilsoman/synlynk/issues/5821#issuecomment-7735040463)
+The design closes a real gap. `cmd_shadow_review_run` checks an estimate and then refuses to launch, while dispatch lacks a dedicated shadow purpose. An explicit Muse pin with no routing or failover, a `shadow_review` tag persisted before launch, and a private verdict tied to the full PR head SHA give QA an auditable comparison against an independently verified binding review. [Design spec](docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md) · [Issue #5821 design update](https://github.com/nikhilsoman/synlynk/issues/5821#issuecomment-7735040463)
 
 Binding isolation is the most important acceptance criterion. Require evidence from the actual worker boundary that Muse cannot reach GitHub credentials, write to trusted state, or gain merge authority. At the policy layer, shadow records must contribute zero binding evidence even when they carry forged QA metadata. A legitimate review should produce identical gate results before and after adding shadow records. Apply the same exclusion to routing sample counts and scores so advisory evidence cannot influence binding reviewer selection.
 
@@ -56,12 +56,12 @@ Atomic $3 reservations make the proposed $6 UTC-day and $6 sweep admission limit
 [model=default; version=1.5.29]
 
 Row 1: Last completed task: N/A (new decision-panel session).
-Row 2: Next task from [todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md#L5): `[gh:#5821] Spec: wire cmd_shadow_review_run`.
+Row 2: Next task from [todo.md](project-docs/todo.md#L5): `[gh:#5821] Spec: wire cmd_shadow_review_run`.
 
-### Analysis of [2026-12-15-shadow-review-wiring-design.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md)
+### Analysis of [2026-12-15-shadow-review-wiring-design.md](docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md)
 
 **Strengths**
-- **Grounded baseline:** The spec accurately reflects the current codebase: [cmd_shadow_review_run](file:///Users/nikhilsoman/dev/synlynk/synlynk/shadow_review.py#L237-L257) is an unwired stub returning `1`, [cli.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/cli.py#L3454-L3470) exposes `shadow-review run/resolve/report`, and [capability_status](file:///Users/nikhilsoman/dev/synlynk/synlynk/capability_probe.py#L83-L99) already classifies shadow-only harnesses as `"shadow"` for `CAP_REVIEW`.
+- **Grounded baseline:** The spec accurately reflects the current codebase: [cmd_shadow_review_run](shadow_review.py#L237-L257) is an unwired stub returning `1`, [cli.py](cli.py#L3454-L3470) exposes `shadow-review run/resolve/report`, and [capability_status](capability_probe.py#L83-L99) already classifies shadow-only harnesses as `"shadow"` for `CAP_REVIEW`.
 - **Defense-in-depth binding isolation:** Persisting `task_type='shadow-review'` and immutable `purpose='shadow_review'` pre-spawn, launching Muse in an externally enforced read-only boundary without GitHub credentials, egress, or shell grants, and excluding shadow provenance from binding readers, `pr check`, and `policy check-merge` cleanly separates shadow evidence from merge authority. The planned adversarial fixture tests (forged review target, QA role, permissive upgrade policy, and the `gh:#5833` routing case) directly verify this boundary.
 - **Pragmatic cost containment:** Given the documented ~60x underestimate in prior Muse calibration, reserving the full $3 per job atomically before spawn—rather than trusting caller estimates—is the right safeguard. Layering $6 UTC-day and $6 sweep caps inside the $25 weekly ceiling, and blocking live modes until an independent execution bound is verified, prevents runaway spend.
 - **Phased delivery:** Four small TDD PRs defaulting to `mode: off`, gated by `dry_run` and execution-bound verification, keep rollout risk low.
@@ -70,7 +70,7 @@ Row 2: Next task from [todo.md](file:///Users/nikhilsoman/dev/synlynk/project-do
 - Three owner decisions remain open in the spec: approving the $6 daily/sweep caps and pause-clearing role; confirming the Muse model, pricing source, and hard execution boundary; and defining `enforce` mode evidence/resume rules.
 
 **Recommendation**
-I **recommend approving** [2026-12-15-shadow-review-wiring-design.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md) so the four-PR TDD implementation can proceed under `mode: off`, **conditioned on** the owner resolving the three open questions—especially verifying the Muse model, pricing source, and hard $3 execution boundary—before enabling `observe` or `enforce` modes.
+I **recommend approving** [2026-12-15-shadow-review-wiring-design.md](docs/superpowers/specs/2026-12-15-shadow-review-wiring-design.md) so the four-PR TDD implementation can proceed under `mode: off`, **conditioned on** the owner resolving the three open questions—especially verifying the Muse model, pricing source, and hard $3 execution boundary—before enabling `observe` or `enforce` modes.
 
 ## Synthesis
 Synthesis of the three panel inputs (Claude, Codex, Agy) on approving the shadow-review wiring spec (gh:#5821). I haven't re-read the spec or the code myself, so the file and line references below come from the panelists.

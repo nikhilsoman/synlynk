@@ -38,7 +38,7 @@ Goal-cohesive release packaging for the TPM sweep (gh:#5525). Read docs/superpow
 ### agy
 [model=default; version=1.5.16]
 
-**Last completed task:** Committed design spec for goal-cohesive release packaging ([2026-11-25-goal-cohesive-release-packaging-design.md](file:///Users/nikhilsoman/dev/synlynk/.worktrees/chore+sweep-goal-cohesive-packaging/docs/superpowers/specs/2026-11-25-goal-cohesive-release-packaging-design.md), gh:#5525).  
+**Last completed task:** Committed design spec for goal-cohesive release packaging ([2026-11-25-goal-cohesive-release-packaging-design.md](.worktrees/chore+sweep-goal-cohesive-packaging/docs/superpowers/specs/2026-11-25-goal-cohesive-release-packaging-design.md), gh:#5525).  
 **Next task from `todo.md`:** Convene decision panel on TPM sweep goal packaging architecture and approve implementation plan.
 
 ---

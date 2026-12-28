@@ -50,11 +50,11 @@ My position: launch a narrowly scoped, reliable v0.1 **before** the HN announcem
 [model=default; version=1.4.0]
 
 **Last completed task:** `fix: Fix gh:#2320: dispatched job worktrees in synlynk cu (job-01306c88) (#2361)`  
-**Next task from [`todo.md`](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]`
+**Next task from [`todo.md`](project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]`
 
 ---
 
-### Panel Review: Synlynk VS Code Client Design Spec ([`2026-10-18-vscode-extension-design.md`](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-10-18-vscode-extension-design.md))
+### Panel Review: Synlynk VS Code Client Design Spec ([`2026-10-18-vscode-extension-design.md`](docs/superpowers/specs/2026-10-18-vscode-extension-design.md))
 
 1. **Surface, Audience & Thin-Client Approach:** The zero-dependency Node.js bridge delegating to `synlynk --json` preserves Synlynk's zero-dependency philosophy without introducing npm supply-chain bloat. Background leased worktrees protect active editor buffers, mapping Invariant 1 (effect-verified completion) directly into native `vscode.diff` workflows. Reframing GOVERNS into "Milestones & Goals" successfully bridges complex governance vocabulary to everyday developer mental models.
 
@@ -63,7 +63,7 @@ My position: launch a narrowly scoped, reliable v0.1 **before** the HN announcem
 3. **Launch Timing:** **Launch concurrently with the Hacker News announcement.** A standalone "coordination framework" CLI post risks dismissive comments, but pairing an empirical finding post (*"1,800 agent jobs / token waste"*) with a 60-second VS Code visual demo (*"watch an isolated worktree catch agent hallucinations"*) provides an immediate, zero-risk conversion anchor for HN traffic.
 
 4. **Critical Gaps for v0.1:**
-- *Process-polling overhead:* Polling CLI commands via `child_process.execFile` risks SQLite WAL contention on [`state.db`](file:///Users/nikhilsoman/dev/synlynk/.synlynk/state.db); it should stream from `.synlynk/events.jsonl` via [`uxcore.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/uxcore.py).
+- *Process-polling overhead:* Polling CLI commands via `child_process.execFile` risks SQLite WAL contention on [`state.db`](.synlynk/state.db); it should stream from `.synlynk/events.jsonl` via [`uxcore.py`](uxcore.py).
 - *Merge conflict UX:* The spec lacks conflict resolution flows when worktree patches diverge from `HEAD`.
 - *Bootstrap robustness:* Needs graceful detection for non-standard Python/PATH environments.
 
@@ -72,9 +72,9 @@ My position: launch a narrowly scoped, reliable v0.1 **before** the HN announcem
 - *Months 3–4 (v0.3):* Multi-agent split-view diffs visualizing adversarial audits (Codex patch vs. Grok review).
 - *Months 5–6 (v0.4+):* Language Server Protocol (LSP) integration feeding real-time compiler/type errors directly to agent context.
 
-6. **Multi-IDE Foundation:** All orchestration, consensus verification, and ledger state must reside strictly in [`synlynk/uxcore.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/uxcore.py) and CLI JSON contracts. JetBrains, Neovim, and Zed clients should simply be thin UI wrappers. VS Code-unique capabilities should remain isolated to `vscode.diff`, native Walkthroughs, and Editor Gutter APIs.
+6. **Multi-IDE Foundation:** All orchestration, consensus verification, and ledger state must reside strictly in [`synlynk/uxcore.py`](uxcore.py) and CLI JSON contracts. JetBrains, Neovim, and Zed clients should simply be thin UI wrappers. VS Code-unique capabilities should remain isolated to `vscode.diff`, native Walkthroughs, and Editor Gutter APIs.
 
-**Recommendation & Final Position:** **Approve the design spec with one mandatory modification.** Replace interval-based process polling in `cli.js` with event-tailing against [`uxcore.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/uxcore.py) to prevent SQLite concurrency deadlocks. Ship v0.1 together with the Hacker News announcement as the primary visual conversion wedge.
+**Recommendation & Final Position:** **Approve the design spec with one mandatory modification.** Replace interval-based process polling in `cli.js` with event-tailing against [`uxcore.py`](uxcore.py) to prevent SQLite concurrency deadlocks. Ship v0.1 together with the Hacker News announcement as the primary visual conversion wedge.
 
 ### grok
 [model=default; version=grok 1.0.52 (0920c8169e27)]
