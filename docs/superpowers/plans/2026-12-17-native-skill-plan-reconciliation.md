@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: in-progress
 ---
 
 # Synlynk Native Skill Plan Reconciliation Proposal (`goal-483f99a3`, `gh:#5371`)
