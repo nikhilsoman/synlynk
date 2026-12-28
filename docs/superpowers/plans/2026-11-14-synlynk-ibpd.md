@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: Intent-Based Product Development (IBPD) Engine (Track 4 / v0.36.0)
 
 **Date:** 2026-11-14
