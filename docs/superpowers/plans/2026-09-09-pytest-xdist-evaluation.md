@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # pytest-xdist Evaluation Plan (#1496)
 
 1. Read #1496 and the post-#1494/#1495 workflow and Actions timing evidence.

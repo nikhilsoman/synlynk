@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: Keychain-aware DR restore
 
 1. Add a macOS Keychain passphrase resolver and stdin-based GPG decryption.

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: State DB Identity and Idempotency Hardening
 
 **Spec:** `docs/superpowers/specs/2026-09-18-state-db-idempotency-hardening-design.md`  
