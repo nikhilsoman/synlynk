@@ -1357,6 +1357,7 @@ def check_budgets() -> bool:
 
         print("\n  Payment Models")
         for agent, (mode, actual) in seen_agents.items():
+            actual = 0 if actual is None else actual
             if mode == "subscription":
                 conn = _pkg("_get_db")()
                 try:
@@ -1373,7 +1374,7 @@ def check_budgets() -> bool:
                 conn = _pkg("_get_db")()
                 try:
                     grant_row = conn.execute(
-                        "SELECT remaining_usd, face_value_usd FROM credit_grants "
+                        "SELECT COALESCE(remaining_usd, 0), COALESCE(face_value_usd, 0) FROM credit_grants "
                         "WHERE agent=? ORDER BY granted_at DESC LIMIT 1",
                         (agent,),
                     ).fetchone()
@@ -1381,6 +1382,8 @@ def check_budgets() -> bool:
                     conn.close()
                 if grant_row:
                     remaining, face_value = grant_row
+                    remaining = 0 if remaining is None else remaining
+                    face_value = 0 if face_value is None else face_value
                     print(f"    {agent:<8}[credit_grant]  balance: ${remaining:.2f} remaining of ${face_value:.2f} granted")
             else:
                 print(f"    {agent:<8}[pay_as_you_go] ${actual:.2f} this run")

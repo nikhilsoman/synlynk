@@ -178,6 +178,49 @@ def test_subscription_amortizes_base_fee_over_configured_projection(tmp_path, mo
     assert value.actual_usd == pytest.approx(2.0)
 
 
+def test_check_budgets_subscription_null_actual_usd_does_not_raise(tmp_path, monkeypatch, capsys):
+    """gh:#6198 regression: NULL actual_usd on a subscription row must print as $0.00."""
+    import json
+    import os
+
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk", exist_ok=True)
+    with open(".synlynk/config.json", "w") as f:
+        json.dump({"payment_models": {"codex": {"mode": "subscription"}}}, f)
+    import synlynk as sl
+    from synlynk.costs import check_budgets
+
+    conn = sl._get_db()
+    sl._migrate_db(conn)
+    conn.close()
+
+    monkeypatch.setattr(sl, "_is_migrated", lambda: True)
+    from synlynk.db import _insert_cost_row
+
+    _insert_cost_row(
+        session_date="2026-12-26 10:30",
+        agent="codex",
+        model="unknown",
+        input_tokens=0,
+        output_tokens=0,
+        cache_read_tokens=0,
+        cost_source="actual",
+        estimate_basis=None,
+        total_cost_usd=0.0,
+        api_equivalent_usd=0.0,
+        actual_usd=None,
+        payment_mode="subscription",
+        notes="gh:#6198 regression: NULL actual_usd",
+    )
+
+    check_budgets()
+    captured = capsys.readouterr()
+    assert "Payment Models" in captured.out
+    assert "codex" in captured.out
+    assert "subscription" in captured.out
+    assert "$0.00" in captured.out
+
+
 def test_true_up_writes_reconciliation_row(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".synlynk").mkdir()
