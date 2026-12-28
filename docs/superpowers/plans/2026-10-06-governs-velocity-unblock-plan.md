@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: GOVERNS-Adherence Velocity Unblock
 
 > Design: `docs/superpowers/specs/2026-10-06-governs-velocity-unblock-design.md`
