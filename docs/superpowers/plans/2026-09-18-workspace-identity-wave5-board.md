@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Workspace identity Wave 5 — Vizor Board plan
 
 ## Scope

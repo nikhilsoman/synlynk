@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: encrypted state.db DR export
 
 1. Add GPG subprocess helpers with argument-safe invocation and temporary-file

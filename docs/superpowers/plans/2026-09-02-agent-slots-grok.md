@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Fleet Parity: Add Grok to agent_slots in Default Config Templates — Implementation Plan
 
 **Goal:** Ensure all four Core Fleet harnesses (`claude`, `agy`, `codex`, `grok`) are consistently present across `agent_slots` in `load_config()` defaults, generated template configurations, diagnostic health checks, and dispatch slot resolution, closing Issue #863.

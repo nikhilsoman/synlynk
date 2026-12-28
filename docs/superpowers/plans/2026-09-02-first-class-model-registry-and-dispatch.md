@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: First-Class Model Registry, Environment Discovery, Entitlements, and Complexity-Aware Dispatch
 
 **Spec:** `docs/superpowers/specs/2026-09-02-first-class-model-registry-and-dispatch-design.md`  

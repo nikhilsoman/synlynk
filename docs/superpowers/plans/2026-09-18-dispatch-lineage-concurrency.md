@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: dispatch lineage concurrency
 
 1. Add process/file locking around lineage schema and write transactions.

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Selftest Probe Metadata Isolation Plan
 
 ## 1. Add an explicit probe mode to the scenario context

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Milestone v0.20.0 Cluster D — Next-Gen Harness Onboarding (Meta Muse Integration)
 
 - **Target Milestone:** `v0.20.0`
