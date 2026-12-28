@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Roadmap Reconciliation and Release Sequencing
 
 Date: 2026-10-20  
