@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: Wire Onboarding-Engine Dead Modules Into Live Commands
 
 **Spec:** `docs/superpowers/specs/2026-10-14-onboarding-engine-wiring-design.md`

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Autonomy-pass daemon wiring — Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development

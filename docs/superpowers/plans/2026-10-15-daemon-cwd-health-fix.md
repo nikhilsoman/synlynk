@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Daemon CWD Health Fix — Plan
 
 Spec: `docs/superpowers/specs/2026-10-15-daemon-cwd-health-fix-design.md`

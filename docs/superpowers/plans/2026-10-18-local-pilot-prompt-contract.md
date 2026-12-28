@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Local Pilot Prompt Contract — Implementation Plan
 
 Spec: `docs/superpowers/specs/2026-10-17-local-pilot-prompt-contract-design.md`
