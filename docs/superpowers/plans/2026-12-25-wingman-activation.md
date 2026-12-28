@@ -1,3 +1,7 @@
+---
+status: in-progress
+---
+
 # WINGMAN Activation Implementation Plan
 
 **Status:** approved by the owner in an interactive session on 2026-12-25 (recorded on #6155). Stories are created next and held from dispatch until the prerequisite below lands. Spec: #6083 (amended 2026-12-25). Parent: #6074. Related: #5355, #5929, #6154.

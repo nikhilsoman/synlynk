@@ -1,3 +1,7 @@
+---
+status: in-progress
+---
+
 # Archive Lookup Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. In this repo, implementer tasks route through `synlynk dispatch` (Codex/Grok/Agy), reviewers stay cross-harness.
