@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Legacy PR Provenance Human Attestation Plan
 
 > Spec: `docs/superpowers/specs/2026-10-07-legacy-provenance-human-attestation-design.md`

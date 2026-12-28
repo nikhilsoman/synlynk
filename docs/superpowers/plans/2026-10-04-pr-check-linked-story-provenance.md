@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # PR Check Linked Story Provenance Plan
 
 Issue: follow-up to the provenance failure observed on PR #2026; policy contract from #1991.
