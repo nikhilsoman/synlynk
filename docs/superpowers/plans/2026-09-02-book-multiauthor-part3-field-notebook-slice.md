@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # "The Supervised Machine" — Part III "Field Notebook" Slice Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **This plan's tasks are content-authorship dispatches, not code tasks — each "implementer" step is either a `synlynk dispatch` call to a specific harness, or a Claude-direct step explicitly marked as such (chapter authorship for Claude's own byline, or structural/merge work), not inline code by whoever executes this plan.**

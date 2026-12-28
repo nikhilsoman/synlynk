@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Job Status Truth Pilot
 
 > Design: `docs/superpowers/specs/2026-10-03-job-status-truth-and-structured-completion-design.md`

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: PM Autonomous Backlog Triaging & Living Story Formation Engine
 
 **Issue:** [#1340](https://github.com/nikhilsoman/synlynk/issues/1340)  
