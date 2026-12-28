@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: LIVE-19 & LIVE-20 Remediation
 
 **Title:** Circuit Breaker Clean-Exit Preservation (LIVE-19) & Quad-Harness Subscription Dual-Ledger Amortization (LIVE-20)  
