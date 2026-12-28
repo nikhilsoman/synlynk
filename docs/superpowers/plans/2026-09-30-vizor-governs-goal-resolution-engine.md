@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Living GOVERNS Goal Resolution & Alignment Engine Implementation Plan (Spec 3)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Tasks are executed via `synlynk dispatch` across capability-aligned harnesses (Codex, Agy, Grok, Claude).

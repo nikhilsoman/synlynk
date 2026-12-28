@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Invariant 3: Fail-Closed Capability-Probed Routing Prior to Dispatch — Implementation Plan
 
 **Plan ID:** `plan-20260927-invariant-3-fail-closed-capability-probed-routing`  

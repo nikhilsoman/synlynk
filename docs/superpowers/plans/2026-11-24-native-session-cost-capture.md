@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Native-Session Cost Capture Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. In this repo the implementer stage is routed through `synlynk dispatch` (Codex/Grok/Agy), never Claude. Steps use checkbox (`- [ ]`) syntax for tracking.

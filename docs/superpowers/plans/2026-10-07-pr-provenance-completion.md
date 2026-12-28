@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # PR Provenance Completion Plan
 
 > Design: `docs/superpowers/specs/2026-10-07-dispatched-pr-implementation-provenance-design.md`

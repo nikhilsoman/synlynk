@@ -401,6 +401,18 @@ def test_cmd_roadmap_cli_dispatch(tmp_path, monkeypatch):
     assert args.target_arc == "v0.26.0"
     assert args.status == "deferred"
 
+    assert cli.main([
+        "roadmap", "reassign", "--phase-id", str(phase_id),
+        "--target-arc", "v0.26.0", "--status", "deferred",
+    ]) == 0
+    conn = synlynk._get_db()
+    try:
+        assert conn.execute(
+            "SELECT arc_version, status FROM roadmap_phases WHERE id=?", (phase_id,)
+        ).fetchone() == ("v0.26.0", "deferred")
+    finally:
+        conn.close()
+
     add_args = parser.parse_args([
         "roadmap", "add", "--version", "arc-7", "--release-anchor", "0.41.0",
     ])

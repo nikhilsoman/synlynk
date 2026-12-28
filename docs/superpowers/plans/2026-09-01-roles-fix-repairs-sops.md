@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Repair Stale & Missing SOP Sections during `synlynk roles --fix` (#1231)
 
 - **Issue:** [#1231](https://github.com/nikhilsoman/synlynk/issues/1231)

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Autonomous Remediation Loop (synlynk heal) & Strategic Advisory (synlynk decide --audit)
 
 **Spec:** `docs/superpowers/specs/2026-09-03-autonomous-heal-and-strategic-advisory-design.md`  

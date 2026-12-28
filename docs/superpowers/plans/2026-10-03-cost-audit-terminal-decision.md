@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Independent Cost Audit for Terminal Decisions
 
 > Design: `docs/superpowers/specs/2026-10-03-cost-audit-terminal-decision-design.md`

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: CI Supported-Python Matrix
 
 1. Inspect active required-check configuration and workflow references.

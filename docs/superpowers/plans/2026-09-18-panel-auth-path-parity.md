@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: decision-panel auth-path parity
 
 1. Share required-path validation semantics with dispatch preflight.

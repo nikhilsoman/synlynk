@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Marketing Release Ceremony Automation — Implementation Plan
 
 - **Spec:** `docs/superpowers/specs/2026-09-11-marketing-release-ceremony-automation-design.md`

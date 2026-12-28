@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Sentinel lifecycle hygiene implementation plan (#1488)
 
 ## Goal

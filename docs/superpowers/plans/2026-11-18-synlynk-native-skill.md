@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # synlynk-Native Skill Implementation Plan
 
 > **Revised 2026-12-11.** This file is the plan for `goal-483f99a3`. Initiative authority is `docs/strategy/2026-12-11-native-skill-initiative.md`. Design authority is `docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md`. Where a task body below conflicts with the revision, the revision wins. The 24 ready stories still use the old task titles. Do not implement from those titles.

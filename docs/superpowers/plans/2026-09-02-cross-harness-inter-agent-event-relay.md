@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Cross-Harness Inter-Agent Event Relay (synlynk relay)
 
 **Spec:** `docs/superpowers/specs/2026-09-02-cross-harness-inter-agent-event-relay-design.md`  
