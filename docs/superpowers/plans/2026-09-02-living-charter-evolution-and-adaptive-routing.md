@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Living Charter Evolution & Capability-Gated Adaptive Routing Engine
 
 **Issue:** [#1342](https://github.com/nikhilsoman/synlynk/issues/1342)  
