@@ -17,6 +17,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - fix(surface): preserve existing surface configs and merge managed harness instructions non-destructively (gh:#6258) (#6260)
 - fix(registry): refuse to register temp, root, and worktree paths (gh:#6261) (#6265)
 - fix(costs): coalesce NULL actual_usd in check_budgets() so subscription rows no longer raise TypeError (gh:#6198) (#6287)
+- test(sentinel): use recent alert timestamps in the dedupe test so it no longer fails once the fixed 2026-07-01 stamps age out of the alert window (gh:#6289) (#6290)
 - fix(tests): stabilize flaky tests (`test_bridge_recovers_after_real_bounded_queue_overflow`, `test_cmd_migrate_locks_all_four_generated_docs`, `test_stop_incremental_append_is_fast_on_a_realistic_large_transcript`) (#6266, #6267, #6269)
 
 ### Changed
