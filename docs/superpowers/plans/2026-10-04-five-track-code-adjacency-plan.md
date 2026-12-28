@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Five-Track Code-Adjacency Plan (consolidated, 2026-10-04)
 
 ## Provenance
