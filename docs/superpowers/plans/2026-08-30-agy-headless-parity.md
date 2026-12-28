@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Agy Headless Parity Package (#1283)
 
 - **Proposed Changes:**
