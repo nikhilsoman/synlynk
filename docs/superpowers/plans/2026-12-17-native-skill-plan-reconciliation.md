@@ -1,3 +1,7 @@
+---
+status: in-progress
+---
+
 # Synlynk Native Skill Plan Reconciliation Proposal (`goal-483f99a3`, `gh:#5371`)
 
 **Date:** 2026-12-17 | **Status:** Proposal for owner review (existing plan/specs unmodified)

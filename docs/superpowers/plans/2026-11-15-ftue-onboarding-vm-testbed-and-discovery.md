@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # End-to-End FTUE & Onboarding Deep Dive: Isolated VM Testbed, Provider Discovery & Full Vizor Audit — Implementation Plan
 
 **Date:** 2026-11-15  

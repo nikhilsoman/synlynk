@@ -2033,6 +2033,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_reassign_parser.add_argument("--arc", default=None)
     roadmap_reassign_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_reassign_parser.add_argument("--target-arc", required=True, dest="target_arc")
+    roadmap_reassign_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_reassign_parser.add_argument("--title", default=None)
     roadmap_reassign_parser.add_argument("--status", default=None)
     roadmap_reassign_parser.add_argument("--priority", default=None)

@@ -1,3 +1,7 @@
+---
+status: in-progress
+---
+
 # Shadow Review Wiring Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Dispatch implementation through `synlynk dispatch` to Codex or Grok; reviewers must differ from the implementer in harness and model and must not be Muse.

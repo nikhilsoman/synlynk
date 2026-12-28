@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Charter Superpowers-Skill Binding — Implementation Plan
 
 Date: 2026-10-14

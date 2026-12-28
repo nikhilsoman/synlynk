@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Faster database-isolation guard implementation plan
 
 > **For agentic workers:** Use superpowers:executing-plans and TDD.
