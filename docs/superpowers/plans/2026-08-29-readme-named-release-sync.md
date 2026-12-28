@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # README Named-Release Sync — Plan
 
 > **For agentic workers:** implement task-by-task. Spec: `docs/superpowers/specs/2026-08-29-readme-named-release-sync-design.md`.

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Grant Codex Full Harness Parity Across Review and GH-Write Tasks (#1274)
 
 - **Proposed Changes:** Update `synlynk/_constants.py`, `.synlynk/policy.json`, `docs/harness-capability-baseline.md`, instruction files, and associated test suites to grant OpenAI Codex first-class parity for GitHub write and PR review operations.
