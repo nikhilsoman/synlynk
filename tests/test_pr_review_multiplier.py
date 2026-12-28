@@ -112,10 +112,11 @@ def test_apply_review_cycle_multiplier_is_idempotent(tmp_path, monkeypatch):
     ).fetchone()[0]
     assert abs(first_quality - 8.8) < 0.01
 
-    _apply_review_cycle_multiplier(conn, pr_number=42, changes_requested_count=0)
-    second_quality = conn.execute(
-        "SELECT quality FROM capability_ratings WHERE pr_number=42"
-    ).fetchone()[0]
+    _apply_review_cycle_multiplier(conn, pr_number=42, changes_requested_count=2)
+    second_quality, recorded_cycles = conn.execute(
+        "SELECT quality, pr_review_cycles FROM capability_ratings WHERE pr_number=42"
+    ).fetchone()
+    assert recorded_cycles == 2
     assert second_quality == first_quality, (
         "second call must be a no-op - the multiplier must apply at most once per pr_number"
     )
