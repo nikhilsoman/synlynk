@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: v0.26.5 Graphify lifecycle and warm traversals
 
 **Status:** Blocked on sign-off of `docs/superpowers/specs/2026-10-28-v0265-graphify-mesh-design.md`.
