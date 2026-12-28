@@ -132,9 +132,11 @@ def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
     assert '{"os":["ubuntu-latest"],"python-version":["3.10","3.12"]}' in compact
     assert '{"os":["ubuntu-latest"],"python-version":["3.12"]}' not in compact
     assert (
-        '{"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.12"]}'
+        '{"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.12"],'
+        '"exclude":[{"os":"macos-latest","python-version":"3.10"}]}'
         in compact
     )
+    assert '"exclude":[{"os":"macos-latest","python-version":"3.10"}]' in compact
 
     test_job = jobs["test"]
     needs = test_job["needs"]
