@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Instruction File Preflight and Receipt Verification — Implementation Plan
 
 **Goal:** Implement closed-loop preflight and runtime verification that dispatched agent CLIs actually loaded and consumed their instruction files, closing Issue #347.

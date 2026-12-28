@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Superpower Implementation Plan — Phase 4: Database Schema Dual-Read / Dual-Write
 
 **Goal:** Implement Phase 4 of the Harness vs. Workspace Agent Separation architecture (#1307 / `story-043eb9ee`), providing database schema migrations, dual-read / dual-write support across `daemon_jobs` and `cost_entries`, and dual-dimension cost reporting.

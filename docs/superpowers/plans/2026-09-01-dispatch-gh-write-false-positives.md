@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Tighten `_task_requires_gh_write()` Auto-Detection Heuristic (#1246)
 
 - **Issue:** [#1246](https://github.com/nikhilsoman/synlynk/issues/1246)

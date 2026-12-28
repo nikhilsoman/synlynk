@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Fleet Parity: Grok `--cwd` and Codex `-C` Working Directory Protection — Implementation Plan
 
 **Goal:** Close Issue #342 by enforcing explicit working-directory flags for Grok (`--cwd`) and Codex (`-C`) in `dispatch_agent()`, and injecting the working directory reminder header into Grok's prompt in `_format_prompt_for_agent()`.

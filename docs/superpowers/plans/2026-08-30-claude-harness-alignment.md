@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Claude Harness Alignment (#1284)
 
 - **Proposed Changes:**

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # GOVERNS Backlog Automation Implementation Plan
 
 **Spec:** `docs/superpowers/specs/2026-08-31-governs-backlog-automation-design.md`  

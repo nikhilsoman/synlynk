@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Agy Stitch MCP Integration (#573)
 
 - **Tracking Story:** `story-f51c7705`
