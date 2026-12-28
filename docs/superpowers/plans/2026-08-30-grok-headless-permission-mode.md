@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Eliminate Grok Headless Cancellation by Adopting --always-approve / bypassPermissions (#1277)
 
 - **Proposed Changes:** Update `synlynk/dispatch.py`, `synlynk/_constants.py`, `docs/harness-capability-baseline.md`, and test suites so Grok headless execution avoids the fatal `--permission-mode dontAsk` auto-cancellation trap.
