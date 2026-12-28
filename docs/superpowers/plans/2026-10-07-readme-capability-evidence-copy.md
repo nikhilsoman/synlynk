@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # README Capability Evidence Copy Plan
 
 **Design:** `docs/superpowers/specs/2026-10-07-readme-capability-evidence-design.md`
