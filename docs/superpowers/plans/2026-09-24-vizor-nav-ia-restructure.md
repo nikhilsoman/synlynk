@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Vizor Navigation & Information Architecture Restructure Implementation Plan
 
 **Goal:** Implement the approved design spec (`docs/superpowers/specs/2026-09-22-vizor-nav-ia-restructure-design.md`) under `goal-70317121` to modernize Vizor navigation, add the per-workspace Overview canvas and cross-workspace Activity Stream, organize views into structured categories (STATUS, TOPOLOGIES, PROJECTIONS, TELEMETRY), and replace the top menu bar with location breadcrumbs.

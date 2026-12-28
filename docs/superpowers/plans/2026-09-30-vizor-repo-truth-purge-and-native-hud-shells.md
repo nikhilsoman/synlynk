@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Vizor Repo-Truth Purge & Native View HUD Shells Implementation Plan (Spec 2)
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

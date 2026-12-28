@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # OpenRouter Dispatch Plan
 
 Issue: #1711 (W4-T1.3)

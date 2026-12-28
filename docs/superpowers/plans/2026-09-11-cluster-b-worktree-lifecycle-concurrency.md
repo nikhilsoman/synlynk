@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Cluster B: Worktree Lifecycle & Rebase Concurrency — Implementation Plan
 
 - **Spec:** `docs/superpowers/specs/2026-09-11-cluster-b-worktree-lifecycle-concurrency-design.md`

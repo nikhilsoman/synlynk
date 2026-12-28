@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: manifest callback loopback server concurrency (#906)
 
 Spec: `docs/superpowers/specs/2026-09-02-manifest-callback-concurrency-design.md`
