@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Warn on Stale pipx-Installed CLI (#1188)
 
 1. Add a repository-root detector in `synlynk/cli.py` that recognizes the
