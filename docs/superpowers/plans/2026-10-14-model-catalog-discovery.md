@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Model Catalog Discovery — Implementation Plan
 
 Spec: `docs/superpowers/specs/2026-10-14-model-catalog-discovery-design.md` (committed, signed off 2026-10-14)

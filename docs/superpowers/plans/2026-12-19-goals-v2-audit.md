@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Goals v2 reader and writer audit
 
 **Governing Goal(s):** goal-56847b82

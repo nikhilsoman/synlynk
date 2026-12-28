@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Release Safety Phase 0 Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans or the repository's approved dispatch/review workflow. Steps use checkbox syntax.

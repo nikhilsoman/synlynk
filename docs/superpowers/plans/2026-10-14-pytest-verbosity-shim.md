@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Pytest Verbosity Shim — Implementation Plan
 
 Design: `docs/superpowers/specs/2026-10-14-pytest-verbosity-shim-design.md`
