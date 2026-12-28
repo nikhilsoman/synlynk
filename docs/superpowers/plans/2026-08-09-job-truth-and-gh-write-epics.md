@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Epic plan: Job-status/cost truth + GH-write identity
 
 **Date:** 2026-08-09  
