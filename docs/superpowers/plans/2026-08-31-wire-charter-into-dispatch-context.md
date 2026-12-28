@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Wire Charter Content into Dispatch Context Implementation Plan
 
 - **Spec**: `docs/superpowers/specs/2026-08-27-charter-authority-design.md`
