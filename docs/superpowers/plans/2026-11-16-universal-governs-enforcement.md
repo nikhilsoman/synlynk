@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Universal GOVERNS Enforcement
 
 > Status: Approved Implementation Plan
