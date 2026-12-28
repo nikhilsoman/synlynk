@@ -128,20 +128,14 @@ def _taxonomy_commands() -> set:
 
 
 def _generated_command_section() -> str:
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    from scripts.generate_command_docs import render_readme_section
+    from synlynk.generate_command_docs import render_readme_section
 
     return render_readme_section()
 
 
 def _generated_command_reference() -> str:
     """Render the committed command reference from the taxonomy source."""
-    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if repo_root not in sys.path:
-        sys.path.insert(0, repo_root)
-    from scripts.generate_command_docs import render_reference_doc
+    from synlynk.generate_command_docs import render_reference_doc
 
     return render_reference_doc()
 

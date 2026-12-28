@@ -1411,7 +1411,7 @@ def cmd_instructions_update(file_path: Optional[str] = None,
             )
 
     try:
-        from scripts.generate_command_docs import main as _sync_command_docs
+        from synlynk.generate_command_docs import main as _sync_command_docs
         _sync_command_docs()
     except Exception:
         pass
