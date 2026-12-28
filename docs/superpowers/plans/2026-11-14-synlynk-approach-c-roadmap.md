@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Fully-Derived Roadmap Implementation Plan (Approach C / v0.35.0)
 
 **Date:** 2026-11-14  
