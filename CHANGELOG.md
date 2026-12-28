@@ -9,6 +9,21 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.6] - 2026-12-28
+### Added
+- feat(muse): Muse calibration epic roll-up — calibration guide and reports, CLI smoke and worktree audit scripts, print stylesheet, roadmap migration refactor, and unit coverage suites (goal-d407aadc) (#6257)
+
+### Fixed
+- fix(surface): preserve existing surface configs and merge managed harness instructions non-destructively (gh:#6258) (#6260)
+- fix(registry): refuse to register temp, root, and worktree paths (gh:#6261) (#6265)
+- fix(tests): stabilize flaky tests (`test_bridge_recovers_after_real_bounded_queue_overflow`, `test_cmd_migrate_locks_all_four_generated_docs`, `test_stop_incremental_append_is_fast_on_a_realistic_large_transcript`) (#6266, #6267, #6269)
+
+### Changed
+- docs: docs hygiene batch 3 under `docs/` (gh:#6153) (#6268)
+- ci: drop macOS Python 3.10 leg that times out on main (gh:#6220) (#6283)
+
+---
+
 ## [v0.41.5] - 2026-12-27
 ### Added
 - feat: issue-first planning foundation, plan registry, consolidation, ingest and publish, with the `synlynk plan` command (gh:#6078) (#6230, #6240)
