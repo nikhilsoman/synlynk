@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: in-progress
 ---
 
 # Five-Track Code-Adjacency Plan (consolidated, 2026-10-04)
