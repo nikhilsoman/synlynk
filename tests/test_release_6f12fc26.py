@@ -361,6 +361,7 @@ def test_release_imports_without_repo_scripts(tmp_path: Path) -> None:
 
     package = Path(__file__).resolve().parents[1] / 'synlynk'
     shutil.copytree(package, tmp_path / 'synlynk')
+    shutil.copy(package.parent / 'VERSION', tmp_path / 'VERSION')
     code = '''
 import synlynk.cli, synlynk.release_publish, synlynk.release_readme, synlynk.instructions
 from synlynk.release_readme import _generated_command_section, _generated_command_reference
