@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan — TPM Proposal Pipeline Dynamic Reconciliation & Perf Refresh
 
 **Date:** 2026-11-16  

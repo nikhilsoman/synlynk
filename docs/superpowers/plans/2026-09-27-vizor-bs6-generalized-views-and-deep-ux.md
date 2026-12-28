@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Generalized Vizor BS-6 Views, Dynamic Centrality LOD & Deep Interactive UX
 
 **Spec:** [`docs/superpowers/specs/2026-09-27-vizor-bs6-generalized-views-and-deep-ux-design.md`](docs/superpowers/specs/2026-09-27-vizor-bs6-generalized-views-and-deep-ux-design.md)  

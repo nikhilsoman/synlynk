@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Zero-Risk Onboarding & Instant First-Win Experience
 
 **Spec:** `docs/superpowers/specs/2026-09-03-zero-risk-onboarding-and-first-win-design.md`  

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # SFIA Charter Archetypes, Autonomous Coordination & Wingman Gateway Implementation Plan
 
 **Date:** 2026-11-15  

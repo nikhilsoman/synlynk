@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Muse Capability Readiness — Implementation Plan
 
 Status: ready for dispatch
