@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: harness parity preflight for decision panels
 
 1. Extend harness baselines with safe auth probes and model/version metadata.

@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Review Dispatch Read-Only Scope (#937)
 
 1. Extend dispatch permission resolution with an opt-in read-only filter that

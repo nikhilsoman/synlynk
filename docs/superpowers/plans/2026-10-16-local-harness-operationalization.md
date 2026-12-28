@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Local Harness Operationalization Plan
 
 **Date:** 2026-10-16

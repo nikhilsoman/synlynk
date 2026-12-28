@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Version Authority and Release Metadata Integrity
 
 Date: 2026-10-20  

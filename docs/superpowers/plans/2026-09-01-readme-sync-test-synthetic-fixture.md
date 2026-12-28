@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Decouple README Sync Validator Unit Tests from Live Repo Root (#1270)
 
 - **Issue:** [#1270](https://github.com/nikhilsoman/synlynk/issues/1270)

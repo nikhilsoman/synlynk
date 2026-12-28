@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # W8 packs, onboarding, and connector isolation implementation plan
 
 ## Scope

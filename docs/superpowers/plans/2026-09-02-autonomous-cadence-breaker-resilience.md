@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Autonomous Cadence-Breaker Resilience & Self-Healing Engine
 
 **Spec:** `docs/superpowers/specs/2026-09-02-autonomous-cadence-breaker-resilience-design.md`  

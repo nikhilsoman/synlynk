@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Workspace identity (#914) — Program implementation sequencer
 
 > **For agentic workers:** Do **not** implement this file as one PR. Execute **one wave plan at a time**. Wave 1: `docs/superpowers/plans/2026-09-17-workspace-identity-wave1-product-store.md` (REQUIRED SUB-SKILL: superpowers:subagent-driven-development or executing-plans).

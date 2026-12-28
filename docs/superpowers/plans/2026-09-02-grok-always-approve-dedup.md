@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Plan: Deduplicate Grok Boolean Dispatch Flags
 
 Date: 2026-09-02
