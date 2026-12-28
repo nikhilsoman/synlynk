@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Goal Anti-Bucketing & Label-Based Iteration Guardrails — Implementation Plan
 
 > **Spec:** `docs/superpowers/specs/2026-12-03-goal-anti-bucketing-guardrails-design.md`

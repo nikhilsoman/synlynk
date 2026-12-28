@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # PM Sweep and Work Coordination: Stage One Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. Implementation is dispatched through `synlynk dispatch` to Codex, Grok or Agy; Claude reviews. Muse is shadow-only.

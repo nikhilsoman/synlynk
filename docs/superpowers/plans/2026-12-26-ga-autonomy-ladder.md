@@ -1,3 +1,7 @@
+---
+status: in-progress
+---
+
 # GA Autonomy Ladder Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans. Implementation tasks route through `synlynk dispatch`; reviewers differ from implementers in harness and model.
