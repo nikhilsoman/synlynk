@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Strategic Review Integration Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking. **This is book-manuscript content work, not code** — there are no automated tests. Every "Verify" step is editorial: a `grep -n` for exact anchor text confirming the edit landed where intended, plus a prose read-through for tone/continuity. Every "Write content" step's actual prose is authored live by Claude at execution time (per this project's book-authorship carve-out — Claude writes book prose directly, unlike code, which is dispatched) — but the step below specifies every fact, quote, figure, and structural beat the prose MUST include, so nothing is invented and nothing is left to guesswork.
