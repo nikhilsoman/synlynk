@@ -32,7 +32,11 @@ jobs:
           if [ "$EVENT_NAME" = "pull_request" ]; then
             matrix='{"os":["ubuntu-latest"],"python-version":["3.10","3.12"]}'
           else
-            matrix='{"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.12"]}'
+            # gh:#6220: macOS 3.10 leg hit the 15 min job timeout on main.
+            # macOS legs are informational (branch protection requires only
+            # ubuntu "test (3.10)"/"test (3.12)"), so drop just macos+3.10
+            # and keep macos+3.12 for platform coverage.
+            matrix='{"os":["ubuntu-latest","macos-latest"],"python-version":["3.10","3.12"],"exclude":[{"os":"macos-latest","python-version":"3.10"}]}'
           fi
           echo "matrix=${matrix}" >> "$GITHUB_OUTPUT"
 
