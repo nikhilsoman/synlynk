@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # Implementation Plan: Grant Administration:Write Permission to Merge Roles in GitHub App Manifests (#1295)
 
 - **Issue:** [#1295](https://github.com/nikhilsoman/synlynk/issues/1295)
