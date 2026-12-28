@@ -1,3 +1,7 @@
+---
+status: implemented
+---
+
 # GOVERNS Goal and Phase Enforcement Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
