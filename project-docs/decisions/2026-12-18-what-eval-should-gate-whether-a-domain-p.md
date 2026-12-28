@@ -38,7 +38,7 @@ What eval should gate whether a domain pack's content (mobile_applications 1.0.0
 ### agy
 [model=default; version=1.5.29]
 
-Structural schema validation only proves a pack parses; it cannot verify whether `mobile_applications` (1.0.0) imparts expert-level mobile engineering judgment. Evaluating the four options against synlynk’s Phase 1 Continuous Eval Framework ([2026-12-16-continuous-eval-framework-design.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-12-16-continuous-eval-framework-design.md))—which mandates deterministic checks first and cross-harness judges only for fuzzy properties—points to a **two-tier gating eval** rather than a single heavy test.
+Structural schema validation only proves a pack parses; it cannot verify whether `mobile_applications` (1.0.0) imparts expert-level mobile engineering judgment. Evaluating the four options against synlynk’s Phase 1 Continuous Eval Framework ([2026-12-16-continuous-eval-framework-design.md](docs/superpowers/specs/2026-12-16-continuous-eval-framework-design.md))—which mandates deterministic checks first and cross-harness judges only for fuzzy properties—points to a **two-tier gating eval** rather than a single heavy test.
 
 **Analysis of Mechanisms:**
 - **Coverage checklists** against authoritative sources (Android/Compose and Apple/SwiftUI guides) are cheap and deterministic, catching blind spots (e.g., `mobile_applications` 1.0.0 currently defines only one competency per stack), but they measure presence, not reasoning lift.

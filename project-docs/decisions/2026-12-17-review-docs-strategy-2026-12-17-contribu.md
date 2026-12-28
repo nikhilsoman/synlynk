@@ -40,7 +40,7 @@ Review docs/strategy/2026-12-17-contributor-lanes-and-central-lanes-strategy.md 
 ### agy
 [model=default; version=1.5.29]
 
-In reviewing [2026-12-17-contributor-lanes-and-central-lanes-strategy.md](file:///Users/nikhilsoman/dev/synlynk/worktrees/docs+contributor-lanes-strategy/docs/strategy/2026-12-17-contributor-lanes-and-central-lanes-strategy.md), four key challenges stand out:
+In reviewing [2026-12-17-contributor-lanes-and-central-lanes-strategy.md](worktrees/docs+contributor-lanes-strategy/docs/strategy/2026-12-17-contributor-lanes-and-central-lanes-strategy.md), four key challenges stand out:
 
 1. **Gateway reviewer vs. cross-harness+model rule:** Routing OpenRouter to a non-Gemini model family addresses model diversity, but an API-only diff reader does not automatically satisfy *cross-harness* diversity. Without tool execution, it cannot run tests or verify workspace state, trading one blind spot for another. Before any promotion beyond shadow mode, the policy must explicitly define the gateway runner as a distinct harness kind and restrict it to low-risk changes after ≥5 empirical samples.
 2. **Ephemeral infra beyond the release lane:** Isolating release credentials on a short-lived node is justified, but extending Hetzner/Fly runners to review or merge is not worth the engineering and security overhead today. `hetzner.py` and `fly.py` are unverified scaffolds with an unapproved spec, and leaked or orphaned nodes create real exposure. GitHub Actions already covers serialized merge-queue CI and tool-using checks without custom lifecycle plumbing.

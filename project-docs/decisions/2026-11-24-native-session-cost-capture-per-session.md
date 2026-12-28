@@ -52,7 +52,7 @@ My position: approve the design in principle, contingent on resolving those two 
 ### agy
 [model=default; version=1.5.16]
 
-**Last completed task:** Drafted native-session cost capture and session-hook dispatcher design specification ([2026-11-24-native-session-cost-capture-design.md](file:///Users/nikhilsoman/dev/synlynk/.worktrees/chore+native-session-capture-spec/docs/superpowers/specs/2026-11-24-native-session-cost-capture-design.md), gh:#5457).  
+**Last completed task:** Drafted native-session cost capture and session-hook dispatcher design specification ([2026-11-24-native-session-cost-capture-design.md](.worktrees/chore+native-session-capture-spec/docs/superpowers/specs/2026-11-24-native-session-cost-capture-design.md), gh:#5457).  
 **Next task:** Decision panel review and sign-off on native-session cost capture architecture (gh:#5457, goal-62f693b8).
 
 ---

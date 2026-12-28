@@ -785,6 +785,8 @@ def _audit_metrics() -> dict:
 
 
 def _cmd_decide_audit(panel: list, model: str | None = None) -> str:
+    from synlynk.decision_paths import normalize_decision_text
+
     metrics = _audit_metrics()
     metrics["Cost Efficiency"]["panel_size"] = len(panel)
     inputs = {}
@@ -794,9 +796,13 @@ def _cmd_decide_audit(panel: list, model: str | None = None) -> str:
             "Return evidence and recommendations."
         )
         if model:
-            inputs[member] = _pkg("_run_agent_sync")(member, prompt, model=model)
+            inputs[member] = normalize_decision_text(
+                _pkg("_run_agent_sync")(member, prompt, model=model)
+            )
         else:
-            inputs[member] = _pkg("_run_agent_sync")(member, prompt)
+            inputs[member] = normalize_decision_text(
+                _pkg("_run_agent_sync")(member, prompt)
+            )
     if any(not value for value in inputs.values()):
         print("Error: one or more audit panel members failed preflight or execution")
         sys.exit(1)

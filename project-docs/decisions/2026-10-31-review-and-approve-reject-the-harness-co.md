@@ -30,12 +30,12 @@ The instrumentation requirement is good but has the one gap called out in the pr
 ### agy
 [model=default; version=1.4.12]
 
-**Last completed task:** [Roadmap v0.26.1: Workspace-agent operations](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L12)  
-**Next task:** [Reconcile project-docs drift stranded in PR #2571 review worktree (PR #2572)](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L4)
+**Last completed task:** [Roadmap v0.26.1: Workspace-agent operations](.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L12)  
+**Next task:** [Reconcile project-docs drift stranded in PR #2571 review worktree (PR #2572)](.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L4)
 
 ---
 
-### Panel Review: [Harness Context Compaction Protocol Design](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/docs/superpowers/specs/2026-10-31-harness-context-compaction-protocol-design.md)
+### Panel Review: [Harness Context Compaction Protocol Design](.claude/worktrees/docs+claude+synlynk-com-platform-vision/docs/superpowers/specs/2026-10-31-harness-context-compaction-protocol-design.md)
 
 1. **Dropping the Reactive 75% Monitor:** This is the correct architectural decision. Because live interactive context consumption is completely opaque across harnesses (exposed only via Claude Code's statusline script and nonexistent for interactive Agy, Grok, or Codex), any cross-harness approximation would amount to error-prone heuristic guesswork. Proactive, deterministic compaction at task boundaries directly targets context bloat without introducing spurious `CONTEXT_BUDGET_WARNING` alerts.
 

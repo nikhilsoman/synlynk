@@ -51,7 +51,7 @@ My recommendation is to adopt the four-tier design, with one qualification: make
 [model=default; version=1.2.14]
 
 **Last completed task:** `feat(onboarding): Unified Onboarding Journeys & Self-Updating Lifecycle Engine (#1894)`  
-**Next task from [`todo.md`](file:///Users/nikhilsoman/dev/synlynk/worktrees/feat-zero-risk-packaging/project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]`
+**Next task from [`todo.md`](worktrees/feat-zero-risk-packaging/project-docs/todo.md):** `BS-7: brainstorm — skill pack interoperability + benchmarks (Superpowers/GStack/GSD) [platform]`
 
 ---
 
@@ -60,9 +60,9 @@ My recommendation is to adopt the four-tier design, with one qualification: make
 Achieving an installation flow that is "impossible to fail" across macOS and Linux environments requires resolving three systemic distribution hazards: **PEP 668 externally managed environments**, **fragile C-extension/compiler toolchains**, and **monolithic installer failures**.
 
 1. **4-Tier Resilient Ladder:** Cascading `pipx` $\rightarrow$ `uv tool` $\rightarrow$ auto-provisioned `pipx` $\rightarrow$ isolated standalone `venv` fallback (targeting `~/.local/share/synlynk/venv` with binary symlinks to `~/.local/bin/synlynk`) solves the PEP 668 constraint without requiring `sudo`. Tier 4 provides a guaranteed zero-configuration escape hatch, functioning on barebone developer environments or minimal CI containers equipped only with system Python 3.8+.
-2. **Zero-External-Dependency Runtime:** Restricting the core Synlynk runtime strictly to the Python Standard Library ([`sqlite3`](file:///Users/nikhilsoman/dev/synlynk/worktrees/feat-zero-risk-packaging/synlynk/db.py), `urllib`, `subprocess`, `dataclasses`, `pathlib`) is architecturally sound. It eliminates wheel compilation errors, glibc/musl incompatibilities, and network latency during bootstrap, ensuring diagnostic commands like `synlynk doctor` always execute.
+2. **Zero-External-Dependency Runtime:** Restricting the core Synlynk runtime strictly to the Python Standard Library ([`sqlite3`](db.py), `urllib`, `subprocess`, `dataclasses`, `pathlib`) is architecturally sound. It eliminates wheel compilation errors, glibc/musl incompatibilities, and network latency during bootstrap, ensuring diagnostic commands like `synlynk doctor` always execute.
 3. **Decoupled Post-Install Ecosystem Provisioning:** Coupling third-party tools (`gh`, `graphify`, `superpowers`) into the critical path of the initial installation script creates cascading failure points (e.g., missing Homebrew, GitHub authentication prompts, firewall blocks). Ecosystem provisioning must run asynchronously and idempotently through `synlynk doctor --fix` rather than blocking the base installer.
-4. **Upgrade & Rollback Parity:** To maintain feature parity across tiers, Tier 4 must mimic `pipx` via atomic version directory swapping (`releases/<version>` symlinked to `current`), coordinated with transaction-safe [`rollback`](file:///Users/nikhilsoman/dev/synlynk/worktrees/feat-zero-risk-packaging/synlynk/rollback.py) checkpoints for `.synlynk/state.db`.
+4. **Upgrade & Rollback Parity:** To maintain feature parity across tiers, Tier 4 must mimic `pipx` via atomic version directory swapping (`releases/<version>` symlinked to `current`), coordinated with transaction-safe [`rollback`](rollback.py) checkpoints for `.synlynk/state.db`.
 
 ### Recommendation & Panel Position
 

@@ -400,9 +400,9 @@ Synlynk’s core architecture is viable and differentiated, but v1.0.0 should na
 # Architecture & Performance Review: Synlynk v1.0.0 Developer Preview
 
 ## Executive Overview
-Synlynk represents an ambitious, technically sophisticated autonomous engineering substrate. Operating as a host-local, zero-SaaS orchestration daemon with multi-harness delegation ([Claude](https://docs.anthropic.com), [Codex](https://openai.com), [Agy](https://antigravity.dev), [Grok](https://x.ai)), Git worktree isolation, deterministic 7-stage [`GOVERNS`](file:///Users/nikhilsoman/dev/synlynk/synlynk/governs_fsm.py) state machines, and an AST-driven knowledge graph control plane, it solves fundamental multi-agent coordination problems.
+Synlynk represents an ambitious, technically sophisticated autonomous engineering substrate. Operating as a host-local, zero-SaaS orchestration daemon with multi-harness delegation ([Claude](https://docs.anthropic.com), [Codex](https://openai.com), [Agy](https://antigravity.dev), [Grok](https://x.ai)), Git worktree isolation, deterministic 7-stage [`GOVERNS`](governs_fsm.py) state machines, and an AST-driven knowledge graph control plane, it solves fundamental multi-agent coordination problems.
 
-However, telemetry from the active codebase and [`.synlynk/sentinel.md`](file:///Users/nikhilsoman/dev/synlynk/.synlynk/sentinel.md) reveals critical failure modes: **runaway token bloat** (jobs burning 4M–10M tokens with 0 files touched), **brittle receipt markers** generating constant Sentinel alerts, **silent no-op completions in restricted harness sandboxes**, and **network-coupling in the local daemon**. 
+However, telemetry from the active codebase and [`.synlynk/sentinel.md`](.synlynk/sentinel.md) reveals critical failure modes: **runaway token bloat** (jobs burning 4M–10M tokens with 0 files touched), **brittle receipt markers** generating constant Sentinel alerts, **silent no-op completions in restricted harness sandboxes**, and **network-coupling in the local daemon**. 
 
 Addressing these architectural friction points prior to the **01 Oct 2026** Developer Preview is essential for user trust and out-of-the-box reliability.
 
@@ -412,20 +412,20 @@ Addressing these architectural friction points prior to the **01 Oct 2026** Deve
 
 To ensure initial adopters experience immediate value without crashes or friction during day-1 onboarding (`synlynk init`, `synlynk start`, `synlynk viz`), three core systems require immediate hardening:
 
-### A. Resilient Host-Local Daemon Initialization ([`synlynk/daemon.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/daemon.py))
-* **Local-First & Offline Resilience:** Active logs on [`synlynk watch`](file:///Users/nikhilsoman/dev/synlynk/synlynk/watch.py) demonstrate an immediate fragility:
+### A. Resilient Host-Local Daemon Initialization ([`synlynk/daemon.py`](daemon.py))
+* **Local-First & Offline Resilience:** Active logs on [`synlynk watch`](watch.py) demonstrate an immediate fragility:
   ```text
   ⚠ could not refresh GitHub App token for role 'tpm': <urlopen error [Errno 8] nodename nor servname provided, or not known>
   ```
-  The daemon continuously attempts remote HTTP calls via [`github_app_auth.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/github_app_auth.py) without checking network reachability or local configuration state.
+  The daemon continuously attempts remote HTTP calls via [`github_app_auth.py`](github_app_auth.py) without checking network reachability or local configuration state.
   * **Day 1 Requirement:** If GitHub Apps are unconfigured or the machine is offline, the daemon must fall back seamlessly to local Git author attribution (`git config user.name`) and disable the GitHub App refresh cycle without terminal spam or thread stalls.
-* **Atomic PID & Lockfile Recovery:** With [`fcntl.flock`](file:///Users/nikhilsoman/dev/synlynk/synlynk/daemon.py#L90) on `.synlynk/daemon.pid.lock`, killed or restarted processes on macOS/Linux occasionally leave orphan sockets or locked state. The daemon must incorporate an uncrashable orphan-reap cycle during `synlynk init` and `synlynk start`.
+* **Atomic PID & Lockfile Recovery:** With [`fcntl.flock`](daemon.py#L90) on `.synlynk/daemon.pid.lock`, killed or restarted processes on macOS/Linux occasionally leave orphan sockets or locked state. The daemon must incorporate an uncrashable orphan-reap cycle during `synlynk init` and `synlynk start`.
 
-### B. SQLite WAL Concurrency & Lock Contention ([`synlynk/db.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/db.py))
-* With the daemon polling every 5 seconds, Vizor rendering telemetry projections, and headless worker jobs updating story states in parallel, [`state.db`](file:///Users/nikhilsoman/dev/synlynk/synlynk/db.py) is a high-traffic choke point.
-* **Day 1 Requirement:** Ensure `PRAGMA busy_timeout = 10000` is unconditionally enforced on all read/write connections. Every state transition in [`governs_fsm.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/governs_fsm.py) and [`jobs.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/jobs.py) must run within short-lived transaction scopes to eliminate `sqlite3.OperationalError: database is locked`.
+### B. SQLite WAL Concurrency & Lock Contention ([`synlynk/db.py`](db.py))
+* With the daemon polling every 5 seconds, Vizor rendering telemetry projections, and headless worker jobs updating story states in parallel, [`state.db`](db.py) is a high-traffic choke point.
+* **Day 1 Requirement:** Ensure `PRAGMA busy_timeout = 10000` is unconditionally enforced on all read/write connections. Every state transition in [`governs_fsm.py`](governs_fsm.py) and [`jobs.py`](jobs.py) must run within short-lived transaction scopes to eliminate `sqlite3.OperationalError: database is locked`.
 
-### C. Vizor Web Control Plane Fallbacks ([`synlynk/viz.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/viz.py), [`synlynk/viz_views.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/viz_views.py))
+### C. Vizor Web Control Plane Fallbacks ([`synlynk/viz.py`](viz.py), [`synlynk/viz_views.py`](viz_views.py))
 * On a clean repository before `synlynk scan` or `synlynk pack` has executed, `.synlynk/graphify-out/graph.json` does not exist.
 * The frontend canvases (`tube.html`, `logical.html`) must gracefully render a lightweight "Workspace Indexing Required" state rather than failing with JavaScript null-reference errors.
 
@@ -433,18 +433,18 @@ To ensure initial adopters experience immediate value without crashes or frictio
 
 ## 2. Token Economics & Multi-Agent Dispatch Performance
 
-Telemetry in [`.synlynk/sentinel.md`](file:///Users/nikhilsoman/dev/synlynk/.synlynk/sentinel.md) shows severe anomalies:
+Telemetry in [`.synlynk/sentinel.md`](.synlynk/sentinel.md) shows severe anomalies:
 * **Job `job-f09488b0` (Codex):** Consumed **10,744,867 tokens** ($32.61) across 8 files.
 * **Job `job-5a159fe6` (Codex):** Consumed **5,445,964 tokens** ($16.52) across 5 files.
 * **Jobs `job-8575a177`, `job-006f075f`, `job-e655562a`:** Consumed **749k to 4.47M tokens with 0 files touched**.
 
 ### A. Root Causes of Token runaway
 1. **Unbounded Multi-Turn Conversation Loops:** Headless dispatch CLI wrappers run interactive tool-calling loops without turn-level token throttles. When an agent enters an error loop (e.g. repeated test failures or bash permission rejections), the full system prompt and context are resent on every iteration, compounding token consumption exponentially.
-2. **Context Pack Ingestion Bloat:** While [`pack.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/pack.py#L11) bounds AST snippets to 1,500 tokens (`_cut_to_token_budget`), the broader prompt generator in [`context.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/context.py#L322) dumps active items from [`todo.md`](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md) (currently **1,403 lines!**), historical sentinel alerts, and roadmap tables into `.synlynk/context.md`.
-3. **Keyword Matching False Positives:** In [`pack.py:synthesize_context_pack`](file:///Users/nikhilsoman/dev/synlynk/synlynk/pack.py#L140-L165), keyword extraction matches generic terms (e.g., `test`, `file`, `data`), pulling in disjoint AST communities and unnecessary signatures.
+2. **Context Pack Ingestion Bloat:** While [`pack.py`](pack.py#L11) bounds AST snippets to 1,500 tokens (`_cut_to_token_budget`), the broader prompt generator in [`context.py`](context.py#L322) dumps active items from [`todo.md`](project-docs/todo.md) (currently **1,403 lines!**), historical sentinel alerts, and roadmap tables into `.synlynk/context.md`.
+3. **Keyword Matching False Positives:** In [`pack.py:synthesize_context_pack`](pack.py#L140-L165), keyword extraction matches generic terms (e.g., `test`, `file`, `data`), pulling in disjoint AST communities and unnecessary signatures.
 
 ### B. Optimization Strategy
-* **Active In-Flight Circuit Breaker:** [`enforce_job_circuit_breaker`](file:///Users/nikhilsoman/dev/synlynk/synlynk/sentinel.py#L727) currently acts as a post-mortem detector. It must be converted into an **in-flight watchdog** that monitors job streaming logs or process metrics and sends `SIGTERM` if an agent hits 500k tokens or 20 tool calls without creating/editing a file.
+* **Active In-Flight Circuit Breaker:** [`enforce_job_circuit_breaker`](sentinel.py#L727) currently acts as a post-mortem detector. It must be converted into an **in-flight watchdog** that monitors job streaming logs or process metrics and sends `SIGTERM` if an agent hits 500k tokens or 20 tool calls without creating/editing a file.
 * **Prompt Caching Structure:** Partition prompts into an immutable **System & AST Anchor** (cached by provider APIs at 90% discount) and a dynamic **Task Working Cone**.
 * **Pruned Context Slices:** Workers must only receive context scoped to their assigned `story_id`, never the global repository task ledger.
 
@@ -465,11 +465,11 @@ To prevent users from getting bogged down in semantic debates, two conceptual la
   * **Harness Engine (The "How"):** The execution runtime.
   * The user should only assign tasks to a *Role* (e.g., `synlynk dispatch --as-role qa`), and Synlynk's capability matrix must automatically resolve the eligible harness and credential bindings without exposing manual routing flags.
 
-### B. Rigid GOVERNS Lifecycle Friction ([`governs_fsm.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/governs_fsm.py))
+### B. Rigid GOVERNS Lifecycle Friction ([`governs_fsm.py`](governs_fsm.py))
 * The 7-stage event FSM (`goal` $\rightarrow$ `open` $\rightarrow$ `visualize` $\rightarrow$ `execute` $\rightarrow$ `release` $\rightarrow$ `notify` $\rightarrow$ `sustain`) is excellent for major architectural milestones, but induces semantic drag for quick bugfixes, chores, and docs updates.
 * **Simplification:** Implement a **Fast-Track Lifecycle**:
   * *Standard Epic:* 7 stages with required specs and release collateral.
-  * *Fast-Track Patch / Chore:* 3 stages (`open` $\rightarrow$ `execute` $\rightarrow$ `sustain`), automatically inferred by [`governs_resolver.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/governs_resolver.py) based on issue labels or branch prefixes (`fix/`, `chore/`).
+  * *Fast-Track Patch / Chore:* 3 stages (`open` $\rightarrow$ `execute` $\rightarrow$ `sustain`), automatically inferred by [`governs_resolver.py`](governs_resolver.py) based on issue labels or branch prefixes (`fix/`, `chore/`).
 
 ---
 
@@ -480,7 +480,7 @@ Headless dispatches fail in subtle ways that undermine autonomous operation. Two
 ### A. The Silent Exit-0 / Non-Execution Trap
 * **The Problem:** The Grok dispatch sandbox completely denies shell execution, and Codex occasionally terminates cleanly with `exit 0` but fails post-response processing, resulting in **0 files touched and 0 diffs**.
 * **The Solution — Attested Delta Contract:**
-  Process exit codes (`returncode == 0`) must **never** be treated as proof of success. In [`dispatch.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/dispatch.py#L1528) and [`jobs.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/jobs.py#L1850), a job must only be marked `succeeded` if it fulfills the **Attested Delta Triple**:
+  Process exit codes (`returncode == 0`) must **never** be treated as proof of success. In [`dispatch.py`](dispatch.py#L1528) and [`jobs.py`](jobs.py#L1850), a job must only be marked `succeeded` if it fulfills the **Attested Delta Triple**:
   $$\text{Success} \iff (\text{Exit Code} == 0) \land (\Delta_{\text{git}} > 0 \lor \text{Explicit Read-Only Task}) \land (\text{Verify Tests Passed})$$
   Any write task exiting 0 with zero git diff must fail immediately with status `FAILED_NOOP_DENIED`.
 
@@ -489,7 +489,7 @@ Headless dispatches fail in subtle ways that undermine autonomous operation. Two
   ```text
   [WARN] TASK_RECEIPT_WARN: Job job-xxxx on agent 'claude'/'codex'/'grok' skipped/mismatched the task receipt marker (absent) but real work landed in its worktree
   ```
-* Looking at [`jobs.py:233`](file:///Users/nikhilsoman/dev/synlynk/synlynk/jobs.py#L233):
+* Looking at [`jobs.py:233`](jobs.py#L233):
   ```python
   if lines[0] == expected:
       return "ok"
@@ -503,10 +503,10 @@ Headless dispatches fail in subtle ways that undermine autonomous operation. Two
 
 | # | Component | High-Impact Recommendation | Expected Benefit |
 |---|---|---|---|
-| **1** | **Dispatch & Sentinel** | **Active In-Flight Circuit Breakers:** Inject a real-time monitor into [`dispatch.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/dispatch.py) that terminates any job crossing 500k tokens with 0 files touched, and pre-checks harness sandbox capabilities (e.g. disallow Grok for bash-required jobs). | Eliminates runaway $15–$35 token burn incidents completely. |
-| **2** | **Context & Pack** | **Sparse Worktree & Story-Isolated Context:** Ensure [`synthesize_context_pack`](file:///Users/nikhilsoman/dev/synlynk/synlynk/pack.py#L102) and [`generate_context`](file:///Users/nikhilsoman/dev/synlynk/synlynk/context.py#L322) emit only story-relevant files and symbols (max 3k tokens total) instead of ingesting the 1,400-line global `todo.md`. | Drops median input token load per dispatch by 60–80%. |
-| **3** | **Job Attestation** | **Attested Delta Verification & Relaxed Receipts:** Replace brittle `lines[0]` string matching in [`_check_task_receipt`](file:///Users/nikhilsoman/dev/synlynk/synlynk/jobs.py#L221) with header-tolerant scanning, and enforce `git diff` non-emptiness before recording job success. | Clears false-positive Sentinel noise and catches silent sandbox drops. |
-| **4** | **Daemon & Auth** | **Graceful Offline / Zero-Config Degraded Mode:** Wrap GitHub App authentication in [`github_app_auth.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/github_app_auth.py) with an explicit network-connectivity probe; fall back to local Git configuration silently when offline. | Rock-solid first-time developer experience without DNS/network crash loops. |
+| **1** | **Dispatch & Sentinel** | **Active In-Flight Circuit Breakers:** Inject a real-time monitor into [`dispatch.py`](dispatch.py) that terminates any job crossing 500k tokens with 0 files touched, and pre-checks harness sandbox capabilities (e.g. disallow Grok for bash-required jobs). | Eliminates runaway $15–$35 token burn incidents completely. |
+| **2** | **Context & Pack** | **Sparse Worktree & Story-Isolated Context:** Ensure [`synthesize_context_pack`](pack.py#L102) and [`generate_context`](context.py#L322) emit only story-relevant files and symbols (max 3k tokens total) instead of ingesting the 1,400-line global `todo.md`. | Drops median input token load per dispatch by 60–80%. |
+| **3** | **Job Attestation** | **Attested Delta Verification & Relaxed Receipts:** Replace brittle `lines[0]` string matching in [`_check_task_receipt`](jobs.py#L221) with header-tolerant scanning, and enforce `git diff` non-emptiness before recording job success. | Clears false-positive Sentinel noise and catches silent sandbox drops. |
+| **4** | **Daemon & Auth** | **Graceful Offline / Zero-Config Degraded Mode:** Wrap GitHub App authentication in [`github_app_auth.py`](github_app_auth.py) with an explicit network-connectivity probe; fall back to local Git configuration silently when offline. | Rock-solid first-time developer experience without DNS/network crash loops. |
 | **5** | **GOVERNS FSM** | **Bimodal Lifecycle Paths (Standard vs. Fast-Track):** Allow small fixes, docs, and test iterations to bypass the heavy `visualize` / `notify` ceremony, reserving full 7-stage state machines for feature epics. | Removes developer friction while retaining architectural governance. |
 
 ---

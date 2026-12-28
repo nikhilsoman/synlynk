@@ -4458,6 +4458,7 @@ def _write_decision_record_md(decision_id: str) -> str:
     """Regenerate the .md + .json sidecar for a decision from the decisions table.
     Writes to project-docs/decisions/ (git-tracked)."""
     from synlynk import DB_PATH, _docs_dir, _get_db
+    from synlynk.decision_paths import normalize_decision_text
 
     conn = _get_db()
     row = conn.execute(
@@ -4509,9 +4510,9 @@ def _write_decision_record_md(decision_id: str) -> str:
         "date": date,
         "panel": panel,
         "status": status,
-        "inputs": inputs,
-        "synthesis": synthesis,
-        "decision": decision_text,
+        "inputs": {member: normalize_decision_text(text) for member, text in inputs.items()},
+        "synthesis": normalize_decision_text(synthesis),
+        "decision": normalize_decision_text(decision_text),
     }
     if signature:
         record["signature"] = signature
@@ -4520,7 +4521,7 @@ def _write_decision_record_md(decision_id: str) -> str:
         json.dump(record, f, indent=2)
 
     panel_inputs_md = ""
-    for member, text in inputs.items():
+    for member, text in record["inputs"].items():
         panel_inputs_md += f"\n### {member}\n{text}\n"
 
     md_content = (
@@ -4534,8 +4535,8 @@ def _write_decision_record_md(decision_id: str) -> str:
         f"---\n\n"
         f"## Topic\n{topic}\n\n"
         f"## Panel Inputs\n{panel_inputs_md}\n"
-        f"## Synthesis\n{synthesis}\n\n"
-        f"## Decision\n{decision_text}\n\n"
+        f"## Synthesis\n{record['synthesis']}\n\n"
+        f"## Decision\n{record['decision']}\n\n"
         f"> Signatures: see {date}-{candidate}.json\n"
     )
     from synlynk.regen_guard import check_regen_write_guard

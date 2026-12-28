@@ -5,7 +5,7 @@ topic: "Goal and roadmap-arc triage: close shipped work, absorb empty Vizor dupl
 date: 2026-09-25
 panel: [grok]
 status: applied
-backup: /Users/nikhilsoman/.synlynk/workspaces/backups/state-20260925T111303Z.db
+backup: .synlynk/workspaces/backups/state-20260925T111303Z.db
 ---
 
 ## Topic

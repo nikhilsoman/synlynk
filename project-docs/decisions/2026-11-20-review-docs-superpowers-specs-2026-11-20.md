@@ -41,13 +41,13 @@ Review docs/superpowers/specs/2026-11-20-harness-capability-routing-regen-design
 [model=default; version=1.5.13]
 
 **Last completed task:** Documented harness capability routing & policy regen design spec (`fc754e9d`).  
-**Next task:** Decision panel review and recommendation for [2026-11-20-harness-capability-routing-regen-design.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+claude+harness-capability-routing-regen-design/docs/superpowers/specs/2026-11-20-harness-capability-routing-regen-design.md).
+**Next task:** Decision panel review and recommendation for [2026-11-20-harness-capability-routing-regen-design.md](.claude/worktrees/chore+claude+harness-capability-routing-regen-design/docs/superpowers/specs/2026-11-20-harness-capability-routing-regen-design.md).
 
 ---
 
 ### Panel Review & Analysis
 
-The proposed design in [2026-11-20-harness-capability-routing-regen-design.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+claude+harness-capability-routing-regen-design/docs/superpowers/specs/2026-11-20-harness-capability-routing-regen-design.md) effectively addresses the cold-start stagnation in `LiveQueryRouter` and eliminates long-standing manual policy drift (gh:#1993). My evaluation covers the three core pillars:
+The proposed design in [2026-11-20-harness-capability-routing-regen-design.md](.claude/worktrees/chore+claude+harness-capability-routing-regen-design/docs/superpowers/specs/2026-11-20-harness-capability-routing-regen-design.md) effectively addresses the cold-start stagnation in `LiveQueryRouter` and eliminates long-standing manual policy drift (gh:#1993). My evaluation covers the three core pillars:
 
 1. **Universal Round-Robin Eligibility:** Broadening `fallback` across all 16 task types breaks structural lock-in and allows empirical outcomes to govern routing rather than static assumptions. However, universal eligibility without task-tier risk boundaries introduces operational exposure. High-blast-radius tasks (such as `deploy` or production infrastructure operations) should not be subject to unconstrained trial-and-error across unproven harnesses.
 2. **Composite Capability Score (2:1:1):** Heavily weighting correctness (`w1 = 2.0`) over rework and cost/time (`w2, w3 = 1.0`) is architecturally sound—cheap, fast hallucinations must never win routing priority. However, defaulting `success_ratio = 1.0` when non-null `correct` records are absent introduces a perverse incentive: an uncalibrated harness receives a zero error penalty (`1.0 - 1.0 = 0`), allowing it to outscore a seasoned harness operating with an authentic 90% success rate. The fallback should default to a neutral cohort baseline or retain the harness in the sub-floor exploration phase until at least one verified verdict is recorded. Furthermore, `duration_vs_estimate` requires bounded normalization so duration variance does not dwarf the cost divisor.

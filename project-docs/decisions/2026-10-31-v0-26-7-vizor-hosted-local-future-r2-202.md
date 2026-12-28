@@ -105,7 +105,7 @@ Reject nothing here; all four are cheap to seed now and expensive to retrofit.
 ### agy
 [model=default; version=1.4.12]
 
-**Last completed task:** Round 1 decision recorded on v0.26.7 Vizor Interactive write-path spec ([dec-2802c17e](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/project-docs/decisions/2026-10-31-v0-26-7-vizor-interactive-spec-panel-202.md), [PR #4969](https://github.com/nikhilsoman/synlynk/pull/4969))  
+**Last completed task:** Round 1 decision recorded on v0.26.7 Vizor Interactive write-path spec ([dec-2802c17e](.worktrees/docs-grok-v0267-vizor-interactive/project-docs/decisions/2026-10-31-v0-26-7-vizor-interactive-spec-panel-202.md), [PR #4969](https://github.com/nikhilsoman/synlynk/pull/4969))  
 **Next task from `todo.md`:** Round 2 panel decision on v0.26.7 Vizor hosted+local future direction ([#4966](https://github.com/nikhilsoman/synlynk/issues/4966))
 
 ---
@@ -131,7 +131,7 @@ Reject nothing here; all four are cheap to seed now and expensive to retrofit.
 * **Swarm Fencing:** Phase 4 ephemeral swarm nodes (`job-*`) mount transient execution roots, report telemetry directly into the parent workspace's `cost_entries`/`capability_ratings`, and are tagged `kind=ephemeral`, completely preventing them from minting standalone Workspace cards in the Account Hub.
 
 ### 4. Scope Guard & Position
-Add a non-implementing appendix, **"Future Evolution: Hosted & Remote Seams"**, to the [v0.26.7 design spec](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md), restricted to four architectural invariants:
+Add a non-implementing appendix, **"Future Evolution: Hosted & Remote Seams"**, to the [v0.26.7 design spec](.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md), restricted to four architectural invariants:
 1. *Strict Workspace-Relative Addressing:* Enforce `/w/<slug>/api/*` across all write handlers.
 2. *Replaceable Auth Seam:* Encapsulate loopback checks within an abstract `authorize_request` function signature.
 3. *Registry Metadata Seam:* Require `kind` (`canonical` | `ephemeral` | `remote_ref`) to fence transient worktrees and cloud nodes uniformly.

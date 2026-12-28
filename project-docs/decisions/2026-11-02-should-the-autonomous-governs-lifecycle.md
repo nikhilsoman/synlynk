@@ -39,7 +39,7 @@ The one place a daemon could be justified is if a stage genuinely requires conti
 
 ### Analysis & Recommendation: GOVERNS Lifecycle Implementation Strategy
 
-Introducing a brand-new Python daemon subsystem immediately prior to an imminent Developer Preview release gate injects severe architectural and delivery risk. Daemonized orchestration requires dedicated process supervision, crash recovery, concurrent state-machine locks, and dead-letter queueing—surface area that cannot be thoroughly soaked or stabilized before the release freeze. In contrast, leveraging Agent Role Charter enhancements and wake-cycle Standard Operating Procedures (SOPs) capitalizes on synlynk's existing, verified primitives: [`synlynk/dispatch.py`](file:///Users/nikhilsoman/dev/synlynk/synlynk/dispatch.py), SQLite backing tables in `state.db`, and established harness execution contracts.
+Introducing a brand-new Python daemon subsystem immediately prior to an imminent Developer Preview release gate injects severe architectural and delivery risk. Daemonized orchestration requires dedicated process supervision, crash recovery, concurrent state-machine locks, and dead-letter queueing—surface area that cannot be thoroughly soaked or stabilized before the release freeze. In contrast, leveraging Agent Role Charter enhancements and wake-cycle Standard Operating Procedures (SOPs) capitalizes on synlynk's existing, verified primitives: [`synlynk/dispatch.py`](dispatch.py), SQLite backing tables in `state.db`, and established harness execution contracts.
 
 Charter enhancements and wake-cycle SOPs provide three clear operational advantages for Developer Preview:
 

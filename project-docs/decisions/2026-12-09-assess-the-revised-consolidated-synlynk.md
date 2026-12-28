@@ -4,7 +4,7 @@ decision_id: dec-977d461f
 topic: "Assess the revised consolidated synlynk native-skill spec. Read it if you can. Otherwise use this brief.
 
 File: docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md
-Worktree: /Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-native-skill-surface
+Worktree: .worktrees/docs-grok-native-skill-surface
 Branch: docs/grok/native-skill-surface-design
 Supporting analysis: docs/superpowers/specs/2026-12-09-native-skill-cli-coverage.md
 Prior panel dec-c2381de2 already cut using-vizor. Do not reopen the five-skill inventory.
@@ -30,7 +30,7 @@ status: approved
 Assess the revised consolidated synlynk native-skill spec. Read it if you can. Otherwise use this brief.
 
 File: docs/superpowers/specs/2026-12-09-synlynk-native-skill-surface-design.md
-Worktree: /Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-native-skill-surface
+Worktree: .worktrees/docs-grok-native-skill-surface
 Branch: docs/grok/native-skill-surface-design
 Supporting analysis: docs/superpowers/specs/2026-12-09-native-skill-cli-coverage.md
 Prior panel dec-c2381de2 already cut using-vizor. Do not reopen the five-skill inventory.

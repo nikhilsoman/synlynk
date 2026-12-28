@@ -78,30 +78,30 @@ Decision framing: keep one v0.26.7 edition; do not drop Jantt; do not mess up mi
 ### agy
 [model=default; version=1.4.12]
 
-**Last completed task:** `docs: v0.26.7 Vizor Interactive (write-path) edition spec` ([121794e9](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md), PR [#4969](https://github.com/nikhilsoman/synlynk/pull/4969))  
+**Last completed task:** `docs: v0.26.7 Vizor Interactive (write-path) edition spec` ([121794e9](.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md), PR [#4969](https://github.com/nikhilsoman/synlynk/pull/4969))  
 **Next task from `todo.md`:** Review & decision on v0.26.7 Vizor Interactive write-path design spec ([#4966](https://github.com/nikhilsoman/synlynk/issues/4966))
 
 ---
 
 ### 1. VIEW: Local Dashboard Coverage & Gaps
-The proposed spec ([2026-10-31-v0.26.7-vizor-interactive-write-path-design.md](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md)) **does not** fully cover Vizor as an integrated local dashboard for *all* synlynk activity across workspaces on the host machine. Instead, it addresses intra-workspace iframe rendering and navigation repairs for a single workspace at a time.
+The proposed spec ([2026-10-31-v0.26.7-vizor-interactive-write-path-design.md](.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md)) **does not** fully cover Vizor as an integrated local dashboard for *all* synlynk activity across workspaces on the host machine. Instead, it addresses intra-workspace iframe rendering and navigation repairs for a single workspace at a time.
 
 **Evidence of gaps across core view dimensions:**
-* **Multi-workspace & Hub:** The Hub ([`_workspace_index_html`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/synlynk/vizor_daemon.py#L447-L495)) simply renders disconnected cards linking to `/w/<slug>/index.html`. There is no cross-workspace aggregation or unified operational summary.
+* **Multi-workspace & Hub:** The Hub ([`_workspace_index_html`](vizor_daemon.py#L447-L495)) simply renders disconnected cards linking to `/w/<slug>/index.html`. There is no cross-workspace aggregation or unified operational summary.
 * **Jobs & Dispatches:** Dispatched background jobs (`job-*`, `djob-*`) have no telemetry card or live run monitor. Dispatches are invisible unless checking console logs.
-* **Heartbeats:** While the daemon maintains a render heartbeat ([`vizor_daemon.py:300`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/synlynk/vizor_daemon.py#L300)), individual agent session heartbeats across local workspaces are not rolled up or monitored.
-* **Sentinel:** Read-only per v0.26.6 contract ([`overview.html`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md#L44)). Machine-wide invariant checks, stale locks, and failed verifications are absent from Hub view.
+* **Heartbeats:** While the daemon maintains a render heartbeat ([`vizor_daemon.py:300`](vizor_daemon.py#L300)), individual agent session heartbeats across local workspaces are not rolled up or monitored.
+* **Sentinel:** Read-only per v0.26.6 contract ([`overview.html`](.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md#L44)). Machine-wide invariant checks, stale locks, and failed verifications are absent from Hub view.
 * **Costs:** `effort.html` and `efficiency.html` exist per workspace, but machine-level fleet burn rate, token spend, and multi-workspace budget rollups (`project-docs/costs.md`) have no dashboard view.
-* **Board & Gantt:** Board writes work; Gantt view is broken by inverted drill layout (tasks as columns) and 404ing `/note` writes ([`gantt.py`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md#L107-L115)).
+* **Board & Gantt:** Board writes work; Gantt view is broken by inverted drill layout (tasks as columns) and 404ing `/note` writes ([`gantt.py`](.worktrees/docs-grok-v0267-vizor-interactive/docs/superpowers/specs/2026-10-31-v0.26.7-vizor-interactive-write-path-design.md#L107-L115)).
 * **Graphify & Logical:** Graphify inspect is dead (`href="#"`); Logical expand-for-detail is deferred to Wave F after skinny payloads stripped the embed tree.
 
 ---
 
 ### 2. CONTROL: Terminal-Free Management & Service Mapping
-The spec recognizes the architectural defect—that `synlynk/viz/server.py` implements handlers that [`synlynk/vizor_daemon.py`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/synlynk/vizor_daemon.py#L889-L913) completely drops—but it does **not** provide terminal-free operation across the synlynk platform.
+The spec recognizes the architectural defect—that `synlynk/viz/server.py` implements handlers that [`synlynk/vizor_daemon.py`](vizor_daemon.py#L889-L913) completely drops—but it does **not** provide terminal-free operation across the synlynk platform.
 
 **Service Mapping:**
-1. **stage/status:** **LIVE-WRITE**. Exposed on daemon via `/w/<slug>/api/board/stage` and `/api/board/status` ([`vizor_daemon.py:889-913`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/synlynk/vizor_daemon.py#L889-L913)).
+1. **stage/status:** **LIVE-WRITE**. Exposed on daemon via `/w/<slug>/api/board/stage` and `/api/board/status` ([`vizor_daemon.py:889-913`](vizor_daemon.py#L889-L913)).
 2. **notes:** **STUB / 404**. Gantt client fires `fetch('/note')`; daemon has no route, returning 404 despite `VizorHandler._handle_note_request` existing in `server.py:246`.
 3. **roles/charters:** **STUB**. `roles.html` provides "Edit Charter" buttons and `POST /roles/create`, but daemon drops it. Target harnesses show unassigned.
 4. **sentinel ack:** **STUB (READ-ONLY)**. Sentinel panel is strictly read-only per v0.26.6 lock; ACK writes are deferred to Wave D ([#2672](https://github.com/nikhilsoman/synlynk/issues/2672)).
@@ -122,7 +122,7 @@ The spec recognizes the architectural defect—that `synlynk/viz/server.py` impl
 ---
 
 ### 4. CLEAN ENVIRONMENT: Hub Worktree & Workspace Fencing
-* **The Root Cause:** In [`synlynk/vizor_daemon.py:166-177`](file:///Users/nikhilsoman/dev/synlynk/.worktrees/docs-grok-v0267-vizor-interactive/synlynk/vizor_daemon.py#L166-L177), `_is_transient_test_path()` only filters test prefixes like `/pytest-` and `synlynk-selftest`. Any background dispatch (`synlynk dispatch`), subagent worktree, or CLI operation calling `open_state_db()` writes directly to `state_registry.json`. Thus, `djob-*`, `job-*`, `chore-*`, and `.worktrees/*` entries leak straight onto Hub's cards.
+* **The Root Cause:** In [`synlynk/vizor_daemon.py:166-177`](vizor_daemon.py#L166-L177), `_is_transient_test_path()` only filters test prefixes like `/pytest-` and `synlynk-selftest`. Any background dispatch (`synlynk dispatch`), subagent worktree, or CLI operation calling `open_state_db()` writes directly to `state_registry.json`. Thus, `djob-*`, `job-*`, `chore-*`, and `.worktrees/*` entries leak straight onto Hub's cards.
 * **Required Fencing Strategy:**
   1. **Registration Fencing:** Dispatch runners and subagent worktree sessions must pass `--transient` or set `SYNLYNK_EPHEMERAL_WORKSPACE=1`, omitting registration in `state_registry.json` entirely.
   2. **Daemon Hub Filter Rule:** Upgrade `_is_transient_test_path()` to `_is_ephemeral_workspace(slug, repo_path)` to exclude patterns matching `djob-*`, `job-*`, `chore-*`, `coldtest*`, or any repo path located under `.worktrees/`.
