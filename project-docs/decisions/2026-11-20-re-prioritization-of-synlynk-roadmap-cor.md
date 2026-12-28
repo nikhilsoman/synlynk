@@ -75,8 +75,8 @@ Enforce them structurally rather than by convention.
 ### 1. Themes & Constituents Mapped to Pillars
 - **Pillar 1: Core & Personal Launch (v0.39.0–v0.41.0)**
   - *v0.39.0 (Native Skill Runtime):* Deliver `goal-483f99a3` to establish cross-harness parity and instruction synchronization across all 5 harnesses.
-  - *v0.40.0 (Seamless FTUE & Dual Init):* Guided Greenfield/Brownfield onboarding with 100% first-run success, multi-harness discovery, and opt-in Wingman companion ([2026-11-05-greenfield-guided-onboarding-design.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-11-05-greenfield-guided-onboarding-design.md)).
-  - *v0.41.0 (GitHub Support Loop):* Automated support engineer generating redacted session trace bundles and publishing diagnostic resolution plans to GitHub issues ([synlynk/support_engineer.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/support_engineer.py)).
+  - *v0.40.0 (Seamless FTUE & Dual Init):* Guided Greenfield/Brownfield onboarding with 100% first-run success, multi-harness discovery, and opt-in Wingman companion ([2026-11-05-greenfield-guided-onboarding-design.md](docs/superpowers/specs/2026-11-05-greenfield-guided-onboarding-design.md)).
+  - *v0.41.0 (GitHub Support Loop):* Automated support engineer generating redacted session trace bundles and publishing diagnostic resolution plans to GitHub issues ([synlynk/support_engineer.py](support_engineer.py)).
 - **Pillar 2: UX Overhaul & Platform Services (v0.42.0–v0.43.0)**
   - *v0.42.0 (Platform & Entitlements):* synlynk.com public marketing surface, developer accounts, Stripe usage billing, and organization entitlements (`goal-56bfbfa1`).
   - *v0.43.0 (Interactive Vizor & State Sync):* Workstation-to-cloud link, interactive Web HUD, and continuous `state.db` disaster-recovery snapshot/restore (`goal-70317121`).
@@ -88,9 +88,9 @@ Enforce them structurally rather than by convention.
 Treat **v0.39.0 (`goal-483f99a3`)** as the immediate prerequisite substrate. Its 24 tasks establish cross-harness skill manifests, hooks, and `instruction_sync.py`, without which 5-harness FTUE in v0.40.0 would fragment across divergent CLI configurations. Deprecate and collapse held proposals (#18–#23) into sequential milestones v0.40.0 through v0.45.0, aligning directly with the three sequential pillars.
 
 ### 3. Architecture, Graph Associations & Opt-In Boundaries
-Enforce zero friction for new developers via [synlynk/editions.py](file:///Users/nikhilsoman/dev/synlynk/synlynk/editions.py) (`goal-ecffdaaf`):
+Enforce zero friction for new developers via [synlynk/editions.py](editions.py) (`goal-ecffdaaf`):
 - **Core/Personal Default:** Defaults to `profile="personal"`. GOVERNS state-machine validations and Agent Studio role synthesis are bypassed unless `--with-governs` is explicitly specified.
-- **Companion Isolation:** Wingman companion ([2026-11-15-sfia-charter-archetypes-and-wingman-design.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-11-15-sfia-charter-archetypes-and-wingman-design.md)) is presented as an optional onboarding prompt; declining leaves `.synlynk/config.json` free of background listener hooks.
+- **Companion Isolation:** Wingman companion ([2026-11-15-sfia-charter-archetypes-and-wingman-design.md](docs/superpowers/specs/2026-11-15-sfia-charter-archetypes-and-wingman-design.md)) is presented as an optional onboarding prompt; declining leaves `.synlynk/config.json` free of background listener hooks.
 
 ### 4. Future-Looking Recommendations
 Beyond Pillar 3, prioritize:

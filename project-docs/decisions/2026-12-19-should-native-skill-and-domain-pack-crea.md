@@ -15,8 +15,8 @@ Should Native Skill and Domain Pack Creator/Updater ship as separate versioned p
 ### agy
 [model=default; version=1.5.29]
 
-Last completed: `DPC T3: Local Creator and review gate (spec S3)` ([todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md#L15))
-Next task: `Quota: wire Muse into quota registry` (`story-1bf6efc6`, [todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md#L4))
+Last completed: `DPC T3: Local Creator and review gate (spec S3)` ([todo.md](project-docs/todo.md#L15))
+Next task: `Quota: wire Muse into quota registry` (`story-1bf6efc6`, [todo.md](project-docs/todo.md#L4))
 
 Separating `synlynk-skills` and `synlynk-packs` fits the monorepo layout (`packages/` already holds six packages) while preserving core's offline preview. Still, the proposal (`docs/strategy/2026-12-19-external-lanes-separate-packages-strategy.md`, on branch `docs/external-lanes-strategy`) has four gaps to close before adoption:
 
@@ -39,8 +39,8 @@ Run `j8fuel` and `cee8org` as pull-based contributors under separate OS accounts
 **My vote is yes.** Approve the narrow amendments, two independently versioned packages managed through synlynk.com, and the pinned offline skill snapshot in core. Start both lanes as isolated Team-edition pilots, with production publishing gated on verified install, rejection, and rollback behavior.
 
 ## Synthesis
-Last completed: `DPC T3: Local Creator and review gate (spec S3)` ([todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md#L15))
-Next task: `Quota: wire Muse into quota registry via /usage pane scrape and session.jsonl token fallback (gh:#6052 Muse)` (`story-1bf6efc6`, [todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md#L4))
+Last completed: `DPC T3: Local Creator and review gate (spec S3)` ([todo.md](project-docs/todo.md#L15))
+Next task: `Quota: wire Muse into quota registry via /usage pane scrape and session.jsonl token fallback (gh:#6052 Muse)` (`story-1bf6efc6`, [todo.md](project-docs/todo.md#L4))
 
 Both voting panelists support the proposal—**agy** approves with conditions and **codex** votes yes—while **Grok** abstained on the first attempt due to a temporary 402 quota exhaustion (treated as an availability event, not a dissent). Their inputs converge on four binding conditions:
 

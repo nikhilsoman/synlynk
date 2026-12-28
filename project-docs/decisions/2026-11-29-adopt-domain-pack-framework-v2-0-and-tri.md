@@ -51,7 +51,7 @@ I did not re-read the full spec for this panel. This analysis rests on the topic
 ### Decision Panel Analysis: Domain Pack Framework v2.0 & Tri-Graph Architecture
 
 **Analysis:**  
-Adopting the Domain Pack Framework v2.0 and Tri-Graph Architecture ([2026-11-28-domain-pack-framework-v2.md](file:///Users/nikhilsoman/dev/synlynk/docs/superpowers/specs/2026-11-28-domain-pack-framework-v2.md)) addresses a critical operational gap in autonomous brownfield dispatch: agent hallucination of toolchains, test harnesses, and domain-specific architectural idioms. 
+Adopting the Domain Pack Framework v2.0 and Tri-Graph Architecture ([2026-11-28-domain-pack-framework-v2.md](docs/superpowers/specs/2026-11-28-domain-pack-framework-v2.md)) addresses a critical operational gap in autonomous brownfield dispatch: agent hallucination of toolchains, test harnesses, and domain-specific architectural idioms. 
 
 Historically, dispatch context relied on generic LLM pre-training augmented only by AST code symbols (`Code-Graph`) and markdown docs (`Doc-Graph`). Introducing the `Domain-Graph` (`.synlynk/domaingraph.json`) as the semantic bridge completes the Tri-Graph architecture. By establishing a deterministic, bidirectional mapping (`Industry → Domain → Function → Workflow → Task/Stack`), agents receive verified tool bindings, targeted competencies, and explicit anti-patterns tailored to the workspace substrate (e.g., Jetpack Compose state hoisting, Terraform HCL, or PCI-DSS tokenization).
 

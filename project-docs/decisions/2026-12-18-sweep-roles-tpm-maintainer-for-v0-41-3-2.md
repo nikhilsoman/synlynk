@@ -133,7 +133,7 @@ Require explicit activation, an expected posture, and an allowed-action list for
 [model=default; version=1.5.29]
 
 Last completed: Roadmap drift: treat post_launch as placed (gh:#5962).
-Next in [todo.md](file:///Users/nikhilsoman/dev/synlynk/project-docs/todo.md): DPC T5: Reviewed reference and release evidence (spec S5).
+Next in [todo.md](project-docs/todo.md): DPC T5: Reviewed reference and release evidence (spec S5).
 
 **1. Option Choice:** v0.41.3 should follow **Option 4 (Hybrid)**. Option 1 leaves the 4,480-item `tpm_drafted` backlog, MAINTAINER route-and-close gap, and four-vocabulary sprawl untouched. Option 2 puts 7 ledger PRs (#5821)—already misfiring via out-of-order PR-2..7 dispatches—on the critical path, delaying v0.41.3 without fixing L1/`supervised` or `#5950`. Option 3 adds a fifth vocabulary before `#5912`'s open owner questions are settled. Hybrid restores operational sweep value in v0.41.3 while letting the ledger land cleanly in dependency order for v0.42.x.
 

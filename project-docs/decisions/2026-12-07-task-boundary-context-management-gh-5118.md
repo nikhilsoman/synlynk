@@ -40,7 +40,7 @@ Task-boundary context management (gh:#5118), spec docs/superpowers/specs/2026-12
 ### agy
 [model=default; version=1.5.25]
 
-The [design spec](file:///Users/nikhilsoman/dev/synlynk/worktrees/docs-5118/docs/superpowers/specs/2026-12-07-task-boundary-context-management-design.md) has the right core primitives—a single `record_boundary` writer, latest-turn occupancy in `context budget`, and fail-open hooks—but requires three adjustments to handle real-world interactive sessions, Track S skills, and Vizor portability.
+The [design spec](worktrees/docs-5118/docs/superpowers/specs/2026-12-07-task-boundary-context-management-design.md) has the right core primitives—a single `record_boundary` writer, latest-turn occupancy in `context budget`, and fail-open hooks—but requires three adjustments to handle real-world interactive sessions, Track S skills, and Vizor portability.
 
 **Q1 (Harness compaction & mutating tasks):** Treat the pack as a **post-compaction re-grounding aid**, not a replacement for harness compaction or an inferred "drift" boundary (drift heuristics are brittle). For long tasks that change shape mid-flight, combine `PreCompact` hooks with explicit in-task `checkpoint()` calls that capture current focus, avoiding double summarisation by letting the harness compress dialogue while synlynk preserves structured state (`git diff`, open PRs, decisions, and `⚠️ Compaction imminent:` open threads). Anchor S3 readers on live git/DB state rather than the initial story description so packs do not go stale. Respect R1/R2 reload tiers: Claude gets `SessionStart` injection on `clear`/`compact`, while Agy/Grok (per-turn) and Codex rely on the CLI hint and reading the pack file directly.
 

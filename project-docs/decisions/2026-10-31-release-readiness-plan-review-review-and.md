@@ -102,8 +102,8 @@ Track record (9 milestones/9 days, 1 Sev1 caught same-day) supports confidence i
 ### agy
 [model=default; version=1.4.12]
 
-**Last completed task:** Roadmap v0.26.1: Workspace-agent operations ([`story-97f99c0d`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L11))  
-**Next task:** Reconcile project-docs drift stranded in PR #2571 review worktree ([`story-360c0d73`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L4))
+**Last completed task:** Roadmap v0.26.1: Workspace-agent operations ([`story-97f99c0d`](.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L11))  
+**Next task:** Reconcile project-docs drift stranded in PR #2571 review worktree ([`story-360c0d73`](.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md#L4))
 
 ---
 
@@ -113,7 +113,7 @@ Track record (9 milestones/9 days, 1 Sev1 caught same-day) supports confidence i
 Three consecutive silent publish failures (PyPI and VS Code Marketplace/OpenVSX) across v0.26.5–v0.26.7 make v0.27.0 unexecutable as drafted. A dedicated **P0 publish-pipeline remediation task must be inserted as a hard dependency preceding v0.27.0**. Additionally, fast-track PR #2640 (v0.26.9 governance docs) and relegate v0.26.10 (classifier regression) to an asynchronous, non-gating research spike.
 
 **2. Scope Descoping & Feasibility for 2026-11-06:**  
-Shipping 10 sequential milestones in 6 days while v0.26.8 has zero completed tasks is unfeasible without aggressive pruning. **Defer v0.26.7 (Jantt Timeline Canvas)** to v0.28+; visual timeline editing is non-essential chrome for a CLI/harness developer preview gate. Narrow v0.27.0 and v0.27.3 to the 4 core engines (Claude, Codex, Agy, Grok) if Meta Muse adapter GA exhibits onboarding volatility. Unblock v0.27.1 immediately by dispatching baseline capture ([`story-issue-1973`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md)) in parallel with v0.26.8.
+Shipping 10 sequential milestones in 6 days while v0.26.8 has zero completed tasks is unfeasible without aggressive pruning. **Defer v0.26.7 (Jantt Timeline Canvas)** to v0.28+; visual timeline editing is non-essential chrome for a CLI/harness developer preview gate. Narrow v0.27.0 and v0.27.3 to the 4 core engines (Claude, Codex, Agy, Grok) if Meta Muse adapter GA exhibits onboarding volatility. Unblock v0.27.1 immediately by dispatching baseline capture ([`story-issue-1973`](.claude/worktrees/docs+claude+synlynk-com-platform-vision/project-docs/todo.md)) in parallel with v0.26.8.
 
 **3. v0.26.8 Resolution:**  
 - **`synlynk statusline`:** It is an unwritten plan gap. Defer cosmetic statusline UI to v0.28; retain only the underlying telemetry/state-writeback hooks within the configurability plan.

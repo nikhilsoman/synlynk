@@ -40,7 +40,7 @@ Approve bug-report intake design (docs/superpowers/specs/2026-11-20-bug-report-i
 [model=default; version=1.5.13]
 
 **Last completed task:** `docs(specs): bug-report intake design — synlynk report, flight recorder, early-adopter issue form (gh:#5368)`  
-**Next task:** Decision panel review and sign-off on [2026-11-20-bug-report-intake-design.md](file:///Users/nikhilsoman/dev/synlynk/.worktrees/chore+bug-report-intake-spec/docs/superpowers/specs/2026-11-20-bug-report-intake-design.md).
+**Next task:** Decision panel review and sign-off on [2026-11-20-bug-report-intake-design.md](.worktrees/chore+bug-report-intake-spec/docs/superpowers/specs/2026-11-20-bug-report-intake-design.md).
 
 ---
 
@@ -55,7 +55,7 @@ The bug-report intake design spec directly resolves the breakdown surfaced by #5
 
 ### Recommendation
 
-**Position:** I recommend **unconditional approval** of the design spec ([2026-11-20-bug-report-intake-design.md](file:///Users/nikhilsoman/dev/synlynk/.worktrees/chore+bug-report-intake-spec/docs/superpowers/specs/2026-11-20-bug-report-intake-design.md)). The allowlist model and mandatory preview provide robust privacy protection for public GitHub filing, while default-on local flight recording restores the diagnostic feedback loop synlynk needs from early adopters.
+**Position:** I recommend **unconditional approval** of the design spec ([2026-11-20-bug-report-intake-design.md](.worktrees/chore+bug-report-intake-spec/docs/superpowers/specs/2026-11-20-bug-report-intake-design.md)). The allowlist model and mandatory preview provide robust privacy protection for public GitHub filing, while default-on local flight recording restores the diagnostic feedback loop synlynk needs from early adopters.
 
 ### codex
 [model=default; version=codex-cli 0.169.1]

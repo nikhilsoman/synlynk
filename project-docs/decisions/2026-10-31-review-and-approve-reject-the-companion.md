@@ -39,7 +39,7 @@ Next task from `todo.md`: Reconcile project-docs drift stranded in PR #2571 revi
 
 ### Evaluation
 
-1. **Integration Hook & Coupling:** Injecting `companion.maybe_add_hint()` inside [`render_task_fence()`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/synlynk/fencing.py) is the correct pragmatic choice. Mutating `data.hints` avoids altering call sites across `dispatch.py` and `cli.py`. Circular import risks are mitigated by the function-local import inside `render_task_fence()`, combined with `typing.TYPE_CHECKING` in [`synlynk/companion.py`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/synlynk/companion.py). An immediate `is_feature_enabled("companion")` check ensures zero overhead when disabled.
+1. **Integration Hook & Coupling:** Injecting `companion.maybe_add_hint()` inside [`render_task_fence()`](fencing.py) is the correct pragmatic choice. Mutating `data.hints` avoids altering call sites across `dispatch.py` and `cli.py`. Circular import risks are mitigated by the function-local import inside `render_task_fence()`, combined with `typing.TYPE_CHECKING` in [`synlynk/companion.py`](companion.py). An immediate `is_feature_enabled("companion")` check ensures zero overhead when disabled.
 
 2. **Telemetry Recomputation & Performance:** Fence rendering occurs exclusively at harness task boundaries (cadence of tens of seconds to minutes), never in hot execution paths. Reading recent telemetry once per fence incurs sub-millisecond overhead. Computing stage and segment fresh guarantees dynamic responsiveness to user behavior shifts without the risk of stale cache synchronization bugs, while explicit user overrides short-circuit telemetry reads entirely.
 
@@ -49,7 +49,7 @@ Next task from `todo.md`: Reconcile project-docs drift stranded in PR #2571 revi
 
 ### Recommendation
 
-I **APPROVE** the Companion v2 design ([`docs/superpowers/specs/2026-10-31-companion-v2-design.md`](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/docs+claude+synlynk-com-platform-vision/docs/superpowers/specs/2026-10-31-companion-v2-design.md)). It faithfully adheres to the Configurability Framework, avoids call-site sprawl, confines generative costs to milestone tiers, and implements robust guardrails for theme and vocabulary extension.
+I **APPROVE** the Companion v2 design ([`docs/superpowers/specs/2026-10-31-companion-v2-design.md`](.claude/worktrees/docs+claude+synlynk-com-platform-vision/docs/superpowers/specs/2026-10-31-companion-v2-design.md)). It faithfully adheres to the Configurability Framework, avoids call-site sprawl, confines generative costs to milestone tiers, and implements robust guardrails for theme and vocabulary extension.
 
 ### codex
 [model=default; version=codex-cli 0.163.0]

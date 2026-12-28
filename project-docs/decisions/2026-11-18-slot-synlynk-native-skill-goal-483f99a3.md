@@ -39,8 +39,8 @@ I'd leave v0.38.2 (Harness Parity Phase 3) where it is, since it is open and in 
 ### agy
 [model=default; version=1.5.11]
 
-**Last completed task:** Created goal-483f99a3, 24 GOVERNS-linked stories, and issue #5371 for the [synlynk-native-skill plan](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+claude+harness-parity-redesign/docs/superpowers/plans/2026-11-18-synlynk-native-skill.md).  
-**Next task from [todo.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+claude+harness-parity-redesign/project-docs/todo.md):** Harness Parity Corrective Redesign: Live Routing + Manifest Mechanics (`story-e1b2c9d7`).
+**Last completed task:** Created goal-483f99a3, 24 GOVERNS-linked stories, and issue #5371 for the [synlynk-native-skill plan](.claude/worktrees/chore+claude+harness-parity-redesign/docs/superpowers/plans/2026-11-18-synlynk-native-skill.md).  
+**Next task from [todo.md](.claude/worktrees/chore+claude+harness-parity-redesign/project-docs/todo.md):** Harness Parity Corrective Redesign: Live Routing + Manifest Mechanics (`story-e1b2c9d7`).
 
 ---
 

@@ -52,7 +52,7 @@ Synthesize all five lenses into one comprehensive before-and-after roadmap evalu
 ### agy
 [model=default; version=1.5.8]
 
-**Last completed task:** Record decide-panel round 1 (`dec-7855dfad`) on drift-governance specs in [project-docs/decisions/2026-11-14-review-docs-superpowers-specs-2026-11-13.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/chore+intent-based-engineering-drift-governance-spec/project-docs/decisions/2026-11-14-review-docs-superpowers-specs-2026-11-13.md).  
+**Last completed task:** Record decide-panel round 1 (`dec-7855dfad`) on drift-governance specs in [project-docs/decisions/2026-11-14-review-docs-superpowers-specs-2026-11-13.md](.claude/worktrees/chore+intent-based-engineering-drift-governance-spec/project-docs/decisions/2026-11-14-review-docs-superpowers-specs-2026-11-13.md).  
 **Next task from `todo.md`:** Inject session-start bearings card: tpm sweep/wake, --as-agent, PR-review-as-dispatch ([gh:#5233](https://github.com/synlynk/synlynk/issues/5233)).
 
 ---

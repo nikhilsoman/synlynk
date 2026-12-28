@@ -29,7 +29,7 @@ Sequencing matters more than scope here: the harness gives near-term ROI and de-
 
 ### agy
 **Last Completed:** Perform structured technical code review of PR #51 (Codex Headless Dispatch)  
-**Next Task:** Refine decision flow templates for agents (from [todo.md](file:///Users/nikhilsoman/.gemini/antigravity-cli/scratch/synlynk/project-docs/todo.md#L7))
+**Next Task:** Refine decision flow templates for agents (from [todo.md](project-docs/todo.md#L7))
 
 ---
 

@@ -33,7 +33,7 @@ R2 reprioritization of the dev-preview roadmap (docs/strategy/2026-10-10-dev-pre
 
 ### Panel Analysis & Recommendation
 
-Regarding the R2 reprioritization of the dev-preview roadmap in [docs/strategy/2026-10-10-dev-preview-revised-roadmap.md](file:///Users/nikhilsoman/dev/synlynk/.claude/worktrees/live24-job-status-reconciliation-investigation/docs/strategy/2026-10-10-dev-preview-revised-roadmap.md#L95-L112):
+Regarding the R2 reprioritization of the dev-preview roadmap in [docs/strategy/2026-10-10-dev-preview-revised-roadmap.md](.claude/worktrees/live24-job-status-reconciliation-investigation/docs/strategy/2026-10-10-dev-preview-revised-roadmap.md#L95-L112):
 
 **(a) Impact on Week 1–2 Foundation Sequencing:**  
 Demoting Pillar 4 and elevating Pillars 1 and 7 **does not change** the Week 1–2 foundation-first sequencing. Consolidated state tracking (`#1926`), job status reconciliation (`#2136`), stale goal cleanup, and P0 correctness fixes remain strictly blocking prerequisites. Swarm orchestration under Pillar 7 and multi-interface provider proxying under Pillar 1 directly depend on a stable, single-source-of-truth telemetry layer. Bypassing Week 1 foundation work would corrupt quota accounting and generate false-negative statuses across multi-agent swarm dispatches.
