@@ -1,5 +1,9 @@
 ---
 status: implemented
+goal: "goal-e3840370"
+epic: "#2470"
+milestone: "v0.26.5"
+arc: "runtime"
 ---
 
 # Plan: v0.26.5 Graphify lifecycle and warm traversals

@@ -1,5 +1,9 @@
 ---
 status: implemented
+goal: "goal-6733bbf1"
+epic: "#2653"
+milestone: "unscheduled (gh:#2653 has no milestone set)"
+arc: "governance"
 ---
 
 # Roadmap/Cost/Decision Authority: state.db + GitHub Implementation Plan
