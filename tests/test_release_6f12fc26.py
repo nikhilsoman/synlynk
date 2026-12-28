@@ -353,3 +353,20 @@ def test_surface_binding_new_files_are_idempotent(tmp_path):
     for content in first.values():
         assert content.count(b'<!-- synlynk:harness -->') == 1
         assert content.count(b'<!-- /synlynk:harness -->') == 1
+
+
+def test_release_imports_without_repo_scripts(tmp_path: Path) -> None:
+    import shutil
+    import sys
+
+    package = Path(__file__).resolve().parents[1] / 'synlynk'
+    shutil.copytree(package, tmp_path / 'synlynk')
+    shutil.copy(package.parent / 'VERSION', tmp_path / 'VERSION')
+    code = '''
+import synlynk.cli, synlynk.release_publish, synlynk.release_readme, synlynk.instructions
+from synlynk.release_readme import _generated_command_section, _generated_command_reference
+_generated_command_section()
+_generated_command_reference()
+'''
+    result = subprocess.run([sys.executable, '-I', '-c', "import sys; sys.path.insert(0, " + repr(str(tmp_path)) + "); " + code], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
