@@ -1675,6 +1675,14 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "labels",
         help="Per-label false-positive and false-negative rates over a window",
     )
+    # `report` is the documented spelling (gh:#6171 Phase 1 step 3) and is
+    # optional, so the shorter `synlynk eval labels` keeps working. An
+    # explicit choices list keeps a typo an error rather than a silent no-op.
+    eval_labels_p.add_argument(
+        "eval_labels_action", nargs="?", default="report", choices=["report"],
+        metavar="report",
+        help="Report the rates (default, and the only action)",
+    )
     eval_labels_p.add_argument(
         "--window", default="7d", choices=["7d", "28d"],
         help="Rolling window to report over (default: 7d)",

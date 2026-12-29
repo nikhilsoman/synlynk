@@ -511,30 +511,12 @@ def cmd_status(
         capability_reassessment=reassessment,
         host_auth_events=host_auth_events,
     )
-    # gh:#6171 Phase 1 step 4: observe-only label accuracy + verification debt.
-    # Reads the last recorded `synlynk eval labels --record` run; never probes
-    # GitHub and never writes, so a read-only status connection stays valid.
-    label_eval_payload = {"last_run": None, "oldest_pending_verification": None}
-    label_eval_lines = []
-    if db_conn is not None:
-        from synlynk.label_eval import format_label_eval_hud, label_eval_hud_payload
-
-        try:
-            label_eval_payload = label_eval_hud_payload(db_conn)
-            label_eval_lines = format_label_eval_hud(db_conn)
-        except Exception:
-            label_eval_lines = []
-
     if json_output:
         payload = json.loads(output)
         payload["sweeps"] = sweeps
-        payload["label_eval"] = label_eval_payload
         output = json.dumps(payload, indent=2)
     else:
         extra_lines = ["Sweep health:", *(format_sweep_health(row) for row in sweeps)]
-        if label_eval_lines:
-            extra_lines.append("Label eval:")
-            extra_lines.extend(f"  {line}" for line in label_eval_lines)
         if reassessment["overdue"]:
             extra_lines.append(
                 "⚠ capability sweep overdue - run `synlynk capability sweep --story <linked-story-id>` "

@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 from synlynk.eval_trace import EVAL_WINDOWS, record_finding, record_stage_event
 from synlynk.job_truth import STATUS_ALIASES, TERMINAL_STATUSES
-from synlynk.jobs import STATUS_PENDING_VERIFICATION, TERMINAL_JOB_STATUSES
+from synlynk.jobs import TERMINAL_JOB_STATUSES
 from synlynk.sentinel import capture_process_identity
 
 
@@ -326,7 +326,6 @@ def summarize_label_accuracy(conn, repo, *, read=_read, window="7d", now=None) -
         "contradictions": contradictions,
         "mismatch_rate": _rate(contradictions, samples),
         "labels": dict(sorted(labels.items())),
-        "oldest_pending_verification": oldest_pending_verification(conn, now=now),
     }
 
 
@@ -336,7 +335,6 @@ def format_label_accuracy_report(report) -> str:
         format_label_eval_report(report),
         f"  decided={report['decided']} labels={len(report['labels'])} "
         f"generated_at={report['generated_at']}",
-        "  " + format_pending_verification(report["oldest_pending_verification"]),
     ]
     for label, counts in report["labels"].items():
         lines.append(
@@ -357,6 +355,31 @@ def format_label_accuracy_report(report) -> str:
 LABEL_EVAL_RUN_KIND = "label_eval_run"
 
 
+def label_eval_run_id(window: str, run_date: str) -> str:
+    """The deterministic `eval_finding.id` for one window's run on one day.
+
+    Single source of truth: `record_label_eval_run` inserts under this id and
+    `label_eval_run_recorded` checks for it. If the two spellings drifted, the
+    scheduler's skip-guard would silently stop matching and every tick would
+    re-measure.
+    """
+    return f"label-eval-run-{window}-{run_date}"
+
+
+def label_eval_run_recorded(conn, *, window="7d", run_date=None, now=None) -> bool:
+    """True when this window's run is already recorded for that day.
+
+    Lets the daily scheduled pass skip the measurement itself — which costs a
+    bounded GitHub read per terminal job — instead of paying for it and only
+    then discovering the duplicate at insert time.
+    """
+    run_date = run_date or (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    return conn.execute(
+        "SELECT 1 FROM eval_finding WHERE id = ?",
+        (label_eval_run_id(window, run_date),),
+    ).fetchone() is not None
+
+
 def record_label_eval_run(conn, report, *, run_date=None):
     """Persist one report in `eval_finding`; return (finding_id, created).
 
@@ -365,7 +388,7 @@ def record_label_eval_run(conn, report, *, run_date=None):
     status `acknowledged`: a run record is measurement, not actionable intake.
     """
     run_date = run_date or report["generated_at"][:10]
-    finding_id = f"label-eval-run-{report['window']}-{run_date}"
+    finding_id = label_eval_run_id(report["window"], run_date)
     try:
         record_finding(
             conn,
@@ -408,73 +431,6 @@ def latest_label_eval_run(conn, *, window=None):
     if not row or not row[0]:
         return None
     return json.loads(row[0])
-
-
-# --- pending_verification visibility (gh:#6171 Phase 1 step 4) ----------------
-
-
-def oldest_pending_verification(conn, *, now=None):
-    """Oldest job still sitting in `pending_verification`, or None.
-
-    Read-only: this is the HUD's view of unresolved verification debt, not a
-    reconciliation pass.
-    """
-    row = conn.execute(
-        """SELECT job_id, COALESCE(started_at, enqueued_at) AS since
-           FROM daemon_jobs WHERE status = ?
-           ORDER BY since ASC, job_id ASC LIMIT 1""",
-        (STATUS_PENDING_VERIFICATION,),
-    ).fetchone()
-    if not row:
-        return None
-    job_id, since = row
-    age_days = None
-    if since:
-        try:
-            age_days = ((now or datetime.now(timezone.utc)) - _timestamp(since)).days
-        except ValueError:
-            age_days = None
-    return {"job_id": job_id, "since": since, "age_days": age_days}
-
-
-def format_pending_verification(oldest) -> str:
-    if not oldest:
-        return "pending_verification oldest=none"
-    age = "unknown" if oldest["age_days"] is None else f"{oldest['age_days']}d"
-    return (
-        f"pending_verification oldest={oldest['job_id']} "
-        f"since={oldest['since']} age={age}"
-    )
-
-
-def label_eval_hud_payload(conn, *, window=None, now=None) -> dict:
-    """Read-only HUD data: the last recorded run and current verification debt."""
-    return {
-        "last_run": latest_label_eval_run(conn, window=window),
-        "oldest_pending_verification": oldest_pending_verification(conn, now=now),
-    }
-
-
-def format_label_eval_hud(conn, *, window=None, now=None) -> list:
-    """HUD lines for `synlynk status`. Reads records; never probes GitHub."""
-    payload = label_eval_hud_payload(conn, window=window, now=now)
-    last = payload["last_run"]
-    if last is None:
-        headline = (
-            "label-eval no recorded run - run `synlynk eval labels --record`"
-        )
-    else:
-        headline = (
-            f"label-eval last_run={last.get('generated_at', 'unknown')} "
-            f"window={last.get('window', 'unknown')} "
-            f"samples={last.get('samples', 0)} "
-            f"contradictions={last.get('contradictions', 0)} "
-            f"mismatch_rate={last.get('mismatch_rate', 0.0):.3f}"
-        )
-    return [
-        headline,
-        format_pending_verification(payload["oldest_pending_verification"]),
-    ]
 
 
 def cmd_eval_labels(

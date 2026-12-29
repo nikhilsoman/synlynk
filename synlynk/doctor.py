@@ -2172,23 +2172,6 @@ def emit_label_eval_line(db_conn, repo=".", *, read=None, window="7d") -> str:
     return line
 
 
-def emit_pending_verification_line(db_conn, *, now=None) -> str:
-    """Print the oldest unresolved `pending_verification` job. Read-only."""
-    from synlynk.label_eval import (
-        format_pending_verification,
-        oldest_pending_verification,
-    )
-
-    try:
-        line = format_pending_verification(
-            oldest_pending_verification(db_conn, now=now)
-        )
-    except Exception:
-        line = "pending_verification oldest=unavailable"
-    print(f"  {line}")
-    return line
-
-
 def emit_goal_bucket_drift_warnings(db_conn, *, ceiling: int | None = None) -> list[str]:
     """Print and return GOAL_BUCKET_DRIFT warnings for doctor."""
     from synlynk.governs_cli import (
@@ -2281,7 +2264,6 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     db_conn = _pkg("_get_db")()
     emit_goal_bucket_drift_warnings(db_conn)
     emit_label_eval_line(db_conn, os.getcwd())
-    emit_pending_verification_line(db_conn)
     baselines = HARNESS_CAPABILITY_BASELINES
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False

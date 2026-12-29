@@ -281,6 +281,34 @@ def _run_maintainer_triage_pass() -> None:
         pass
 
 
+def _run_daily_label_eval_pass(conn=None, *, window="7d", now=None) -> None:
+    """Record one observe-only job-label accuracy run per day (gh:#6171 P1-3).
+
+    Guarded on the already-recorded run rather than re-measured every tick:
+    the measurement costs a bounded GitHub read per terminal job, so running
+    it on each daemon poll would be slow and rate-limit hostile. Appends an
+    `eval_finding` run record and nothing else -- Phase 1 changes no label.
+    """
+    from synlynk.label_eval import label_eval_run_recorded, run_daily_label_eval
+
+    def _run(active) -> None:
+        if label_eval_run_recorded(active, window=window, now=now):
+            return
+        run_daily_label_eval(active, os.getcwd(), window=window, now=now)
+
+    if conn is not None:
+        _run(conn)
+        return
+
+    from synlynk import _get_db
+
+    owned = _get_db()
+    try:
+        _run(owned)
+    finally:
+        owned.close()
+
+
 def _poll_proposal_comments_pass(conn=None) -> None:
     from synlynk.tpm_sweep import poll_and_process_proposal_comments
 
@@ -305,6 +333,7 @@ def _autonomy_pass(conn=None) -> None:
         ("auto_promote_backlog", lambda: auto_promote_backlog(db_conn=conn)),
         ("maintainer_triage", lambda: _run_maintainer_triage_pass()),
         ("proposal_comments", lambda: _poll_proposal_comments_pass(conn=conn)),
+        ("daily_label_eval", lambda: _run_daily_label_eval_pass(conn=conn)),
     ):
         try:
             stage_fn()
