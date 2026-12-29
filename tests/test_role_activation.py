@@ -45,13 +45,17 @@ def test_activate_role_rejects_unknown_role(tmp_path, monkeypatch):
 def test_activate_maintainer_role(tmp_path, monkeypatch):
     _fake_home(tmp_path, monkeypatch)
     from synlynk import agent_store, role_activation
+    from synlynk.charter_schema import validate_charter
 
     role_activation.activate_role("maintainer", actor="nikhil", actor_type="human")
 
     charter, _ = agent_store.read_charter("maintainer")
     assert "worktree_cleanup" in charter
-    assert "release_cut" in charter
+    assert "main_alignment" in charter
     assert "identity_binding" in charter
+    parsed = validate_charter(charter)
+    assert "release_cut" not in parsed["autonomous_authorities"]
+    assert int(parsed["sfia_mapping"]["sfia_level"]) == 4
 
 
 def test_cli_agent_activate_calls_role_activation(tmp_path, monkeypatch, capsys):
