@@ -10,6 +10,71 @@ from synlynk.db import _get_db, _try_sync_arc_by_version
 from synlynk.release_approval import Candidate
 
 
+def _resolve_release_arc_version(conn, version: str):
+    """Resolve a release version to its roadmap arc, or None when unmatched."""
+    clean_version = version.lstrip("v")
+    anchored_version = f"v{clean_version}"
+    try:
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()
+        }
+    except Exception:
+        return None
+    try:
+        if "release_anchor" in columns:
+            rows = conn.execute(
+                "SELECT version FROM roadmap_arcs "
+                "WHERE release_anchor IN (?, ?) OR version IN (?, ?)",
+                (clean_version, anchored_version, clean_version, anchored_version),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT version FROM roadmap_arcs WHERE version IN (?, ?)",
+                (clean_version, anchored_version),
+            ).fetchall()
+    except Exception:
+        return None
+    arc_versions = sorted({row[0] for row in rows})
+    if len(arc_versions) > 1:
+        raise RuntimeError(
+            f"Release pre-flight refused: {version!r} resolves to multiple roadmap arcs: "
+            f"{arc_versions}"
+        )
+    if not arc_versions:
+        return None
+    return arc_versions[0]
+
+
+def _incomplete_arc_goal_ids(conn, arc_version: str) -> list:
+    """Goal ids blocking release: placed but neither done nor shipped."""
+    try:
+        rows = conn.execute(
+            "SELECT goal_id FROM goals WHERE arc_version=? AND placement_status='placed' "
+            "AND status NOT IN ('done', 'shipped') ORDER BY goal_id",
+            (arc_version,),
+        ).fetchall()
+    except Exception:
+        return []
+    return [row[0] for row in rows]
+
+
+def _assert_no_incomplete_arc_goals(version: str) -> None:
+    """Fail closed when the release arc still has incomplete placed goals."""
+    conn = _get_db()
+    try:
+        arc_version = _resolve_release_arc_version(conn, version)
+        if not arc_version:
+            return
+        goal_ids = _incomplete_arc_goal_ids(conn, arc_version)
+    finally:
+        conn.close()
+    if goal_ids:
+        raise RuntimeError(
+            f"Release pre-flight refused: {len(goal_ids)} incomplete goals "
+            f"in {arc_version}: {', '.join(goal_ids)}"
+        )
+
+
 def _validate_release_closeout(version: str) -> None:
     _closeout_release_arc(version, update=False)
 
@@ -322,6 +387,8 @@ def _prepare_release(
     import datetime
     from synlynk.release_readme import format_readme_check_report, validate_readme_for_release
 
+    if not check_docs:
+        _assert_no_incomplete_arc_goals(next_version)
     version_path = os.path.join(root, "VERSION")
     changelog_path = os.path.join(root, "CHANGELOG.md")
     blog_dir = os.path.join(root, "docs", "blog")
