@@ -82,7 +82,14 @@ def test_cmd_migrate_locks_all_four_generated_docs(tmp_path, monkeypatch):
     subprocess.run(["git", "add", "-A"], cwd=repo, check=True)
     subprocess.run(["git", "commit", "-m", "init", "-q"], cwd=repo, check=True)
 
-    (repo / ".synlynk").mkdir(parents=True, exist_ok=True)
+    # gh:#5819: fail loudly on cross-test leakage instead of masking it with
+    # exist_ok. This repo dir is brand new (mkdtemp above) and git runs with
+    # HOME=repo, so git init/config/add/commit cannot create `.synlynk` here;
+    # a pre-existing dir means another test leaked into our workspace and
+    # must surface as a failure, not a silent pass.
+    synlynk_dir = repo / ".synlynk"
+    assert not synlynk_dir.exists(), f"leaked .synlynk in fresh repo dir: {synlynk_dir}"
+    synlynk_dir.mkdir()
 
     synlynk.cmd_migrate()
 
