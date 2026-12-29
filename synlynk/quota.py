@@ -20,6 +20,15 @@ except ImportError:  # pragma: no cover
 # fixed shared shape. "5h" covers Claude Max/Team rolling plan windows.
 QUOTA_TYPES = ("5h", "hourly", "daily", "weekly", "monthly")
 QUOTA_UNITS = ("tokens", "requests")
+
+# T0 (gh:#6184): the freshness of the quota signal, reported separately from
+# the `degraded` boolean. `degraded` has always meant "do not trust this
+# number"; it could not say *why*, so a harness we simply have no data for was
+# indistinguishable from one whose quota table failed to read. These three
+# states make that distinction machine-readable without changing `degraded`.
+QUOTA_STATE_FRESH = "fresh"        # a quota row inside the staleness TTL
+QUOTA_STATE_UNKNOWN = "unknown"    # no row, a stale row, or an expired window
+QUOTA_STATE_DEGRADED = "degraded"  # the read itself failed
 # Capability scores within this gap are considered ties → break on cost (#140).
 _CAPABILITY_COST_TIE_GAP = 0.15
 
@@ -851,17 +860,67 @@ def _read_agent_quota_rows(conn, agent: str, track: Optional[str] = None) -> Opt
     return result
 
 
+def _parse_quota_timestamp(value) -> Optional[datetime]:
+    """Parse a `harness_quotas` timestamp. None when absent or unparseable."""
+    if not value:
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    text = str(value).strip()
+    if not text:
+        return None
+    # SQLite's CURRENT_TIMESTAMP writes "YYYY-MM-DD HH:MM:SS" (UTC, no offset).
+    text = text.replace("Z", "+00:00")
+    try:
+        parsed = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+
+
+def _quota_staleness_ttl_seconds() -> int:
+    """The shared staleness TTL (T0). Falls back if the capture module moves."""
+    try:
+        from synlynk.quota_capture import staleness_ttl_seconds
+        return staleness_ttl_seconds()
+    except Exception:  # pragma: no cover - defensive
+        return 1800
+
+
+def _quota_row_freshness(row: dict, now: datetime, ttl_seconds: int) -> Optional[str]:
+    """None if the row is trustworthy, else why it is not.
+
+    Two ways a row stops being evidence:
+      * `updated_at` is older than the TTL (or missing) — the number is stale.
+      * `reset_at` has already passed — the window it measured has rolled over,
+        so both its usage figure *and* any exhaustion it implies are void.
+
+    The second matters as much as the first: without it a stale exhausted row
+    would keep a harness blocked forever, long after its quota reset.
+    """
+    updated = _parse_quota_timestamp(row.get("updated_at"))
+    if updated is None or (now - updated).total_seconds() > ttl_seconds:
+        return "quota_stale"
+    reset = _parse_quota_timestamp(row.get("reset_at"))
+    if reset is not None and now >= reset:
+        return "quota_window_expired"
+    return None
+
+
 def _quota_status_for_agent(
     conn,
     agent: str,
     estimated_tokens: Optional[int] = None,
     estimated_requests: int = 1,
     track: Optional[str] = None,
+    now: Optional[datetime] = None,
+    ttl_seconds: Optional[int] = None,
 ) -> dict:
     """Stage-2 quota gate for one harness.
 
     Returns dict with keys:
       status: "ok" | "exhausted" | "unknown"
+      state: "fresh" | "unknown" | "degraded"  (T0, gh:#6184)
       headroom: int | None  (min headroom across binding windows, tokens unit)
       unit: "tokens" | "requests" | None
       degraded: bool  True when signal unavailable — do not hard-block
@@ -870,7 +929,16 @@ def _quota_status_for_agent(
       If quota rows cannot be read this cycle, or no rows exist for the harness,
       status="unknown" and degraded=True. The routing engine keeps the harness
       eligible (does not hard-block) but ranks known-headroom harnesses first.
+
+    Freshness (T0, gh:#6184): rows older than the staleness TTL, and rows whose
+    window has already reset, are not evidence. They yield status="unknown" and
+    state="unknown" rather than a confidently wrong "ok" — D5's "unknown stays
+    neutral, never blocking". `state` reports *why* there is no number;
+    `degraded` keeps its original "do not trust this number" meaning so existing
+    callers (scheduler.py, jobs.py) rank candidates exactly as before.
     """
+    now = now or datetime.now(timezone.utc)
+    ttl = ttl_seconds if ttl_seconds is not None else _quota_staleness_ttl_seconds()
     read_fn = _pkg("_read_agent_quota_rows") or _read_agent_quota_rows
     try:
         rows = read_fn(conn, agent, track=track)
@@ -879,11 +947,33 @@ def _quota_status_for_agent(
     if rows is None:
         return {
             "status": "unknown",
+            "state": QUOTA_STATE_DEGRADED,
             "headroom": None,
             "unit": None,
             "degraded": True,
             "reason": "quota_unreadable",
         }
+
+    # Drop rows that are no longer evidence before any gating decision.
+    stale_reason = None
+    fresh_rows = []
+    for row in rows:
+        reason = _quota_row_freshness(row, now, ttl)
+        if reason is None:
+            fresh_rows.append(row)
+        elif stale_reason is None:
+            stale_reason = reason
+    if rows and not fresh_rows:
+        return {
+            "status": "unknown",
+            "state": QUOTA_STATE_UNKNOWN,
+            "headroom": None,
+            "unit": None,
+            "degraded": True,
+            "reason": stale_reason or "quota_stale",
+        }
+    rows = fresh_rows
+
     if not rows:
         # No per-harness signal. Optionally fold in project request budget so
         # limit_requests is not an orphan field relative to the quota matrix.
@@ -891,6 +981,7 @@ def _quota_status_for_agent(
         if project_req is None:
             return {
                 "status": "unknown",
+                "state": QUOTA_STATE_UNKNOWN,
                 "headroom": None,
                 "unit": None,
                 "degraded": True,
@@ -903,6 +994,7 @@ def _quota_status_for_agent(
                 "status": "exhausted",
                 "headroom": project_req["headroom"],
                 "unit": "requests",
+                "state": QUOTA_STATE_FRESH,
                 "degraded": False,
                 "reason": "project_request_budget",
             }
@@ -910,6 +1002,7 @@ def _quota_status_for_agent(
             "status": "ok",
             "headroom": project_req["headroom"],
             "unit": "requests",
+            "state": QUOTA_STATE_FRESH,
             "degraded": False,
             "reason": "project_request_budget",
         }
@@ -938,6 +1031,7 @@ def _quota_status_for_agent(
                     "status": "exhausted",
                     "headroom": headroom,
                     "unit": "tokens",
+                    "state": QUOTA_STATE_FRESH,
                     "degraded": False,
                     "reason": f"{row['quota_type']}_tokens",
                 }
@@ -946,6 +1040,7 @@ def _quota_status_for_agent(
                     "status": "exhausted",
                     "headroom": 0,
                     "unit": "tokens",
+                    "state": QUOTA_STATE_FRESH,
                     "degraded": False,
                     "reason": f"{row['quota_type']}_tokens_zero",
                 }
@@ -959,6 +1054,7 @@ def _quota_status_for_agent(
                     "status": "exhausted",
                     "headroom": headroom,
                     "unit": "requests",
+                    "state": QUOTA_STATE_FRESH,
                     "degraded": False,
                     "reason": f"{row['quota_type']}_requests",
                 }
@@ -969,6 +1065,7 @@ def _quota_status_for_agent(
             "status": "ok",
             "headroom": min_token_headroom,
             "unit": "tokens",
+            "state": QUOTA_STATE_FRESH,
             "degraded": False,
             "reason": "harness_quotas",
         }
@@ -977,11 +1074,13 @@ def _quota_status_for_agent(
             "status": "ok",
             "headroom": min_request_headroom,
             "unit": "requests",
+            "state": QUOTA_STATE_FRESH,
             "degraded": False,
             "reason": "harness_quotas",
         }
     return {
         "status": "unknown",
+        "state": QUOTA_STATE_UNKNOWN,
         "headroom": None,
         "unit": None,
         "degraded": True,
