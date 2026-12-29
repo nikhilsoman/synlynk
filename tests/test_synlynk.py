@@ -6217,7 +6217,9 @@ def test_cmd_launch_generates_agent_context(project_dir, monkeypatch):
 def test_cmd_run_trio_dispatches_three_agents(project_dir, monkeypatch):
     import synlynk as sl
     dispatched = []
-    def fake_dispatch(agent, task, story_id=None):
+    def fake_dispatch(agent, task, story_id=None, *, create_story=False):
+        assert story_id == "story-trio"
+        assert create_story is True
         dispatched.append(agent)
         return {"id": f"job-{agent}", "agent": agent, "pid": 1, "status": "running",
                 "task": task, "story_id": story_id, "log_file": "", "prompt_file": "",
@@ -6234,7 +6236,7 @@ def test_cmd_run_trio_dispatches_three_agents(project_dir, monkeypatch):
          "cli": "codex", "version": "1", "capabilities": [], "non_interactive_flags": [],
          "discovery_path": ""},
     ])
-    sl.cmd_run_trio("implement the auth feature")
+    sl.cmd_run_trio("implement the auth feature", story_id="story-trio")
     assert len(dispatched) == 3
     assert "claude" in dispatched
 
