@@ -69,6 +69,10 @@ def gateway_from_discovery_source(discovery_source: Optional[str]) -> Optional[s
         return None
     lower = src.lower()
 
+    if lower.startswith("vllm:"):
+        host = _extract_host(src.split(":", 1)[1])
+        return f"vllm:{host}" if host else "vllm"
+
     for prefix in _DIRECT_DISCOVERY_GATEWAYS:
         if lower == prefix or lower.startswith(f"{prefix}:"):
             return prefix

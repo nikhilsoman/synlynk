@@ -17,7 +17,8 @@ def test_gateway_from_discovery_source_maps_local_and_gateway_sources():
     assert gateway_from_discovery_source("omlx:/v1/models") == "omlx"
     assert gateway_from_discovery_source("omlx:/api/models") == "omlx"
     assert gateway_from_discovery_source("omlx:filesystem") == "omlx"
-    assert gateway_from_discovery_source("vllm:http://localhost:8000/models") == "vllm"
+    assert gateway_from_discovery_source("vllm") == "vllm"
+    assert gateway_from_discovery_source("vllm:http://localhost:8000/models") == "vllm:localhost:8000"
     assert gateway_from_discovery_source("openrouter:api") == "openrouter"
     assert (
         gateway_from_discovery_source("openai_gateway:http://dgx-spark.local:8000/v1/models")
@@ -131,6 +132,20 @@ def test_resolve_gateway_reads_discovery_source_from_db_when_conn_provided():
 
     assert resolve_gateway("local", "deepseek-r1", {}, conn=conn) == "ollama"
     conn.close()
+
+
+def test_two_vllm_endpoints_serving_one_model_have_distinct_target_keys():
+    key_a = resolve_target_key("local", {
+        "model_id": "qwen2.5",
+        "discovery_source": "vllm:http://host-a.local:8000/models",
+    }, {})
+    key_b = resolve_target_key("local", {
+        "model_id": "qwen2.5",
+        "discovery_source": "vllm:http://host-b.local:8000/models",
+    }, {})
+    assert key_a != key_b
+    assert key_a == ("local", "vllm:host-a.local:8000", "qwen2.5")
+    assert key_b == ("local", "vllm:host-b.local:8000", "qwen2.5")
 
 
 def test_two_gateways_serving_one_model_yield_two_distinct_target_keys():
