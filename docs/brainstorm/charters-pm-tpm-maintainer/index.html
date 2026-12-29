@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Charter review: PM, TPM, MAINTAINER</title>
+<meta name="claude:search" content="A tabbed review of three synlynk agent role charters (PM, TPM, MAINTAINER). Pick a role, then step through each config section (identity, mandate, authorities, escalation, boundaries, wake-cycle steps, handoffs, tools and evidence, open decisions) to compare the existing charter with the proposed expansion. Also called a charter diff or role brainstorm board.">
+<style>
+:root{--bg:#f7f6f2;--card:#fff;--ink:#1d1d1b;--mute:#6b6a65;--line:#e2e0d8;--acc:#2d5b8f;--add:#1f7a4d;--addbg:#e6f4ec;--chg:#9a6200;--chgbg:#fdf0d5;--rem:#a3302a;--rembg:#fbe7e5;--new:#5b3d9a;--newbg:#eee8f9}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+header{padding:20px 24px 0;max-width:1180px;margin:0 auto}
+h1{font-size:20px;margin:0 0 4px}
+.sub{color:var(--mute);margin:0 0 14px;max-width:80ch}
+.roles{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+.roles button{border:1px solid var(--line);background:var(--card);padding:8px 16px;border-radius:8px;font:inherit;font-weight:600;cursor:pointer}
+.roles button[aria-pressed=true]{background:var(--acc);color:#fff;border-color:var(--acc)}
+.tagline{font-size:14px;color:var(--mute);margin:0 0 10px}
+nav.tabs{display:flex;gap:2px;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+nav.tabs button{border:0;background:none;padding:9px 12px;font:inherit;font-size:14px;color:var(--mute);cursor:pointer;border-bottom:2px solid transparent;margin-bottom:-1px}
+nav.tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--acc);font-weight:600}
+main{max-width:1180px;margin:0 auto;padding:16px 24px 60px}
+.legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px;color:var(--mute);margin-bottom:12px}
+.pill{display:inline-block;font-size:11px;font-weight:600;padding:1px 7px;border-radius:99px;margin-right:6px;vertical-align:1px;white-space:nowrap}
+.p-add{background:var(--addbg);color:var(--add)}.p-chg{background:var(--chgbg);color:var(--chg)}.p-rem{background:var(--rembg);color:var(--rem)}.p-keep{background:#eceae3;color:var(--mute)}.p-new{background:var(--newbg);color:var(--new)}
+.cols{display:grid;grid-template-columns:1fr 1.25fr;gap:16px}
+@media(max-width:820px){.cols{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:13px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute)}
+.card ul{margin:0;padding-left:0;list-style:none}
+.card li{padding:6px 0;border-top:1px solid var(--line)}
+.card li:first-child{border-top:0}
+.card p{margin:0 0 8px}
+.src{display:block;font-size:12px;color:var(--mute);margin-top:2px}
+code{background:#f0eee7;padding:1px 5px;border-radius:4px;font-size:13px}
+.why{margin-top:14px;background:#eef3f9;border:1px solid #cfdcec;border-radius:10px;padding:12px 16px}
+.why b{color:var(--acc)}
+.q{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:14px 16px;margin-bottom:12px}
+.q h4{margin:0 0 4px;font-size:15px}
+.q .st{font-size:12.5px;color:var(--mute);margin-bottom:8px}
+.q ul{list-style:none;padding:0;margin:0}
+.q li{padding:5px 0 5px 24px;position:relative}
+.q li:before{content:"\2610";position:absolute;left:0;color:var(--mute)}
+.q li .pc{display:block;font-size:13px;color:var(--mute)}
+.note{font-size:13.5px;color:var(--mute);margin-top:12px}
+table{border-collapse:collapse;width:100%;font-size:14px}
+td,th{border-top:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}
+th{font-size:12px;text-transform:uppercase;letter-spacing:.05em;color:var(--mute);border-top:0}
+ol.sop{margin:0;padding-left:20px}ol.sop li{border:0;padding:5px 0}
+</style>
+</head>
+<body>
+<header>
+<h1>Charter review: PM, TPM, MAINTAINER</h1>
+<p class="sub">Each role is a brainstorm: what the charter says today, what it would say after the owner's 2026-12-29 direction on gh:#6316 (PM = new work, MAINTAINER = old work, TPM = sole dispatcher), and where the two disagree. One tab per config section. Nothing here is approved or changed yet; charter edits stay owner-gated (drafts: gh:#6318 PM, gh:#6319 MAINTAINER, gh:#6321 TPM).</p>
+<div class="roles" id="roles"></div>
+<p class="tagline" id="tagline"></p>
+<nav class="tabs" id="tabs" role="tablist"></nav>
+</header>
+<main id="main"></main>
+
+<script>
+const TABS=[["identity","Identity"],["mandate","Mandate"],["authorities","Authorities"],["escalation","Escalation"],["boundaries","Boundaries"],["sop","Wake cycle"],["handoffs","Handoffs"],["tools","Tools & evidence"],["decisions","Decisions"]];
+
+// tag: keep | add | chg | rem ; src: t=ticket draft, a=audit gh:#6190, n=new in this review
+const SRC={t:"ticket draft",a:"audit on gh:#6190",n:"new in this review, not yet on a ticket"};
+
+const R={
+pm:{
+ name:"PM",tag:"Owns new work. Single intake; grooms it before the TPM dispatches. Ticket draft: gh:#6318.",
+ file:".synlynk/charters/pm.json (schema v1 style: no schema_version, no tools, no credentials)",
+ identity:{
+  existing:[["role","pm"],["primary_archetype","strategist"],["SFIA","PROD, Product Management, level 5"],["durability","durable"],["behavioral_weights","concise, conservative"],["autonomy_level","not set"],["schema_version","not set"]],
+  proposed:[
+   {tag:"keep",t:"Role, archetype strategist, SFIA PROD level 5, durable, concise and conservative."},
+   {tag:"add",src:"n",t:"Set schema_version to the current charter schema and add an explicit autonomy_level (suggest L2_GATED, matching TPM) so all three sweep roles are comparable."}],
+  why:"The sweep code keys runs on archetype plus SFIA, so these fields are mandatory for pm, tpm, maintainer. PM is the only one of the three missing an explicit autonomy level."},
+ mandate:{
+  existing:"Own portfolio goal alignment, ideation intake, and human governance gates. Sweep active goals, author structured brainstorming agendas, file GitHub review issues, and manage human sign-offs before implementation starts.",
+  proposed:[
+   {tag:"chg",src:"t",t:"PM owns new work: create, product-market fit, analysis, fit and placement in the product, customer/user-oriented planning, market intel, cost-benefit analysis, growth/acquisition thinking, and reporting and continuous monitoring of business success factors."},
+   {tag:"add",src:"t",t:"Intake: interactive sessions, GitHub issues tagged with the PM role, internal product metrics and external industry/domain news, and Domain Pack creation requests."},
+   {tag:"add",src:"t",t:"Output: groomed, GOVERNS-linked stories ready for the TPM."},
+   {tag:"add",src:"t",t:"Other roles (architect, designer, marketing, support) route new-work items to PM."},
+   {tag:"keep",t:"Governance gates and human sign-offs stay in the mandate."}],
+  why:"Today the mandate describes ceremony (agendas, sign-offs). The new text describes the job: a groomed queue. That is what makes the TPM's lane filling possible."},
+ authorities:{
+  existing:["sweep_goals","draft_brainstorm_agenda","file_github_issue","approve_priority","author_story","approve_spec"],
+  proposed:[
+   {tag:"keep",t:"sweep_goals, draft_brainstorm_agenda, file_github_issue, author_story"},
+   {tag:"add",src:"n",t:"groom_intake: link intake to goals, dedupe against existing work, record a disposition and priority."},
+   {tag:"add",src:"n",t:"market_research: market intel, news, competitive scans, cost-benefit write-ups (read and report only)."},
+   {tag:"add",src:"n",t:"metrics_monitor: read product and business success metrics and report changes."},
+   {tag:"add",src:"n",t:"domain_pack_intake: accept and scope Domain Pack creation requests."},
+   {tag:"chg",src:"n",t:"approve_spec becomes recommend_spec_approval. The Brainstorm-First Policy says a spec is approved only when the owner signs off, so an autonomous approve_spec contradicts it."},
+   {tag:"chg",src:"n",t:"approve_priority: keep, but scoped to ordering inside the groomed queue, not changing roadmap commitments."}],
+  why:"The ticket draft deliberately changes no authority limits (its Decision 1 option A). The additions above are the authorities the new mandate implies; they need your call, which is why they are tagged as not yet on a ticket."},
+ escalation:{
+  existing:["budget_exceeded","cross_story_conflict","charter_change_requested","human_rejection_received"],
+  proposed:[
+   {tag:"keep",t:"All four existing triggers."},
+   {tag:"add",src:"n",t:"intake_overlap: new work overlaps an in-flight goal or story; owner picks merge, supersede or split."},
+   {tag:"add",src:"n",t:"metric_regression: a monitored success metric crosses its threshold."},
+   {tag:"add",src:"n",t:"domain_pack_unscoped: a Domain Pack request has no clear owner or acceptance bar."},
+   {tag:"add",src:"n",t:"unlinked_work_request: a routed item cannot be linked to any GOVERNS goal."}],
+  why:"Every trigger answers: when does PM stop grooming and ask. Overlap and unlinked work are the two ways a single intake queue goes wrong."},
+ boundaries:{
+  existing:"None. The PM charter has no boundaries block.",
+  proposed:[
+   {tag:"add",src:"n",t:"Never dispatch work. The TPM is the sole dispatcher."},
+   {tag:"add",src:"n",t:"Never implement application code."},
+   {tag:"add",src:"n",t:"Never approve its own spec or plan; owner sign-off is required."},
+   {tag:"add",src:"n",t:"Never change charters, policy or autonomy levels (owner-gated)."},
+   {tag:"add",src:"n",t:"Never publish customer names, hosts, keys or personal details to public tickets or outside services."},
+   {tag:"add",src:"n",t:"Never pass an item to the TPM without a GOVERNS link."}],
+  why:"TPM and MAINTAINER have explicit never-lists (TPM already; MAINTAINER proposed in the audit). PM has none, and it is the role that touches the public repo and outside news the most."},
+ sop:{
+  existing:["Goal Sweep via synlynk goal list.","Spec/Plan Audit per active goal.","Brainstorm Intake: draft an agenda doc for any goal lacking a spec.","GitHub Assignment: file an agenda issue assigned to a hard-coded owner login.","Dual Surfacing: terminal fence notice plus viz-inbox entry.","Approval Polling: wait for the owner to CLOSE the agenda issue, then extract comment directives.","TPM Proposal Triage: approve, reprioritize or rework.","Idle-Avoidance: reconcile stories and roadmap phases."],
+  proposed:[
+   {tag:"add",src:"n",t:"0. Intake Collection: PM-tagged GitHub issues, routed items from other roles, metrics and news digest, Domain Pack requests."},
+   {tag:"keep",t:"1. Goal Sweep."},{tag:"keep",t:"2. Spec/Plan Audit."},
+   {tag:"add",src:"n",t:"2b. Groom: link each intake item to a goal, dedupe, record disposition, split into stories with a discipline and role."},
+   {tag:"keep",t:"3. Brainstorm Intake."},
+   {tag:"chg",src:"n",t:"4. GitHub Assignment: owner login comes from config instead of a hard-coded name (public repo and other workspaces)."},
+   {tag:"keep",t:"5. Dual Surfacing."},
+   {tag:"chg",src:"n",t:"6. Approval Polling: act on /approve, /modify, /reject, /hold and ticked boxes in the house decision format, not on issue closure."},
+   {tag:"add",src:"n",t:"6b. Hand Off: mark groomed stories ready; the TPM lane controller picks them up. PM never dispatches."},
+   {tag:"keep",t:"7. TPM Proposal Triage."},
+   {tag:"add",src:"n",t:"7b. Metrics and Market Watch: report changes, open an issue only when a trigger fires."},
+   {tag:"keep",t:"8. Idle-Avoidance."}],
+  why:"Two existing steps are out of date against how we actually work today: approval by closing an issue, and a hard-coded login. Both are small fixes and worth doing regardless of the rest."},
+ handoffs:{
+  existing:"Only implicit: PM triages TPM proposals. No statement of who sends PM work or what PM hands on.",
+  proposed:[
+   {tag:"add",src:"t",t:"In: interactive sessions, PM-tagged issues, product metrics, external news, Domain Pack requests, and new-work items routed by architect, designer, marketing and support."},
+   {tag:"add",src:"t",t:"Out: groomed, GOVERNS-linked stories to the TPM queue."},
+   {tag:"add",src:"n",t:"Feedback in: the TPM reports lane starvation (empty queue) so PM knows to groom more; MAINTAINER reports sustain items that turn out to be new scope."}],
+  why:"This tab is the heart of gh:#6316: one front door for new work, one output shape."},
+ tools:{
+  existing:"Not declared (v1 charter).",
+  proposed:[
+   {tag:"add",src:"n",t:"tools: synlynk:goal, synlynk:story, synlynk:roadmap, synlynk:decide, synlynk:brainstorm."},
+   {tag:"add",src:"n",t:"credentials: the PM role's GitHub App only. Never the personal token."},
+   {tag:"add",src:"n",t:"evidence_contracts: groomed_story_with_goal_link, intake_disposition_record, decision_issue_in_house_format."}],
+  why:"Evidence contracts are what a reviewer checks. For PM the checkable output is a groomed story with a goal link."},
+ decisions:[
+  {h:"P1. Authority scope",st:"OPEN",q:"Add the new authorities and boundaries now, or ship the ticket's text-only change first?",o:[["A. Text-only first (gh:#6318 as drafted), authorities and boundaries in a follow-up (Recommended)","Fast, no policy change; but the authorities list stays out of step with the mandate for a while."],["B. Everything in one charter PR","One review; but it mixes a wording change with new authority."],["C. Other (write in)",""]]},
+  {h:"P2. approve_spec",st:"OPEN",q:"Rename to recommend_spec_approval so the charter matches the Brainstorm-First Policy?",o:[["A. Yes, rename (Recommended)","Charter and policy agree."],["B. Keep as is","No churn, but the charter says PM may approve specs on its own."]]},
+  {h:"P3. Approval signal",st:"OPEN",q:"Should PM poll for /approve and ticked boxes instead of issue closure?",o:[["A. Yes, switch to the house format (Recommended)","Matches how decisions are recorded today."],["B. Support both","Safer migration, more code."]]}]
+},
+tpm:{
+ name:"TPM",tag:"Sole dispatcher. Fills every eligible lane from the groomed queue. Ticket draft: gh:#6321.",
+ file:".synlynk/charters/tpm.json (schema v2.0, the fullest of the three)",
+ identity:{
+  existing:[["role","tpm"],["schema_version","2.0"],["primary_archetype","orchestrator"],["SFIA","PGMG, Program Management, level 5"],["durability","durable"],["autonomy_level","L2_GATED"],["complexity_ceiling","3"],["behavioral_weights","concise, moderate risk"]],
+  proposed:[
+   {tag:"keep",t:"Everything above. No change to autonomy level: global autonomy_mode stays supervised (gh:#6000)."},
+   {tag:"add",src:"n",t:"Add a capacity block: max_parallel_lanes read from config, so 'fill every eligible lane' has a number to fill against."}],
+  why:"TPM already has the v2 shape. The only gap is that 'all lanes' is not a number the charter can point to."},
+ mandate:{
+  existing:"Own work-graph flow, task decomposition, milestone proposal packaging, and execution tracking. Enforce strict role boundaries and trigger release ceremonies without performing code implementation.",
+  proposed:[
+   {tag:"chg",src:"t",t:"TPM is always the sole dispatcher, including review and merge dispatch."},
+   {tag:"add",src:"t",t:"It fills every eligible lane (capacity-aware, quota-aware, event-driven) from the groomed queue produced by PM and MAINTAINER, never from raw intake."},
+   {tag:"add",src:"t",t:"The autonomous tick is an interim stand-in and does not dispatch in the target state."},
+   {tag:"add",src:"t",t:"It reports lane occupancy and starvation signals back to PM and MAINTAINER."},
+   {tag:"keep",t:"Decomposition, proposal packaging, release ceremony triggers, no implementation."}],
+  why:"Today 'execution tracking' watches jobs. The new mandate makes the TPM the thing that keeps lanes full, which is the lane controller on gh:#6316."},
+ authorities:{
+  existing:["decompose_plan","create_story","triage_issue","dispatch_track","sync_external_tracker","trigger_decide_panel"],
+  proposed:[
+   {tag:"keep",t:"decompose_plan, create_story, sync_external_tracker, trigger_decide_panel"},
+   {tag:"chg",src:"n",t:"dispatch_track becomes dispatch_lane: dispatch implementation, review and merge jobs into free lanes."},
+   {tag:"add",src:"n",t:"dispatch_review and dispatch_merge: explicit, because review and merge dispatch must be the TPM's too."},
+   {tag:"chg",src:"n",t:"triage_issue narrows to triaging the groomed queue; raw intake is PM's and MAINTAINER's."},
+   {tag:"add",src:"n",t:"report_lane_state: publish occupancy, starvation and quota exclusions."}],
+  why:"Dispatch review and merge dispatch were not named anywhere in the TPM charter, yet the PR Review Discipline says the reviewer's own dispatched job performs the merge."},
+ escalation:{
+  existing:["technical_ambiguity","priority_ambiguity","dispatch_blocked_twice","plan_unapproved","boundary_violation_detected"],
+  proposed:[
+   {tag:"keep",t:"All five existing triggers."},
+   {tag:"add",src:"n",t:"lane_starved: a free lane and an empty groomed queue for longer than a set interval (signal to PM and MAINTAINER, not to the owner)."},
+   {tag:"add",src:"n",t:"all_harnesses_quota_excluded: no eligible harness for a task type. Temporary exclusion, auto-reinstate."},
+   {tag:"add",src:"n",t:"ungroomed_item_in_queue: an item without a GOVERNS link or discipline reached the queue."},
+   {tag:"add",src:"n",t:"cross_harness_review_unavailable: only one harness available, so cross-review cannot be met (see gh:#5355)."}],
+  why:"Starvation is the new failure mode. It should flow to PM and MAINTAINER automatically, not wait for the owner to notice idle lanes."},
+ boundaries:{
+  existing:["Never implement application logic, backend code, or user interfaces.","Never directly alter database schemas, views, or migrations.","Never self-approve or merge pull requests.","Never bypass the human operator approval gate (/approve) on milestone proposals.","Never mark a milestone shipped without verifying worktree hygiene and cost/capability evidence."],
+  proposed:[
+   {tag:"keep",t:"All five existing boundaries."},
+   {tag:"add",src:"t",t:"Never dispatch from raw intake; only from the groomed queue."},
+   {tag:"add",src:"n",t:"Never dispatch a story without a GOVERNS link."},
+   {tag:"add",src:"n",t:"Never dispatch review to the harness and model that implemented the PR."},
+   {tag:"add",src:"n",t:"Never exceed per-job and per-day cost caps; stop and escalate instead."},
+   {tag:"add",src:"n",t:"Never dispatch owner-gated work (merge to main, remote branch delete, restart, fleet upgrade, release publish) without the recorded approval."}],
+  why:"The existing 'never merge' line and 'dispatch merge' need one sentence of reconciliation: the TPM dispatches the reviewer's job; the reviewer merges. The last boundary makes the owner-gated list from gh:#6313 structural."},
+ sop:{
+  existing:["Plan Intake & Mining.","Ambiguity Escalation via synlynk decide.","Task Decomposition into stories.","Role Tagging and ready marking.","Proposal Packaging; await /approve.","Execution Tracking: poll in-flight jobs, route blocked work.","Post-Merge Trigger: release runner and marketing.","Hygiene Gate before shipped."],
+  proposed:[
+   {tag:"chg",src:"n",t:"1. Queue Intake: read the groomed, ready queue from PM and MAINTAINER. Plan mining stays only as a safety net."},
+   {tag:"keep",t:"2. Ambiguity Escalation."},{tag:"keep",t:"3. Task Decomposition."},{tag:"keep",t:"4. Role Tagging."},
+   {tag:"add",src:"n",t:"4b. Lane Fill: for each free lane, choose an eligible harness (capacity, quota, discipline) and dispatch. Event-driven on job end and on new ready stories."},
+   {tag:"keep",t:"5. Proposal Packaging."},
+   {tag:"chg",src:"n",t:"6. Execution Tracking becomes Review and Merge Dispatch: when CI completes, dispatch a cross-harness review, then the merge job."},
+   {tag:"add",src:"n",t:"6b. Starvation Report: occupancy, idle lanes, quota exclusions, to PM and MAINTAINER."},
+   {tag:"keep",t:"7. Post-Merge Trigger."},{tag:"keep",t:"8. Hygiene Gate."}],
+  why:"The tick I run today is doing steps 4b and 6 by hand. This is the written-down version of it, so the tick can retire."},
+ handoffs:{
+  existing:"coordination_pattern: intake_and_mining, ambiguity_gate, package_proposal, role_delegation, review_routing, release_trigger, hygiene_gate.",
+  proposed:[
+   {tag:"chg",src:"t",t:"intake_and_mining reads the groomed queue, not raw plans and decisions."},
+   {tag:"add",src:"t",t:"New lane_controller: capacity-aware, quota-aware, event-driven; the interim tick does not dispatch in the target state."},
+   {tag:"add",src:"t",t:"New starvation_reporting back to PM and MAINTAINER."},
+   {tag:"keep",t:"role_delegation, review_routing, release_trigger, hygiene_gate."}],
+  why:"TPM is the only role of the three that already has a coordination_pattern block; PM and MAINTAINER do not."},
+ tools:{
+  existing:["tools: synlynk:story, tpm, decide, dispatch, release, worktree","credentials: github_app:synlynk-tpm","capability_refs: gh-sync-roadmap","evidence_contracts: milestone_proposal_issue, atomic_state_stories, cross_harness_review_attestation, pruned_worktree_evidence, cost_entry_reconciliation"],
+  proposed:[
+   {tag:"keep",t:"All current tools, credential and evidence contracts."},
+   {tag:"add",src:"n",t:"tools: synlynk:capability (read lane and quota state), synlynk:jobs."},
+   {tag:"add",src:"n",t:"evidence_contracts: lane_occupancy_report, dispatch_decision_record (which harness, why, estimated cost)."}],
+  why:"A dispatch decision record is what lets us measure whether the TPM picks well, which feeds the empirical capability policy."},
+ decisions:[
+  {h:"T1. Review and merge dispatch",st:"OPEN",q:"Make review and merge dispatch explicit TPM authorities?",o:[["A. Yes, explicit authorities (Recommended)","Matches the ticket text and the PR Review Discipline."],["B. Keep implicit under dispatch","Smaller diff, but the charter would not say who dispatches the merge."]]},
+  {h:"T2. Retiring the tick",st:"OPEN",q:"When does the interim tick stop dispatching?",o:[["A. When the lane controller ships and passes an observe-mode run (Recommended)","No gap in lane coverage."],["B. At charter approval","Charter says it, but nothing replaces the tick yet."]]},
+  {h:"T3. Autonomy level",st:"OPEN",q:"Keep L2_GATED?",o:[["A. Keep L2_GATED (Recommended)","Consistent with gh:#6000: autonomy stays supervised."],["B. Raise for dispatch only","Needs a separate policy ticket."]]}]
+},
+maintainer:{
+ name:"MAINTAINER",tag:"Owns old work: break-fix, bugs, tech debt, sustain. Ticket draft: gh:#6319; audit: gh:#6190.",
+ file:".synlynk/charters/maintainer.json, DEFAULT_ROLE_CHARTERS in charters.py, SEED_CHARTERS in agent_cli.py (three copies that already disagree)",
+ identity:{
+  existing:[["role","maintainer"],["primary_archetype","custodian (file); differs in the other two copies"],["SFIA","ITOP, IT Infrastructure / Operations, level 4 (file); seed copy says level 3"],["harness_bindings","[claude] in DEFAULT_ROLE_CHARTERS only"],["durability","durable"],["behavioral_weights","concise, conservative"]],
+  proposed:[
+   {tag:"add",src:"a",t:"Normalize all three copies to custodian, ITOP, level 4."},
+   {tag:"rem",src:"a",t:"Delete harness_bindings: [claude]. Roles hold responsibilities; harnesses only supply compute."}],
+  why:"Three copies disagreeing is a real bug source, and the Claude binding contradicts the Empirical Capability Assessment Policy."},
+ mandate:{
+  existing:"Maintain repository and workspace substrate hygiene: prune merged worktrees, reconcile policy drift, triage sentinel alerts, and monitor database integrity.",
+  proposed:[
+   {tag:"chg",src:"a",t:"Maintain repository and workspace substrate hygiene across tracked workspaces: fetch and fast-forward-align clean main checkouts, audit and prune merged worktrees and branches (archiving unmerged work first), keep CLI installs and adopted workspaces current per release_channel, triage sentinel alerts, enforce cycle SLAs and node disk health, verify state.db and policy/profile integrity, and persist drift and run health to sweep_runs."},
+   {tag:"add",src:"t",t:"MAINTAINER owns old work: break-fix, bugs, tech debt and sustain. Intake: tickets from synlynk report, sentinel triage, bug and tech-debt issues, and issues tagged with the MAINTAINER role."},
+   {tag:"add",src:"t",t:"Output: groomed, GOVERNS-linked stories ready for the TPM. Other roles (qa, support, dev) route sustain items to MAINTAINER."}],
+  why:"The audit rewrote the mandate for hygiene; the ticket adds the other half, owning sustain work as a queue. Both belong together."},
+ authorities:{
+  existing:["worktree_cleanup","policy_sync","sentinel_triage","release_cut","nightly_worktree_hygiene","cycle_sla_enforcement","node_disk_health"],
+  proposed:[
+   {tag:"keep",t:"worktree_cleanup, policy_sync, sentinel_triage, nightly_worktree_hygiene, cycle_sla_enforcement, node_disk_health"},
+   {tag:"add",src:"a",t:"main_alignment (ff-only on a clean main, backup first), branch_cleanup (merged branches, archive first), install_upgrade (non-editable installs only), fleet_upgrade (dry-run by default), drift_reporting."},
+   {tag:"rem",src:"a",t:"release_cut as an unsupervised authority. Release stays owner-gated; keep it only as a human-gated entry."},
+   {tag:"add",src:"a",t:"A scoped maintainer_hygiene grant limited to reversible hygiene: worktree cleanup, ff-only main alignment, merged-branch cleanup, non-editable install upgrade, archive writes."},
+   {tag:"add",src:"n",t:"groom_sustain: turn bugs, tech debt and report tickets into GOVERNS-linked stories."}],
+  why:"release_cut as an autonomous authority has no SOP step and contradicts the owner-gated release rule from gh:#6313."},
+ escalation:{
+  existing:["invariant_violation_detected","budget_exceeded","irreversible_action_required","database_corruption_detected"],
+  proposed:[
+   {tag:"keep",t:"All four existing triggers."},
+   {tag:"add",src:"a",t:"dirty_main_unique_files, diverged_main, unmerged_unique_branch, upgrade_failed, editable_install_detected, sweep_step_failed, sweep_noop_streak."},
+   {tag:"add",src:"n",t:"sustain_item_is_new_scope: a bug ticket turns out to be a feature request; hand back to PM."}],
+  why:"The audit found these named in the issue but missing in the charter; in code several raise nothing, so the charter and the alerting need fixing together."},
+ boundaries:{
+  existing:"None. The charter has no boundaries block.",
+  proposed:[
+   {tag:"add",src:"a",t:"Never run git reset --hard or git clean on an owner main checkout; back up and escalate."},
+   {tag:"add",src:"a",t:"Never delete an unmerged branch or worktree with unique commits without archiving first and getting owner approval."},
+   {tag:"add",src:"a",t:"Never run fleet_upgrade destructively, on main/master, or without a dry-run plan and rollback snapshot."},
+   {tag:"add",src:"a",t:"Never auto-convert an editable install; emit editable_install_detected with the exact command."},
+   {tag:"add",src:"a",t:"Never auto-close issues other than its own [Maintainer Triage] tickets backed by merged evidence; never act on issues labeled needs-user-review, decision or epic."},
+   {tag:"add",src:"a",t:"Never half-activate when .synlynk/maintainer-profile.json is invalid; fail closed and notify PM."}],
+  why:"These six are the ones the 2026-07 worktree audit and the archive-before-removal rule already imply. They turn habits into guardrails."},
+ sop:{
+  existing:["Worktree Cleanup.","Sentinel Triage.","State Integrity.","Policy Sync.","Nightly Worktree Hygiene (L1/L2/L3).","Cycle SLA Enforcement.","Node Disk Health."],
+  proposed:[
+   {tag:"add",src:"a",t:"1. Fetch and Align Main: fetch first, ff-only only when clean, otherwise back up and escalate."},
+   {tag:"chg",src:"a",t:"2. Worktree Audit and Cleanup, with a periodic full audit about every 20 dispatched jobs."},
+   {tag:"add",src:"a",t:"3. Branch Prune: PR state is source of truth for squash merges; cap 50 per cycle; archive unmerged first."},
+   {tag:"keep",t:"4. Nightly Worktree Hygiene."},
+   {tag:"add",src:"a",t:"5. Install Currency per release_channel. 6. Workspace Fleet Upgrade after each named release (dry-run first)."},
+   {tag:"chg",src:"a",t:"7. Sentinel Triage with a close-rule guard."},
+   {tag:"keep",t:"8. State Integrity."},{tag:"chg",src:"a",t:"9. Policy and Profile Sync, fail closed."},{tag:"keep",t:"10. Cycle SLA Enforcement."},
+   {tag:"chg",src:"a",t:"11. Node Disk Health and Drift Report: persist every step outcome to sweep_runs, alert on failures and no-op streaks."},
+   {tag:"add",src:"n",t:"12. Sustain Grooming: groom tickets from synlynk report, bugs and tech debt into GOVERNS-linked stories for the TPM."}],
+  why:"Seven steps become twelve. Step 12 is the one the ticket draft adds; steps 1 to 11 are already specified in the audit."},
+ handoffs:{
+  existing:"Notify PM on policy drift. No intake or output statement.",
+  proposed:[
+   {tag:"add",src:"t",t:"In: synlynk report tickets, sentinel triage, bug and tech-debt issues, MAINTAINER-tagged issues, sustain items routed by qa, support and dev."},
+   {tag:"add",src:"t",t:"Out: groomed, GOVERNS-linked stories to the TPM queue."},
+   {tag:"add",src:"n",t:"Feedback out: new-scope discoveries to PM; lane health signals from the TPM in."}],
+  why:"Mirror image of PM's handoffs. Together they make the two-door model explicit."},
+ tools:{
+  existing:"Not declared in the file (v1 charter).",
+  proposed:[
+   {tag:"add",src:"n",t:"tools: synlynk:worktree, synlynk:maintainer, synlynk:upgrade, synlynk:doctor."},
+   {tag:"add",src:"n",t:"credentials: the maintainer role's GitHub App; hygiene grant is scoped by policy.json."},
+   {tag:"add",src:"n",t:"evidence_contracts: pruned_worktree_evidence, archive_manifest, sweep_runs_row, drift_report."}],
+  why:"The archive manifest is the evidence a reviewer needs before any unmerged branch disappears."},
+ decisions:[
+  {h:"M1. Scope of the first charter PR",st:"OPEN",q:"Combine the audit's edits with the ticket's wording?",o:[["A. One PR, all three charter copies, audit plus ticket text (Recommended)","Fixes the drift and the mandate together; larger review."],["B. Ticket wording only; audit edits later","Smaller, but leaves the three-copy drift and the Claude binding."]]},
+  {h:"M2. release_cut",st:"OPEN",q:"Remove from autonomous authorities?",o:[["A. Remove; release stays owner-gated (Recommended)","Consistent with gh:#6313."],["B. Keep, add a gate","More plumbing for the same effect."]]},
+  {h:"M3. Cleanup backlog",st:"OPEN",q:"When may it delete the 222 merged local branches and prune stale worktrees?",o:[["A. After charter approval, in L2 hygiene scope, local branches only (Recommended)","Remote deletion and the 42 unmerged worktrees stay owner-gated."],["B. Wait for the archive review first","Slower, nothing lost."]]}]
+}
+};
+
+const state={role:"pm",tab:"identity"};
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const PILL={keep:["p-keep","unchanged"],add:["p-add","add"],chg:["p-chg","change"],rem:["p-rem","remove"]};
+
+function existingHTML(e){
+  if(typeof e==="string")return `<p>${esc(e)}</p>`;
+  if(e.length&&Array.isArray(e[0]))return `<table>${e.map(r=>`<tr><th>${esc(r[0])}</th><td>${esc(r[1])}</td></tr>`).join("")}</table>`;
+  return `<ul>${e.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`;
+}
+function proposedHTML(p){
+  return `<ul>${p.map(x=>{const [c,l]=PILL[x.tag];const s=x.src?`<span class="src">source: ${SRC[x.src]}</span>`:"";return `<li><span class="pill ${c}">${l}</span>${esc(x.t)}${s}</li>`}).join("")}</ul>`;
+}
+function sopHTML(sec){
+  return `<div class="card"><h3>Existing wake cycle</h3><ol class="sop">${sec.existing.map(x=>`<li>${esc(x)}</li>`).join("")}</ol></div>`;
+}
+function render(){
+  const r=R[state.role];
+  document.querySelectorAll("#roles button").forEach(b=>b.setAttribute("aria-pressed",b.dataset.r===state.role));
+  $("tagline").innerHTML=`${esc(r.tag)}<br><span style="font-size:12.5px">Config: ${esc(r.file)}</span>`;
+  $("tabs").innerHTML=TABS.map(([k,l])=>`<button role="tab" data-t="${k}" aria-selected="${k===state.tab}">${l}</button>`).join("");
+  document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>go(state.role,b.dataset.t));
+  const m=$("main");
+  if(state.tab==="decisions"){
+    m.innerHTML=`<p class="note" style="margin-top:0">Same format as the decision issues: Recommended options are labelled but never ticked. A ticked box would mean you chose it. Reply in chat with your picks, or a bare approve to take every Recommended option.</p>`+
+      r.decisions.map(d=>`<div class="q"><h4>${esc(d.h)}</h4><div class="st">Status: <b>${d.st}</b></div><p style="margin:0 0 6px">${esc(d.q)}</p><ul>${d.o.map(o=>`<li>${esc(o[0])}${o[1]?`<span class="pc">${esc(o[1])}</span>`:""}</li>`).join("")}</ul></div>`).join("")+
+      `<p class="note">Cross-role question for all three: one charter PR for the three roles together (also touches the three charter surfaces per role), or three PRs? Recommended: one PR, since the roles reference each other and a half-applied set would describe a handoff with only one side.</p>`;
+    return;
+  }
+  const s=r[state.tab];
+  m.innerHTML=`<div class="legend"><span><span class="pill p-keep">unchanged</span></span><span><span class="pill p-add">add</span></span><span><span class="pill p-chg">change</span></span><span><span class="pill p-rem">remove</span></span><span>Source line: where the proposal comes from. "new in this review" means I am suggesting it and it is not yet on a ticket.</span></div>
+  <div class="cols"><div class="card"><h3>Existing</h3>${existingHTML(s.existing)}</div><div class="card"><h3>Proposed (expanded)</h3>${proposedHTML(s.proposed)}</div></div>
+  <div class="why"><b>Why it matters.</b> ${esc(s.why)}</div>`;
+}
+function go(role,tab){state.role=role;state.tab=tab;history.replaceState(null,"","#"+role+"-"+tab);render();window.scrollTo(0,0)}
+$("roles").innerHTML=["pm","tpm","maintainer"].map(k=>`<button data-r="${k}" aria-pressed="false">${R[k].name}</button>`).join("");
+document.querySelectorAll("#roles button").forEach(b=>b.onclick=()=>go(b.dataset.r,state.tab));
+function fromHash(){const h=location.hash.slice(1).split("-");if(R[h[0]]){state.role=h[0];if(TABS.some(t=>t[0]===h[1]))state.tab=h[1]}render()}
+addEventListener("hashchange",fromHash);fromHash();
+</script>
+</body>
+</html>
