@@ -2848,6 +2848,40 @@ def _job_status_color(status: Optional[str]) -> str:
     return _YELLOW
 
 
+def _gate_and_finalize_completed_job(
+    job: dict,
+    git_state: Optional[dict],
+    summary_status: Optional[str],
+    summary_note: Optional[str],
+) -> tuple:
+    """Scope-check, gate, and finalize (commit/push/PR) a completed job."""
+    if job.get("status") != "completed":
+        return summary_status, summary_note
+    scope_paths = job.get("scope_paths") or []
+    if scope_paths and git_state and not _check_scope_compliance(
+        git_state.get("changed_files", []), scope_paths
+    ):
+        job["status"] = "SCOPE_VIOLATION"
+        job["scope_violation_files"] = [
+            p for p in git_state.get("changed_files", [])
+            if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
+        ]
+        summary_status = "SCOPE_VIOLATION"
+        summary_note = (
+            f"declared scope {scope_paths} but changed files outside it: "
+            f"{job['scope_violation_files']} — finalize/push/PR skipped, "
+            f"worktree left intact for inspection"
+        )
+        return summary_status, summary_note
+    _apply_dispatch_gate(job)
+    if job.get("status") == "completed":
+        _finalize_completed_worktree_job(job, git_state)
+        if job.get("coordination_publish_error"):
+            summary_status = job["status"]
+            summary_note = job["coordination_publish_error"]
+    return summary_status, summary_note
+
+
 def _finalize_and_verify_completed_job(
     job: dict,
     git_state: Optional[dict],
@@ -2857,29 +2891,9 @@ def _finalize_and_verify_completed_job(
     github_effect_consulted: bool,
 ) -> tuple:
     """Gate, finalize (commit/push/PR), then verify effects for a completed job."""
-    if job.get("status") == "completed":
-        scope_paths = job.get("scope_paths") or []
-        if scope_paths and git_state and not _check_scope_compliance(
-            git_state.get("changed_files", []), scope_paths
-        ):
-            job["status"] = "SCOPE_VIOLATION"
-            job["scope_violation_files"] = [
-                p for p in git_state.get("changed_files", [])
-                if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
-            ]
-            summary_status = "SCOPE_VIOLATION"
-            summary_note = (
-                f"declared scope {scope_paths} but changed files outside it: "
-                f"{job['scope_violation_files']} — finalize/push/PR skipped, "
-                f"worktree left intact for inspection"
-            )
-        else:
-            _apply_dispatch_gate(job)
-            if job.get("status") == "completed":
-                _finalize_completed_worktree_job(job, git_state)
-                if job.get("coordination_publish_error"):
-                    summary_status = job["status"]
-                    summary_note = job["coordination_publish_error"]
+    summary_status, summary_note = _gate_and_finalize_completed_job(
+        job, git_state, summary_status, summary_note
+    )
     if job.get("status") == "completed":
         if job.get("requires_gh_write"):
             github_effect_consulted = True
@@ -6315,42 +6329,115 @@ def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
                     status, exit_code, summary_status, summary_note = _gtv_status_for_daemon_exit(
                         exit_code, git_state, structured
                     )
-                pre_guard_status = status
-                status = _guard_unpushed_branch(
-                    conn, job_id, status, worktree_path, worktree_branch, git_state, started_at,
-                    allow_network=allow_network,
-                )
-                if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
-                    conn.commit()
-                    continue
-                status, exit_code, merged_note = _promote_merged_pr_result(
-                    status, exit_code, worktree_branch, started_at,
-                    allow_network=allow_network,
-                )
-                if merged_note:
-                    summary_note = merged_note
-                    _mark_merged_job_story_done(story_id)
-                if status == STATUS_UNPUSHED_BRANCH and exit_code in (None, 0):
-                    exit_code = 1
-                status, gh_write_verified_str = _verify_daemon_terminal_status(
-                    conn, job_id, requires_gh_write, gh_write_target, status,
-                    started_at, gh_write_author, gh_write_expect,
-                    worktree_branch=worktree_branch,
-                    allow_network=allow_network,
-                )
-                if _gh_write_verification_retry_pending(
-                    conn, job_id, requires_gh_write, gh_write_verified_str
-                ):
-                    conn.commit()
-                    continue
-                status, exit_code = _terminal_status_after_verification(
-                    status, exit_code, gh_write_verified_str, bool(requires_gh_write)
-                )
-                if (
-                    requires_gh_write and gh_write_verified_str == "true"
-                    and status == "timed_out" and not exit_marker_present
-                ):
-                    status, exit_code = "done", 0
+                persisted_task_type = None
+                persisted_role = None
+                try:
+                    meta_row = conn.execute(
+                        "SELECT task_type, role FROM daemon_jobs WHERE job_id=?",
+                        (job_id,),
+                    ).fetchone()
+                    if meta_row:
+                        persisted_task_type, persisted_role = meta_row
+                except sqlite3.OperationalError:
+                    try:
+                        meta_row = conn.execute(
+                            "SELECT task_type FROM daemon_jobs WHERE job_id=?",
+                            (job_id,),
+                        ).fetchone()
+                        if meta_row:
+                            persisted_task_type = meta_row[0]
+                    except sqlite3.OperationalError:
+                        pass
+
+                gate_blocked = False
+                if status in ("done", "completed") and worktree_path:
+                    if conn.in_transaction:
+                        conn.commit()
+                    daemon_job = {
+                        "id": job_id,
+                        "agent": agent,
+                        "role": persisted_role or "",
+                        "story_id": story_id or "",
+                        "task": task or "",
+                        "task_type": persisted_task_type or "",
+                        "started_at": started_at,
+                        "exit_code": exit_code,
+                        "status": "completed",
+                        "log_file": log_path,
+                        "worktree_path": worktree_path,
+                        "worktree_branch": worktree_branch,
+                        "base_sha": job_base_sha,
+                        "requires_gh_write": bool(requires_gh_write),
+                        "gh_write_target": gh_write_target,
+                        "gh_write_author": gh_write_author,
+                        "gh_write_expect": gh_write_expect,
+                    }
+                    summary_status, summary_note = _gate_and_finalize_completed_job(
+                        daemon_job, git_state, summary_status, summary_note
+                    )
+                    worktree_branch = daemon_job.get("worktree_branch") or worktree_branch
+                    if worktree_branch and worktree_branch != persisted_worktree_branch:
+                        try:
+                            conn.execute(
+                                "UPDATE daemon_jobs SET worktree_branch=? WHERE job_id=?",
+                                (worktree_branch, job_id),
+                            )
+                        except sqlite3.OperationalError:
+                            pass
+                    gh_write_target = daemon_job.get("gh_write_target") or gh_write_target
+                    gh_write_expect = daemon_job.get("gh_write_expect") or gh_write_expect
+                    if daemon_job.get("status") != "completed":
+                        status = daemon_job["status"]
+                        gate_blocked = True
+                        if status == "needs_fix" and daemon_job.get("suite_result"):
+                            suite_res = daemon_job["suite_result"]
+                            summary_status = "NEEDS_FIX"
+                            summary_note = (
+                                f"gate suite failed ({suite_res.get('failed', 0)} failed, "
+                                f"{suite_res.get('passed', 0)} passed)"
+                            )
+                        elif status in ("stale_base", "instruction_receipt_untrusted"):
+                            summary_status = status.upper()
+
+                if gate_blocked:
+                    gh_write_verified_str = None
+                else:
+                    pre_guard_status = status
+                    status = _guard_unpushed_branch(
+                        conn, job_id, status, worktree_path, worktree_branch, git_state, started_at,
+                        allow_network=allow_network,
+                    )
+                    if _unpushed_branch_retry_pending(conn, job_id, pre_guard_status, status):
+                        conn.commit()
+                        continue
+                    status, exit_code, merged_note = _promote_merged_pr_result(
+                        status, exit_code, worktree_branch, started_at,
+                        allow_network=allow_network,
+                    )
+                    if merged_note:
+                        summary_note = merged_note
+                        _mark_merged_job_story_done(story_id)
+                    if status == STATUS_UNPUSHED_BRANCH and exit_code in (None, 0):
+                        exit_code = 1
+                    status, gh_write_verified_str = _verify_daemon_terminal_status(
+                        conn, job_id, requires_gh_write, gh_write_target, status,
+                        started_at, gh_write_author, gh_write_expect,
+                        worktree_branch=worktree_branch,
+                        allow_network=allow_network,
+                    )
+                    if _gh_write_verification_retry_pending(
+                        conn, job_id, requires_gh_write, gh_write_verified_str
+                    ):
+                        conn.commit()
+                        continue
+                    status, exit_code = _terminal_status_after_verification(
+                        status, exit_code, gh_write_verified_str, bool(requires_gh_write)
+                    )
+                    if (
+                        requires_gh_write and gh_write_verified_str == "true"
+                        and status == "timed_out" and not exit_marker_present
+                    ):
+                        status, exit_code = "done", 0
 
                 permission_denied = _should_classify_permission_denied(
                     log_text,
@@ -6382,12 +6469,6 @@ def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
                 pre_cost_usd = _job_cost_usd(
                     agent, pre_in_tokens, pre_out_tokens, pre_model_version,
                     cache_read_tokens=pre_cache_read,
-                )
-                persisted_task_type_row = conn.execute(
-                    "SELECT task_type FROM daemon_jobs WHERE job_id=?", (job_id,)
-                ).fetchone()
-                persisted_task_type = (
-                    persisted_task_type_row[0] if persisted_task_type_row else None
                 )
                 scope_review_job = {
                     "id": job_id,
