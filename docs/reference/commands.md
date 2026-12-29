@@ -80,6 +80,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `session checkpoint` (secondary) — sustain
 - `session close` (secondary) — sustain
 - `goal link` (primary) — goal
+- `goal move` (secondary) — goal
 - `goal status` (primary) — goal
 - `goal update` (primary) — goal
 - `goal packaging` (secondary) — goal
