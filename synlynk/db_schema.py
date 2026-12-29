@@ -217,6 +217,7 @@ CREATE TABLE IF NOT EXISTS capability_ratings (
     ed25519_sig           TEXT,
     requested_harness     TEXT,
     task_type             TEXT,
+    gateway               TEXT NOT NULL DEFAULT 'native',
     ts                    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -603,6 +604,7 @@ CREATE TABLE IF NOT EXISTS subscriptions (
 CREATE TABLE IF NOT EXISTS harness_quotas (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     harness      TEXT NOT NULL,
+    gateway      TEXT NOT NULL DEFAULT 'native',
     track        TEXT NOT NULL DEFAULT 'default',
     model        TEXT NOT NULL DEFAULT 'unknown',
     quota_type   TEXT NOT NULL,
