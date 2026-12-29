@@ -727,10 +727,19 @@ WHERE split_model = 0
 GROUP BY agent, model_version, discipline, engg_domain, org_domain, role, stage, industry, phase;
 """
 
+_ROADMAP_ARC_RELEASES_TABLE = """
+CREATE TABLE IF NOT EXISTS roadmap_arc_releases (
+  arc_version     TEXT PRIMARY KEY,
+  release_version TEXT NOT NULL,
+  title           TEXT,
+  shipped_at      TEXT NOT NULL DEFAULT (datetime('now'))
+)
+"""
+
 _ROADMAP_ARCS_VIEW = """
 CREATE VIEW roadmap_arcs AS
+WITH base AS (
 SELECT
-  ROW_NUMBER() OVER (ORDER BY arc_version) AS id,
   arc_version AS version,
   COALESCE(
     (SELECT outcome FROM goals g WHERE g.arc_version = goals.arc_version AND g.phase_title IS NULL ORDER BY g.id LIMIT 1),
@@ -741,19 +750,18 @@ SELECT
     WHEN MAX(CASE WHEN status NOT IN ('done', 'shipped') THEN 1 ELSE 0 END) = 0 THEN 'shipped'
     WHEN MAX(CASE WHEN status = 'active' THEN 1 ELSE 0 END) = 1 THEN 'in_progress'
     ELSE 'planned'
-  END AS status,
+  END AS base_status,
   CASE
     WHEN MAX(CASE WHEN status NOT IN ('done', 'shipped') THEN 1 ELSE 0 END) = 0 THEN 'shipped'
     WHEN MAX(CASE WHEN status = 'active' THEN 1 ELSE 0 END) = 1 THEN 'in_progress'
     ELSE 'planned'
-  END AS computed_status,
+  END AS base_computed,
   MIN(deadline) AS target_date,
-  MAX(arc_release_anchor) AS release_anchor,
+  MAX(arc_release_anchor) AS base_anchor,
   COALESCE(
     (SELECT goal_id FROM goals g WHERE g.arc_version = goals.arc_version AND g.phase_title IS NULL ORDER BY g.id LIMIT 1),
     MIN(goal_id)
   ) AS goal_id,
-  1 AS is_milestone_eligible,
   CASE WHEN COUNT(DISTINCT arc_uid) = 1 THEN MIN(arc_uid) ELSE NULL END AS arc_uid,
   (SELECT GROUP_CONCAT(d.decision_text, ' / ')
      FROM decisions d WHERE d.goal_id IN (
@@ -764,6 +772,27 @@ SELECT
 FROM goals
 WHERE placement_status = 'placed' AND arc_version IS NOT NULL
 GROUP BY arc_version
+),
+all_arcs AS (
+  SELECT version AS arc_version FROM base
+  UNION
+  SELECT arc_version FROM roadmap_arc_releases
+)
+SELECT
+  ROW_NUMBER() OVER (ORDER BY all_arcs.arc_version) AS id,
+  all_arcs.arc_version AS version,
+  COALESCE(base.title, rel.title, all_arcs.arc_version) AS title,
+  CASE WHEN rel.arc_version IS NOT NULL THEN 'shipped' ELSE base.base_status END AS status,
+  CASE WHEN rel.arc_version IS NOT NULL THEN 'shipped' ELSE base.base_computed END AS computed_status,
+  base.target_date AS target_date,
+  COALESCE(base.base_anchor, rel.release_version) AS release_anchor,
+  base.goal_id AS goal_id,
+  1 AS is_milestone_eligible,
+  base.arc_uid AS arc_uid,
+  COALESCE(base.notes, rel.title) AS notes
+FROM all_arcs
+LEFT JOIN base ON base.version = all_arcs.arc_version
+LEFT JOIN roadmap_arc_releases rel ON rel.arc_version = all_arcs.arc_version
 """
 
 _ROADMAP_PHASES_VIEW = """
@@ -1088,6 +1117,8 @@ def ensure_derived_roadmap_views(conn) -> None:
                     pass
 
         conn.commit()
+        conn.execute(_ROADMAP_ARC_RELEASES_TABLE)
+        conn.commit()
         arcs_current = _view_matches(conn, "roadmap_arcs", _ROADMAP_ARCS_VIEW)
         phases_current = _view_matches(conn, "roadmap_phases", _ROADMAP_PHASES_VIEW)
         triggers_current = _triggers_installed(conn, _ROADMAP_TRIGGER_NAMES)
@@ -1095,6 +1126,7 @@ def ensure_derived_roadmap_views(conn) -> None:
         if not (arcs_current and phases_current and triggers_current):
             conn.execute("BEGIN IMMEDIATE")
             try:
+                conn.execute(_ROADMAP_ARC_RELEASES_TABLE)
                 arcs_current = _view_matches(conn, "roadmap_arcs", _ROADMAP_ARCS_VIEW)
                 phases_current = _view_matches(conn, "roadmap_phases", _ROADMAP_PHASES_VIEW)
                 triggers_current = _triggers_installed(conn, _ROADMAP_TRIGGER_NAMES)
