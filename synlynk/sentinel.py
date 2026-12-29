@@ -763,6 +763,16 @@ def _extract_pr_review_cycles(worktree_path=None, worktree_branch=None, *, pr_nu
     return cycles
 
 
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+
+
+def _decode_gh_json(stdout: Optional[str]):
+    """Decode the first JSON value, allowing trailing diagnostics."""
+    clean_stdout = _ANSI_ESCAPE.sub("", stdout or "").lstrip()
+    value, _ = json.JSONDecoder().raw_decode(clean_stdout)
+    return value
+
+
 def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=None):
     """Returns CI outcome for the active PR/branch when GH status data is available."""
     branch = worktree_branch or _worktree_branch_name(worktree_path)
@@ -793,10 +803,7 @@ def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=
                     check=False,
                     cwd=root,
                 )
-                if repo_runs.returncode != 0:
-                    return True
-                repo_data = json.loads(repo_runs.stdout.strip() or "[]")
-                if not repo_data:
+                if repo_runs.returncode == 0 and _decode_gh_json(repo_runs.stdout) == []:
                     return True
             except Exception:
                 pass
@@ -835,11 +842,10 @@ def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=
     except Exception:
         return None
 
-    payload_text = (result.stdout or "").strip()
-    if not payload_text:
+    if result.returncode != 0:
         return None
     try:
-        runs = json.loads(payload_text)
+        runs = _decode_gh_json(result.stdout)
     except json.JSONDecodeError:
         return None
     if not isinstance(runs, list) or not runs:
