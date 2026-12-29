@@ -17,6 +17,9 @@ def test_release_checklist_marks_roadmap_arc_shipped(tmp_path, monkeypatch):
         "status TEXT, target_date TEXT, notes TEXT)"
     )
     conn.execute(
+        "CREATE TABLE goals (goal_id TEXT, arc_version TEXT, placement_status TEXT, status TEXT)"
+    )
+    conn.execute(
         "INSERT INTO roadmap_arcs VALUES (1, 'v1.0.0', 'First', 'planned', NULL, NULL)"
     )
     conn.commit()
@@ -48,6 +51,9 @@ def test_release_checklist_resolves_relabelled_arc_by_release_anchor(tmp_path, m
     conn = sqlite3.connect(db_path)
     conn.execute(
         "CREATE TABLE roadmap_arcs (version TEXT, release_anchor TEXT, status TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE goals (goal_id TEXT, arc_version TEXT, placement_status TEXT, status TEXT)"
     )
     conn.execute(
         "INSERT INTO roadmap_arcs VALUES ('arc-7', 'v1.2.4', 'in_progress')"
@@ -154,6 +160,9 @@ def test_release_closeout_matches_arc_by_release_anchor(tmp_path, monkeypatch):
     conn = sqlite3.connect(db_path)
     conn.execute(
         "CREATE TABLE roadmap_arcs (version TEXT, release_anchor TEXT, status TEXT)"
+    )
+    conn.execute(
+        "CREATE TABLE goals (goal_id TEXT, arc_version TEXT, placement_status TEXT, status TEXT)"
     )
     conn.execute(
         "INSERT INTO roadmap_arcs VALUES ('arc-7', '1.0.0', 'in_progress')"

@@ -116,6 +116,9 @@ def request_release_approval(root, version: str, role: str) -> str:
     committed_version = _release_git(root, "show", f"{sha}:VERSION").strip()
     if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version) or version != committed_version:
         raise ValueError("Requested release version must match VERSION at HEAD")
+    from synlynk.release_publish import _assert_no_incomplete_arc_goals
+
+    _assert_no_incomplete_arc_goals(version)
     notes = _release_git(root, "show", f"{sha}:CHANGELOG.md")
     candidate = Candidate(version, sha, changelog_digest(notes, version))
     digest = short_digest(candidate)

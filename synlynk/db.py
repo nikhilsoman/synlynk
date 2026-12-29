@@ -5736,6 +5736,70 @@ def cmd_goal_place_post_launch(goal_id, reason, role="pm") -> int:
     return 0
 
 
+def cmd_goal_move(goal_id: str, arc: str, reason: str, role: str = "pm") -> int:
+    """Move a phase-less goal to another arc and audit the change atomically.
+
+    Supported path for re-arcing goals that carry no phase (gh:#6303): updates
+    ``arc_version`` directly instead of requiring a hand-written DB edit, and
+    records a ``goal_move`` event. Goals with a phase must keep using
+    ``roadmap reassign`` so phase tooling stays consistent.
+    """
+    import os
+    from contextlib import closing
+
+    from synlynk import _GREEN, _RESET, _get_db, flow_control
+    from synlynk.companion import is_companion_enabled
+    from synlynk.policy import check_authority
+
+    if is_companion_enabled():
+        raise RuntimeError("Goal move refused in Companion mode.")
+    authority = check_authority("roadmap_edit", role=role, repo_path=os.getcwd())
+    if not authority.allowed:
+        raise RuntimeError(f"Roadmap edit refused: role {role!r} is not authorized per policy.json.")
+    if not reason.strip():
+        raise ValueError("Goal move requires a reason.")
+    if not arc.strip():
+        raise ValueError("Goal move requires a target arc.")
+
+    with closing(_get_db()) as conn:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            goal = conn.execute(
+                "SELECT arc_version, phase_title, phase_id, phase_uid, placement_status "
+                "FROM goals WHERE goal_id=?",
+                (goal_id,),
+            ).fetchone()
+            if goal is None:
+                raise ValueError(f"Unknown goal {goal_id!r}.")
+            from_arc, phase_title, phase_id, phase_uid, placement_status = goal
+            if phase_title is not None or phase_id is not None or phase_uid is not None:
+                raise ValueError(
+                    f"Goal {goal_id!r} has a phase; use roadmap reassign instead of goal move."
+                )
+            target = conn.execute(
+                "SELECT 1 FROM roadmap_arcs WHERE version=?", (arc,)
+            ).fetchone()
+            if not target:
+                raise ValueError(f"Target arc version {arc!r} does not exist in roadmap_arcs")
+            conn.execute(
+                "UPDATE goals SET arc_version=? WHERE goal_id=?",
+                (arc, goal_id),
+            )
+            flow_control.record_event_in(
+                conn, "roadmap", "goal_move",
+                {"goal_id": goal_id, "from_arc": from_arc, "to_arc": arc,
+                 "reason": reason, "role": role,
+                 "previous_placement_status": placement_status},
+            )
+    _generate_roadmap_md()
+    try:
+        _try_sync_arc_by_version(arc)
+    except Exception:
+        pass
+    print(f"  {_GREEN}✓{_RESET} Goal moved — {goal_id}: {from_arc} -> {arc}")
+    return 0
+
+
 def cmd_goal_update(goal_id: str, status: str = None, deadline: str = None,
                     supersede_with: str = None) -> None:
     """Update a goal and optionally move its open stories to another goal."""

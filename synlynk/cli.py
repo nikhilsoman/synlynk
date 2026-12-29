@@ -676,6 +676,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     goal_place_parser.add_argument("--post-launch", action="store_true", required=True)
     goal_place_parser.add_argument("--reason", required=True)
     goal_place_parser.add_argument("--role", default="pm")
+    goal_move_parser = goal_sub.add_parser("move", help="Move a phase-less goal to another arc")
+    goal_move_parser.add_argument("goal_id")
+    goal_move_parser.add_argument("--arc", required=True)
+    goal_move_parser.add_argument("--reason", required=True)
+    goal_move_parser.add_argument("--role", default="pm")
     goal_create_parser = goal_sub.add_parser("create", help="Create a Business Goal")
     goal_create_parser.add_argument("--outcome", required=True)
     goal_create_parser.add_argument("--criterion", required=True)
@@ -2033,6 +2038,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     roadmap_reassign_parser.add_argument("--arc", default=None)
     roadmap_reassign_parser.add_argument("--phase-title", default=None, dest="phase_title")
     roadmap_reassign_parser.add_argument("--target-arc", required=True, dest="target_arc")
+    roadmap_reassign_parser.add_argument("--goal-id", default=None, dest="goal_id")
+    roadmap_reassign_parser.add_argument("--reason", default=None)
     roadmap_reassign_parser.add_argument("--release-anchor", default=None, dest="release_anchor")
     roadmap_reassign_parser.add_argument("--title", default=None)
     roadmap_reassign_parser.add_argument("--status", default=None)
@@ -4162,6 +4169,18 @@ def _dispatch_command(argv=None) -> None:
                 print(f"Error: {e}")
                 sys.exit(1)
         elif args.roadmap_action in ("update", "reassign"):
+            if getattr(args, "goal_id", None) is not None:
+                from synlynk.db import cmd_goal_move
+                try:
+                    cmd_goal_move(
+                        args.goal_id, args.target_arc,
+                        getattr(args, "reason", None) or getattr(args, "notes", None) or "",
+                        role=args.role,
+                    )
+                except (ValueError, RuntimeError) as e:
+                    print(f"Error: {e}")
+                    sys.exit(1)
+                return 0
             try:
                 cmd_roadmap_update(
                     phase_id=args.phase_id,
@@ -4565,6 +4584,15 @@ def _dispatch_command(argv=None) -> None:
                 print(f"Error: {exc}", file=sys.stderr)
                 sys.exit(1)
             print("Goal placed post-launch.")
+            sys.exit(result)
+        elif action == "move":
+            from synlynk.db import cmd_goal_move
+            try:
+                result = cmd_goal_move(args.goal_id, args.arc, args.reason, role=args.role)
+            except (ValueError, RuntimeError) as exc:
+                print(f"Error: {exc}", file=sys.stderr)
+                sys.exit(1)
+            print(f"Goal moved to {args.arc}.")
             sys.exit(result)
         elif action == "list":
             cmd_goal_list(kind=getattr(args, "kind", None))
