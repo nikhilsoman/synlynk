@@ -3755,6 +3755,11 @@ def test_reconcile_auto_finalizes_clean_worktree_with_local_commits(project_dir,
 
     worktree_path = project_dir / "worktrees" / "job-finalize-clean"
     worktree_path.mkdir(parents=True)
+    (worktree_path / ".synlynk").mkdir(parents=True, exist_ok=True)
+    (worktree_path / ".synlynk" / "policy.json").write_text(
+        json.dumps({"schema_version": 1, "repo_id": "test", "overrides": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
     log_file = project_dir / ".synlynk" / "logs" / "job-finalize-clean.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     log_file.write_text("Input tokens: 4\nOutput tokens: 2\n")
@@ -3976,6 +3981,11 @@ def test_finalize_skips_pr_creation_for_scope_declared_job_without_requires_gh_w
 
     worktree_path = tmp_path / "worktrees" / "job-scope-nopr"
     worktree_path.mkdir(parents=True)
+    (worktree_path / ".synlynk").mkdir(parents=True, exist_ok=True)
+    (worktree_path / ".synlynk" / "policy.json").write_text(
+        json.dumps({"schema_version": 1, "repo_id": "test", "overrides": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
     branch = "dispatch/codex/job-scope-nopr"
     job = {
         "id": "job-scope-nopr",
@@ -4076,6 +4086,11 @@ def test_finalize_uses_default_dispatch_branch_when_unchanged(tmp_path, monkeypa
 
     worktree_path = tmp_path / "worktrees" / "job-default-branch"
     worktree_path.mkdir(parents=True)
+    (worktree_path / ".synlynk").mkdir(parents=True, exist_ok=True)
+    (worktree_path / ".synlynk" / "policy.json").write_text(
+        json.dumps({"schema_version": 1, "repo_id": "test", "overrides": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
     recorded = "dispatch/codex/job-default-branch"
     job = {
         "id": "job-default-branch",
@@ -4131,6 +4146,11 @@ def test_finalize_detects_custom_branch_for_push_and_pr(tmp_path, monkeypatch):
 
     worktree_path = tmp_path / "worktrees" / "job-custom-branch"
     worktree_path.mkdir(parents=True)
+    (worktree_path / ".synlynk").mkdir(parents=True, exist_ok=True)
+    (worktree_path / ".synlynk" / "policy.json").write_text(
+        json.dumps({"schema_version": 1, "repo_id": "test", "overrides": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
     recorded = "dispatch/codex/job-custom-branch"
     custom = "fix/dispatch-autopr-branch-detection"
     job = {
@@ -4190,6 +4210,11 @@ def test_finalize_detached_head_falls_back_to_recorded_branch(tmp_path, monkeypa
 
     worktree_path = tmp_path / "worktrees" / "job-detached"
     worktree_path.mkdir(parents=True)
+    (worktree_path / ".synlynk").mkdir(parents=True, exist_ok=True)
+    (worktree_path / ".synlynk" / "policy.json").write_text(
+        json.dumps({"schema_version": 1, "repo_id": "test", "overrides": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
     recorded = "dispatch/codex/job-detached"
     job = {
         "id": "job-detached",
