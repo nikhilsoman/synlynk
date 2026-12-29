@@ -14,7 +14,7 @@ def _make_db():
     conn = sqlite3.connect(":memory:")
     conn.execute("""
         CREATE TABLE capability_ratings (
-            story_id TEXT, agent TEXT, discipline TEXT, signal_source TEXT,
+            story_id TEXT, agent TEXT, discipline TEXT, task_type TEXT, signal_source TEXT,
             pr_review_cycles REAL, dispatch_rework INTEGER, micro_rework INTEGER,
             duration_vs_estimate REAL, correct INTEGER
         )
@@ -48,7 +48,7 @@ def test_composite_score_uses_normalized_components_and_neutral_imputation():
         for i, correct in enumerate(correct_values):
             conn.execute(
                 "INSERT INTO capability_ratings "
-                "(story_id, agent, discipline, pr_review_cycles, dispatch_rework, "
+                "(story_id, agent, task_type, pr_review_cycles, dispatch_rework, "
                 "micro_rework, duration_vs_estimate, correct) VALUES (?, ?, 'implement', ?, ?, ?, ?, ?)",
                 (f"{harness}-{i}", harness, cycles, rework[0], rework[1], duration, correct),
             )
@@ -73,7 +73,7 @@ def test_composite_score_drops_degenerate_success_term():
         for i in range(SAMPLE_SIZE_FLOOR):
             conn.execute(
                 "INSERT INTO capability_ratings "
-                "(story_id, agent, discipline, correct) VALUES (?, ?, 'implement', NULL)",
+                "(story_id, agent, task_type, correct) VALUES (?, ?, 'implement', NULL)",
                 (f"{harness}-{i}", harness),
             )
     conn.commit()
@@ -93,7 +93,7 @@ def test_composite_score_is_scale_invariant_for_cost_and_duration():
             for i in range(SAMPLE_SIZE_FLOOR):
                 conn.execute(
                     "INSERT INTO capability_ratings "
-                    "(story_id, agent, discipline, correct, duration_vs_estimate) "
+                    "(story_id, agent, task_type, correct, duration_vs_estimate) "
                     "VALUES (?, ?, 'implement', 1, ?)",
                     (f"{harness}-{i}", harness, duration * scale),
                 )
@@ -122,11 +122,11 @@ def test_ranks_by_score_at_or_above_floor():
     conn = _make_db()
     for i in range(SAMPLE_SIZE_FLOOR):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) "
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) "
             "VALUES (?, 'codex', 'implement', ?)", (f"s{i}", 1.0)
         )
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) "
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) "
             "VALUES (?, 'grok', 'implement', ?)", (f"g{i}", 3.0)
         )
     conn.commit()
@@ -139,12 +139,12 @@ def test_deterministic_tie_break_prefers_higher_sample_count_then_alphabetical()
     conn = _make_db()
     for i in range(SAMPLE_SIZE_FLOOR):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) "
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) "
             "VALUES (?, 'agy', 'implement', ?)", (f"a{i}", 2.0)
         )
     for i in range(SAMPLE_SIZE_FLOOR + 2):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) "
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) "
             "VALUES (?, 'codex', 'implement', ?)", (f"c{i}", 2.0)
         )
     conn.commit()
@@ -161,7 +161,7 @@ def test_round_robin_rotates_only_sub_floor_harnesses_in_a_mixed_set():
     conn = _make_db()
     for i in range(SAMPLE_SIZE_FLOOR):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) "
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) "
             "VALUES (?, 'codex', 'implement', ?)", (f"s{i}", 1.0)
         )
     conn.commit()
@@ -236,14 +236,14 @@ def test_calibration_ignores_baseline_seed_rows_per_harness_and_task_type():
     for i in range(SAMPLE_SIZE_FLOOR):
         conn.execute(
             "INSERT INTO capability_ratings "
-            "(story_id, agent, discipline, signal_source, pr_review_cycles) "
+            "(story_id, agent, task_type, signal_source, pr_review_cycles) "
             "VALUES (?, 'codex', 'implement', 'baseline_seed', ?)",
             (f"seed-{i}", 1.0),
         )
     for i in range(SAMPLE_SIZE_FLOOR - 1):
         conn.execute(
             "INSERT INTO capability_ratings "
-            "(story_id, agent, discipline, signal_source, pr_review_cycles) "
+            "(story_id, agent, task_type, signal_source, pr_review_cycles) "
             "VALUES (?, 'codex', 'implement', 'auto', ?)",
             (f"real-{i}", 1.0),
         )
@@ -254,9 +254,156 @@ def test_calibration_ignores_baseline_seed_rows_per_harness_and_task_type():
 
     conn.execute(
         "INSERT INTO capability_ratings "
-        "(story_id, agent, discipline, signal_source, pr_review_cycles) "
+        "(story_id, agent, task_type, signal_source, pr_review_cycles) "
         "VALUES ('real-5', 'codex', 'implement', 'verifier', 1.0)"
     )
     conn.commit()
 
     assert is_calibrated("codex", "implement", conn) is True
+
+
+def test_is_calibrated_ignores_discipline_when_task_type_is_null():
+    conn = _make_db()
+    for i in range(SAMPLE_SIZE_FLOOR):
+        conn.execute(
+            "INSERT INTO capability_ratings "
+            "(story_id, agent, discipline, signal_source, pr_review_cycles) "
+            "VALUES (?, 'codex', 'implement', 'auto', 1.0)",
+            (f"disc-{i}",),
+        )
+    conn.commit()
+
+    assert is_calibrated("codex", "implement", conn) is False
+
+
+def test_is_calibrated_returns_false_when_task_type_column_missing():
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE capability_ratings (story_id TEXT, agent TEXT, discipline TEXT)"
+    )
+    for i in range(SAMPLE_SIZE_FLOOR):
+        conn.execute(
+            "INSERT INTO capability_ratings (story_id, agent, discipline) VALUES (?, 'codex', 'implement')",
+            (f"s-{i}",),
+        )
+    conn.commit()
+
+    assert is_calibrated("codex", "implement", conn) is False
+
+
+def test_write_capability_rating_with_task_type_counts_toward_is_calibrated(tmp_path, monkeypatch):
+    import os
+    import synlynk as sl
+
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk/state", exist_ok=True)
+    monkeypatch.setattr(sl, "_sign_capability_rating", lambda _d: "")
+
+    story_id = sl.cmd_story_create("Implement scheduler T1", engg_domain="backend", org_domain="platform")
+    for i in range(SAMPLE_SIZE_FLOOR):
+        job = {
+            "id": f"job-impl-{i}",
+            "story_id": story_id,
+            "agent": "codex",
+            "model_at_dispatch": "gpt-5.3-codex",
+            "task_type": "implement",
+            "started_at": "2026-12-29T10:00:00",
+            "ended_at": "2026-12-29T10:05:00",
+            "exit_code": 0,
+            "dispatch_rework": 0,
+            "micro_rework": 0,
+        }
+        sl._write_capability_rating(job, "10 passed in 1.2s")
+
+    conn = sl._get_db()
+    try:
+        assert is_calibrated("codex", "implement", conn) is True
+        assert is_calibrated("codex", "backend", conn) is False
+        assert is_calibrated("codex", "review", conn) is False
+    finally:
+        conn.close()
+
+
+def test_write_capability_rating_falls_back_to_daemon_jobs_and_rejects_non_vocab(tmp_path, monkeypatch):
+    import os
+    import synlynk as sl
+
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk/state", exist_ok=True)
+    monkeypatch.setattr(sl, "_sign_capability_rating", lambda _d: "")
+
+    story_id = sl.cmd_story_create("Fallback task_type story", engg_domain="backend", org_domain="platform")
+    conn = sl._get_db()
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, story_id, task_type, enqueued_at) "
+        "VALUES ('job-dj-1', 'codex', 't', ?, 'test', '2026-12-29T10:00:00')",
+        (story_id,),
+    )
+    conn.commit()
+    conn.close()
+
+    # Empty task_type on job dict pulls from daemon_jobs via job id.
+    sl._write_capability_rating(
+        {
+            "id": "job-dj-1",
+            "story_id": story_id,
+            "agent": "codex",
+            "model_at_dispatch": "gpt-5.3-codex",
+            "task_type": "",
+            "started_at": "2026-12-29T10:00:00",
+            "ended_at": "2026-12-29T10:05:00",
+            "exit_code": 0,
+            "dispatch_rework": 0,
+            "micro_rework": 0,
+        },
+        "10 passed in 1.2s",
+    )
+    # Non-vocabulary task_type ('design') is stored as NULL rather than guessed.
+    sl._write_capability_rating(
+        {
+            "id": "job-nonvocab",
+            "story_id": story_id,
+            "agent": "codex",
+            "model_at_dispatch": "gpt-5.3-codex",
+            "task_type": "design",
+            "started_at": "2026-12-29T10:06:00",
+            "ended_at": "2026-12-29T10:07:00",
+            "exit_code": 0,
+            "dispatch_rework": 0,
+            "micro_rework": 0,
+        },
+        "10 passed in 1.2s",
+    )
+
+    conn = sl._get_db()
+    try:
+        rows = conn.execute(
+            "SELECT task_type FROM capability_ratings WHERE story_id=? ORDER BY id ASC",
+            (story_id,),
+        ).fetchall()
+        assert rows == [("test",), (None,)]
+    finally:
+        conn.close()
+
+
+def test_score_components_filters_by_task_type_not_discipline():
+    conn = _make_db()
+    for i in range(SAMPLE_SIZE_FLOOR):
+        conn.execute(
+            "INSERT INTO capability_ratings "
+            "(story_id, agent, discipline, task_type, pr_review_cycles, correct) "
+            "VALUES (?, 'codex', 'backend', 'implement', 1.0, 1)",
+            (f"c-{i}",),
+        )
+        conn.execute(
+            "INSERT INTO capability_ratings "
+            "(story_id, agent, discipline, task_type, pr_review_cycles, correct) "
+            "VALUES (?, 'grok', 'implement', NULL, 9.0, 0)",
+            (f"g-{i}",),
+        )
+    conn.commit()
+
+    components = LiveQueryRouter()._score_components(conn, "implement", ["codex", "grok"])
+    # grok had only discipline='implement' (task_type=NULL), so its missing stats impute to codex's median.
+    assert components["raw"]["rework"] == {"codex": 1.0, "grok": 1.0}
+    assert components["success_ratio"] == {"codex": 1.0, "grok": 1.0}

@@ -2386,6 +2386,21 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
     }
     ed25519_sig = _pkg("_sign_capability_rating")(sig_payload)
 
+    raw_task_type = (job.get("task_type") or "").strip()
+    job_id = job.get("id") or job.get("job_id")
+    if not raw_task_type and job_id:
+        try:
+            dj_row = conn.execute(
+                "SELECT task_type, type_id FROM daemon_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            if dj_row:
+                raw_task_type = (dj_row[0] or dj_row[1] or "").strip()
+        except sqlite3.OperationalError:
+            pass
+    from synlynk.routing import valid_task_types
+    task_type = raw_task_type if raw_task_type in valid_task_types() else None
+
     insert_rating_sql = """INSERT INTO capability_ratings
            (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
             engg_domain, discipline, org_domain, role, stage, stack_tags, industry, phase,
@@ -2393,21 +2408,23 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
             verifier_agent, verifier_model,
             test_pass_rate, build_success,
             dispatch_rework, micro_rework, pr_review_cycles,
-            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness, task_type)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
     insert_rating_params = (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
          engg_domain, story_discipline, org_domain, role, stage, stack_tags, industry, phase,
          signal_source, quality, quality_auto,
          verifier_agent_val, verifier_model,
          signals["test_pass_rate"], signals["build_success"],
          dispatch_rework, micro_rework, signals.get("pr_review_cycles"),
-         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness)
+         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness, task_type)
     try:
         conn.execute(insert_rating_sql, insert_rating_params)
     except sqlite3.OperationalError as exc:
-        if "has no column named requested_harness" in str(exc).lower():
+        err_msg = str(exc).lower()
+        if "has no column named requested_harness" in err_msg or "has no column named task_type" in err_msg:
             from synlynk.db import _add_column_if_missing
             _add_column_if_missing(conn, table="capability_ratings", column="requested_harness", definition="TEXT")
+            _add_column_if_missing(conn, table="capability_ratings", column="task_type", definition="TEXT")
             conn.execute(insert_rating_sql, insert_rating_params)
         else:
             raise
@@ -2831,6 +2848,48 @@ def _job_status_color(status: Optional[str]) -> str:
     return _YELLOW
 
 
+def _finalize_and_verify_completed_job(
+    job: dict,
+    git_state: Optional[dict],
+    sentinel_path: str,
+    summary_status: Optional[str],
+    summary_note: Optional[str],
+    github_effect_consulted: bool,
+) -> tuple:
+    """Gate, finalize (commit/push/PR), then verify effects for a completed job."""
+    if job.get("status") == "completed":
+        scope_paths = job.get("scope_paths") or []
+        if scope_paths and git_state and not _check_scope_compliance(
+            git_state.get("changed_files", []), scope_paths
+        ):
+            job["status"] = "SCOPE_VIOLATION"
+            job["scope_violation_files"] = [
+                p for p in git_state.get("changed_files", [])
+                if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
+            ]
+            summary_status = "SCOPE_VIOLATION"
+            summary_note = (
+                f"declared scope {scope_paths} but changed files outside it: "
+                f"{job['scope_violation_files']} — finalize/push/PR skipped, "
+                f"worktree left intact for inspection"
+            )
+        else:
+            _apply_dispatch_gate(job)
+            if job.get("status") == "completed":
+                _finalize_completed_worktree_job(job, git_state)
+                if job.get("coordination_publish_error"):
+                    summary_status = job["status"]
+                    summary_note = job["coordination_publish_error"]
+    if job.get("status") == "completed":
+        if job.get("requires_gh_write"):
+            github_effect_consulted = True
+        eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
+        if eff_status:
+            summary_status = eff_status
+            summary_note = eff_note
+    return summary_status, summary_note, github_effect_consulted
+
+
 def _reconcile_jobs_unlocked() -> None:
     """Probes PIDs of running jobs; marks unreachable ones as failed or completed.
 
@@ -3176,36 +3235,16 @@ def _reconcile_jobs_unlocked() -> None:
                 summary_status = terminal_status_for_unknown_exit()
             elif job.get("status") == "succeeded_gh_write_failed" and not summary_status:
                 summary_status = "succeeded_gh_write_failed"
-            if job.get("status") == "completed":
-                if job.get("requires_gh_write"):
-                    github_effect_consulted = True
-                eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
-                if eff_status:
-                    summary_status = eff_status
-                    summary_note = eff_note
-            if job.get("status") == "completed":
-                scope_paths = job.get("scope_paths") or []
-                if scope_paths and git_state and not _check_scope_compliance(
-                    git_state.get("changed_files", []), scope_paths
-                ):
-                    job["status"] = "SCOPE_VIOLATION"
-                    job["scope_violation_files"] = [
-                        p for p in git_state.get("changed_files", [])
-                        if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
-                    ]
-                    summary_status = "SCOPE_VIOLATION"
-                    summary_note = (
-                        f"declared scope {scope_paths} but changed files outside it: "
-                        f"{job['scope_violation_files']} — finalize/push/PR skipped, "
-                        f"worktree left intact for inspection"
-                    )
-                else:
-                    _apply_dispatch_gate(job)
-                    if job.get("status") == "completed":
-                        _finalize_completed_worktree_job(job, git_state)
-                        if job.get("coordination_publish_error"):
-                            summary_status = job["status"]
-                            summary_note = job["coordination_publish_error"]
+            summary_status, summary_note, github_effect_consulted = (
+                _finalize_and_verify_completed_job(
+                    job,
+                    git_state,
+                    sentinel_path,
+                    summary_status,
+                    summary_note,
+                    github_effect_consulted,
+                )
+            )
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
@@ -3450,36 +3489,16 @@ def _reconcile_jobs_unlocked() -> None:
                 summary_status = terminal_status_for_unknown_exit()
             elif job.get("status") == "unknown":
                 summary_status = terminal_status_for_unknown_exit()
-            if job.get("status") == "completed":
-                if job.get("requires_gh_write"):
-                    github_effect_consulted = True
-                eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
-                if eff_status:
-                    summary_status = eff_status
-                    summary_note = eff_note
-            if job.get("status") == "completed":
-                scope_paths = job.get("scope_paths") or []
-                if scope_paths and git_state and not _check_scope_compliance(
-                    git_state.get("changed_files", []), scope_paths
-                ):
-                    job["status"] = "SCOPE_VIOLATION"
-                    job["scope_violation_files"] = [
-                        p for p in git_state.get("changed_files", [])
-                        if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
-                    ]
-                    summary_status = "SCOPE_VIOLATION"
-                    summary_note = (
-                        f"declared scope {scope_paths} but changed files outside it: "
-                        f"{job['scope_violation_files']} — finalize/push/PR skipped, "
-                        f"worktree left intact for inspection"
-                    )
-                else:
-                    _apply_dispatch_gate(job)
-                    if job.get("status") == "completed":
-                        _finalize_completed_worktree_job(job, git_state)
-                        if job.get("coordination_publish_error"):
-                            summary_status = job["status"]
-                            summary_note = job["coordination_publish_error"]
+            summary_status, summary_note, github_effect_consulted = (
+                _finalize_and_verify_completed_job(
+                    job,
+                    git_state,
+                    sentinel_path,
+                    summary_status,
+                    summary_note,
+                    github_effect_consulted,
+                )
+            )
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
