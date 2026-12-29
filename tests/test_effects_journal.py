@@ -247,3 +247,50 @@ def test_read_pr_fails_closed_on_json_missing_expected_fields():
 
     with pytest.raises(Refused, match="missing expected field"):
         read_pr(gh, "owner/repo", selector=501)
+
+
+@pytest.fixture
+def enforced_pr_check(ledger, monkeypatch):
+    from synlynk import coordination_config, db
+
+    attempt_id, *_ = running(ledger, "story-pr-check")
+    coordinator.reserve(ledger, attempt_id, ["src/"], mode="enforce")
+    monkeypatch.setenv("SYNLYNK_ATTEMPT_ID", attempt_id)
+    monkeypatch.setattr(db, "detect_remote_owner_repo", lambda: ("owner", "repo"))
+    monkeypatch.setattr(coordination_config, "get", lambda key: "enforce")
+
+    def check(returncode, stdout):
+        def gh(args, **kwargs):
+            assert args[:6] == ["gh", "pr", "view", "1", "--repo", "owner/repo"]
+            return subprocess.CompletedProcess(args, returncode, stdout, "")
+
+        monkeypatch.setattr(db.subprocess, "run", gh)
+        return db._check_pr_reservations(ledger, 1)
+
+    return check
+
+
+@pytest.fixture
+def pr_payload():
+    return json.dumps({
+        "number": 1, "state": "OPEN", "headRefOid": "abc",
+        "files": [{"path": "src/main.py"}],
+    }, indent=2)
+
+
+@pytest.mark.parametrize("prepend", [True, False])
+def test_qa_reservation_gate_accepts_pr_with_stall_diagnostic(
+    enforced_pr_check, pr_payload, prepend,
+):
+    diagnostic = "  Stall check extended for job job-abc123: git activity detected."
+    lines = [diagnostic, pr_payload] if prepend else [pr_payload, diagnostic]
+    assert enforced_pr_check(0, "\n".join(lines))
+
+
+def test_qa_reservation_gate_blocks_failed_gh_command(enforced_pr_check, pr_payload):
+    assert not enforced_pr_check(1, pr_payload)
+
+
+@pytest.mark.parametrize("stdout", ["", "{malformed", '{"reviews": []}'])
+def test_qa_reservation_gate_blocks_unusable_pr_response(enforced_pr_check, stdout):
+    assert not enforced_pr_check(0, stdout)

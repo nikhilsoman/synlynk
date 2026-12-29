@@ -174,12 +174,18 @@ def _read_json(gh, args):
     result = gh(args, capture_output=True)
     if result.returncode != 0:
         raise Refused(f"GitHub verification failed for {' '.join(args[:2])}")
+    stdout = result.stdout
+    if isinstance(stdout, str):
+        # The dispatch watchdog can emit a standalone diagnostic in the
+        # captured stream. Keep the remaining output subject to strict JSON
+        # parsing so partial or multiple payloads still fail verification.
+        stdout = "\n".join(
+            line for line in stdout.split("\n")
+            if not line.lstrip().startswith(("Stall check extended for job ", "Stall check:"))
+        )
     try:
-        return json.loads(result.stdout)
+        return json.loads(stdout)
     except (TypeError, ValueError) as exc:
-        # A stray diagnostic line mixed into gh's stdout (e.g. a stall-check
-        # message) can still leave valid-looking but wrong JSON, or none at
-        # all. Normalize to Refused so every caller fails closed the same way.
         raise Refused(f"GitHub verification returned malformed JSON: {exc}") from exc
 
 
