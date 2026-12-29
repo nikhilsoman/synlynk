@@ -62,3 +62,12 @@ def test_main_exit_codes(tmp_path, capsys):
     out = capsys.readouterr().out
     assert "plan-a.md" in out
     assert "plan-b.md" not in out
+
+
+def test_main_non_directory_returns_zero_with_stderr(tmp_path, capsys):
+    mod = _load()
+    missing = tmp_path / "missing"
+    assert mod.main([str(missing)]) == 0
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.strip() == f"plans dir not found: {missing}"
