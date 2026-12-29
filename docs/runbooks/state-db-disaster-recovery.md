@@ -124,3 +124,97 @@ the canonical registry points to the recovered database, `synlynk status` and
 `synlynk checkpoint` succeed, and the evidence is recorded. Until a second
 machine is available, the package creation and verification portions can be
 run locally; the cross-machine restore remains explicitly pending.
+
+## Troubleshooting
+
+### Missing GPG key or wrong GNUPGHOME
+
+Symptom: `synlynk backup package` fails during encryption, or
+`synlynk backup verify-encrypted` reports that GPG could not decrypt
+the artifact.
+
+What the commands do: packaging encrypts with
+`gpg --encrypt --recipient <recipient>` (set via
+`--recipient <recipient>` on `synlynk backup package`), and
+verification decrypts with `gpg --decrypt`. Both honor the
+`GNUPGHOME` environment variable for key selection.
+
+Fix:
+
+1. Confirm the recipient key is visible in the same environment:
+   `gpg --list-keys <recipient>`.
+2. Check that `GNUPGHOME` points at the keyring holding the
+   recipient public key (for packaging) or the private key (for
+   verification).
+3. Without `--keychain-service`, unlock the private key through the
+   local GPG agent and retry. With `--keychain-service`
+   (macOS-only, supplied as
+   `synlynk backup verify-encrypted --keychain-service <service>
+   <snapshot>`), a decrypt failure means the named Keychain service
+   did not yield the passphrase; re-check the service name and
+   retry.
+
+### Checksum mismatch against the manifest
+
+Symptom: `synlynk backup verify-encrypted <snapshot>` aborts with
+an encrypted artifact checksum mismatch before attempting
+decryption.
+
+What the command does: it reads the sidecar manifest (same basename
+with a `.json` suffix) and compares its recorded `encrypted_sha256`
+against the artifact on disk. A mismatch aborts before GPG runs, so
+no decryption or integrity check has happened yet.
+
+Fix:
+
+1. Re-transfer the `.db.gpg` artifact together with its matching
+   `.json` manifest; the two are a pair and must not be mixed across
+   packages.
+2. Re-run `synlynk backup verify-encrypted <snapshot>`.
+3. If the mismatch persists, discard the copy and create a fresh
+   package with
+   `synlynk backup package --recipient <recipient>`.
+
+### verify-encrypted integrity failure
+
+Symptom: decryption succeeds but verification reports an integrity
+or decrypted checksum error.
+
+What the command does: after decrypting to a temporary file it runs
+`PRAGMA integrity_check` on the plaintext and compares the
+decrypted SHA-256 against the manifest's `source_sha256`. Either
+check failing aborts the verification, and the temporary plaintext
+is removed.
+
+Fix:
+
+1. Re-run `synlynk backup verify-encrypted <snapshot>` to rule out
+   a truncated transfer.
+2. If the decrypted checksum or integrity check still fails, treat
+   the package as corrupt and do not restore it.
+3. Create a new package from a healthy database with
+   `synlynk backup package --recipient <recipient>` and verify the
+   new artifact before retaining it.
+
+### Restore plans but does not overwrite the database
+
+Symptom: `synlynk state restore <snapshot> <destination>
+--slug <slug>` reports success but the destination database is
+unchanged.
+
+What the command does: without `--apply` it returns a `planned`
+disposition and writes nothing. Only with `--apply` does it
+validate the snapshot (`PRAGMA integrity_check`), archive any
+existing destination under `--archive-root`, then replace the
+destination and register the restore.
+
+Fix:
+
+1. Review the planned output, then re-run with `--apply` once the
+   destination and product identity are correct:
+   `synlynk state restore <snapshot> <destination> --slug <slug>
+   --apply`.
+2. Pass `--archive-root <dir>` explicitly when the default archive
+   location is not wanted; the pre-restore copy is kept there.
+3. If restore aborts on the snapshot integrity check, do not force
+   it; resolve the corrupt snapshot per the sections above first.
