@@ -40,7 +40,7 @@ code{background:#f0eee7;padding:1px 5px;border-radius:4px;font-size:13px}
 .q .st{font-size:12.5px;color:var(--mute);margin-bottom:8px}
 .q ul{list-style:none;padding:0;margin:0}
 .q li{padding:5px 0 5px 24px;position:relative}
-.q li:before{content:"\2610";position:absolute;left:0;color:var(--mute)}
+.q li.on{font-weight:600}.q li.on:before{content:"\2611";color:var(--add)}.q li:before{content:"\2610";position:absolute;left:0;color:var(--mute)}
 .q li .pc{display:block;font-size:13px;color:var(--mute)}
 .note{font-size:13.5px;color:var(--mute);margin-top:12px}
 table{border-collapse:collapse;width:100%;font-size:14px}
@@ -144,9 +144,9 @@ pm:{
    {tag:"add",src:"n",t:"evidence_contracts: groomed_story_with_goal_link, intake_disposition_record, decision_issue_in_house_format."}],
   why:"Evidence contracts are what a reviewer checks. For PM the checkable output is a groomed story with a goal link."},
  decisions:[
-  {h:"P1. Authority scope",st:"OPEN",q:"Add the new authorities and boundaries now, or ship the ticket's text-only change first?",o:[["A. Text-only first (gh:#6318 as drafted), authorities and boundaries in a follow-up (Recommended)","Fast, no policy change; but the authorities list stays out of step with the mandate for a while."],["B. Everything in one charter PR","One review; but it mixes a wording change with new authority."],["C. Other (write in)",""]]},
-  {h:"P2. approve_spec",st:"OPEN",q:"Rename to recommend_spec_approval so the charter matches the Brainstorm-First Policy?",o:[["A. Yes, rename (Recommended)","Charter and policy agree."],["B. Keep as is","No churn, but the charter says PM may approve specs on its own."]]},
-  {h:"P3. Approval signal",st:"OPEN",q:"Should PM poll for /approve and ticked boxes instead of issue closure?",o:[["A. Yes, switch to the house format (Recommended)","Matches how decisions are recorded today."],["B. Support both","Safer migration, more code."]]}]
+  {h:"P1. Authority scope",st:"DECIDED",q:"Add the new authorities and boundaries now, or ship the ticket's text-only change first?",o:[["A. Text-only first (gh:#6318 as drafted), authorities and boundaries in a follow-up (Recommended)","Fast, no policy change; but the authorities list stays out of step with the mandate for a while."],["B. Everything in one charter PR","One review; but it mixes a wording change with new authority."],["C. Other (write in)",""]]},
+  {h:"P2. approve_spec",st:"DECIDED",q:"Rename to recommend_spec_approval so the charter matches the Brainstorm-First Policy?",o:[["A. Yes, rename (Recommended)","Charter and policy agree."],["B. Keep as is","No churn, but the charter says PM may approve specs on its own."]]},
+  {h:"P3. Approval signal",st:"DECIDED",q:"Should PM poll for /approve and ticked boxes instead of issue closure?",o:[["A. Yes, switch to the house format (Recommended)","Matches how decisions are recorded today."],["B. Support both","Safer migration, more code."]]}]
 },
 tpm:{
  name:"TPM",tag:"Sole dispatcher. Fills every eligible lane from the groomed queue. Ticket draft: gh:#6321.",
@@ -221,9 +221,9 @@ tpm:{
    {tag:"add",src:"n",t:"evidence_contracts: lane_occupancy_report, dispatch_decision_record (which harness, why, estimated cost)."}],
   why:"A dispatch decision record is what lets us measure whether the TPM picks well, which feeds the empirical capability policy."},
  decisions:[
-  {h:"T1. Review and merge dispatch",st:"OPEN",q:"Make review and merge dispatch explicit TPM authorities?",o:[["A. Yes, explicit authorities (Recommended)","Matches the ticket text and the PR Review Discipline."],["B. Keep implicit under dispatch","Smaller diff, but the charter would not say who dispatches the merge."]]},
-  {h:"T2. Retiring the tick",st:"OPEN",q:"When does the interim tick stop dispatching?",o:[["A. When the lane controller ships and passes an observe-mode run (Recommended)","No gap in lane coverage."],["B. At charter approval","Charter says it, but nothing replaces the tick yet."]]},
-  {h:"T3. Autonomy level",st:"OPEN",q:"Keep L2_GATED?",o:[["A. Keep L2_GATED (Recommended)","Consistent with gh:#6000: autonomy stays supervised."],["B. Raise for dispatch only","Needs a separate policy ticket."]]}]
+  {h:"T1. Review and merge dispatch",st:"DECIDED",q:"Make review and merge dispatch explicit TPM authorities?",o:[["A. Yes, explicit authorities (Recommended)","Matches the ticket text and the PR Review Discipline."],["B. Keep implicit under dispatch","Smaller diff, but the charter would not say who dispatches the merge."]]},
+  {h:"T2. Retiring the tick",st:"DECIDED",q:"When does the interim tick stop dispatching?",o:[["A. When the lane controller ships and passes an observe-mode run (Recommended)","No gap in lane coverage."],["B. At charter approval","Charter says it, but nothing replaces the tick yet."]]},
+  {h:"T3. Autonomy level",st:"DECIDED",q:"Keep L2_GATED?",o:[["A. Keep L2_GATED (Recommended)","Consistent with gh:#6000: autonomy stays supervised."],["B. Raise for dispatch only","Needs a separate policy ticket."]]}]
 },
 maintainer:{
  name:"MAINTAINER",tag:"Owns old work: break-fix, bugs, tech debt, sustain. Ticket draft: gh:#6319; audit: gh:#6190.",
@@ -295,9 +295,9 @@ maintainer:{
    {tag:"add",src:"n",t:"evidence_contracts: pruned_worktree_evidence, archive_manifest, sweep_runs_row, drift_report."}],
   why:"The archive manifest is the evidence a reviewer needs before any unmerged branch disappears."},
  decisions:[
-  {h:"M1. Scope of the first charter PR",st:"OPEN",q:"Combine the audit's edits with the ticket's wording?",o:[["A. One PR, all three charter copies, audit plus ticket text (Recommended)","Fixes the drift and the mandate together; larger review."],["B. Ticket wording only; audit edits later","Smaller, but leaves the three-copy drift and the Claude binding."]]},
-  {h:"M2. release_cut",st:"OPEN",q:"Remove from autonomous authorities?",o:[["A. Remove; release stays owner-gated (Recommended)","Consistent with gh:#6313."],["B. Keep, add a gate","More plumbing for the same effect."]]},
-  {h:"M3. Cleanup backlog",st:"OPEN",q:"When may it delete the 222 merged local branches and prune stale worktrees?",o:[["A. After charter approval, in L2 hygiene scope, local branches only (Recommended)","Remote deletion and the 42 unmerged worktrees stay owner-gated."],["B. Wait for the archive review first","Slower, nothing lost."]]}]
+  {h:"M1. Scope of the first charter PR",st:"DECIDED",q:"Combine the audit's edits with the ticket's wording?",o:[["A. One PR, all three charter copies, audit plus ticket text (Recommended)","Fixes the drift and the mandate together; larger review."],["B. Ticket wording only; audit edits later","Smaller, but leaves the three-copy drift and the Claude binding."]]},
+  {h:"M2. release_cut",st:"DECIDED",q:"Remove from autonomous authorities?",o:[["A. Remove; release stays owner-gated (Recommended)","Consistent with gh:#6313."],["B. Keep, add a gate","More plumbing for the same effect."]]},
+  {h:"M3. Cleanup backlog",st:"DECIDED",q:"When may it delete the 222 merged local branches and prune stale worktrees?",o:[["A. After charter approval, in L2 hygiene scope, local branches only (Recommended)","Remote deletion and the 42 unmerged worktrees stay owner-gated."],["B. Wait for the archive review first","Slower, nothing lost."]]}]
 }
 };
 
@@ -325,9 +325,9 @@ function render(){
   document.querySelectorAll("#tabs button").forEach(b=>b.onclick=()=>go(state.role,b.dataset.t));
   const m=$("main");
   if(state.tab==="decisions"){
-    m.innerHTML=`<p class="note" style="margin-top:0">Same format as the decision issues: Recommended options are labelled but never ticked. A ticked box would mean you chose it. Reply in chat with your picks, or a bare approve to take every Recommended option.</p>`+
-      r.decisions.map(d=>`<div class="q"><h4>${esc(d.h)}</h4><div class="st">Status: <b>${d.st}</b></div><p style="margin:0 0 6px">${esc(d.q)}</p><ul>${d.o.map(o=>`<li>${esc(o[0])}${o[1]?`<span class="pc">${esc(o[1])}</span>`:""}</li>`).join("")}</ul></div>`).join("")+
-      `<p class="note">Cross-role question for all three: one charter PR for the three roles together (also touches the three charter surfaces per role), or three PRs? Recommended: one PR, since the roles reference each other and a half-applied set would describe a handoff with only one side.</p>`;
+    m.innerHTML=`<p class="note" style="margin-top:0">All nine decisions were taken in the 2026-12-29 session; the ticked box is the option the owner chose.</p>`+
+      r.decisions.map(d=>`<div class="q"><h4>${esc(d.h)}</h4><div class="st">Status: <b>${d.st}</b> (owner, 2026-12-29, took the Recommended option)</div><p style="margin:0 0 6px">${esc(d.q)}</p><ul>${d.o.map((o,i)=>`<li class="${i===0?"on":""}">${esc(o[0])}${o[1]?`<span class="pc">${esc(o[1])}</span>`:""}</li>`).join("")}</ul></div>`).join("")+
+      `<p class="note">Cross-role: DECIDED, one charter PR for all three roles, because a half-applied set would describe a handoff with only one side.</p>`;
     return;
   }
   const s=r[state.tab];
