@@ -5,6 +5,7 @@ import glob
 import hmac
 import json
 import logging
+import math
 import os
 import random
 import re
@@ -2434,18 +2435,41 @@ def _worktree_files_touched(worktree_path: Optional[str], base_sha: Optional[str
     return sorted(touched)
 
 
-def _run_dispatch_gate(job: dict, gate_suite_cmd: str) -> Optional[dict]:
+def _resolve_gate_suite_timeout(timeout: Optional[float] = None) -> float:
+    """Resolve a bounded gate suite timeout from argument or dispatch config (default 120s)."""
+    raw = timeout
+    if raw is None:
+        load_config_fn = _pkg("load_config")
+        config = load_config_fn() if load_config_fn else {}
+        raw = (config.get("dispatch") or {}).get("gate_suite_timeout_seconds", 120)
+    if isinstance(raw, bool) or raw is None:
+        return 120
+    try:
+        parsed = float(raw)
+    except (TypeError, ValueError):
+        return 120
+    if not math.isfinite(parsed) or parsed <= 0:
+        return 120
+    return int(parsed) if parsed.is_integer() else parsed
+
+
+def _run_dispatch_gate(
+    job: dict, gate_suite_cmd: str, timeout: Optional[float] = None
+) -> Optional[dict]:
     """Runs the configured test-suite command inside a job's worktree.
 
     Returns {"passed": int, "failed": int, "skipped": int} parsed from the
     command's combined output, or None if no gate command is configured or
-    the worktree is unavailable.
+    the worktree is unavailable. On timeout, returns a failed result dict with
+    reason "gate suite timed out".
     """
     if not gate_suite_cmd:
         return None
     worktree_path = job.get("worktree_path")
     if not _worktree_path_is_available(worktree_path, "run dispatch gate"):
         return None
+
+    effective_timeout = _resolve_gate_suite_timeout(timeout)
 
     try:
         result = subprocess.run(
@@ -2455,7 +2479,15 @@ def _run_dispatch_gate(job: dict, gate_suite_cmd: str) -> Optional[dict]:
             capture_output=True,
             text=True,
             check=False,
+            timeout=effective_timeout,
         )
+    except subprocess.TimeoutExpired:
+        return {
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "reason": "gate suite timed out",
+        }
     except Exception:
         return None
 
