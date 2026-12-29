@@ -122,25 +122,68 @@ _FALLBACK_TZ_OFFSETS_LOWER: dict[str, tuple[str, timedelta]] = {
 }
 
 
-def load_registry(repo_path: str | None = None) -> dict[str, dict]:
-    """Return the spec default, with a per-harness replace from quota_capture.json."""
-    registry = json.loads(json.dumps(DEFAULT_REGISTRY))
+#: Overlay keys that configure capture itself rather than naming a harness.
+_OVERLAY_SCALAR_KEYS = frozenset({"poll_interval_seconds", "staleness_ttl_seconds"})
+
+
+def _load_overlay(repo_path: str | None = None) -> dict:
+    """Read `.synlynk/quota_capture.json`, or an empty dict if it is unusable."""
     root = Path(repo_path) if repo_path is not None else Path.cwd()
     overlay_path = root / ".synlynk" / "quota_capture.json"
     if not overlay_path.is_file():
-        return registry
+        return {}
     try:
         overlay = json.loads(overlay_path.read_text())
     except (OSError, json.JSONDecodeError):
         logger.exception("ignoring unreadable quota capture overlay %s", overlay_path)
-        return registry
-    if not isinstance(overlay, dict):
-        return registry
-    for harness, entry in overlay.items():
-        if harness == "poll_interval_seconds" or not isinstance(entry, dict):
+        return {}
+    return overlay if isinstance(overlay, dict) else {}
+
+
+def _positive_int(value: object) -> int | None:
+    """Coerce an overlay value to a positive int, or None if it is not one."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    coerced = int(value)
+    return coerced if coerced > 0 else None
+
+
+def load_registry(repo_path: str | None = None) -> dict[str, dict]:
+    """Return the spec default, with a per-harness replace from quota_capture.json."""
+    registry = json.loads(json.dumps(DEFAULT_REGISTRY))
+    for harness, entry in _load_overlay(repo_path).items():
+        if harness in _OVERLAY_SCALAR_KEYS or not isinstance(entry, dict):
             continue
         registry[harness] = entry
     return registry
+
+
+def load_poll_interval_seconds(repo_path: str | None = None) -> int:
+    """The capture poll interval, from the overlay or the spec default.
+
+    The overlay has always accepted `poll_interval_seconds` and never read it
+    (T0, gh:#6184); this is the read side.
+    """
+    return (
+        _positive_int(_load_overlay(repo_path).get("poll_interval_seconds"))
+        or DEFAULT_POLL_INTERVAL_SECONDS
+    )
+
+
+def staleness_ttl_seconds(repo_path: str | None = None) -> int:
+    """The explicit staleness TTL: a snapshot older than this is not trusted.
+
+    An overlay `staleness_ttl_seconds` wins outright. Otherwise the TTL is
+    derived from the poll interval, so a fleet polled more often is also held
+    to a tighter freshness bar. One source of truth for both the snapshot path
+    (`window_status`, `coverage_rows`) and the `harness_quotas` path in
+    `synlynk.quota`.
+    """
+    overlay = _load_overlay(repo_path)
+    explicit = _positive_int(overlay.get("staleness_ttl_seconds"))
+    if explicit is not None:
+        return explicit
+    return load_poll_interval_seconds(repo_path) * STALENESS_MULTIPLIER
 
 
 @dataclass(frozen=True)
@@ -489,9 +532,17 @@ def _calibrate_percent(conn, harness: str, window: str) -> float | None:
     return (float(used) / float(limit)) * 100.0
 
 
-def window_status(conn, harness: str, window: str, *, now: datetime, registry: dict | None = None) -> dict:
+def window_status(
+    conn,
+    harness: str,
+    window: str,
+    *,
+    now: datetime,
+    registry: dict | None = None,
+    ttl_seconds: int | None = None,
+) -> dict:
     del registry
-    threshold = DEFAULT_POLL_INTERVAL_SECONDS * STALENESS_MULTIPLIER
+    threshold = ttl_seconds if ttl_seconds is not None else staleness_ttl_seconds()
     row = _latest_snapshot(conn, harness, window)
     if row is not None and row["used_percent"] is not None:
         age = effective_age_seconds(row, now)
@@ -554,14 +605,24 @@ def weekly_cost_usd(conn, harness: str, *, now: datetime) -> float:
     return float(row[0])
 
 
-def federated_rows(conn, *, now: datetime | None = None, registry: dict | None = None) -> list[dict]:
+def federated_rows(
+    conn,
+    *,
+    now: datetime | None = None,
+    registry: dict | None = None,
+    ttl_seconds: int | None = None,
+) -> list[dict]:
     now = now or datetime.now(timezone.utc)
     registry = registry if registry is not None else load_registry()
+    # Resolve the TTL once rather than re-reading the overlay per window.
+    ttl = ttl_seconds if ttl_seconds is not None else staleness_ttl_seconds()
     rows = []
     for harness in registry:
         cost = weekly_cost_usd(conn, harness, now=now)
         for window in ("weekly", "5h"):
-            status = window_status(conn, harness, window, now=now, registry=registry)
+            status = window_status(
+                conn, harness, window, now=now, registry=registry, ttl_seconds=ttl,
+            )
             rows.append({
                 "harness": harness,
                 "window": window,
@@ -589,6 +650,174 @@ def format_federated_text(rows: list[dict]) -> str:
         lines.append(
             f"{row['harness']:<8} {row['window']:<7} {row['state']:<8} {used:<13} {source:<7} "
             f"{row['cost_7d_usd']:<11.2f} {captured}"
+        )
+    return "\n".join(lines)
+
+
+# --- T0 (gh:#6184): fleet-wide quota coverage ------------------------------
+#
+# `federated_rows` reports the harnesses that *can* be polled. Coverage reports
+# the harnesses that *exist*, so a fleet member with no capture recipe (muse)
+# shows up as an explicit `unknown` instead of being silently absent — which is
+# how a missing quota signal used to read as "no problem here".
+
+#: A harness is covered when every window it has is fresher than the TTL.
+COVERAGE_STATE_FRESH = "fresh"
+COVERAGE_STATE_UNKNOWN = "unknown"
+#: Capacity-bounded, not quota-bounded — nothing to poll, and that is correct.
+COVERAGE_STATE_EXEMPT = "exempt"
+
+#: Why a harness is not covered. `unpollable` means no capture recipe exists.
+COVERAGE_REASON_MISSING = "missing"
+COVERAGE_REASON_STALE = "stale"
+COVERAGE_REASON_UNPOLLABLE = "unpollable"
+COVERAGE_REASON_CAPACITY_BOUNDED = "capacity_bounded"
+
+#: Harnesses with no vendor quota window at all. Per the quota-aware scheduler
+#: design (gh:#6184 section 4), local runners and the OpenRouter dispatcher are
+#: bounded by concurrency and credit, not by a resetting token window. They are
+#: *not* coverage gaps: reporting them as such would make the gap list
+#: permanently noisy and so permanently ignored.
+QUOTA_EXEMPT_HARNESSES = frozenset({"local", "openrouter"})
+
+
+def fleet_harnesses(registry: dict | None = None) -> list[str]:
+    """Every configured harness: the capture registry plus the dispatch fleet.
+
+    The registry alone is not the fleet — `muse`, `local` and `openrouter` are
+    dispatchable but have no capture recipe, so polling the registry leaves no
+    trace of them at all.
+    """
+    registry = registry if registry is not None else load_registry()
+    names = {str(name).strip().lower() for name in registry if name not in _OVERLAY_SCALAR_KEYS}
+    try:
+        from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+        names |= {str(name).strip().lower() for name in HARNESS_CAPABILITY_BASELINES}
+    except Exception:  # pragma: no cover - constants are always importable
+        logger.exception("could not read the harness fleet for quota coverage")
+    return sorted(n for n in names if n)
+
+
+def _covered_windows(entry: dict | None) -> tuple[str, ...]:
+    """The windows a harness is expected to report.
+
+    `has_5h_window is False` (grok) means a missing 5h snapshot is not a gap.
+    `"unknown"` (codex) keeps 5h in scope — we do not yet know it is absent.
+    """
+    if entry is None:
+        return ()
+    if entry.get("has_5h_window") is False:
+        return ("weekly",)
+    return ("weekly", "5h")
+
+
+def coverage_rows(
+    conn,
+    *,
+    now: datetime | None = None,
+    registry: dict | None = None,
+    ttl_seconds: int | None = None,
+) -> list[dict]:
+    """One row per fleet harness: `fresh`, or `unknown` with a stated reason.
+
+    This is the T0 verify criterion in code — every fleet harness has a snapshot
+    newer than the TTL, or says explicitly that it does not.
+    """
+    now = now or datetime.now(timezone.utc)
+    registry = registry if registry is not None else load_registry()
+    ttl = ttl_seconds if ttl_seconds is not None else staleness_ttl_seconds()
+
+    rows = []
+    for harness in fleet_harnesses(registry):
+        entry = registry.get(harness)
+        if harness in QUOTA_EXEMPT_HARNESSES and entry is None:
+            rows.append({
+                "harness": harness,
+                "state": COVERAGE_STATE_EXEMPT,
+                "reason": COVERAGE_REASON_CAPACITY_BOUNDED,
+                "pollable": False,
+                "age_seconds": None,
+                "ttl_seconds": ttl,
+                "windows": {},
+            })
+            continue
+        windows: dict[str, dict] = {}
+        for window in _covered_windows(entry):
+            snapshot = _latest_snapshot(conn, harness, window)
+            if snapshot is None or snapshot["used_percent"] is None:
+                windows[window] = {
+                    "state": COVERAGE_STATE_UNKNOWN,
+                    "reason": COVERAGE_REASON_MISSING,
+                    "age_seconds": None,
+                    "used_percent": None,
+                    "captured_at": None,
+                }
+                continue
+            age = effective_age_seconds(snapshot, now)
+            fresh = age <= ttl
+            windows[window] = {
+                "state": COVERAGE_STATE_FRESH if fresh else COVERAGE_STATE_UNKNOWN,
+                "reason": None if fresh else COVERAGE_REASON_STALE,
+                "age_seconds": age,
+                "used_percent": float(snapshot["used_percent"]) if fresh else None,
+                "captured_at": snapshot["captured_at"],
+            }
+
+        if entry is None:
+            state, reason = COVERAGE_STATE_UNKNOWN, COVERAGE_REASON_UNPOLLABLE
+        elif not windows:
+            # A recipe that declares no windows cannot be shown to be fresh.
+            state, reason = COVERAGE_STATE_UNKNOWN, COVERAGE_REASON_MISSING
+        else:
+            gaps = [w for w in windows.values() if w["state"] != COVERAGE_STATE_FRESH]
+            if gaps:
+                state = COVERAGE_STATE_UNKNOWN
+                # `stale` only when every gap is stale; a missing window is the
+                # blunter fact and is reported in preference to it.
+                reason = (
+                    COVERAGE_REASON_MISSING
+                    if any(w["reason"] == COVERAGE_REASON_MISSING for w in gaps)
+                    else COVERAGE_REASON_STALE
+                )
+            else:
+                state, reason = COVERAGE_STATE_FRESH, None
+
+        ages = [w["age_seconds"] for w in windows.values() if w["age_seconds"] is not None]
+        rows.append({
+            "harness": harness,
+            "state": state,
+            "reason": reason,
+            "pollable": entry is not None,
+            "age_seconds": max(ages) if ages else None,
+            "ttl_seconds": ttl,
+            "windows": windows,
+        })
+    return rows
+
+
+def coverage_gaps(rows: list[dict]) -> list[dict]:
+    """The subset of `coverage_rows` that is a real gap.
+
+    Exempt harnesses are excluded: they are correctly uncovered, and listing
+    them would make this list permanently non-empty and so unactionable.
+    """
+    return [
+        row for row in rows
+        if row["state"] not in (COVERAGE_STATE_FRESH, COVERAGE_STATE_EXEMPT)
+    ]
+
+
+def format_coverage_text(rows: list[dict]) -> str:
+    lines = ["harness  coverage  reason      age_s     ttl_s   windows"]
+    for row in rows:
+        reason = row["reason"] or "—"
+        age = "—" if row["age_seconds"] is None else f"{row['age_seconds']:.0f}"
+        windows = ",".join(
+            f"{name}={detail['state']}" for name, detail in sorted(row["windows"].items())
+        ) or "—"
+        lines.append(
+            f"{row['harness']:<8} {row['state']:<9} {reason:<11} {age:<9} "
+            f"{row['ttl_seconds']:<7} {windows}"
         )
     return "\n".join(lines)
 
