@@ -2831,6 +2831,48 @@ def _job_status_color(status: Optional[str]) -> str:
     return _YELLOW
 
 
+def _finalize_and_verify_completed_job(
+    job: dict,
+    git_state: Optional[dict],
+    sentinel_path: str,
+    summary_status: Optional[str],
+    summary_note: Optional[str],
+    github_effect_consulted: bool,
+) -> tuple:
+    """Gate, finalize (commit/push/PR), then verify effects for a completed job."""
+    if job.get("status") == "completed":
+        scope_paths = job.get("scope_paths") or []
+        if scope_paths and git_state and not _check_scope_compliance(
+            git_state.get("changed_files", []), scope_paths
+        ):
+            job["status"] = "SCOPE_VIOLATION"
+            job["scope_violation_files"] = [
+                p for p in git_state.get("changed_files", [])
+                if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
+            ]
+            summary_status = "SCOPE_VIOLATION"
+            summary_note = (
+                f"declared scope {scope_paths} but changed files outside it: "
+                f"{job['scope_violation_files']} — finalize/push/PR skipped, "
+                f"worktree left intact for inspection"
+            )
+        else:
+            _apply_dispatch_gate(job)
+            if job.get("status") == "completed":
+                _finalize_completed_worktree_job(job, git_state)
+                if job.get("coordination_publish_error"):
+                    summary_status = job["status"]
+                    summary_note = job["coordination_publish_error"]
+    if job.get("status") == "completed":
+        if job.get("requires_gh_write"):
+            github_effect_consulted = True
+        eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
+        if eff_status:
+            summary_status = eff_status
+            summary_note = eff_note
+    return summary_status, summary_note, github_effect_consulted
+
+
 def _reconcile_jobs_unlocked() -> None:
     """Probes PIDs of running jobs; marks unreachable ones as failed or completed.
 
@@ -3176,36 +3218,16 @@ def _reconcile_jobs_unlocked() -> None:
                 summary_status = terminal_status_for_unknown_exit()
             elif job.get("status") == "succeeded_gh_write_failed" and not summary_status:
                 summary_status = "succeeded_gh_write_failed"
-            if job.get("status") == "completed":
-                if job.get("requires_gh_write"):
-                    github_effect_consulted = True
-                eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
-                if eff_status:
-                    summary_status = eff_status
-                    summary_note = eff_note
-            if job.get("status") == "completed":
-                scope_paths = job.get("scope_paths") or []
-                if scope_paths and git_state and not _check_scope_compliance(
-                    git_state.get("changed_files", []), scope_paths
-                ):
-                    job["status"] = "SCOPE_VIOLATION"
-                    job["scope_violation_files"] = [
-                        p for p in git_state.get("changed_files", [])
-                        if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
-                    ]
-                    summary_status = "SCOPE_VIOLATION"
-                    summary_note = (
-                        f"declared scope {scope_paths} but changed files outside it: "
-                        f"{job['scope_violation_files']} — finalize/push/PR skipped, "
-                        f"worktree left intact for inspection"
-                    )
-                else:
-                    _apply_dispatch_gate(job)
-                    if job.get("status") == "completed":
-                        _finalize_completed_worktree_job(job, git_state)
-                        if job.get("coordination_publish_error"):
-                            summary_status = job["status"]
-                            summary_note = job["coordination_publish_error"]
+            summary_status, summary_note, github_effect_consulted = (
+                _finalize_and_verify_completed_job(
+                    job,
+                    git_state,
+                    sentinel_path,
+                    summary_status,
+                    summary_note,
+                    github_effect_consulted,
+                )
+            )
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
@@ -3450,36 +3472,16 @@ def _reconcile_jobs_unlocked() -> None:
                 summary_status = terminal_status_for_unknown_exit()
             elif job.get("status") == "unknown":
                 summary_status = terminal_status_for_unknown_exit()
-            if job.get("status") == "completed":
-                if job.get("requires_gh_write"):
-                    github_effect_consulted = True
-                eff_status, eff_note = _enforce_job_effect_verification(job, git_state, sentinel_path)
-                if eff_status:
-                    summary_status = eff_status
-                    summary_note = eff_note
-            if job.get("status") == "completed":
-                scope_paths = job.get("scope_paths") or []
-                if scope_paths and git_state and not _check_scope_compliance(
-                    git_state.get("changed_files", []), scope_paths
-                ):
-                    job["status"] = "SCOPE_VIOLATION"
-                    job["scope_violation_files"] = [
-                        p for p in git_state.get("changed_files", [])
-                        if not any(fnmatch.fnmatch(p, pat) for pat in scope_paths)
-                    ]
-                    summary_status = "SCOPE_VIOLATION"
-                    summary_note = (
-                        f"declared scope {scope_paths} but changed files outside it: "
-                        f"{job['scope_violation_files']} — finalize/push/PR skipped, "
-                        f"worktree left intact for inspection"
-                    )
-                else:
-                    _apply_dispatch_gate(job)
-                    if job.get("status") == "completed":
-                        _finalize_completed_worktree_job(job, git_state)
-                        if job.get("coordination_publish_error"):
-                            summary_status = job["status"]
-                            summary_note = job["coordination_publish_error"]
+            summary_status, summary_note, github_effect_consulted = (
+                _finalize_and_verify_completed_job(
+                    job,
+                    git_state,
+                    sentinel_path,
+                    summary_status,
+                    summary_note,
+                    github_effect_consulted,
+                )
+            )
             if _defer_local_gh_write_failure(job, github_effect_consulted):
                 summary_status = _PENDING_VERIFICATION_SUMMARY
                 summary_note = _PENDING_VERIFICATION_NOTE
