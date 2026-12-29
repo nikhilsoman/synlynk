@@ -36,8 +36,8 @@ def start_stall_watchdog(heartbeat_path, out_dir):
     """Start a daemon thread that checks the heartbeat every 30 seconds."""
     def watch():
         state = {}
-        while True:
-            time.sleep(30)
+        stop = threading.Event()  # Event.wait, not time.sleep: tests patch time.sleep globally
+        while not stop.wait(30):
             try:
                 maybe_dump_stall(heartbeat_path, out_dir, time.time(), state=state)
             except OSError:
