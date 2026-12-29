@@ -89,42 +89,88 @@ def _closeout_release_arc(version: str, *, update: bool) -> bool:
     anchored_version = f"v{clean_version}"
     conn = _get_db()
     try:
-        columns = {
-            row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()
-        }
-        if "release_anchor" in columns:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS roadmap_arc_releases ("
+            "arc_version TEXT PRIMARY KEY, release_version TEXT NOT NULL, title TEXT, "
+            "shipped_at TEXT NOT NULL DEFAULT (datetime('now')))"
+        )
+        obj = conn.execute(
+            "SELECT type FROM sqlite_master WHERE name='roadmap_arcs'"
+        ).fetchone()
+        is_view = bool(obj and obj[0] == 'view')
+        if not is_view:
+            columns = {
+                row[1] for row in conn.execute("PRAGMA table_info(roadmap_arcs)").fetchall()
+            }
+            if "release_anchor" in columns:
+                rows = conn.execute(
+                    "SELECT version FROM roadmap_arcs "
+                    "WHERE release_anchor IN (?, ?) OR version IN (?, ?)",
+                    (clean_version, anchored_version, clean_version, anchored_version),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    "SELECT version FROM roadmap_arcs WHERE version IN (?, ?)",
+                    (clean_version, anchored_version),
+                ).fetchall()
+            arc_versions = sorted({row[0] for row in rows})
+            if len(arc_versions) > 1:
+                raise RuntimeError(
+                    f"Release closeout refused: {version!r} resolves to multiple roadmap arcs: "
+                    f"{arc_versions}"
+                )
+            if not arc_versions:
+                return False
+            arc_version = arc_versions[0]
+            if update:
+                conn.execute(
+                    "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (arc_version,)
+                )
+                conn.commit()
+        else:
             rows = conn.execute(
                 "SELECT version FROM roadmap_arcs "
                 "WHERE release_anchor IN (?, ?) OR version IN (?, ?)",
                 (clean_version, anchored_version, clean_version, anchored_version),
             ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT version FROM roadmap_arcs WHERE version IN (?, ?)",
-                (clean_version, anchored_version),
-            ).fetchall()
-        arc_versions = sorted({row[0] for row in rows})
-        if len(arc_versions) > 1:
-            raise RuntimeError(
-                f"Release closeout refused: {version!r} resolves to multiple roadmap arcs: "
-                f"{arc_versions}"
-            )
-        if not arc_versions:
-            return False
-        arc_version = arc_versions[0]
-        view = conn.execute("SELECT type FROM sqlite_master WHERE name='roadmap_arcs'").fetchone()
-        if view and view[0] == 'view':
-            incomplete = conn.execute(
-                "SELECT COUNT(*) FROM goals WHERE arc_version=? AND placement_status='placed' "
-                "AND status NOT IN ('done', 'shipped')", (arc_version,)
-            ).fetchone()[0]
-            if incomplete:
-                raise RuntimeError(f"Release closeout refused: {incomplete} incomplete goals in {arc_version}")
-        elif update:
-            conn.execute(
-                "UPDATE roadmap_arcs SET status='shipped' WHERE version=?", (arc_version,)
-            )
-            conn.commit()
+            arc_versions = sorted({row[0] for row in rows})
+            if len(arc_versions) > 1:
+                raise RuntimeError(
+                    f"Release closeout refused: {version!r} resolves to multiple roadmap arcs: "
+                    f"{arc_versions}"
+                )
+            if arc_versions:
+                arc_version = arc_versions[0]
+                incomplete = conn.execute(
+                    "SELECT COUNT(*) FROM goals WHERE arc_version=? AND placement_status='placed' "
+                    "AND status NOT IN ('done', 'shipped')", (arc_version,)
+                ).fetchone()[0]
+                if incomplete:
+                    raise RuntimeError(f"Release closeout refused: {incomplete} incomplete goals in {arc_version}")
+                if update:
+                    title_row = conn.execute(
+                        "SELECT title FROM roadmap_arcs WHERE version=?", (arc_version,)
+                    ).fetchone()
+                    title = title_row[0] if title_row and title_row[0] else arc_version
+                    conn.execute(
+                        "INSERT OR IGNORE INTO roadmap_arc_releases "
+                        "(arc_version, release_version, title) VALUES (?, ?, ?)",
+                        (arc_version, anchored_version, title),
+                    )
+                    conn.commit()
+            else:
+                # No row in the derived view (e.g. every goal already moved to the
+                # next arc). Record the release itself as shipped so the arc stays
+                # visible and the caller reports closeout instead of a missing arc.
+                if not update:
+                    return False
+                arc_version = anchored_version
+                conn.execute(
+                    "INSERT OR IGNORE INTO roadmap_arc_releases "
+                    "(arc_version, release_version, title) VALUES (?, ?, ?)",
+                    (arc_version, anchored_version, anchored_version),
+                )
+                conn.commit()
     finally:
         conn.close()
     if update:
