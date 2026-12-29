@@ -7,11 +7,10 @@ See docs/superpowers/specs/2026-08-20-qa-merge-gate-authority-design.md.
 
 import json
 import os
-import re
 import subprocess
 from typing import Optional
 
-from synlynk.sentinel import _extract_verified_by_ci
+from synlynk.sentinel import _decode_gh_json, _extract_verified_by_ci
 from synlynk import detect_remote_owner_repo
 
 
@@ -49,7 +48,6 @@ def _qa_gate_ci_status(worktree_path=None, worktree_branch=None, pr_number=None)
 
 
 _HIGH_SEVERITY_MARKERS = ("FLATLINE", "QUOTA_EXHAUSTED", "CRITICAL")
-_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
 
 
 def _qa_gate_sentinel_health(owner: str, repo: str) -> Optional[bool]:
@@ -81,8 +79,7 @@ def _qa_gate_sentinel_health(owner: str, repo: str) -> Optional[bool]:
         return None
 
     try:
-        clean_stdout = _ANSI_ESCAPE.sub("", result.stdout or "")
-        issues = json.loads(clean_stdout.strip() or "[]")
+        issues = _decode_gh_json(result.stdout)
     except json.JSONDecodeError:
         return None
     if not isinstance(issues, list):

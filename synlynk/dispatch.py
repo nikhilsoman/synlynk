@@ -2228,7 +2228,8 @@ def _check_job_stall(job: dict, config: dict, sentinel_path: str) -> bool:
         if verified is True:
             print(
                 f"  Stall check extended for job {job.get('id')}: gh-write target {target} "
-                "verified delivered (ground truth)."
+                "verified delivered (ground truth).",
+                file=sys.stderr,
             )
             return False
         if verified is False:
@@ -2272,7 +2273,8 @@ def _check_job_stall(job: dict, config: dict, sentinel_path: str) -> bool:
         details = " and ".join(parts) if parts else "git activity"
         print(
             f"  Stall check extended for job {job.get('id')}: git activity detected in "
-            f"{worktree_path} ({details})."
+            f"{worktree_path} ({details}).",
+            file=sys.stderr,
         )
         return False
     if git_state and git_state.get("remote_has_activity"):
@@ -2280,7 +2282,8 @@ def _check_job_stall(job: dict, config: dict, sentinel_path: str) -> bool:
         remote_commit_count = git_state.get("remote_commit_count", 0)
         print(
             f"  Stall check extended for job {job.get('id')}: remote activity detected on "
-            f"{remote_ref} ({remote_commit_count} commit(s) since {job.get('started_at')})."
+            f"{remote_ref} ({remote_commit_count} commit(s) since {job.get('started_at')}).",
+            file=sys.stderr,
         )
         return False
 

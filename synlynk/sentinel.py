@@ -30,6 +30,9 @@ _SENTINEL_VERSION_DRIFT_AGENT_RE = re.compile(
     r"^Agent ['\"](?P<agent>[^'\"]+)['\"] version changed:"
 )
 
+_SENTINEL_HEADER = "# Sentinel Alerts\n"
+_SENTINEL_FORMAT_MARKER = "<!-- sentinel-format: 1 -->\n"
+DEFAULT_SENTINEL_MAX_LINES = 2000
 DEFAULT_SENTINEL_DEDUP_WINDOW_SECONDS = 24 * 60 * 60
 # Thirty days keeps an alert useful long enough to diagnose recurring health
 # problems without allowing stale incidents to dominate the active view.
@@ -63,6 +66,7 @@ CODE_TO_CONSTITUTION_LAW = {
 def _sentinel_policy() -> dict:
     """Return config-backed persistence and active-alert policy."""
     policy = {
+        "max_lines": DEFAULT_SENTINEL_MAX_LINES,
         "dedup_window_seconds": DEFAULT_SENTINEL_DEDUP_WINDOW_SECONDS,
         "active_ttl_seconds": dict(DEFAULT_SENTINEL_ACTIVE_TTL_SECONDS),
     }
@@ -78,6 +82,10 @@ def _sentinel_policy() -> dict:
             configured.get("dedup_window_seconds", policy["dedup_window_seconds"])
         ))
     except (TypeError, ValueError):
+        pass
+    try:
+        policy["max_lines"] = max(3, int(configured.get("max_lines", DEFAULT_SENTINEL_MAX_LINES)))
+    except (TypeError, ValueError, OverflowError):
         pass
     ttl = configured.get("active_ttl_seconds", configured.get("active_ttl", {}))
     if isinstance(ttl, (int, float)):
@@ -166,11 +174,13 @@ def _parse_sentinel_alert(line: str) -> Optional[dict]:
 
 def _alert_identity(alert: dict) -> tuple:
     """Return a stable identity that excludes the write timestamp."""
-    return (
-        _normalize_sentinel_severity(alert.get("severity")),
-        str(alert.get("code") or "").strip().upper(),
-        re.sub(r"\s+", " ", str(alert.get("message") or "").strip()),
-    )
+    code = str(alert.get("code") or "").strip().upper()
+    message = re.sub(r"\s+", " ", str(alert.get("message") or "").strip())
+    if code == "CYCLE_SLA_BREACHED":
+        breach = re.match(r"Goal (\S+) breached (\S+) SLA\b", message)
+        if breach:
+            return (code, *breach.groups())
+    return (_normalize_sentinel_severity(alert.get("severity")), code, message)
 
 
 def _alert_is_active(alert: dict, now=None, expiry_seconds=None) -> bool:
@@ -307,16 +317,29 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
         if os.path.exists(sentinel_file):
             with open(sentinel_file) as f:
                 existing = f.read()
-        existing = _migrate_sentinel_content(existing, now)
-        alerts = _iter_sentinel_alerts(sentinel_file, active_only=False)
-        match_code = code if code == "RUNTIME_REVISION_DRIFT" else None
-        if match_code:
-            matching = [alert for alert in alerts if alert.get("code") == match_code]
-        else:
-            matching = [alert for alert in alerts if _alert_identity(alert) == identity]
+        max_lines = policy.get("max_lines", DEFAULT_SENTINEL_MAX_LINES)
+        lines = existing.splitlines(keepends=True)
+        current_format = existing.startswith(_SENTINEL_HEADER + _SENTINEL_FORMAT_MARKER)
+        if len(lines) + (not current_format) >= max_lines:
+            # Keep compaction and the alert update in one atomic write.
+            lines, _ = _compact_sentinel_lines(lines, now, max_age_days=30, oldest_first=True)
+        elif not current_format:
+            migrated = _migrate_sentinel_content(existing, now)
+            lines = migrated.splitlines(keepends=True)
+            lines.remove(_SENTINEL_HEADER)
+            lines[:0] = [_SENTINEL_HEADER, _SENTINEL_FORMAT_MARKER]
+
+        matching = {}
+        for index, line in enumerate(lines):
+            if f"] {code}: " not in line:
+                continue
+            alert = _parse_sentinel_alert(line)
+            if alert and (alert["code"] == "RUNTIME_REVISION_DRIFT" == code
+                          or _alert_identity(alert) == identity):
+                matching[index] = alert
         if matching:
             latest = max(
-                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
+                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in matching.values() if a.get("timestamp_dt")),
                 default=None,
             )
             within_window = (
@@ -325,10 +348,10 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
             )
             if within_window:
                 first = min(
-                    (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching if a.get("timestamp_dt")),
+                    (a.get("first_seen_dt") or a.get("timestamp_dt") for a in matching.values() if a.get("timestamp_dt")),
                     default=now,
                 )
-                occurrences = sum(int(a.get("occurrences", 1)) for a in matching) + 1
+                occurrences = sum(int(a.get("occurrences", 1)) for a in matching.values()) + 1
             else:
                 # Keep one compact row per subject, but begin a fresh incident
                 # window after a sufficiently long quiet period.
@@ -337,12 +360,19 @@ def _write_sentinel_alert(severity: str, code: str, message: str, sentinel_path:
             replacement = _format_sentinel_alert(
                 severity, code, message, occurrences, first, now,
             )
-            output = _rewrite_sentinel_alerts(existing, alerts, identity, replacement, match_code=match_code)
+            lines[next(iter(matching))] = replacement
+            for index in reversed(list(matching)[1:]):
+                del lines[index]
+            if len(lines) > max_lines:
+                lines.append(lines.pop(next(iter(matching))))
         else:
-            output = existing
-            if "# Sentinel Alerts" not in output:
-                output = "# Sentinel Alerts\n" + output
-            output += _format_sentinel_alert(severity, code, message, 1, now, now)
+            if lines and not lines[-1].endswith("\n"):
+                lines[-1] += "\n"
+            lines.append(_format_sentinel_alert(severity, code, message, 1, now, now))
+        if len(lines) > max_lines:
+            # Compacted rows are ordered oldest first.
+            del lines[2:2 + len(lines) - max_lines]
+        output = "".join(lines)
         fd, tmp_file = tempfile.mkstemp(prefix=".sentinel-", dir=parent, text=True)
         try:
             with os.fdopen(fd, "w") as f:
@@ -379,78 +409,54 @@ def _format_sentinel_alert(severity, code, message, occurrences, first_seen, las
     return f"- [{severity}] [{stamp(last_seen)}] {code}: {message} {metadata}\n"
 
 
-def _rewrite_sentinel_alerts(existing, alerts, identity, replacement, match_code: Optional[str] = None):
-    """Replace all matching legacy/canonical rows, retaining unrelated history."""
-    lines = existing.splitlines(keepends=True)
-    inserted = False
-    output = []
-    for line in lines:
-        parsed = _parse_sentinel_alert(line.strip())
-        matches = False
-        if parsed is not None:
-            if match_code and parsed.get("code") == match_code:
-                matches = True
-            elif _alert_identity(parsed) == identity:
-                matches = True
-        if matches:
-            if not inserted:
-                output.append(replacement)
-                inserted = True
-            continue
-        output.append(line)
-    if not inserted:
-        output.append(replacement)
-    if not any(line.strip() == "# Sentinel Alerts" for line in output):
-        output.insert(0, "# Sentinel Alerts\n")
-    return "".join(output)
-
-
 def _migrate_sentinel_content(existing, now):
     """Collapse pre-count and duplicate rows when the writer first touches a file."""
     if not existing:
         return "# Sentinel Alerts\n"
     lines = existing.splitlines(keepends=True)
     grouped = {}
-    positions = {}
+    identities = {}
     for index, line in enumerate(lines):
         parsed = _parse_sentinel_alert(line.strip())
         if parsed is None:
             continue
         key = _alert_identity(parsed)
-        positions.setdefault(key, index)
+        identities[index] = key
         bucket = grouped.setdefault(key, {
             "severity": parsed["severity"], "code": parsed["code"],
             "message": parsed["message"], "occurrences": 0,
-            "first": now, "last": now,
+            "first": now, "last": None,
         })
         bucket["occurrences"] += int(parsed.get("occurrences", 1))
         first = parsed.get("first_seen_dt") or parsed.get("timestamp_dt")
         last = parsed.get("last_seen_dt") or parsed.get("timestamp_dt")
         if first is not None and first < bucket["first"]:
             bucket["first"] = first
-        if last is not None and last > bucket["last"]:
+        if last is not None and (bucket["last"] is None or last >= bucket["last"]):
             bucket["last"] = last
+            if key[0] == "CYCLE_SLA_BREACHED":
+                bucket["message"] = parsed["message"]
+                bucket["severity"] = parsed["severity"]
 
     if not grouped:
-        return existing if "# Sentinel Alerts" in existing else "# Sentinel Alerts\n" + existing
+        return existing if _SENTINEL_HEADER in lines else _SENTINEL_HEADER + existing
     output = []
     emitted = set()
     for index, line in enumerate(lines):
-        parsed = _parse_sentinel_alert(line.strip())
-        if parsed is None:
+        key = identities.get(index)
+        if key is None:
             output.append(line)
             continue
-        key = _alert_identity(parsed)
         if key in emitted:
             continue
         emitted.add(key)
         bucket = grouped[key]
         output.append(_format_sentinel_alert(
             bucket["severity"], bucket["code"], bucket["message"],
-            bucket["occurrences"], bucket["first"], bucket["last"],
+            bucket["occurrences"], bucket["first"], bucket["last"] or now,
         ))
-    if not any(line.strip() == "# Sentinel Alerts" for line in output):
-        output.insert(0, "# Sentinel Alerts\n")
+    if _SENTINEL_HEADER not in output:
+        output.insert(0, _SENTINEL_HEADER)
     return "".join(output)
 
 
@@ -468,70 +474,10 @@ def compact_sentinel_alerts(
     if now_dt.tzinfo is None:
         now_dt = now_dt.replace(tzinfo=timezone.utc)
 
-    max_age_seconds = max_age_days * 86400
-
-    pruned = 0
-    sanitized = 0
-    consolidated = 0
-
     with _sentinel_file_lock(sentinel_file):
         with open(sentinel_file, "r", encoding="utf-8", errors="replace") as f:
-            lines = f.readlines()
-
-        valid_alerts = []
-        for line in lines:
-            stripped = line.strip()
-            if not stripped or stripped == "# Sentinel Alerts":
-                continue
-            parsed = _parse_sentinel_alert(stripped)
-            if parsed is None:
-                # Malformed / garbage lines (e.g. usage snippets, traces, corrupt text)
-                sanitized += 1
-                continue
-
-            last_dt = parsed.get("last_seen_dt") or parsed.get("timestamp_dt")
-            if last_dt is not None:
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                age_seconds = (now_dt - last_dt).total_seconds()
-                if age_seconds > max_age_seconds:
-                    pruned += 1
-                    continue
-
-            valid_alerts.append(parsed)
-
-        # Group by identity to consolidate duplicates
-        from collections import OrderedDict
-        grouped = OrderedDict()
-        for alert in valid_alerts:
-            ident = _alert_identity(alert)
-            grouped.setdefault(ident, []).append(alert)
-
-        compacted_lines = ["# Sentinel Alerts\n"]
-        remaining = 0
-        for ident, group in grouped.items():
-            if len(group) > 1:
-                consolidated += len(group) - 1
-
-            severity = group[0]["severity"]
-            code = group[0]["code"]
-            message = group[0]["message"]
-            total_occurrences = sum(a.get("occurrences", 1) for a in group)
-
-            first_dt = min(
-                (a.get("first_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("first_seen_dt") or a.get("timestamp_dt"))),
-                default=now_dt,
-            )
-            last_dt = max(
-                (a.get("last_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("last_seen_dt") or a.get("timestamp_dt"))),
-                default=now_dt,
-            )
-            compacted_lines.append(
-                _format_sentinel_alert(severity, code, message, total_occurrences, first_dt, last_dt)
-            )
-            remaining += 1
-
-        output = "".join(compacted_lines)
+            lines, stats = _compact_sentinel_lines(f, now_dt, max_age_days)
+        output = "".join(lines)
         parent = os.path.dirname(os.path.abspath(sentinel_file))
         os.makedirs(parent, exist_ok=True)
         fd, tmp_file = tempfile.mkstemp(prefix=".sentinel-compact-", dir=parent, text=True)
@@ -548,7 +494,69 @@ def compact_sentinel_alerts(
                 pass
             raise
 
-    return {
+    return stats
+
+
+def _compact_sentinel_lines(lines, now_dt, max_age_days, *, oldest_first=False):
+    """Share compaction between the atomic writer and manual maintenance."""
+    max_age_seconds = max_age_days * 86400
+    pruned = sanitized = consolidated = 0
+
+    grouped = {}
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or line in (_SENTINEL_HEADER, _SENTINEL_FORMAT_MARKER):
+            continue
+        parsed = _parse_sentinel_alert(stripped)
+        if parsed is None:
+            # Malformed / garbage lines (e.g. usage snippets, traces, corrupt text)
+            sanitized += 1
+            continue
+
+        last_dt = parsed.get("last_seen_dt") or parsed.get("timestamp_dt")
+        if last_dt is not None:
+            if last_dt.tzinfo is None:
+                last_dt = last_dt.replace(tzinfo=timezone.utc)
+            age_seconds = (now_dt - last_dt).total_seconds()
+            if age_seconds > max_age_seconds:
+                pruned += 1
+                continue
+
+        grouped.setdefault(_alert_identity(parsed), []).append(parsed)
+
+    compacted_lines = [_SENTINEL_HEADER, _SENTINEL_FORMAT_MARKER]
+    remaining = 0
+    rows = []
+    for ident, group in grouped.items():
+        if len(group) > 1:
+            consolidated += len(group) - 1
+
+        representative = group[0]
+        if ident[0] == "CYCLE_SLA_BREACHED":
+            representative = max(
+                enumerate(group),
+                key=lambda item: (item[1]["last_seen_dt"] or datetime.min.replace(tzinfo=timezone.utc), item[0]),
+            )[1]
+        total_occurrences = sum(a.get("occurrences", 1) for a in group)
+
+        first_dt = min(
+            (a.get("first_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("first_seen_dt") or a.get("timestamp_dt"))),
+            default=now_dt,
+        )
+        last_dt = max(
+            (a.get("last_seen_dt") or a.get("timestamp_dt") for a in group if (a.get("last_seen_dt") or a.get("timestamp_dt"))),
+            default=now_dt,
+        )
+        rows.append((last_dt, _format_sentinel_alert(
+            representative["severity"], representative["code"], representative["message"],
+            total_occurrences, first_dt, last_dt,
+        )))
+        remaining += 1
+
+    if oldest_first:
+        rows.sort(key=lambda item: item[0])
+    compacted_lines.extend(row for _, row in rows)
+    return compacted_lines, {
         "pruned": pruned,
         "consolidated": consolidated,
         "sanitized": sanitized,
@@ -755,6 +763,16 @@ def _extract_pr_review_cycles(worktree_path=None, worktree_branch=None, *, pr_nu
     return cycles
 
 
+_ANSI_ESCAPE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07]*(?:\x07|\x1b\\))")
+
+
+def _decode_gh_json(stdout: Optional[str]):
+    """Decode the first JSON value, allowing trailing diagnostics."""
+    clean_stdout = _ANSI_ESCAPE.sub("", stdout or "").lstrip()
+    value, _ = json.JSONDecoder().raw_decode(clean_stdout)
+    return value
+
+
 def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=None):
     """Returns CI outcome for the active PR/branch when GH status data is available."""
     branch = worktree_branch or _worktree_branch_name(worktree_path)
@@ -785,10 +803,7 @@ def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=
                     check=False,
                     cwd=root,
                 )
-                if repo_runs.returncode != 0:
-                    return True
-                repo_data = json.loads(repo_runs.stdout.strip() or "[]")
-                if not repo_data:
+                if repo_runs.returncode == 0 and _decode_gh_json(repo_runs.stdout) == []:
                     return True
             except Exception:
                 pass
@@ -827,11 +842,10 @@ def _extract_verified_by_ci(worktree_path=None, worktree_branch=None, pr_number=
     except Exception:
         return None
 
-    payload_text = (result.stdout or "").strip()
-    if not payload_text:
+    if result.returncode != 0:
         return None
     try:
-        runs = json.loads(payload_text)
+        runs = _decode_gh_json(result.stdout)
     except json.JSONDecodeError:
         return None
     if not isinstance(runs, list) or not runs:
