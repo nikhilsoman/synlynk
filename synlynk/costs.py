@@ -1161,7 +1161,7 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
                  epic_id=None, phase_id=None, agent=None, basis="none",
                  job_id=None, discipline=None, phase=None,
                  dispatch_context=None, harness=None, agent_role=None,
-                 turn_breakdown=None) -> None:
+                 turn_breakdown=None, pr_number=None) -> None:
     """Resolves a provenance tier and writes exactly one cost_entries row via
     the _insert_cost_row chokepoint.
 
@@ -1237,6 +1237,7 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
             cost_source=cost_source, estimate_basis=estimate_basis, total_cost_usd=est_cost,
             notes=f"exec: {short_cmd}", story_id=story_id, epic_id=epic_id, phase_id=phase_id,
             job_id=job_id,
+            pr_number=pr_number,
             api_equivalent_usd=payment_value.api_equivalent_usd,
             actual_usd=actual_usd,
             payment_mode=payment_value.mode,
