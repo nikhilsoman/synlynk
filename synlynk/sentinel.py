@@ -695,15 +695,17 @@ def _worktree_branch_name(worktree_path):
     return branch or None
 
 
-def _gh_pr_view_payload(worktree_path, worktree_branch):
-    """Returns gh pr view JSON payload for the active branch, or None."""
-    branch = worktree_branch or _worktree_branch_name(worktree_path)
-    if not branch:
+def _gh_pr_view_payload(worktree_path, worktree_branch, *, pr_number=None):
+    """Returns gh pr view JSON payload for the specified PR or active branch."""
+    ref = str(pr_number) if pr_number is not None else (
+        worktree_branch or _worktree_branch_name(worktree_path)
+    )
+    if not ref:
         return None
     root = worktree_path or os.getcwd()
     try:
         result = subprocess.run(
-            ["gh", "pr", "view", branch, "--json", "reviews"],
+            ["gh", "pr", "view", ref, "--json", "reviews"],
             capture_output=True,
             text=True,
             check=False,
@@ -713,7 +715,7 @@ def _gh_pr_view_payload(worktree_path, worktree_branch):
         return None
 
     payload_text = (result.stdout or "").strip()
-    if not payload_text:
+    if result.returncode != 0 or not payload_text:
         return None
     try:
         payload = json.loads(payload_text)
@@ -722,9 +724,9 @@ def _gh_pr_view_payload(worktree_path, worktree_branch):
     return payload if isinstance(payload, dict) else None
 
 
-def _extract_pr_review_cycles(worktree_path=None, worktree_branch=None):
+def _extract_pr_review_cycles(worktree_path=None, worktree_branch=None, *, pr_number=None):
     """Counts review-request -> approval round trips from GH PR review data."""
-    payload = _gh_pr_view_payload(worktree_path, worktree_branch)
+    payload = _gh_pr_view_payload(worktree_path, worktree_branch, pr_number=pr_number)
     if not payload:
         return None
     reviews = payload.get("reviews")

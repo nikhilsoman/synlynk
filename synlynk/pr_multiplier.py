@@ -21,16 +21,25 @@ def _review_cycle_multiplier(n: int) -> float:
     return max(multiplier, _MULTIPLIER_FLOOR)
 
 
-def _apply_review_cycle_multiplier(conn, pr_number: int, changes_requested_count: int) -> None:
-    """Applies the multiplier to all capability_ratings rows for pr_number, exactly once."""
+def _apply_review_cycle_multiplier(
+    conn, pr_number: int, changes_requested_count: Optional[int]
+) -> None:
+    """Refresh observed cycles and apply the quality multiplier once per PR."""
+    if changes_requested_count is not None:
+        conn.execute(
+            "UPDATE capability_ratings SET pr_review_cycles=? WHERE pr_number=?",
+            (changes_requested_count, pr_number),
+        )
     already_applied = conn.execute(
         "SELECT 1 FROM pr_multiplier_applied WHERE pr_number=?",
         (pr_number,),
     ).fetchone()
     if already_applied:
+        if changes_requested_count is not None:
+            conn.commit()
         return
 
-    n = 1 + changes_requested_count
+    n = 1 + (changes_requested_count or 0)
     multiplier = _review_cycle_multiplier(n)
     rows = conn.execute(
         "SELECT id, quality FROM capability_ratings WHERE pr_number=?",

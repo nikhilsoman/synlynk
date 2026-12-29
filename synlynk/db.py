@@ -76,10 +76,10 @@ def _current_branch_name() -> str | None:
     return None
 
 
-def _extract_pr_review_cycles():
+def _extract_pr_review_cycles(pr_number):
     from synlynk.sentinel import _extract_pr_review_cycles as extract_pr_review_cycles
 
-    return extract_pr_review_cycles()
+    return extract_pr_review_cycles(pr_number=pr_number)
 
 
 def _apply_review_cycle_multiplier(conn, pr_number, changes_requested_count):
@@ -6525,7 +6525,7 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
                     "  synlynk pr check --pr <number>\n"
                 )
             raise SystemExit(1)
-        changes_requested_count = _extract_pr_review_cycles() or 0
+        changes_requested_count = _extract_pr_review_cycles(pr_number)
         _apply_review_cycle_multiplier(conn, pr_number, changes_requested_count)
         if not _check_pr_reservations(conn, pr_number):
             conn.close()
