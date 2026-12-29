@@ -1947,6 +1947,7 @@ def _retry_internal_timeout_job(job: dict, jobs: list, git_state: Optional[dict]
         job.get("agent", ""),
         job.get("task", ""),
         story_id=job.get("story_id") or None,
+        create_story=True,
         force_agent=True,
         context_mode=job.get("context_mode"),
         cycle=job.get("cycle", "work"),
@@ -6931,6 +6932,7 @@ def _dispatch_ready_jobs(max_parallel: int = 4) -> int:
                     agent,
                     task,
                     story_id=story_id,
+                    create_story=True,
                     force_agent=True,
                     job_id=job_id,
                 )
@@ -7488,6 +7490,7 @@ def cmd_jobs_handoff(job_id: str, to_agent: str = None) -> None:
         to_agent,
         task=handoff_task,
         story_id=story_id or None,
+        create_story=True,
         context_mode="none",
         skip_preflight=False,
     )

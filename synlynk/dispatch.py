@@ -5390,7 +5390,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    pin_harness: bool = False,
                    review_head: Optional[str] = None,
                    override_wip: Optional[str] = None,
-                   admission: Optional[dict] = None) -> dict:
+                   admission: Optional[dict] = None,
+                   create_story: bool = False) -> dict:
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
@@ -5398,6 +5399,14 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     if override_wip is not None and not override_wip.strip():
         raise ValueError("--override-wip requires a non-empty reason")
+
+    resolve_story = _pkg("resolve_or_create_story_id")
+    explicit_story = bool(story_id and not story_id.startswith("gh:#"))
+    story_validated = False
+    if explicit_story and not create_story:
+        from synlynk.story_provisioning import validate_explicit_story_id
+
+        story_validated = validate_explicit_story_id(story_id, db_conn=db_conn)
 
     def frontier_fallback(reason: str, receipt: Optional[dict] = None) -> dict:
         """Refuse Local and continue only on the frontier selected for this task."""
@@ -5422,6 +5431,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             skip_permissions=skip_permissions, container_image=None,
             local_pilot_requested=False, override=override, override_wip=override_wip,
             admission=admission,
+            create_story=create_story,
         )
     if local_pilot_receipt:
         if (
@@ -5994,16 +6004,16 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     # Captured before ad-hoc story synthesis. story-adhoc-* is not GOVERNS linkage.
     caller_story_id = story_id
-    resolve_or_create_story_id = _pkg("resolve_or_create_story_id")
     # Issue aliases must resolve to existing linked stories; provisioning one as
     # a story ID would create a second identity for the same issue.
-    if resolve_or_create_story_id and not (story_id and story_id.startswith("gh:#")):
-        if story_id:
-            story_id = resolve_or_create_story_id(
-                task, issue=issue, timestamp=dispatch_time, story_id=story_id
+    if resolve_story:
+        if explicit_story and not story_validated:
+            story_id = resolve_story(
+                task, issue=issue, timestamp=dispatch_time, story_id=story_id,
+                create_story=True,
             )
-        else:
-            story_id = resolve_or_create_story_id(task, issue=issue, timestamp=dispatch_time)
+        elif not story_id:
+            story_id = resolve_story(task, issue=issue, timestamp=dispatch_time)
 
     baselines = baselines_map[agent]
     cli = baselines["cli"]
@@ -7022,6 +7032,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 override=override,
                 override_wip=override_wip,
                 admission=admission,
+                create_story=True,
             )
 
     if local_pilot_receipt:

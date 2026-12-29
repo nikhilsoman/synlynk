@@ -1465,6 +1465,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Task description for the harness")
     dispatch_parser.add_argument("--story", default=None, dest="story_id",
         help="Story/task ID for context labelling")
+    dispatch_parser.add_argument("--create-story", action="store_true",
+        help="Create the explicit --story ID if it does not exist")
     dispatch_parser.add_argument("--issue", type=int, default=None,
         help="GitHub issue number to associate this dispatch with (auto-detected from #N in --task if omitted)")
     dispatch_parser.add_argument(
@@ -3661,6 +3663,7 @@ def _dispatch_command(argv=None) -> None:
                 return
 
             job = dispatch_agent(args.agent or known_agents[0], args.task, story_id=args.story_id,
+                                 create_story=args.create_story,
                                  agent_id=resolved_agent_id,
                                  force_agent=(
                                      getattr(args, "force_agent", False)

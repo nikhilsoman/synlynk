@@ -1491,11 +1491,11 @@ def test_dispatch_gates_resolved_story_id(project_dir, monkeypatch):
     conn.close()
     monkeypatch.setattr(sl, "resolve_or_create_story_id", lambda *a, **kw: "story-resolved")
     monkeypatch.setattr(dispatch_mod.subprocess, "Popen", lambda *a, **kw: type("Proc", (), {"pid": 1})())
-    job = sl.dispatch_agent("claude", "resolved task", story_id="story-original", context_mode="none", skip_preflight=True)
+    job = sl.dispatch_agent("claude", "resolved task", story_id="story-original", create_story=True, context_mode="none", skip_preflight=True)
     assert job["story_id"] == "story-resolved"
 
 
-def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, monkeypatch):
+def test_dispatch_agent_create_story_provisions_missing_story(project_dir, monkeypatch):
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -1506,7 +1506,7 @@ def test_dispatch_agent_explicit_story_id_provisions_missing_story(project_dir, 
     monkeypatch.setattr(sl, "_preflight_dispatch", lambda harness_name, dispatch_flags, db_conn=None, _task_hint="": {"passed": True, "sentinel": None, "reason": None})
     verification = "## How to Verify\npytest tests/test_example.py"
     monkeypatch.setattr(sl, "_verify_contract_for_story", lambda *a, **kw: "\n\n" + verification)
-    job = sl.dispatch_agent("claude", "task text with #999", story_id="story-manual-1", context_mode="none")
+    job = sl.dispatch_agent("claude", "task text with #999", story_id="story-manual-1", create_story=True, context_mode="none")
 
     assert job["story_id"] == "story-manual-1"
     assert verification in Path(job["prompt_file"]).read_text()

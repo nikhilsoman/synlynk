@@ -1,9 +1,12 @@
 """Story provisioning helpers for dispatch story_id resolution."""
 
+from contextlib import closing
+from difflib import get_close_matches
 import json
 import os
 import re
 import subprocess
+import sys
 import time
 
 from synlynk._lazy import pkg as _pkg
@@ -97,11 +100,46 @@ def classify_story(issue_number, task_text: str, method: str = "heuristic") -> d
     raise ValueError(f"Unknown story_classification method: {method!r}")
 
 
+def validate_explicit_story_id(story_id: str, db_conn=None) -> bool:
+    """Accept a known ID, reject confirmed absence, or allow legacy fallback."""
+    from synlynk.board import _open_product_db
+
+    try:
+        central, _ = _open_product_db(read_only=True)
+        with closing(central):
+            if central.execute(
+                "SELECT 1 FROM stories WHERE story_id=?", (story_id,)
+            ).fetchone():
+                return True
+            central_ids = {row[0] for row in central.execute("SELECT story_id FROM stories")}
+    except Exception as exc:
+        print(f"warning: central story lookup failed for {story_id!r}: {exc}", file=sys.stderr)
+        return False
+
+    try:
+        if db_conn is None:
+            with closing(_pkg("_get_db")()) as local:
+                local_ids = {row[0] for row in local.execute("SELECT story_id FROM stories")}
+        else:
+            local_ids = {row[0] for row in db_conn.execute("SELECT story_id FROM stories")}
+    except Exception as exc:
+        print(f"warning: local story lookup failed for {story_id!r}: {exc}", file=sys.stderr)
+        return False
+
+    if story_id in local_ids:
+        return True
+    matches = get_close_matches(story_id, sorted(central_ids | local_ids), n=3)
+    suggestions = f" Nearest story IDs: {', '.join(matches)}." if matches else ""
+    raise ValueError(
+        f"Unknown story ID {story_id!r}.{suggestions} Use --create-story to create it."
+    )
+
+
 def resolve_or_create_story_id(task_text: str, issue=None, timestamp: float = None,
-                               story_id: str = None) -> str:
+                               story_id: str = None, *, create_story: bool = False) -> str:
     """Return an existing or newly-created story_id for a dispatch."""
-    # Explicit IDs are caller-owned; provision them from the task without
-    # looking up an inferred GitHub issue (which is unnecessary and may block).
+    if story_id and not create_story and validate_explicit_story_id(story_id):
+        return story_id
     issue_number = None if story_id else _detect_issue_number(task_text, issue=issue)
     if not story_id:
         if issue_number is not None:

@@ -2519,7 +2519,7 @@ def cmd_run_trio(task: str, story_id: str = None) -> None:
 
     jobs = []
     for ag in agents:
-        job = dispatch_agent(ag["name"], task, story_id=story_id)
+        job = dispatch_agent(ag["name"], task, story_id=story_id, create_story=True)
         jobs.append(job)
         role = ag["roles"][0] if ag["roles"] else "worker"
         print(f"  {_GREEN}▶{_RESET} [{job['id']}] {ag['name']:10} → {role}  PID {job['pid']}")

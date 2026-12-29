@@ -1,7 +1,83 @@
 import json
+import sqlite3
 import subprocess
 
 import pytest
+
+
+@pytest.fixture
+def story_ledgers(project_dir, monkeypatch):
+    import synlynk as sl
+    from synlynk import board
+
+    central = project_dir / "central.db"
+    with sqlite3.connect(central) as conn:
+        conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY)")
+        conn.executemany("INSERT INTO stories VALUES (?)", [
+            ("story-release",), ("story-releases",), ("story-release-plan",),
+        ])
+    monkeypatch.setattr(board, "_open_product_db",
+                        lambda **kw: (sqlite3.connect(central), "test"))
+    return sl
+
+
+def test_unknown_explicit_story_stops_dispatch(story_ledgers):
+    with pytest.raises(ValueError, match="story-relese.*story-release") as error:
+        story_ledgers.dispatch_agent("codex", "work", story_id="story-relese")
+    assert "story-releases" in str(error.value)
+    assert "story-release-plan" in str(error.value)
+    with story_ledgers._get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM daemon_jobs").fetchone()[0] == 0
+
+
+def test_explicit_creation_and_inference(story_ledgers):
+    from synlynk.cli import build_parser
+
+    args = build_parser("dispatch").parse_args([
+        "dispatch", "codex", "--task", "work", "--story", "story-new", "--create-story",
+    ])
+    resolve = story_ledgers.resolve_or_create_story_id
+    assert resolve(args.task, story_id=args.story_id, create_story=args.create_story) == "story-new"
+    assert resolve("work", timestamp=42) == "story-adhoc-42"
+    with story_ledgers._get_db() as conn:
+        assert {row[0] for row in conn.execute("SELECT story_id FROM stories")} == {
+            "story-new", "story-adhoc-42",
+        }
+
+
+def test_story_lookup_prefers_central(story_ledgers):
+    assert story_ledgers.resolve_or_create_story_id(
+        "work", story_id="story-release"
+    ) == "story-release"
+    with story_ledgers._get_db() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 0
+
+
+def test_story_lookup_falls_back_to_local(story_ledgers):
+    with story_ledgers._get_db() as conn:
+        conn.execute("INSERT INTO stories (story_id) VALUES ('story-local')")
+    assert story_ledgers.resolve_or_create_story_id(
+        "work", story_id="story-local"
+    ) == "story-local"
+
+
+@pytest.mark.parametrize("failure", ["open", "query"])
+def test_story_lookup_error_keeps_legacy_creation(story_ledgers, monkeypatch, capsys, failure):
+    from synlynk import board
+
+    def unavailable_central(**kwargs):
+        if failure == "open":
+            raise OSError("central database unavailable")
+        return sqlite3.connect(":memory:"), "test"
+
+    monkeypatch.setattr(board, "_open_product_db", unavailable_central)
+    assert story_ledgers.resolve_or_create_story_id(
+        "work", story_id="story-new"
+    ) == "story-new"
+    assert "warning:" in capsys.readouterr().err.lower()
+    with story_ledgers._get_db() as conn:
+        assert conn.execute("SELECT story_id FROM stories").fetchone()[0] == "story-new"
 
 
 def test_detect_issue_number_prefers_explicit_issue_arg():

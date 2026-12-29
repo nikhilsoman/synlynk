@@ -192,6 +192,7 @@ def dispatch_first_win_remediation(
             agent=target_agent,
             task=prompt,
             story_id="story-ftue-firstwin",
+            create_story=True,
             requires_gh_write=True,
             force_agent=True,
         )
