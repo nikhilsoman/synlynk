@@ -1,3 +1,11 @@
+---
+status: implemented
+goal: "goal-e3840370"
+epic: "#2470"
+milestone: "v0.26.5"
+arc: "runtime"
+---
+
 # Plan: v0.26.5 Graphify lifecycle and warm traversals
 
 **Status:** Blocked on sign-off of `docs/superpowers/specs/2026-10-28-v0265-graphify-mesh-design.md`.
