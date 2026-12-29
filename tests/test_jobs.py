@@ -1508,6 +1508,64 @@ def test_apply_dispatch_gate_end_to_end_with_real_failing_suite(git_worktree_rep
     assert job["suite_result"]["failed"] >= 1
 
 
+def test_apply_dispatch_gate_timed_out_suite_fails_without_raising(project_dir, monkeypatch):
+    import json
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.jobs as jobs_mod
+
+    worktree = project_dir / "worktrees" / "job-gate-timeout"
+    worktree.mkdir(parents=True)
+
+    config_path = project_dir / ".synlynk" / "config.json"
+    with open(config_path, "w") as f:
+        json.dump(
+            {"dispatch": {"gate_suite_cmd": "pytest tests/ -q", "gate_suite_timeout_seconds": 7}},
+            f,
+        )
+
+    seen_timeouts = []
+
+    def fake_run(*args, **kwargs):
+        seen_timeouts.append(kwargs.get("timeout"))
+        raise subprocess.TimeoutExpired(cmd=args[0], timeout=kwargs.get("timeout", 0))
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        jobs_mod,
+        "_pkg",
+        lambda name, default=None: {
+            "load_config": sl.load_config,
+            "_run_dispatch_gate": dispatch_mod._run_dispatch_gate,
+            "_check_dispatch_base_still_fresh": lambda job: True,
+        }.get(name, default),
+    )
+
+    job = {"id": "job-gate-timeout", "status": "completed", "worktree_path": str(worktree)}
+    jobs_mod._apply_dispatch_gate(job)
+
+    assert seen_timeouts == [7]
+    assert job["status"] == "needs_fix"
+    assert job["suite_result"]["passed"] == 0
+    assert job["suite_result"]["failed"] == 1
+    assert job["suite_result"]["skipped"] == 0
+    assert job["suite_result"]["reason"] == "gate suite timed out"
+
+    with open(config_path, "w") as f:
+        json.dump({"dispatch": {"gate_suite_cmd": "pytest tests/ -q"}}, f)
+
+    default_result = dispatch_mod._run_dispatch_gate(
+        {"worktree_path": str(worktree)}, "pytest tests/ -q"
+    )
+    assert seen_timeouts == [7, 120]
+    assert default_result == {
+        "passed": 0,
+        "failed": 1,
+        "skipped": 0,
+        "reason": "gate suite timed out",
+    }
+
+
 @pytest.mark.parametrize(
     "available_refs, expected_base",
     [
@@ -3950,6 +4008,197 @@ def test_reconcile_daemon_jobs_settles_unpushed_branch_after_retry_cap(project_d
     ).fetchone()
     conn.close()
     assert row == (jobs_mod.STATUS_UNPUSHED_BRANCH, "false", 3)
+
+
+def test_reconcile_daemon_jobs_finalizes_unpushed_commits_before_effect_verification(
+    project_dir, monkeypatch
+):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setattr(sl, "_inspect_worktree_git_state", jobs_mod._inspect_worktree_git_state)
+    monkeypatch.setattr(jobs_mod, "github_branch_effect_verified", lambda *a, **k: False)
+    monkeypatch.setattr(jobs_mod, "_pid_is_alive", lambda pid: False)
+
+    worktree = project_dir / "worktrees" / "job-daemon-unpushed"
+    worktree.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(worktree)], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.email", "t@t.com"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.name", "t"], check=True)
+    (worktree / "README.md").write_text("hello")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "init"], check=True)
+    base_sha = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(worktree), "checkout", "-q", "-b", "dispatch/codex/job-daemon-unpushed"],
+        check=True,
+    )
+    (worktree / "feature.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "local commit"], check=True)
+
+    log_path = project_dir / ".synlynk" / "logs" / "job-daemon-unpushed.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("Committed locally.\n")
+    (log_path.parent / "job-daemon-unpushed.log.exit").write_text("0\n")
+
+    conn = sl._get_db()
+    dispatch_mod._ensure_daemon_job_columns(conn, {"base_sha": "TEXT"})
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, story_id, task, status, pid, enqueued_at, "
+        "started_at, log_path, worktree_path, worktree_branch, base_sha) "
+        "VALUES (?, 'codex', 'story-daemon-unpushed', 'implement feature', 'running', 99999999, "
+        "'2026-10-04T09:00:00', '2026-10-04T09:00:00', ?, ?, ?, ?)",
+        (
+            "job-daemon-unpushed",
+            str(log_path),
+            str(worktree),
+            "dispatch/codex/job-daemon-unpushed",
+            base_sha,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    call_order = []
+    real_gate = jobs_mod._apply_dispatch_gate
+    real_guard = jobs_mod._guard_unpushed_branch
+    real_verify = jobs_mod._verify_daemon_terminal_status
+
+    def tracked_gate(job):
+        call_order.append("gate")
+        return real_gate(job)
+
+    def fake_finalize(job, git_state):
+        call_order.append("finalize")
+
+    def tracked_guard(*args, **kwargs):
+        call_order.append("verify")
+        return real_guard(*args, **kwargs)
+
+    def tracked_verify(*args, **kwargs):
+        call_order.append("gh_verify")
+        return real_verify(*args, **kwargs)
+
+    monkeypatch.setattr(jobs_mod, "_apply_dispatch_gate", tracked_gate)
+    monkeypatch.setattr(jobs_mod, "_finalize_completed_worktree_job", fake_finalize)
+    monkeypatch.setattr(jobs_mod, "_guard_unpushed_branch", tracked_guard)
+    monkeypatch.setattr(jobs_mod, "_verify_daemon_terminal_status", tracked_verify)
+
+    jobs_mod._reconcile_daemon_jobs_once()
+
+    conn = sl._get_db()
+    row = conn.execute(
+        "SELECT status, exit_code FROM daemon_jobs WHERE job_id=?",
+        ("job-daemon-unpushed",),
+    ).fetchone()
+    conn.close()
+
+    assert call_order == ["gate", "finalize", "verify", "gh_verify"]
+    assert row == (jobs_mod.STATUS_UNPUSHED_BRANCH, 1)
+
+
+def test_reconcile_daemon_jobs_skips_unpushed_guard_and_effect_verify_when_gate_blocks(
+    project_dir, monkeypatch
+):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setattr(sl, "_inspect_worktree_git_state", jobs_mod._inspect_worktree_git_state)
+    monkeypatch.setattr(jobs_mod, "github_branch_effect_verified", lambda *a, **k: False)
+    monkeypatch.setattr(jobs_mod, "_pid_is_alive", lambda pid: False)
+
+    worktree = project_dir / "worktrees" / "job-daemon-gate-blocked"
+    worktree.mkdir(parents=True)
+    subprocess.run(["git", "init", "-q", str(worktree)], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.email", "t@t.com"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.name", "t"], check=True)
+    (worktree / "README.md").write_text("hello")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "init"], check=True)
+    base_sha = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    subprocess.run(
+        ["git", "-C", str(worktree), "checkout", "-q", "-b", "dispatch/codex/job-daemon-gate-blocked"],
+        check=True,
+    )
+    (worktree / "feature.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "local commit"], check=True)
+
+    log_path = project_dir / ".synlynk" / "logs" / "job-daemon-gate-blocked.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text("Committed locally.\n")
+    (log_path.parent / "job-daemon-gate-blocked.log.exit").write_text("0\n")
+
+    conn = sl._get_db()
+    dispatch_mod._ensure_daemon_job_columns(conn, {"base_sha": "TEXT"})
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, story_id, task, status, pid, enqueued_at, "
+        "started_at, log_path, worktree_path, worktree_branch, base_sha, requires_gh_write) "
+        "VALUES (?, 'codex', 'story-daemon-gate-blocked', 'implement feature', 'running', 99999999, "
+        "'2026-10-04T09:00:00', '2026-10-04T09:00:00', ?, ?, ?, ?, 1)",
+        (
+            "job-daemon-gate-blocked",
+            str(log_path),
+            str(worktree),
+            "dispatch/codex/job-daemon-gate-blocked",
+            base_sha,
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    call_order = []
+
+    def blocking_gate(job):
+        call_order.append("gate")
+        job["status"] = "needs_fix"
+        job["suite_result"] = {
+            "passed": 0,
+            "failed": 1,
+            "skipped": 0,
+            "reason": "gate suite timed out",
+        }
+
+    def tracked_finalize(job, git_state):
+        call_order.append("finalize")
+
+    def tracked_guard(*args, **kwargs):
+        call_order.append("verify")
+        return args[2]
+
+    def tracked_verify(*args, **kwargs):
+        call_order.append("gh_verify")
+        return args[4], "true"
+
+    monkeypatch.setattr(jobs_mod, "_apply_dispatch_gate", blocking_gate)
+    monkeypatch.setattr(jobs_mod, "_finalize_completed_worktree_job", tracked_finalize)
+    monkeypatch.setattr(jobs_mod, "_guard_unpushed_branch", tracked_guard)
+    monkeypatch.setattr(jobs_mod, "_verify_daemon_terminal_status", tracked_verify)
+
+    jobs_mod._reconcile_daemon_jobs_once()
+
+    conn = sl._get_db()
+    row = conn.execute(
+        "SELECT status, gh_write_verified FROM daemon_jobs WHERE job_id=?",
+        ("job-daemon-gate-blocked",),
+    ).fetchone()
+    conn.close()
+
+    assert call_order == ["gate"]
+    assert row == ("needs_fix", None)
 
 
 def test_reconcile_terminal_jobs_json_defers_on_inconclusive_unpushed_branch_check(project_dir, monkeypatch):
