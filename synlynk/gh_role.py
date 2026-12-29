@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 
 from synlynk.charter_schema import KNOWN_ROLES
 from synlynk.dispatch import (
@@ -52,6 +53,32 @@ def run_gh_as_role(
         timeout=timeout,
         cwd=cwd,
         env=env,
+    )
+
+
+def push_as_role(
+    role: str,
+    branch: str | None = None,
+    *,
+    repo_path: str | None = None,
+    remote: str = "origin",
+    force: bool = False,
+    push_args: Sequence[str] = (),
+    owner_approved: bool = False,
+    owner_approval_marker: str | None = None,
+):
+    """Push a branch with a role-scoped token after enforcing merge_authority.push_gate."""
+    from synlynk.push_gate import push_with_role_token
+
+    return push_with_role_token(
+        role,
+        branch,
+        repo_path=repo_path,
+        remote=remote,
+        force=force,
+        push_args=push_args,
+        owner_approved=owner_approved,
+        owner_approval_marker=owner_approval_marker,
     )
 
 

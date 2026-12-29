@@ -1011,6 +1011,18 @@ def _push_worktree_branch_if_needed(
     if not worktree_path or not worktree_branch:
         return False
 
+    from synlynk.push_gate import (
+        _resolve_head_sha_from_git_dir,
+        evaluate_role_push,
+        record_role_push_audit,
+        redact_tokens,
+    )
+
+    decision = evaluate_role_push(worktree_branch, repo_path=worktree_path)
+    if not decision.allowed:
+        print(f"  ⚠ git push refused for {worktree_branch}: {decision.reason}")
+        return False
+
     ahead_count = _git_rev_list_count(worktree_path, f"origin/{worktree_branch}..HEAD")
     should_push = bool(
         (ahead_count is not None and ahead_count > 0)
@@ -1018,6 +1030,9 @@ def _push_worktree_branch_if_needed(
     )
     if not should_push:
         return False
+
+    role_token = (env or {}).get("GH_TOKEN") or (env or {}).get("GITHUB_TOKEN") or ""
+    extra_tokens = [role_token] if role_token else []
 
     try:
         push_result = subprocess.run(
@@ -1031,16 +1046,31 @@ def _push_worktree_branch_if_needed(
         print(f"  ⚠ git push skipped for {worktree_branch}: git binary not available")
         return False
     except Exception as exc:
-        print(f"  ⚠ git push skipped for {worktree_branch}: {exc}")
+        print(f"  ⚠ git push skipped for {worktree_branch}: {redact_tokens(str(exc), extra_tokens)}")
         return False
 
     if push_result.returncode != 0:
-        stderr = (push_result.stderr or "").strip()
+        stderr = redact_tokens((push_result.stderr or "").strip(), extra_tokens)
         print(
             f"  ⚠ git push failed for {worktree_branch}: "
             f"{stderr[:200] if stderr else 'unknown error'}"
         )
         return False
+
+    if role_token and os.path.isdir(os.path.join(worktree_path, ".synlynk")):
+        try:
+            role = (env or {}).get("SYNLYNK_GH_ROLE") or "dev"
+            head_sha = (git_state or {}).get("head_sha") or _resolve_head_sha_from_git_dir(worktree_path)
+            record_role_push_audit(
+                role=role,
+                branch=decision.branch,
+                head_sha=head_sha,
+                repo_path=worktree_path,
+                push_gate=decision.push_gate,
+                extra_tokens=extra_tokens,
+            )
+        except Exception:
+            pass
 
     return True
 
