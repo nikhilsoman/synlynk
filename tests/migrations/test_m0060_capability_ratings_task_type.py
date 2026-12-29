@@ -42,8 +42,8 @@ def _create_legacy_db(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def test_m0059_adds_task_type_and_backfills_via_job_linkage(tmp_path):
-    from synlynk.migrations.m0059_capability_ratings_task_type import MIGRATION
+def test_m0060_adds_task_type_and_backfills_via_job_linkage(tmp_path):
+    from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION
 
     db_path = tmp_path / "state.db"
     conn = _create_legacy_db(db_path)
@@ -144,7 +144,7 @@ def test_m0059_adds_task_type_and_backfills_via_job_linkage(tmp_path):
     conn.close()
 
 
-def test_m0059_is_idempotent_via_runner(tmp_path):
+def test_m0060_is_idempotent_via_runner(tmp_path):
     db_path = tmp_path / "state.db"
     conn = _create_legacy_db(db_path)
     conn.execute("PRAGMA user_version = 58")
@@ -160,7 +160,7 @@ def test_m0059_is_idempotent_via_runner(tmp_path):
     run_pending_migrations(conn)
     run_pending_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 59
+    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 60
     row = conn.execute(
         "SELECT task_type FROM capability_ratings WHERE story_id='s-1'"
     ).fetchone()
@@ -168,8 +168,8 @@ def test_m0059_is_idempotent_via_runner(tmp_path):
     conn.close()
 
 
-def test_m0059_backfills_via_cr_job_id_if_column_present(tmp_path):
-    from synlynk.migrations.m0059_capability_ratings_task_type import MIGRATION
+def test_m0060_backfills_via_cr_job_id_if_column_present(tmp_path):
+    from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION
 
     conn = sqlite3.connect(str(tmp_path / "cr_job_id.db"))
     conn.execute(
@@ -194,8 +194,8 @@ def test_m0059_backfills_via_cr_job_id_if_column_present(tmp_path):
     conn.close()
 
 
-def test_m0059_safe_when_optional_tables_absent(tmp_path):
-    from synlynk.migrations.m0059_capability_ratings_task_type import MIGRATION
+def test_m0060_safe_when_optional_tables_absent(tmp_path):
+    from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION
 
     conn = sqlite3.connect(str(tmp_path / "minimal.db"))
     conn.execute(
@@ -215,7 +215,7 @@ def test_m0059_safe_when_optional_tables_absent(tmp_path):
     conn.close()
 
 
-def test_m0059_vocabulary_matches_policy_json_task_allocation():
+def test_m0060_vocabulary_matches_policy_json_task_allocation():
     from synlynk.routing import valid_task_types
 
     policy_path = Path(__file__).resolve().parents[2] / ".synlynk" / "policy.json"

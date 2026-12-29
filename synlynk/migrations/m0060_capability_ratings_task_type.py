@@ -1,4 +1,4 @@
-"""Migration 59: add task_type column to capability_ratings and backfill via job linkage.
+"""Migration 60: add task_type column to capability_ratings and backfill via job linkage.
 
 Fixes the empty-join defect where synlynk/routing.py queried capability_ratings
 using task types against the discipline column (which holds story disciplines
@@ -183,7 +183,7 @@ def _up(conn: sqlite3.Connection) -> None:
 
 
 MIGRATION = Migration(
-    version=59,
+    version=60,
     name="capability_ratings_task_type",
     up=_up,
 )
