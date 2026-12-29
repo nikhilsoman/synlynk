@@ -97,15 +97,28 @@ def test_maintainer_charter_aligned_with_node_health_and_sla_extensions():
         "worktree_cleanup",
         "policy_sync",
         "sentinel_triage",
-        "release_cut",
         "nightly_worktree_hygiene",
         "cycle_sla_enforcement",
         "node_disk_health",
+        "main_alignment",
+        "branch_cleanup",
+        "install_upgrade",
+        "fleet_upgrade",
+        "drift_reporting",
     }
     assert expected_authorities.issubset(set(file_charter["autonomous_authorities"]))
     assert expected_authorities.issubset(set(default_charter["autonomous_authorities"]))
+    assert "release_cut" not in file_charter["autonomous_authorities"]
+    assert "release_cut" not in default_charter["autonomous_authorities"]
     assert file_charter["autonomous_authorities"] == default_charter["autonomous_authorities"]
     assert file_charter["wake_cycle_sop"] == default_charter["wake_cycle_sop"]
+    assert file_charter["mandate"] == default_charter["mandate"]
+    assert file_charter["escalation_triggers"] == default_charter["escalation_triggers"]
+    assert file_charter["boundaries"] == default_charter["boundaries"]
+    assert file_charter["capability_grants"] == default_charter["capability_grants"]
+    assert file_charter["primary_archetype"] == default_charter["primary_archetype"] == "custodian"
+    assert file_charter["sfia_mapping"] == default_charter["sfia_mapping"]
+    assert "harness_bindings" not in default_charter
 
     sop_text = " ".join(file_charter["wake_cycle_sop"]).lower()
     assert "worktree clean" in sop_text
@@ -113,6 +126,7 @@ def test_maintainer_charter_aligned_with_node_health_and_sla_extensions():
     assert "quarantine" in sop_text or "hygiene" in sop_text
     assert "cycle sla" in sop_text
     assert "disk" in sop_text or "node health" in sop_text
+    assert "sustain grooming" in sop_text
 
     loaded = load_charter("maintainer")
     assert validate_charter(loaded)
