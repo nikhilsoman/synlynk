@@ -478,10 +478,12 @@ def resolve_stable_import_root(fallback: Any = _UNSET) -> Optional[str]:
     """
     override = (os.environ.get("SYNLYNK_STABLE_ROOT") or "").strip()
     if override:
-        return os.path.abspath(os.path.expanduser(override))
+        override = os.path.abspath(os.path.expanduser(override))
+        if (Path(override) / "synlynk" / "__init__.py").is_file():
+            return override
 
     recorded = _read_recorded_stable_root()
-    if recorded:
+    if recorded and (Path(recorded) / "synlynk" / "__init__.py").is_file():
         return recorded
 
     if fallback is _UNSET:

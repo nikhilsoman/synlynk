@@ -64,6 +64,9 @@ def test_resolve_stable_import_root_env_override_wins_over_recorded_and_fallback
     """SYNLYNK_STABLE_ROOT wins over ~/.synlynk/stable_root and fallback for helper and both consumers."""
     override_dir = tmp_path / "override_stable"
     recorded_dir = tmp_path / "recorded_stable"
+    for root in (override_dir, recorded_dir):
+        (root / "synlynk").mkdir(parents=True)
+        (root / "synlynk" / "__init__.py").touch()
     wt_dir = tmp_path / "worktrees" / "job-override"
     (wt_dir / "synlynk").mkdir(parents=True)
     (wt_dir / "synlynk" / "__init__.py").write_text("# wt\n", encoding="utf-8")
@@ -94,6 +97,8 @@ def test_resolve_stable_import_root_uses_recorded_path_read_only(tmp_path, monke
     """When SYNLYNK_STABLE_ROOT is unset, ~/.synlynk/stable_root is read and used by helper and consumers."""
     monkeypatch.delenv("SYNLYNK_STABLE_ROOT", raising=False)
     recorded_dir = tmp_path / "recorded_stable"
+    (recorded_dir / "synlynk").mkdir(parents=True)
+    (recorded_dir / "synlynk" / "__init__.py").touch()
     wt_dir = tmp_path / "worktrees" / "job-recorded"
     (wt_dir / "synlynk").mkdir(parents=True)
     (wt_dir / "synlynk" / "__init__.py").write_text("# wt\n", encoding="utf-8")
@@ -120,6 +125,39 @@ def test_resolve_stable_import_root_uses_recorded_path_read_only(tmp_path, monke
         shim_dir.cleanup()
 
     assert stable_file.read_text(encoding="utf-8") == f"# comment\n{recorded_dir}\n"
+
+
+@pytest.mark.parametrize("override_exists", [False, True])
+def test_invalid_override_falls_through_to_valid_recorded(tmp_path, monkeypatch, override_exists):
+    override = tmp_path / "override"
+    if override_exists:
+        override.mkdir()
+    recorded = tmp_path / "recorded"
+    (recorded / "synlynk").mkdir(parents=True)
+    (recorded / "synlynk" / "__init__.py").touch()
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "stable_root").write_text(str(recorded))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SYNLYNK_STABLE_ROOT", str(override))
+    assert _constants.resolve_stable_import_root(fallback="fallback") == str(recorded)
+
+
+@pytest.mark.parametrize("recorded_exists", [False, True])
+def test_invalid_recorded_root_falls_back(tmp_path, monkeypatch, recorded_exists):
+    recorded = tmp_path / "recorded"
+    if recorded_exists:
+        recorded.mkdir()
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / "stable_root").write_text(str(recorded))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("SYNLYNK_STABLE_ROOT", raising=False)
+    assert _constants.resolve_stable_import_root(fallback="fallback") == "fallback"
+
+
+def test_vizor_service_environment_ignores_missing_override(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("SYNLYNK_STABLE_ROOT", str(tmp_path / "missing"))
+    assert Path(vizor_daemon._service_environment()["PYTHONPATH"]).is_dir()
 
 
 def test_resolve_stable_import_root_warns_once_on_worktree_fallback_and_still_works(
