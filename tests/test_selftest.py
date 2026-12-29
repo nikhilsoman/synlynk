@@ -609,6 +609,72 @@ def test_cli_live_selftest_provisions_probe_data_before_dispatch_and_exec(
     assert "no probe data" not in output
 
 
+def test_live_selftest_scratch_owner_survives_sweep_after_idle(monkeypatch, tmp_path):
+    """gh:#2526: an active live-selftest scratch workspace must survive an
+    orphan-cleanup sweep even after its directory entries go idle past the
+    sweep grace window (the FileNotFoundError mechanism: a sweep deleting a
+    live workspace mid-run under parallel load).
+
+    run_selftest() records a live-PID .owner.json synchronously at startup
+    and the sweep preserves live-PID workspaces at any mtime. This pins that
+    contract end to end: age the finished scratch past the stale threshold,
+    sweep, and require survival. If the owner record regresses, the aged
+    ownerless dir is swept and this test fails.
+    """
+    import json as _json
+    import os as _os
+    import time as _time
+
+    from synlynk import selftest as selftest_mod
+    import synlynk.scheduler as scheduler_mod
+    from synlynk.doctor import cleanup_selftest_workspaces
+
+    monkeypatch.chdir(tmp_path)
+    scratch_workspace = tmp_path / "synlynk-selftest-live"
+
+    class FakeTemporaryDirectory:
+        def __init__(self, *args, **kwargs):
+            scratch_workspace.mkdir(parents=True, exist_ok=True)
+
+        def __enter__(self):
+            return str(scratch_workspace)
+
+        def __exit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr(selftest_mod.tempfile, "TemporaryDirectory", FakeTemporaryDirectory)
+    monkeypatch.setattr(
+        selftest_mod,
+        "COMMAND_TAXONOMY",
+        [entry for entry in selftest_mod.COMMAND_TAXONOMY if entry["command"] in {"dispatch", "exec", "schedule"}],
+    )
+    monkeypatch.setattr(
+        selftest_mod,
+        "dispatch_agent",
+        lambda *args, **kwargs: {"id": "job-selftest", "pid": 1, "fence": None},
+    )
+    monkeypatch.setattr(selftest_mod, "cmd_probe", lambda *, write_fence: None)
+    monkeypatch.setattr(selftest_mod, "exec_command", lambda argv: 0)
+    monkeypatch.setattr(scheduler_mod, "cmd_schedule", lambda execute=True, max_stories=1: None)
+    monkeypatch.setattr(selftest_mod, "_scenario_gh_write_actions", lambda *args: [])
+
+    results = selftest_mod.run_selftest(live=True)
+
+    assert all(result.status == "pass" for result in results)
+    owner = _json.loads((scratch_workspace / ".owner.json").read_text(encoding="utf-8"))
+    assert owner["pid"] == _os.getpid()
+
+    # Simulate a long-running selftest: directory entries idle past the
+    # sweep's stale threshold. Only the live-PID owner record protects it now.
+    stale = _time.time() - 3_601
+    _os.utime(scratch_workspace, (stale, stale))
+
+    removed = cleanup_selftest_workspaces(temp_root=str(tmp_path))
+
+    assert removed == 0
+    assert scratch_workspace.exists()
+
+
 def test_all_paid_commands_have_registered_scenarios():
     from synlynk.selftest import SELFTEST_SCENARIOS
 
