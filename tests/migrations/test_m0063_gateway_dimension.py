@@ -1,13 +1,13 @@
-"""Migration 62: add gateway TEXT column to cost_entries, capability_ratings, harness_quotas."""
+"""Migration 63: add gateway TEXT column to cost_entries, capability_ratings, harness_quotas."""
 
 import sqlite3
 
 from synlynk import db
-from synlynk.migrations.m0062_gateway_dimension import MIGRATION
+from synlynk.migrations.m0063_gateway_dimension import MIGRATION
 from synlynk.migrations.runner import run_pending_migrations
 
 
-def _create_pre_m0062_db(conn: sqlite3.Connection) -> None:
+def _create_pre_m0063_db(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
         CREATE TABLE cost_entries (
@@ -54,10 +54,10 @@ def _create_pre_m0062_db(conn: sqlite3.Connection) -> None:
     )
 
 
-def test_m0062_adds_gateway_and_backfills_native_preserving_existing_rows(tmp_path):
+def test_m0063_adds_gateway_and_backfills_native_preserving_existing_rows(tmp_path):
     db_path = tmp_path / "legacy.db"
     conn = sqlite3.connect(str(db_path))
-    _create_pre_m0062_db(conn)
+    _create_pre_m0063_db(conn)
 
     conn.execute(
         "INSERT INTO cost_entries "
@@ -92,7 +92,7 @@ def test_m0062_adds_gateway_and_backfills_native_preserving_existing_rows(tmp_pa
 
     run_pending_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] >= 62
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 63
 
     for table in ("cost_entries", "capability_ratings", "harness_quotas"):
         cols = {row[1]: row for row in conn.execute(f"PRAGMA table_info({table})")}
@@ -124,7 +124,7 @@ def test_m0062_adds_gateway_and_backfills_native_preserving_existing_rows(tmp_pa
     conn.close()
 
 
-def test_m0062_backfills_null_or_blank_gateway_and_is_idempotent(tmp_path):
+def test_m0063_backfills_null_or_blank_gateway_and_is_idempotent(tmp_path):
     conn = sqlite3.connect(str(tmp_path / "partial.db"))
     conn.executescript(
         """
@@ -167,7 +167,7 @@ def test_m0062_backfills_null_or_blank_gateway_and_is_idempotent(tmp_path):
     conn.close()
 
 
-def test_m0062_safe_when_tables_absent(tmp_path):
+def test_m0063_safe_when_tables_absent(tmp_path):
     conn = sqlite3.connect(str(tmp_path / "empty.db"))
     MIGRATION.up(conn)
     MIGRATION.up(conn)

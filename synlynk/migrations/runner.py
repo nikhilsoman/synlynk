@@ -53,7 +53,8 @@ from synlynk.migrations.m0058_roadmap_arc_releases import MIGRATION as M0058
 from synlynk.migrations.m0059_review_attempts_fallback_pending import MIGRATION as M0059
 from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION as M0060
 from synlynk.migrations.m0061_daemon_jobs_reconcile_skipped import MIGRATION as M0061
-from synlynk.migrations.m0062_gateway_dimension import MIGRATION as M0062
+from synlynk.migrations.m0062_repair_cost_entries_pr_number import MIGRATION as M0062
+from synlynk.migrations.m0063_gateway_dimension import MIGRATION as M0063
 from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
@@ -63,7 +64,7 @@ MIGRATIONS: list[Migration] = [
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
-    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062,
+    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062, M0063,
 ]
 
 
@@ -90,7 +91,7 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         # These migrations avoid executescript, so their schema changes,
         # version markers, and history entries can be committed atomically.
         # Earlier migrations predate this contract and may use executescript.
-        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version, M0051.version, M0052.version, M0059.version, M0061.version, M0062.version}:
+        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version, M0051.version, M0052.version, M0059.version, M0061.version, M0062.version, M0063.version}:
             with write_transaction(conn):
                 migration.up(conn)
                 conn.execute(f"PRAGMA user_version = {migration.version}")

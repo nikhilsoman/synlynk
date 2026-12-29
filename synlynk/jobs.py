@@ -5228,6 +5228,13 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
         conn.commit()
     return repaired
 
+def _dispatch_cost_pr_number(log_text: str) -> int | None:
+    from synlynk.verify_effects import extract_transcript_gh_evidence
+
+    number = extract_transcript_gh_evidence(log_text).get("pr_number")
+    return int(number) if number else None
+
+
 def _ensure_daemon_job_cost_entry(
     job_id: str,
     agent: str,
@@ -5245,10 +5252,12 @@ def _ensure_daemon_job_cost_entry(
     get_db = _pkg("_get_db")
     if owns_conn:
         if not get_db:
+            print(f"cost capture failed for {job_id}: _get_db unavailable", file=sys.stderr)
             return False
         try:
             conn = get_db()
-        except Exception:
+        except Exception as exc:
+            print(f"cost capture failed for {job_id}: {exc}", file=sys.stderr)
             return False
     try:
         row = conn.execute(
@@ -5264,7 +5273,8 @@ def _ensure_daemon_job_cost_entry(
             existing = conn.execute(
                 "SELECT 1 FROM cost_entries_effective WHERE job_id=?", (job_id,)
             ).fetchone()
-        except Exception:
+        except sqlite3.Error as exc:
+            _mark_daemon_job_cost_missing(conn, job_id, f"{type(exc).__name__}: {exc}")
             return False
         if existing:
             return False
@@ -5308,6 +5318,7 @@ def _ensure_daemon_job_cost_entry(
                 job_id=job_id,
                 harness=agent or "",
                 turn_breakdown=turn_breakdown,
+                pr_number=_dispatch_cost_pr_number(log_text),
             )
             try:
                 recorded = conn.execute(
@@ -5324,7 +5335,6 @@ def _ensure_daemon_job_cost_entry(
         except CostAttributionMismatch:
             raise
         except Exception as exc:
-            print(f"  ⚠ cost capture failed for {job_id}: {exc}")
             _mark_daemon_job_cost_missing(conn, job_id, f"{type(exc).__name__}: {exc}")
             return False
     finally:
@@ -5337,6 +5347,7 @@ def _ensure_daemon_job_cost_entry(
 
 def _mark_daemon_job_cost_missing(conn, job_id: str, reason: str) -> None:
     """Record why a terminal daemon job has no cost ledger row."""
+    print(f"cost capture failed for {job_id}: {reason}", file=sys.stderr)
     try:
         conn.execute(
             "UPDATE daemon_jobs SET cost_missing_reason=? "
@@ -6759,9 +6770,10 @@ def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
                         job_id=job_id,
                         harness=agent,
                         turn_breakdown=turn_breakdown,
+                        pr_number=_dispatch_cost_pr_number(log_text),
                     )
                 except Exception as exc:
-                    print(f"  ⚠ update_costs failed for {job_id}: {exc}")
+                    print(f"cost capture failed for {job_id}: {exc}", file=sys.stderr)
                     _ensure_daemon_job_cost_entry(
                         job_id, agent, story_id, log_text, conn=conn
                     )

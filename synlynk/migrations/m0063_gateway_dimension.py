@@ -1,4 +1,4 @@
-"""Migration 62: add gateway TEXT column to cost_entries, capability_ratings, harness_quotas.
+"""Migration 63: add gateway TEXT column to cost_entries, capability_ratings, harness_quotas.
 
 Implements D4 / T2 (gh:#6184): introduces the gateway dimension on the cost,
 capability-rating, and quota tables, defaulting and backfilling existing rows
@@ -46,7 +46,7 @@ def _up(conn: sqlite3.Connection) -> None:
 
 
 MIGRATION = Migration(
-    version=62,
+    version=63,
     name="gateway_dimension",
     up=_up,
 )
