@@ -555,3 +555,28 @@ def test_gh_write_verified_rejects_actor_or_sha_mismatch(monkeypatch):
         "pr:1038", expect="review_posted", since="2026-08-18T10:00:00Z",
         expect_author="qa", expected_sha="abc",
     ) is False
+
+
+def test_gh_write_verified_captures_stderr_on_nonzero_exit(monkeypatch):
+    def fake_run(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd, 1, stdout="", stderr="synlynk gh refused: CLAUDECODE set"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr("synlynk.gh_verify.time.sleep", lambda seconds: None)
+    evidence = {}
+    result = gh_write_verified(
+        "pr:6328",
+        expect="review_posted",
+        since="2026-12-29T06:10:00Z",
+        evidence=evidence,
+    )
+    assert result is None
+    assert evidence["attempts"]
+    first = evidence["attempts"][0]
+    assert first["returncode"] == 1
+    assert first["stderr"] == "synlynk gh refused: CLAUDECODE set"
+    assert "synlynk gh refused" in first["raw"]
+    assert evidence["stderr"] == "synlynk gh refused: CLAUDECODE set"
+    assert evidence["returncode"] == 1

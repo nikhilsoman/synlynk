@@ -88,7 +88,12 @@ def github_branch_effect_verified(
         return None
     if result.returncode != 0:
         if evidence is not None:
-            evidence["github_branch_check"] = {"matched": None, "raw": result.stderr or result.stdout}
+            evidence["github_branch_check"] = {
+                "matched": None,
+                "raw": result.stderr or result.stdout,
+                "returncode": result.returncode,
+                "stderr": result.stderr,
+            }
         return None
     try:
         rows = json.loads(result.stdout or "[]")
@@ -216,9 +221,13 @@ def _verify_pr_opened_for_issue(
         return None
     if result.returncode != 0:
         if evidence is not None:
-            evidence.setdefault("attempts", []).append(
-                {"raw": result.stderr or result.stdout, "fallback": "linked-issue", "matched": None}
-            )
+            evidence.setdefault("attempts", []).append({
+                "raw": result.stderr or result.stdout,
+                "fallback": "linked-issue",
+                "matched": None,
+                "returncode": result.returncode,
+                "stderr": result.stderr,
+            })
         return None
     try:
         rows = json.loads(result.stdout or "[]")
@@ -332,11 +341,20 @@ def gh_write_verified(
             except (json.JSONDecodeError, ValueError):
                 payload = None
             if evidence is not None:
-                evidence["attempts"].append({
-                    "raw": result.stdout,
+                attempt_record = {
+                    "raw": result.stdout if result.returncode == 0 else (result.stdout or result.stderr),
                     "reviews": (payload or {}).get(field) if isinstance(payload, dict) else None,
                     "matched": None,
-                })
+                }
+                if result.returncode != 0:
+                    attempt_record["returncode"] = result.returncode
+                    attempt_record["stderr"] = result.stderr
+                    evidence["returncode"] = result.returncode
+                    evidence["stderr"] = result.stderr
+                else:
+                    evidence.pop("returncode", None)
+                    evidence.pop("stderr", None)
+                evidence["attempts"].append(attempt_record)
         if payload is None:
             if expect == "pr_open" and kind == "pr":
                 linked = _verify_pr_opened_for_issue(
@@ -512,6 +530,8 @@ def cross_branch_pr_effect_verified(
         if evidence is not None:
             evidence["github_unknown"] = True
             evidence["raw"] = result.stderr or result.stdout
+            evidence["returncode"] = result.returncode
+            evidence["stderr"] = result.stderr
         return None
     try:
         payload = json.loads(result.stdout or "{}")

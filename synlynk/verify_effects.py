@@ -17,6 +17,7 @@ from synlynk.jobs import (
     STATUS_FAILED_NOOP_DENIED,
     STATUS_FAILED_VERIFICATION,
     STATUS_FAILED,
+    STATUS_PENDING_VERIFICATION,
 )
 from synlynk.gh_verify import (
     cross_branch_pr_effect_verified,
@@ -41,17 +42,49 @@ class EffectVerificationResult:
     evidence: Dict[str, Any] = field(default_factory=dict)
 
 
-def extract_transcript_gh_evidence(log_text: Optional[str]) -> Dict[str, Any]:
+def _contract_pr_number(target: Optional[str]) -> Optional[str]:
+    """Extract a pull request number from a job contract target string."""
+    if not target:
+        return None
+    text = str(target).strip()
+    match = re.match(r"^(?:pr:)?#?(\d+)$", text, re.IGNORECASE)
+    if match:
+        return match.group(1)
+    url_match = re.search(r"/pull/(\d+)", text)
+    if url_match:
+        return url_match.group(1)
+    return None
+
+
+def extract_transcript_gh_evidence(
+    log_text: Optional[str],
+    target: Optional[str] = None,
+) -> Dict[str, Any]:
     """Scrape log text for positive GitHub review, merge, PR creation, comment, or close evidence."""
     if not log_text:
         return {}
     res: Dict[str, Any] = {}
-    review_match = re.search(r"(?:Approved pull request #(\d+)|gh pr review\s+(\d+)\s+.*--approve)", log_text, re.IGNORECASE)
+    review_match = re.search(
+        r"(?:Approved (?:pull request|PR)\s+\*{0,2}#(\d+)\*{0,2}"
+        r"|gh pr review\s+#?(\d+)\s+[^\n]*--approve"
+        r"|gh pr review\s+--approve\s+#?(\d+))",
+        log_text,
+        re.IGNORECASE,
+    )
     if review_match:
         res["review_approved"] = True
-        pr_num = review_match.group(1) or review_match.group(2)
+        pr_num = review_match.group(1) or review_match.group(2) or review_match.group(3)
         if pr_num:
             res["pr_number"] = pr_num
+    else:
+        contract_pr = _contract_pr_number(target)
+        if contract_pr and re.search(
+            r"\bgh pr review\b[^\n]*\s--approve(?=\s|$|[`'\".;,)])",
+            log_text,
+            re.IGNORECASE,
+        ):
+            res["review_approved"] = True
+            res["pr_number"] = contract_pr
 
     merge_match = re.search(r"(?:Merged #(\d+)|Squash and merge pull request #(\d+)|gh pr merge\s+(\d+))", log_text, re.IGNORECASE)
     if merge_match:
@@ -351,10 +384,23 @@ def verify_job_effects(
         kwargs.setdefault("evidence", evidence)
         gh_ok = gh_write_verified(**kwargs)
 
-        if not gh_ok and log_text:
-            transcript_ev = extract_transcript_gh_evidence(log_text)
+        if gh_ok is not True and log_text:
+            transcript_target = kwargs.get("target") or cross_branch_pr
+            contract_pr = _contract_pr_number(transcript_target)
+            transcript_ev = extract_transcript_gh_evidence(
+                log_text, target=transcript_target
+            )
             expect_norm = (kwargs.get("expect") or expected_gh_effect or "").strip().lower()
-            if (expect_norm in ("review_posted", "review") or task_class_norm == "review" or transcript_ev.get("review_approved")) and transcript_ev.get("review_approved"):
+            pr_matches_contract = (
+                not contract_pr
+                or not transcript_ev.get("pr_number")
+                or transcript_ev.get("pr_number") == contract_pr
+            )
+            if (
+                (expect_norm in ("review_posted", "review") or task_class_norm == "review" or transcript_ev.get("review_approved"))
+                and transcript_ev.get("review_approved")
+                and pr_matches_contract
+            ):
                 evidence.update(transcript_ev)
                 return EffectVerificationResult(
                     verified=True,
@@ -400,7 +446,16 @@ def verify_job_effects(
                     reason="GitHub target close verified from job transcript confirmation",
                 )
 
-        if not gh_ok:
+        if gh_ok is None:
+            return EffectVerificationResult(
+                verified=False,
+                status=STATUS_PENDING_VERIFICATION,
+                gh_verified=None,
+                reason="Expected GitHub effect verification is unknown; pending confirmation",
+                evidence=evidence,
+            )
+
+        if gh_ok is False:
             # ALREADY_DONE only applies to a true noop: no local commits, and
             # the task class is gh_write/review (already guaranteed by this
             # branch) -- a job that committed work must not be reclassified as

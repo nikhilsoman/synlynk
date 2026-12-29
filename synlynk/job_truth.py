@@ -15,6 +15,8 @@ from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Any, Iterable, Mapping
 
+from synlynk import gh_verify
+
 
 class TriState(str, Enum):
     TRUE = "true"
@@ -166,7 +168,7 @@ def build_github_effect_contract(
     deadline_seconds = int(verification_deadline_seconds)
     if deadline_seconds < 0:
         raise ValueError("verification_deadline_seconds must be non-negative")
-    deadline_base = _parse_utc(started_at) if started_at else datetime.now(timezone.utc)
+    deadline_base = _parse_utc(started_at, naive_as="local") if started_at else datetime.now(timezone.utc)
     return {
         "contract_id": f"contract-{uuid.uuid4().hex}",
         "job_id": job_id,
@@ -487,11 +489,11 @@ def _stable_evidence_id(job_id: str, kind: str, event_id: str) -> str:
     return f"evidence-{kind}-{digest[:32]}"
 
 
-def _parse_utc(value: str) -> datetime:
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+def _parse_utc(value: str, *, naive_as: str = "utc") -> datetime:
+    parsed = gh_verify._parse_iso8601(value, naive_as=naive_as)
+    if parsed is None:
+        raise ValueError(f"invalid ISO8601 timestamp: {value!r}")
+    return parsed
 
 
 def _deadline_has_expired(value: str | None) -> bool:

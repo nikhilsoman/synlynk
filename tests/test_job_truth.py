@@ -83,6 +83,31 @@ def test_contract_persists_utc_verification_deadline():
     assert stored["verification_deadline_at"] == "2026-10-03T10:05:00+00:00"
 
 
+def test_contract_parses_naive_started_at_as_local_time(monkeypatch):
+    from datetime import timedelta, timezone
+
+    monkeypatch.setattr(
+        "synlynk.gh_verify._naive_local_tz",
+        lambda: timezone(timedelta(hours=5, minutes=30)),
+    )
+    contract = build_github_effect_contract(
+        "job-89332dd2",
+        operation="review",
+        target="pr:6328",
+        expected_actor="synlynk-synlynk-qa[bot]",
+        started_at="2026-12-29T11:40:00",
+    )
+    assert contract["verification_deadline_at"] == "2026-12-29T06:15:00+00:00"
+
+    conn = db()
+    stored = ensure_effect_contract(conn, {
+        "id": "job-89332dd2-db", "requires_gh_write": True,
+        "gh_write_expect": "review_posted", "gh_write_target": "pr:6328",
+        "gh_write_author": "synlynk-synlynk-qa[bot]", "started_at": "2026-12-29T11:40:00",
+    })
+    assert stored["verification_deadline_at"] == "2026-12-29T06:15:00+00:00"
+
+
 def test_legacy_null_deadline_remains_unknown():
     contract = legacy_unknown_contract("legacy", started_at="2026-10-03T10:00:00+00:00")
     assert contract["verification_deadline_at"] is None
