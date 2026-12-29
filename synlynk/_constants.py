@@ -1,8 +1,11 @@
 """Shared constants used across synlynk modules."""
 
 from importlib.metadata import PackageNotFoundError, version as _package_version
+import logging
 import os
 from pathlib import Path
+import threading
+from typing import Any, Optional
 
 
 def _load_version() -> str:
@@ -433,6 +436,78 @@ def augment_path_for_harnesses(existing_path: str | None = None) -> str:
             parts.append(candidate)
 
     return os.pathsep.join(parts)
+
+
+_import_root_logger = logging.getLogger(__name__)
+_UNSET = object()
+_WARNED_WORKTREE_ROOTS: set[str] = set()
+_WARN_LOCK = threading.Lock()
+
+
+def _default_import_root() -> str:
+    import synlynk
+
+    return str(Path(synlynk.__file__).resolve().parent.parent)
+
+
+def _read_recorded_stable_root() -> Optional[str]:
+    """Read a recorded stable import root from ~/.synlynk/stable_root without writing."""
+    stable_file = Path(os.path.expanduser("~/.synlynk")) / "stable_root"
+    try:
+        if not stable_file.is_file():
+            return None
+        raw = stable_file.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    for line in raw.splitlines():
+        candidate = line.strip()
+        if candidate and not candidate.startswith("#"):
+            return os.path.abspath(os.path.expanduser(candidate))
+    return None
+
+
+def resolve_stable_import_root(fallback: Any = _UNSET) -> Optional[str]:
+    """Resolve a worktree-independent synlynk import root.
+
+    Precedence:
+    1. Explicit ``SYNLYNK_STABLE_ROOT`` environment override.
+    2. Recorded stable install path in ``~/.synlynk/stable_root`` (read-only).
+    3. Caller-supplied ``fallback`` (or the running ``synlynk`` package root).
+       If the fallback path contains a ``/worktrees/`` segment, log a clear
+       warning once and still return it.
+    """
+    override = (os.environ.get("SYNLYNK_STABLE_ROOT") or "").strip()
+    if override:
+        override = os.path.abspath(os.path.expanduser(override))
+        if (Path(override) / "synlynk" / "__init__.py").is_file():
+            return override
+
+    recorded = _read_recorded_stable_root()
+    if recorded and (Path(recorded) / "synlynk" / "__init__.py").is_file():
+        return recorded
+
+    if fallback is _UNSET:
+        resolved: Optional[str] = _default_import_root()
+    elif callable(fallback):
+        resolved = fallback()
+    else:
+        resolved = fallback
+
+    if resolved:
+        normalized = resolved.replace("\\", "/")
+        if "/worktrees/" in normalized:
+            with _WARN_LOCK:
+                should_warn = normalized not in _WARNED_WORKTREE_ROOTS
+                if should_warn:
+                    _WARNED_WORKTREE_ROOTS.add(normalized)
+            if should_warn:
+                _import_root_logger.warning(
+                    "Resolved synlynk import root %r is inside an ephemeral worktree "
+                    "(/worktrees/); set SYNLYNK_STABLE_ROOT or record a durable path in "
+                    "~/.synlynk/stable_root to avoid ModuleNotFoundError after pruning.",
+                    resolved,
+                )
+    return resolved
 
 
 # Graphify versions whose output schema the graph adapter has been verified against.
