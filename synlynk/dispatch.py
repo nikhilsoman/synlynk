@@ -3250,30 +3250,32 @@ def _render_task_receipt_instruction(
     task_sha256: Optional[str], harness: Optional[str] = None
 ) -> str:
     """Returns a prompt-prepend block instructing the agent to echo the
-    task digest as its literal first output line (see #720 receipt protocol).
+    task digest (see #720 receipt protocol).
 
-    For a harness in :data:`_FINAL_RESULT_RECEIPT_HARNESSES` the block also
-    asks for the same line in the final response, as supplementary final-only
-    evidence.  ``harness=None`` keeps the legacy text, so a caller that does
-    not know the harness never opts a harness in by accident.
+    For a harness in :data:`_FINAL_RESULT_RECEIPT_HARNESSES`, a text-only first
+    turn ends ``claude --print`` with no work done, so the prompt asks the
+    agent to do the task normally and include the marker as a complete line in
+    its final response instead of printing it as its very first output.
+    ``harness=None`` and every other harness keep the legacy first-output text,
+    so a caller that does not know the harness never opts a harness in by
+    accident.
     """
     if not task_sha256:
         return ""
-    block = (
+    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
+        return (
+            "## Task Receipt (required)\n"
+            "Do the task normally, and put this exact line as a complete line "
+            "in your final response:\n"
+            f"SYNLYNK_TASK_RECEIVED: {task_sha256}\n\n"
+        )
+    return (
         "## Task Receipt (required)\n"
         "Before doing anything else, print this exact line as your very "
         "first output:\n"
         f"SYNLYNK_TASK_RECEIVED: {task_sha256}\n"
-        "Then proceed with the task below.\n"
+        "Then proceed with the task below.\n\n"
     )
-    if harness in _FINAL_RESULT_RECEIPT_HARNESSES:
-        block += (
-            "Also repeat that exact line as a complete line in your final "
-            "response, so it survives terminal-only structured capture. The "
-            "final-result copy is recorded as final-only evidence and does not "
-            "replace the first-output line above.\n"
-        )
-    return block + "\n"
 
 
 def _render_instruction_receipt_instruction(
