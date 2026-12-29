@@ -497,15 +497,25 @@ def test_legacy_task_receipt_check_is_unchanged_by_this_work():
 OTHER_HARNESSES = ["codex", "agy", "grok", "local", "muse", None]
 
 
-def test_task_receipt_prompt_keeps_first_output_and_adds_final_result_request():
+def test_task_receipt_prompt_for_claude_uses_final_response_only():
     import synlynk.dispatch as dispatch_mod
 
-    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
+    claude_text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
 
-    assert "very first output" in text
-    assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in text
-    assert "final" in text.lower()
-    assert "complete line" in text.lower()
+    assert f"SYNLYNK_TASK_RECEIVED: {GOOD}" in claude_text
+    assert "final" in claude_text.lower()
+    assert "complete line" in claude_text.lower()
+    assert "very first output" not in claude_text
+    assert "before doing anything else" not in claude_text.lower()
+
+    default_text = dispatch_mod._render_task_receipt_instruction(GOOD, harness=None)
+    assert default_text == (
+        "## Task Receipt (required)\n"
+        "Before doing anything else, print this exact line as your very "
+        "first output:\n"
+        f"SYNLYNK_TASK_RECEIVED: {GOOD}\n"
+        "Then proceed with the task below.\n\n"
+    )
 
 
 def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_request():
@@ -519,13 +529,6 @@ def test_instruction_receipt_prompt_keeps_legacy_lines_and_adds_final_result_req
     assert "SYNLYNK_INSTRUCTION_VERSION: none" in text
     assert "`$SYNLYNK_INSTRUCTION_RECEIPT_FILE`" in text
     assert "final" in text.lower()
-
-
-def test_prompt_does_not_claim_final_result_proves_first_output():
-    import synlynk.dispatch as dispatch_mod
-
-    text = dispatch_mod._render_task_receipt_instruction(GOOD, harness="claude")
-    assert "does not replace" in text.lower()
 
 
 @pytest.mark.parametrize("harness", OTHER_HARNESSES)

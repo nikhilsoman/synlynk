@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS capability_ratings (
     pr_number             INTEGER,
     ed25519_sig           TEXT,
     requested_harness     TEXT,
+    task_type             TEXT,
     ts                    TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
