@@ -870,3 +870,85 @@ def test_refresh_github_tokens_uses_product_scoped_apps_dir(tmp_path, monkeypatc
 
     assert (product_apps_dir / "dev.token.json").exists()
     assert not (repo_apps_dir / "dev.token.json").exists()
+
+
+@pytest.mark.parametrize("daemon_cls", [WatchDaemon, SynlynkDaemon])
+def test_run_loop_refreshes_tokens_on_first_iteration_then_waits_for_interval(
+    tmp_path, monkeypatch, daemon_cls
+):
+    monkeypatch.chdir(tmp_path)
+
+    import http.server as _http_server
+    import threading
+    import synlynk.quota_capture as quota_capture_mod
+
+    now = [1_700_000_000.0]
+    sleeps = []
+    refresh_times = []
+
+    def fake_time():
+        return now[0]
+
+    def fake_sleep(seconds):
+        sleeps.append(seconds)
+        if len(sleeps) == 1:
+            now[0] += 30.0
+        elif len(sleeps) == 2:
+            now[0] += 30.0
+        elif len(sleeps) == 3:
+            now[0] += 3000.0
+        else:
+            raise KeyboardInterrupt()
+
+    monkeypatch.setattr(daemon_mod.time, "time", fake_time)
+    monkeypatch.setattr(daemon_mod.time, "sleep", fake_sleep)
+    monkeypatch.setattr(
+        daemon_mod,
+        "_pkg",
+        lambda name, default=None: {
+            "load_config": lambda: {"watch_interval_seconds": 30},
+            "set_state": lambda _state: None,
+        }.get(name, default),
+    )
+
+    if daemon_cls is SynlynkDaemon:
+        class FakeServer:
+            allow_reuse_address = False
+
+            def __init__(self, addr, handler):
+                pass
+
+            def serve_forever(self):
+                return None
+
+        monkeypatch.setattr(_http_server, "HTTPServer", FakeServer)
+        monkeypatch.setattr(daemon_mod.local_http_auth, "ensure_local_token", lambda: None)
+        monkeypatch.setattr(daemon_mod, "_reconcile_daemon_jobs", lambda: None)
+        monkeypatch.setattr(daemon_mod, "_dispatch_ready_jobs", lambda max_parallel=4: 0)
+        monkeypatch.setattr(daemon_mod, "_current_repo_revision", lambda _root: None)
+        monkeypatch.setattr(quota_capture_mod, "poll_once", lambda: None)
+
+    daemon = daemon_cls()
+    daemon.token_refresh_interval_seconds = 3000
+    monkeypatch.setattr(daemon, "_get_mtimes", lambda _path: {})
+    monkeypatch.setattr(daemon, "_refresh_github_tokens", lambda: refresh_times.append(now[0]))
+
+    if daemon_cls is WatchDaemon:
+        monkeypatch.setattr(daemon, "_check_graph_staleness_and_refresh", lambda: None)
+        monkeypatch.setattr(daemon, "_check_auto_update_and_upgrade", lambda: None)
+    else:
+        daemon._context_lock = threading.Lock()
+        monkeypatch.setattr(daemon, "_run_capability_watch_tick", lambda _cfg: None)
+        monkeypatch.setattr(daemon, "_run_quota_calibration_tick", lambda _cfg: None)
+        monkeypatch.setattr(daemon, "_record_heartbeat", lambda: None)
+        monkeypatch.setattr(daemon, "_maybe_run_autonomy_pass", lambda _launched: None)
+
+    try:
+        daemon._run_loop()
+    except KeyboardInterrupt:
+        pass
+
+    # Pre-loop refresh (0s), immediate refresh on first iteration (+30s),
+    # skipped on second iteration (+60s), and refreshed again once 50 min elapses (+3060s).
+    assert refresh_times == [1_700_000_000.0, 1_700_000_030.0, 1_700_003_060.0]
+
