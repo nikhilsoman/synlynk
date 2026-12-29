@@ -1454,6 +1454,7 @@ def _read_policy_migrated_fields(policy: dict | None = None) -> dict:
         "story_classification": {"method": "heuristic"},
         "qa_gate_mode": "block-only",
         "sentinel": {
+            "max_lines": 2000,
             "dedup_window_seconds": 86400,
             "active_ttl_seconds": {"CRITICAL": 180 * 86400, "WARN": 180 * 86400, "INFO": 180 * 86400},
         },

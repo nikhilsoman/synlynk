@@ -1,8 +1,78 @@
 import subprocess
 import sys
+import time
+from datetime import datetime, timezone
 from unittest.mock import patch
 
 from synlynk.sentinel import _extract_verified_by_ci
+
+
+def test_sla_alert_identity_tracks_goal_and_stage(tmp_path):
+    from synlynk.sentinel import _iter_sentinel_alerts, _write_sentinel_alert
+
+    path = str(tmp_path / "sentinel.md")
+    for goal, stage, hours in [
+        ("goal-a", "review", 25), ("goal-a", "review", 26),
+        ("goal-b", "review", 26), ("goal-a", "merge", 26),
+    ]:
+        _write_sentinel_alert(
+            "WARN", "CYCLE_SLA_BREACHED",
+            f"Goal {goal} breached {stage} SLA ({hours}.0h > 24.0h)", path,
+        )
+    alerts = _iter_sentinel_alerts(path, active_only=False)
+    assert len(alerts) == 3
+    assert [alert["occurrences"] for alert in alerts] == [2, 1, 1]
+    assert "(26.0h > 24.0h)" in alerts[0]["message"]
+
+
+def test_sentinel_write_compacts_at_configured_limit(tmp_path, monkeypatch):
+    from synlynk.sentinel import _write_sentinel_alert
+
+    monkeypatch.setattr("synlynk.load_config", lambda: {"sentinel": {"max_lines": 5}})
+    path = tmp_path / "sentinel.md"
+    path.write_text("# Sentinel Alerts\n" + "malformed row\n" * 10)
+    _write_sentinel_alert("WARN", "EXAMPLE", "new alert", str(path))
+    assert "malformed row" not in path.read_text()
+    assert "new alert" in path.read_text()
+
+
+def test_sentinel_cap_keeps_updated_alert_and_other_codes_match_full_message(tmp_path, monkeypatch):
+    from synlynk.sentinel import _format_sentinel_alert, _iter_sentinel_alerts, _write_sentinel_alert
+
+    monkeypatch.setattr("synlynk.load_config", lambda: {"sentinel": {"max_lines": 4}})
+    path = tmp_path / "sentinel.md"
+    now = datetime.now(timezone.utc)
+    path.write_text("# Sentinel Alerts\n" + "".join(
+        _format_sentinel_alert("WARN", "EXAMPLE", f"count={count}", 1, now, now)
+        for count in range(3)
+    ))
+    _write_sentinel_alert("WARN", "EXAMPLE", "count=0", str(path))
+    assert len(path.read_text().splitlines()) == 4
+    alerts = _iter_sentinel_alerts(str(path), active_only=False)
+    assert [(alert["message"], alert["occurrences"]) for alert in alerts] == [
+        ("count=2", 1), ("count=0", 2),
+    ]
+
+
+def test_sentinel_write_compacts_large_sla_fixture_quickly(tmp_path):
+    from synlynk.sentinel import _format_sentinel_alert, _write_sentinel_alert
+
+    path = tmp_path / "sentinel.md"
+    now = datetime.now(timezone.utc)
+    code = "CYCLE_SLA_BREACHED"
+    path.write_text("# Sentinel Alerts\n" + "".join(
+        _format_sentinel_alert(
+            "WARN", code, f"Goal goal-a breached review SLA ({hours}.0h > 24.0h)",
+            1, now, now,
+        )
+        for hours in range(25, 20025)
+    ))
+    start = time.monotonic()
+    result = _write_sentinel_alert(
+        "WARN", code, "Goal goal-a breached review SLA (20025.0h > 24.0h)", str(path),
+    )
+    assert time.monotonic() - start < 1
+    assert result["occurrences"] == 20001
 
 
 def _run_result(stdout="", stderr="", returncode=0):

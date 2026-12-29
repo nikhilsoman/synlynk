@@ -99,6 +99,28 @@ def test_qa_gate_sentinel_health_green_on_ansi_wrapped_empty_json():
         assert _qa_gate_sentinel_health("owner", "repo") is True
 
 
+def test_qa_gate_sentinel_health_green_with_trailing_diagnostic():
+    stdout = _SENTINEL_ISSUES_NONE_ANSI + "Stall check extended for job job-123\n"
+    with patch("subprocess.run", return_value=_mock_gh_issue_list(stdout)):
+        assert _qa_gate_sentinel_health("owner", "repo") is True
+
+
+@pytest.mark.parametrize(
+    "stdout,returncode,expected",
+    [
+        ('\x1b[32m[{"status":"completed","conclusion":"success"}]\x1b[0m\nDiagnostic', 0, True),
+        ('[{"status":"completed","conclusion":"success"}]', 1, None),
+        ("garbage", 0, None),
+    ],
+)
+def test_qa_gate_ci_status_parses_run_list_json(stdout, returncode, expected):
+    with patch("subprocess.run", side_effect=[
+        _mock_gh_issue_list("qa-gate\tpending"),
+        _mock_gh_issue_list(stdout, returncode),
+    ]):
+        assert _qa_gate_ci_status(worktree_branch="feature") is expected
+
+
 def test_qa_gate_sentinel_health_uses_supported_issue_list_flags():
     with patch("subprocess.run", return_value=_mock_gh_issue_list(_SENTINEL_ISSUES_NONE)) as mock_run:
         assert _qa_gate_sentinel_health("owner", "repo") is True
@@ -115,8 +137,9 @@ def test_qa_gate_sentinel_health_none_when_gh_errors():
         assert _qa_gate_sentinel_health("owner", "repo") is None
 
 
-def test_qa_gate_sentinel_health_none_on_malformed_json():
-    with patch("subprocess.run", return_value=_mock_gh_issue_list("not json")):
+@pytest.mark.parametrize("stdout", ["not json", ""])
+def test_qa_gate_sentinel_health_none_on_malformed_json(stdout):
+    with patch("subprocess.run", return_value=_mock_gh_issue_list(stdout)):
         assert _qa_gate_sentinel_health("owner", "repo") is None
 
 
