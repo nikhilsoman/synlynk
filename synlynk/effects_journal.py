@@ -174,7 +174,19 @@ def _read_json(gh, args):
     result = gh(args, capture_output=True)
     if result.returncode != 0:
         raise Refused(f"GitHub verification failed for {' '.join(args[:2])}")
-    return json.loads(result.stdout)
+    stdout = result.stdout
+    if isinstance(stdout, str):
+        # The dispatch watchdog can emit a standalone diagnostic in the
+        # captured stream. Keep the remaining output subject to strict JSON
+        # parsing so partial or multiple payloads still fail verification.
+        stdout = "\n".join(
+            line for line in stdout.split("\n")
+            if not line.lstrip().startswith(("Stall check extended for job ", "Stall check:"))
+        )
+    try:
+        return json.loads(stdout)
+    except (TypeError, ValueError) as exc:
+        raise Refused(f"GitHub verification returned malformed JSON: {exc}") from exc
 
 
 def read_pr(gh, repo, selector=None):
@@ -183,12 +195,15 @@ def read_pr(gh, repo, selector=None):
         args.extend([str(selector), "--repo", repo])
     args.extend(["--json", "number,state,headRefOid,files,mergeStateStatus,headRepository,headRefName"])
     row = _read_json(gh, args)
-    return {"target": pr_target(repo, row["number"]), "number": row["number"],
-            "state": row["state"], "revision": row["headRefOid"],
-            "merge_state": row.get("mergeStateStatus"),
-            "source_repo": (row.get("headRepository") or {}).get("nameWithOwner"),
-            "source_branch": row.get("headRefName"),
-            "paths": tuple(file["path"] for file in row["files"])}
+    try:
+        return {"target": pr_target(repo, row["number"]), "number": row["number"],
+                "state": row["state"], "revision": row["headRefOid"],
+                "merge_state": row.get("mergeStateStatus"),
+                "source_repo": (row.get("headRepository") or {}).get("nameWithOwner"),
+                "source_branch": row.get("headRefName"),
+                "paths": tuple(file["path"] for file in row["files"])}
+    except (KeyError, TypeError) as exc:
+        raise Refused(f"GitHub PR view response missing expected field: {exc}") from exc
 
 
 def pr_target(repo, number):
