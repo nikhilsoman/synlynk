@@ -14,10 +14,11 @@ import tempfile
 import threading
 import time
 import traceback as _traceback
-from typing import NamedTuple, Optional
+from typing import Mapping, NamedTuple, Optional
 
 from synlynk._lazy import pkg as _pkg
 from synlynk.context import generate_context
+from synlynk.gh_shim import HARNESS_ENV_KEYS
 from synlynk.jobs import _dispatch_ready_jobs, _reconcile_daemon_jobs
 from synlynk.scheduler import _autonomy_pass, _autonomy_pass_interval_seconds
 from synlynk.sentinel import _write_sentinel_alert, log_telemetry_event
@@ -261,6 +262,36 @@ def _process_matches_workspace(pid: int, workspace_root: str) -> bool:
     return False
 
 
+def _is_gh_shim_path_entry(entry: str) -> bool:
+    """Return whether a PATH entry is a synlynk ``gh`` shim directory."""
+    normalized = os.path.normpath(os.path.expanduser(entry or ""))
+    if not normalized:
+        return False
+    parent, name = os.path.split(normalized)
+    return name == "gh-shim" and os.path.basename(parent) == ".synlynk"
+
+
+def _sanitized_daemon_child_env(env: Mapping[str, str]) -> dict:
+    """Return *env* with harness markers and the ``gh`` shim stripped (gh:#6135).
+
+    The daemon runs its own ``gh pr view`` verification calls. When it was
+    re-execed from a harness session it inherited that session's harness marker
+    (``CLAUDECODE`` and friends) plus ``~/.synlynk/gh-shim`` on ``PATH``, so the
+    shim refused every verification call with ``rc=1`` and empty stdout, and
+    genuinely-reviewed jobs were settled ``failed_verification``.
+
+    Role credentials that dispatch injects per job (``GH_TOKEN``,
+    ``SYNLYNK_GH_ROLE``, ...) are deliberately preserved — only the harness
+    markers and the shim ``PATH`` entry are removed.
+    """
+    sanitized = {k: v for k, v in env.items() if k not in HARNESS_ENV_KEYS}
+    path = sanitized.get("PATH")
+    if path:
+        entries = [e for e in path.split(os.pathsep) if not _is_gh_shim_path_entry(e)]
+        sanitized["PATH"] = os.pathsep.join(entries)
+    return sanitized
+
+
 def _daemonize_via_reexec(entry_point: str, logfile: str, cwd: Optional[str] = None) -> None:
     """Spawn a detached child process running a module-level entry point.
 
@@ -281,7 +312,7 @@ def _daemonize_via_reexec(entry_point: str, logfile: str, cwd: Optional[str] = N
     module_path, func_name = entry_point.rsplit(".", 1)
     code = f"from {module_path} import {func_name}; {func_name}()"
     log = open(logfile, "a")
-    env = {**os.environ, "_SYNLYNK_DAEMON_CHILD": "1"}
+    env = {**_sanitized_daemon_child_env(os.environ), "_SYNLYNK_DAEMON_CHILD": "1"}
     env["SYNLYNK_DAEMON_WORKSPACE_ROOT"] = cwd
     subprocess.Popen(
         [sys.executable, "-c", code],

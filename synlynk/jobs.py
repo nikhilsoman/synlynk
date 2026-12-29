@@ -5460,6 +5460,65 @@ def _transcript_evidence_matches_target(
     return False
 
 
+def _job_verification_log_candidates(conn, job_id: str) -> list:
+    """Return transcript paths to try for *job_id*, most authoritative first.
+
+    ``daemon_jobs.log_path`` points inside the dispatch worktree, which is
+    removed as soon as the job settles, so verification used to conclude "no
+    transcript" for every cleaned-up job (gh:#6135). Fall back to the durable
+    copy recorded by ``_preserve_job_log_before_worktree_removal`` and then to
+    the central ``<workspace>/.synlynk/logs/<job_id>.log``.
+    """
+    candidates = []
+    try:
+        row = conn.execute(
+            "SELECT log_path, log_file_durable FROM daemon_jobs WHERE job_id=?",
+            (job_id,),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        # Pre-migration schema without log_file_durable.
+        try:
+            row = conn.execute(
+                "SELECT log_path FROM daemon_jobs WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+        except Exception:
+            row = None
+    except Exception:
+        row = None
+    for value in list(row or []):
+        if value:
+            candidates.append(str(value))
+
+    # Central per-workspace log directory. job_id is only trusted as a single
+    # safe path component (same guard as the durable-copy writer).
+    if job_id and _SAFE_LOG_JOB_ID_RE.match(job_id):
+        try:
+            from synlynk.daemon import _daemon_state_path
+
+            central_dir = _daemon_state_path("logs")
+            central = os.path.join(central_dir, f"{job_id}.log")
+            if _path_contained_in(central_dir, central) is not None:
+                candidates.append(central)
+        except Exception:
+            pass
+    return candidates
+
+
+def _read_job_transcript_for_verification(conn, job_id: str) -> Optional[str]:
+    """Read the first readable transcript for *job_id*, or None."""
+    for path in _job_verification_log_candidates(conn, job_id):
+        try:
+            if path and os.path.isfile(path):
+                with open(path, "r", errors="replace") as handle:
+                    text = handle.read()
+                if text:
+                    return text
+        except Exception:
+            continue
+    return None
+
+
 def _apply_gh_write_verification(
     conn, job_id: str, requires_gh_write, gh_write_target: Optional[str], status: str,
     since: Optional[str] = None, expect_author: Optional[str] = None,
@@ -5513,16 +5572,7 @@ def _apply_gh_write_verification(
 
     if verified is not True:
         if log_text is None and conn is not None and job_id:
-            try:
-                row = conn.execute(
-                    "SELECT log_path FROM daemon_jobs WHERE job_id=?",
-                    (job_id,),
-                ).fetchone()
-                if row and row[0] and os.path.exists(row[0]):
-                    with open(row[0], "r", errors="replace") as f:
-                        log_text = f.read()
-            except Exception:
-                pass
+            log_text = _read_job_transcript_for_verification(conn, job_id)
         if log_text:
             from synlynk.verify_effects import extract_transcript_gh_evidence
             transcript_ev = extract_transcript_gh_evidence(log_text)
@@ -5581,7 +5631,11 @@ def _terminal_status_after_verification(
 ) -> tuple:
     """Use an explicit terminal label after the bounded unknown window."""
     if requires_gh_write and verified_str == "unknown":
-        return STATUS_FAILED_VERIFICATION, exit_code if exit_code not in (None, 0) else 1
+        # An unverified GitHub effect is a labelling problem, not a process
+        # failure: a job that genuinely exited 0 keeps exit 0 (gh:#6135).
+        # Only a missing exit signal is normalized to 1.
+        resolved_exit = 0 if exit_code == 0 else (exit_code if exit_code is not None else 1)
+        return STATUS_FAILED_VERIFICATION, resolved_exit
     return status, exit_code
 
 
