@@ -12,11 +12,62 @@ Section 2.
 import logging
 import sqlite3
 import json
+from pathlib import Path
 from statistics import median
 from typing import Optional
 
 SAMPLE_SIZE_FLOOR = 5
 EXPLORATION_SPEND_CAP_USD = 10.0
+
+# Exact keys of overrides.dev_authority.task_allocation in .synlynk/policy.json.
+TASK_ALLOCATION_VOCABULARY = frozenset({
+    "calibration",
+    "implement",
+    "test",
+    "css",
+    "templates",
+    "content",
+    "subpages",
+    "canvas",
+    "js",
+    "infra",
+    "refactor",
+    "cli-plumbing",
+    "review",
+    "gh_write",
+    "pm",
+    "brainstorm",
+    "architecture-review",
+    "deploy",
+})
+
+
+def valid_task_types(policy_path: Optional[str] = None) -> frozenset[str]:
+    """Return the allowed task_type vocabulary from policy.json's task_allocation."""
+    candidates = []
+    if policy_path is not None:
+        candidates.append(Path(policy_path))
+    else:
+        candidates.append(Path(".synlynk/policy.json"))
+        candidates.append(Path(__file__).resolve().parent.parent / ".synlynk" / "policy.json")
+
+    for candidate in candidates:
+        try:
+            policy = json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, TypeError, ValueError):
+            continue
+        if not isinstance(policy, dict):
+            continue
+        allocation = (
+            (policy.get("overrides") or {})
+            .get("dev_authority", {})
+            .get("task_allocation")
+        )
+        if not isinstance(allocation, dict) or not allocation:
+            allocation = (policy.get("dev_authority") or {}).get("task_allocation")
+        if isinstance(allocation, dict) and allocation:
+            return frozenset(str(key) for key in allocation.keys() if key)
+    return TASK_ALLOCATION_VOCABULARY
 SCORE_COST_DIVISOR = {
     "implement": 50.0,
     "test": 50.0,
@@ -76,6 +127,8 @@ def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int
     columns = {
         row[1] for row in conn.execute("PRAGMA table_info(capability_ratings)").fetchall()
     }
+    if "task_type" not in columns:
+        return 0
     source_filter = (
         " AND (signal_source IS NULL OR signal_source != 'baseline_seed')"
         if "signal_source" in columns
@@ -83,7 +136,7 @@ def _sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int
     )
     row = conn.execute(
         "SELECT COUNT(*) FROM capability_ratings "
-        "WHERE agent=? AND discipline=?" + source_filter,
+        "WHERE agent=? AND task_type=?" + source_filter,
         (harness, task_type),
     ).fetchone()
     return int(row[0]) if row else 0
@@ -183,20 +236,23 @@ class LiveQueryRouter:
         def col_or_null(name: str) -> str:
             return name if name in cols else f"NULL AS {name}"
 
-        query = (
-            f"SELECT {col_or_null('pr_review_cycles')}, "
-            f"{col_or_null('dispatch_rework')}, "
-            f"{col_or_null('micro_rework')}, "
-            f"{col_or_null('duration_vs_estimate')}, "
-            f"{col_or_null('correct')} "
-            f"FROM capability_ratings WHERE agent=? AND discipline=?"
-        )
-        ratings = {}
-        for harness in eligible_harnesses:
-            ratings[harness] = conn.execute(
-                query,
-                (harness, task_type),
-            ).fetchall()
+        if "task_type" not in cols:
+            ratings = {harness: [] for harness in eligible_harnesses}
+        else:
+            query = (
+                f"SELECT {col_or_null('pr_review_cycles')}, "
+                f"{col_or_null('dispatch_rework')}, "
+                f"{col_or_null('micro_rework')}, "
+                f"{col_or_null('duration_vs_estimate')}, "
+                f"{col_or_null('correct')} "
+                f"FROM capability_ratings WHERE agent=? AND task_type=?"
+            )
+            ratings = {}
+            for harness in eligible_harnesses:
+                ratings[harness] = conn.execute(
+                    query,
+                    (harness, task_type),
+                ).fetchall()
 
         def impute(values_by_harness: dict[str, list[float]], label: str) -> dict[str, float]:
             observed = {h: median(values) for h, values in values_by_harness.items() if values}
