@@ -212,3 +212,38 @@ def test_pr_publish_compares_staged_paths_before_github_send(ledger, mode, monke
         with pytest.raises(Refused, match="path reservation"):
             run_managed_pr(ledger, *identity, args, gh, git=git)
         assert not published
+
+
+def test_read_pr_fails_closed_on_malformed_gh_stdout():
+    """A stall-check diagnostic mixed into gh's stdout must not crash the gate.
+
+    If gh's stdout is not valid JSON at all, read_pr must raise Refused
+    (fail closed) rather than letting json.JSONDecodeError escape.
+    """
+    from synlynk.effects_journal import Refused, read_pr
+
+    def gh(args, *, capture_output=True):
+        return subprocess.CompletedProcess(
+            args, 0, "Stall check: job-abc123 still running\n", ""
+        )
+
+    with pytest.raises(Refused, match="malformed JSON"):
+        read_pr(gh, "owner/repo", selector=501)
+
+
+def test_read_pr_fails_closed_on_json_missing_expected_fields():
+    """Valid JSON that is missing the fields gh normally returns must also fail closed.
+
+    This covers the case where gh's stdout parses successfully but the
+    payload isn't the expected PR-view shape (e.g. it got clobbered by
+    another command's JSON output sharing the same stdout stream).
+    """
+    from synlynk.effects_journal import Refused, read_pr
+
+    def gh(args, *, capture_output=True):
+        return subprocess.CompletedProcess(
+            args, 0, json.dumps({"reviews": []}), ""
+        )
+
+    with pytest.raises(Refused, match="missing expected field"):
+        read_pr(gh, "owner/repo", selector=501)
