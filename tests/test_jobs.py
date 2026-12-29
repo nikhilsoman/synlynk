@@ -3606,7 +3606,7 @@ def test_ensure_daemon_job_cost_entry_skips_when_present(project_dir):
     conn.close()
 
 
-def test_terminal_job_marks_missing_cost_when_update_costs_is_a_noop(project_dir, monkeypatch):
+def test_terminal_job_marks_missing_cost_when_update_costs_is_a_noop(project_dir, monkeypatch, capsys):
     """A terminal job must explain an absent row instead of silently looking free."""
     import synlynk as sl
     import synlynk.jobs as jobs_mod
@@ -3637,6 +3637,31 @@ def test_terminal_job_marks_missing_cost_when_update_costs_is_a_noop(project_dir
     conn.close()
     assert cost_count == 0
     assert row[0] == "update_costs returned without a cost_entries row"
+    assert f"cost capture failed for {job_id}" in capsys.readouterr().err
+
+
+def test_dispatch_cost_capture_persists_pr(project_dir, monkeypatch):
+    import synlynk as sl
+    from synlynk.jobs import _ensure_daemon_job_cost_entry
+
+    monkeypatch.setattr(sl, "_is_migrated", lambda: True)
+    monkeypatch.setattr(sl, "_generate_costs_md", lambda: None)
+    monkeypatch.setattr(sl, "_dr_sync", lambda *_: None)
+    conn = sl._get_db()
+    try:
+        conn.execute(
+            "INSERT INTO daemon_jobs (job_id, agent, task, status, priority, depends_on, enqueued_at) "
+            "VALUES ('job-cost-pr', 'codex', 't', 'done', 5, '[]', '2026-08-09T12:00:00')"
+        )
+        conn.commit()
+        assert _ensure_daemon_job_cost_entry(
+            "job-cost-pr", "codex", None, "https://github.com/example/repo/pull/123", conn=conn
+        )
+        assert conn.execute(
+            "SELECT pr_number FROM cost_entries WHERE job_id='job-cost-pr'"
+        ).fetchone()[0] == 123
+    finally:
+        conn.close()
 
 
 def test_reconcile_daemon_jobs_emits_job_terminal_cost_recorded_true(project_dir, monkeypatch):
