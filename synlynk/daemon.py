@@ -1861,6 +1861,13 @@ class SynlynkDaemon(WatchDaemon):
                 pass
             return
 
+        try:  # gh:#6176 stack dump when the heartbeat goes stale
+            from synlynk.daemon_stall_dump import start_stall_watchdog
+            start_stall_watchdog(self.pidfile.replace(".pid", ".heartbeat"),
+                                 os.path.dirname(self.pidfile))
+        except Exception:
+            _traceback.print_exc()
+
         config = _pkg("load_config")()
         max_parallel = config.get("max_parallel", 4)
         interval = config.get("watch_interval_seconds", 30)
