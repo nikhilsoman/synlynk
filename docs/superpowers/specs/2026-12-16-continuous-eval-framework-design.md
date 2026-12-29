@@ -1,6 +1,6 @@
 # Continuous Eval Framework: Trajectory, Autonomy, and Promotion Evidence
 
-**Status:** draft for owner review (2026-12-16). Not approved. No code until approved.
+**Status:** Approved (decision dec-e55e8857, panel codex + claude, 2026-12-16). Plan: `docs/superpowers/plans/2026-12-29-continuous-eval-framework-phase1.md`.
 **Tracking:** design for deliverables 3 and 4 of epic gh:#2547 (Harness velocity / RSI loops); velocity recovery parent gh:#5926.
 **Phases:** this spec fully specifies Phase 1 (decisions A and B). Phases 2 and 3 (decisions C and D) are scoped here and get their own specs.
 
