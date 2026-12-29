@@ -1937,7 +1937,7 @@ def test_check_job_stall_uses_review_timeout_without_changing_default(
         assert job["status"] == "running"
 
 
-def test_check_job_stall_extends_timeout_when_gh_write_verified_true(project_dir, monkeypatch, tmp_path):
+def test_check_job_stall_extends_timeout_when_gh_write_verified_true(project_dir, monkeypatch, tmp_path, capsys):
     import os
     import time as _time
     import synlynk.dispatch as dispatch_mod
@@ -1955,6 +1955,12 @@ def test_check_job_stall_extends_timeout_when_gh_write_verified_true(project_dir
     stalled = dispatch_mod._check_job_stall(job, {"stall_timeout_minutes": 30}, str(tmp_path / "sentinel.md"))
     assert stalled is False
     assert job["status"] == "running"
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == (
+        "  Stall check extended for job job-abc123: gh-write target issue:701 "
+        "verified delivered (ground truth).\n"
+    )
 
 
 def test_check_job_stall_kills_when_gh_write_verified_false(project_dir, monkeypatch, tmp_path):
