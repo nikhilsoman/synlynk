@@ -12,7 +12,7 @@ Dispatch clusters on one or two harnesses while subscription quota on others exp
 
 **Update 2026-12-29:** D8 (the agent loop is a plug-in) is DECIDED by the owner; see section 5 and the conversation comments 2026-12-29 (1 to 3 of 3). The Aider question is answered there.
 
-**D7 and D8 are DECIDED** (owner, 2026-12-29). Remaining: the owner approves the spec and plan. No code before approval.
+**D7 and D8 are DECIDED** (owner, 2026-12-29). The owner approved the spec and plan as written on 2026-12-29; the D8 loop dimension is a follow-up story (T9), not a change to T2.
 
 ## Evidence (last 14 days, canonical state.db)
 - Cost rows by harness: one harness carries about 52% of volume; the highest-quality harness carries about 26%.
@@ -128,7 +128,7 @@ pressure      = headroom_frac / max(time_frac, EPS)
 
 Full per-question comparison (subscription pricing, review independence, build size, measurement clarity, throughput risk, reversibility) is in comment 2 of 3 below.
 
-**Effect on the plan.** T2 keeps the `gateway` column and adds a `loop` column beside it. T8 persists local probes as gateways. `local` and `openrouter` stop being harnesses. D7 option 1 stays recommended. Moving toward A on any model needs measured evidence under the existing 5-sample rule.
+**Effect on the plan.** T2 stays gateway-only; the `loop` column and the (loop, gateway, model) target key land later as T9, after T2. T8 persists local probes as gateways. `local` and `openrouter` stop being harnesses. D7 option 1 stays recommended. Moving toward A on any model needs measured evidence under the existing 5-sample rule.
 
 **Conversation record (comments on this issue).** [Aider question and approaches A to E](https://github.com/nikhilsoman/synlynk/issues/6184#issuecomment-8170810343); [1 of 3, can we drop the vendor loops](https://github.com/nikhilsoman/synlynk/issues/6184#issuecomment-8171337178); [2 of 3, SWOT A versus D](https://github.com/nikhilsoman/synlynk/issues/6184#issuecomment-8171337783); [3 of 3, D8 recorded](https://github.com/nikhilsoman/synlynk/issues/6184#issuecomment-8171338344).
 
@@ -159,4 +159,4 @@ Status: **DECIDED** (owner)
 - [ ] E. Other (write in).
 
 ## Next
-Owner approves spec + plan (D1-D8 are decided). Then: one combined docs PR (spec + plan + `decide --record` record) per policy, GOVERNS-linked stories for T0-T8, and no code before that approval.
+Spec and plan approved (owner, 2026-12-29). Then: this docs PR merges, GOVERNS-linked stories T0-T9 are created, and no code starts before that.
