@@ -50,6 +50,7 @@ from synlynk.migrations.m0055_sweep_run_findings import MIGRATION as M0055
 from synlynk.migrations.m0056_sweep_eligibility import MIGRATION as M0056
 from synlynk.migrations.m0057_planning import MIGRATION as M0057
 from synlynk.migrations.m0058_roadmap_arc_releases import MIGRATION as M0058
+from synlynk.migrations.m0059_review_attempts_fallback_pending import MIGRATION as M0059
 from synlynk.wal_ledger import write_transaction
 
 # Static, explicitly-imported registry. Append future Migration entries here
@@ -59,7 +60,7 @@ MIGRATIONS: list[Migration] = [
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
-    M0053, M0054, M0055, M0056, M0057, M0058,
+    M0053, M0054, M0055, M0056, M0057, M0058, M0059,
 ]
 
 
