@@ -7032,7 +7032,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 override=override,
                 override_wip=override_wip,
                 admission=admission,
-                create_story=True,
+                create_story=not story_validated,
             )
 
     if local_pilot_receipt:
