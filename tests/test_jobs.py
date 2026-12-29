@@ -1285,6 +1285,92 @@ def test_reconcile_jobs_dead_pid_warns_but_does_not_fail_when_activity_present(t
     assert reconciled["status"] == "unpushed_branch"
 
 
+@pytest.mark.parametrize("reap_mode", ["waitpid", "dead_pid"])
+def test_reconcile_jobs_finalizes_unpushed_commits_before_effect_verification(
+    tmp_path, monkeypatch, reap_mode
+):
+    monkeypatch.chdir(tmp_path)
+    import synlynk
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setattr(synlynk, "_inspect_worktree_git_state", jobs_mod._inspect_worktree_git_state)
+
+    worktree = tmp_path / "wt-unpushed"
+    worktree.mkdir()
+    subprocess.run(["git", "init", "-q", str(worktree)], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.email", "t@t.com"], check=True)
+    subprocess.run(["git", "-C", str(worktree), "config", "user.name", "t"], check=True)
+    (worktree / "README.md").write_text("hello")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "init"], check=True)
+    base_sha = subprocess.run(
+        ["git", "-C", str(worktree), "rev-parse", "HEAD"],
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    subprocess.run(["git", "-C", str(worktree), "checkout", "-q", "-b", "dispatch/codex/job-unpushed"], check=True)
+    (worktree / "feature.py").write_text("x = 1\n")
+    subprocess.run(["git", "-C", str(worktree), "add", "."], check=True)
+    subprocess.run(["git", "-C", str(worktree), "commit", "-q", "-m", "local commit"], check=True)
+
+    task_text = "implement feature"
+    task_digest = hashlib.sha256(task_text.encode("utf-8")).hexdigest()
+    log_path = tmp_path / ".synlynk" / "logs" / "job-unpushed.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    log_path.write_text(f"SYNLYNK_TASK_RECEIVED: {task_digest}\nCommitted locally.\n")
+    if reap_mode == "dead_pid":
+        (log_path.parent / "job-unpushed.log.exit").write_text("0")
+
+    synlynk._save_jobs([
+        {
+            "id": "job-unpushed",
+            "agent": "codex",
+            "story_id": "story-unpushed",
+            "task": task_text,
+            "pid": 99999999,
+            "log_file": str(log_path),
+            "worktree_path": str(worktree),
+            "worktree_branch": "dispatch/codex/job-unpushed",
+            "base_sha": base_sha,
+            "started_at": "2026-08-07T19:00:00",
+            "ended_at": None,
+            "status": "running",
+            "exit_code": None,
+        }
+    ])
+
+    call_order = []
+    real_gate = jobs_mod._apply_dispatch_gate
+    real_verify = jobs_mod._enforce_job_effect_verification
+
+    def tracked_gate(job):
+        call_order.append("gate")
+        return real_gate(job)
+
+    def fake_finalize(job, git_state):
+        call_order.append("finalize")
+
+    def tracked_verify(job, git_state, sentinel_path):
+        call_order.append("verify")
+        return real_verify(job, git_state, sentinel_path)
+
+    monkeypatch.setattr(jobs_mod, "_apply_dispatch_gate", tracked_gate)
+    monkeypatch.setattr(jobs_mod, "_finalize_completed_worktree_job", fake_finalize)
+    monkeypatch.setattr(jobs_mod, "_enforce_job_effect_verification", tracked_verify)
+
+    if reap_mode == "waitpid":
+        monkeypatch.setattr(jobs_mod.os, "waitpid", lambda pid, opts: (pid, 0))
+    else:
+        monkeypatch.setattr(jobs_mod.os, "kill", lambda *a, **kw: (_ for _ in ()).throw(ProcessLookupError()))
+
+    synlynk._reconcile_jobs()
+
+    reconciled = next(job for job in synlynk._load_jobs() if job["id"] == "job-unpushed")
+    assert call_order == ["gate", "finalize", "verify"]
+    assert reconciled["status"] == "unpushed_branch"
+
+
 def test_apply_dispatch_gate_downgrades_status_on_suite_failure(project_dir, monkeypatch):
     import synlynk
     import synlynk.jobs as jobs_mod
