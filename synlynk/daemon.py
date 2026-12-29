@@ -107,6 +107,20 @@ def _current_repo_revision(repo_dir: Optional[str] = None) -> Optional[str]:
     return None
 
 
+def _quota_poll_interval_seconds() -> int:
+    """How often the daemon captures quota, from the capture overlay (T0).
+
+    Read per tick rather than cached at startup so changing the interval does
+    not require a daemon restart. Falls back to the capture module's own
+    default if it cannot be imported.
+    """
+    try:
+        from synlynk.quota_capture import load_poll_interval_seconds
+        return load_poll_interval_seconds()
+    except Exception:  # pragma: no cover - defensive
+        return 900
+
+
 def _daemon_lock_path(pidfile: str) -> str:
     """Return the exclusive-lock path sibling to a daemon pidfile (#349)."""
     return pidfile + ".lock"
@@ -2009,7 +2023,10 @@ class SynlynkDaemon(WatchDaemon):
                     except Exception:
                         _traceback.print_exc()
                     last_token_refresh = time.time()
-                if time.time() - last_quota_poll >= 900:
+                # T0 (gh:#6184): poll on the *configured* interval. A hardcoded
+                # 900s here would silently contradict a tighter configured
+                # staleness TTL, leaving every snapshot permanently stale.
+                if time.time() - last_quota_poll >= _quota_poll_interval_seconds():
                     try:
                         from synlynk.quota_capture import poll_once
                         poll_once()
