@@ -72,8 +72,12 @@ def test_cmd_migrate_locks_all_four_generated_docs(tmp_path, monkeypatch):
     subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
     subprocess.run(["git", "config", "user.email", "test@test.local"], cwd=repo, check=True)
 
+    # gh:#6086: plain mkdir in this per-test unique repo dir (repo, HOME,
+    # DB_PATH and registry are all per-test isolated, so no rerun or xdist
+    # worker can share it). A FileExistsError here means a genuine directory
+    # collision and must fail loudly instead of silently merging stale docs.
     docs = repo / "project-docs"
-    docs.mkdir(parents=True, exist_ok=True)
+    docs.mkdir()
     (docs / "todo.md").write_text("# Tasks\n- [ ] Task 1\n")
     (docs / "roadmap.md").write_text("# Roadmap\n## v0.1.0\n")
     (docs / "memory.md").write_text("# Memory\n## Section\nContent\n")
