@@ -61,6 +61,7 @@ DEFAULT_WORKSPACE_POLICY: Dict[str, Any] = {
             "can_merge": ["qa"],
             "require_non_authoring_review": True,
             "review_fallback": "same_identity_comment_checklist",
+            "push_gate": "push",
         },
         "sub_floor_exploration_mode": "observe",
         "conductor_authority": ["claude", "agy", "codex", "grok"],
@@ -232,7 +233,27 @@ def load_policy(repo_path: str, workspace_name: str = None) -> Dict[str, Any]:
             else:
                 merged[key] = value
 
+    merge_auth = dict(merged.get("merge_authority") or {})
+    raw_push_gate = merge_auth.get("push_gate")
+    if repo_raw:
+        repo_merge_auth = (repo_raw.get("overrides") or {}).get("merge_authority")
+        if isinstance(repo_merge_auth, dict) and "push_gate" in repo_merge_auth:
+            raw_push_gate = repo_merge_auth.get("push_gate")
+    merge_auth["push_gate"] = raw_push_gate if raw_push_gate in PUSH_GATE_VALUES else "push"
+    merged["merge_authority"] = merge_auth
+
     return merged
+
+
+PUSH_GATE_VALUES = ("push", "merge")
+
+
+def get_push_gate(repo_path: Optional[str] = None, workspace_name: str = None) -> str:
+    """Return merge_authority.push_gate ('push' or 'merge'), defaulting to 'push'."""
+    resolved_repo = repo_path if repo_path is not None else os.getcwd()
+    policy = load_policy(repo_path=resolved_repo, workspace_name=workspace_name)
+    value = (policy.get("merge_authority") or {}).get("push_gate")
+    return value if value in PUSH_GATE_VALUES else "push"
 
 
 def get_human_authority_role(repo_path: str, workspace_name: str = None) -> str:

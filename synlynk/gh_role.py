@@ -55,6 +55,32 @@ def run_gh_as_role(
     )
 
 
+def push_as_role(
+    role: str,
+    branch: str | None = None,
+    *,
+    repo_path: str | None = None,
+    remote: str = "origin",
+    force: bool = False,
+    push_args: tuple[str, ...] = (),
+    owner_approved: bool = False,
+    owner_approval_marker: str | None = None,
+):
+    """Push a branch with a role-scoped token after enforcing merge_authority.push_gate."""
+    from synlynk.push_gate import push_with_role_token
+
+    return push_with_role_token(
+        role,
+        branch,
+        repo_path=repo_path,
+        remote=remote,
+        force=force,
+        push_args=push_args,
+        owner_approved=owner_approved,
+        owner_approval_marker=owner_approval_marker,
+    )
+
+
 def cmd_gh(role: str, gh_args: list) -> int:
     """Execute `gh` with the role App token. Fail closed if none is cached."""
     if not role:
