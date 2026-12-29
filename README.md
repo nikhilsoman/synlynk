@@ -16,7 +16,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 **v0.41.6:** Registry safety, non-destructive surface bindings, and Muse calibration: `synlynk` refuses unsafe temp, root, and worktree registry paths, preserves user surface configs, lands Muse calibration tooling and coverage, and stabilizes CI and flaky tests.
 
 <!-- test-count:start -->
-8940 tests collected.
+8942 tests collected.
 <!-- test-count:end -->
 
 ## Install
