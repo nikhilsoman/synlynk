@@ -25,6 +25,11 @@ PLANNED_MARKERS = (
 )
 COMMANDS_START = "<!-- commands:start -->"
 COMMANDS_END = "<!-- commands:end -->"
+TEST_COUNT_START = "<!-- test-count:start -->"
+TEST_COUNT_END = "<!-- test-count:end -->"
+_TEST_COUNT_BLOCK_RE = re.compile(
+    re.escape(TEST_COUNT_START) + r".*?" + re.escape(TEST_COUNT_END), re.DOTALL
+)
 _VERSION_BADGE_RE = re.compile(r"badge/version-(\d+\.\d+\.\d+)", re.IGNORECASE)
 _TEST_BADGE_RE = re.compile(
     r"tests-(\d+)(?:%20|\s)+(passing|collected)", re.IGNORECASE
@@ -76,6 +81,10 @@ def parse_waivers(items: Optional[Sequence[str]]) -> Dict[str, str]:
             raise ValueError(f"--waive {check}= requires a non-empty reason")
         waivers[check] = reason
     return waivers
+
+
+def _generated_test_count_section(count: int) -> str:
+    return f"{TEST_COUNT_START}\n{count} tests collected.\n{TEST_COUNT_END}"
 
 
 def collect_pytest_test_count(root: str) -> Optional[int]:
@@ -346,6 +355,25 @@ def validate_readme_for_release(
     if collected_test_count is None:
         collected_test_count = collect_pytest_test_count(root)
 
+    if TEST_COUNT_START in text or TEST_COUNT_END in text:
+        block = _TEST_COUNT_BLOCK_RE.search(text)
+        expected_count = (
+            collected_test_count if enforce_collected_count_equality
+            else _unique_claim(collected_claims)
+        )
+        if (
+            text.count(TEST_COUNT_START) != 1
+            or text.count(TEST_COUNT_END) != 1
+            or block is None
+            or (
+                expected_count is not None
+                and block.group() != _generated_test_count_section(expected_count)
+            )
+        ):
+            findings.append(ReadmeFinding(
+                "test_count", "README generated test-count block is out of sync.",
+            ))
+
     if collected_test_count is None:
         findings.append(
             ReadmeFinding(
@@ -611,6 +639,9 @@ def sync_readme_for_release(
     content = _VERSION_BADGE_RE.sub(f"badge/version-{ver_clean}", content)
 
     if collected_count is not None:
+        content = _TEST_COUNT_BLOCK_RE.sub(
+            _generated_test_count_section(collected_count), content
+        )
         content = _TEST_BADGE_RE.sub(f"tests-{collected_count}%20collected", content)
         content = re.sub(
             r"\b\d+\s+tests\s+(?:passing|collected)\b",
