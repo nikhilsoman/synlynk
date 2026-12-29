@@ -694,7 +694,7 @@ class WatchDaemon:
         self._refresh_github_tokens()
         self._check_graph_staleness_and_refresh()
         self._check_auto_update_and_upgrade()
-        last_token_refresh = time.time()
+        last_token_refresh = 0.0
         while True:
             time.sleep(interval)
             current_mtimes = self._get_mtimes("project-docs")
@@ -1872,7 +1872,7 @@ class SynlynkDaemon(WatchDaemon):
             self._refresh_github_tokens()
         except Exception:
             _traceback.print_exc()
-        last_token_refresh = time.time()
+        last_token_refresh = 0.0
         last_quota_poll = 0.0
         while True:
             try:
