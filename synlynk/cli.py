@@ -3530,6 +3530,8 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "dispatch":
         _warn_deprecated_harness_flag(cli_tokens)
         known_agents = sorted(HARNESS_CAPABILITY_BASELINES)
+        requested_harness = args.agent
+        dispatch_model = args.model
         try:
             resolved_agent_id = None
             if getattr(args, "as_agent", None):
@@ -3603,6 +3605,18 @@ def _dispatch_command(argv=None) -> None:
                     db.close()
             else:
                 local_pilot_receipt = None
+            if (
+                dispatch_model and args.agent and requested_harness in (None, "auto")
+                and not local_pilot_receipt
+            ):
+                from synlynk.models import valid_harness_model_ids
+
+                if dispatch_model not in valid_harness_model_ids(args.agent):
+                    print(
+                        f"  Model '{dispatch_model}' is unavailable for '{args.agent}'; "
+                        "resolving a model for the selected harness."
+                    )
+                    dispatch_model = None
             if _effective_task_type == "review" and not getattr(args, "task_type", None):
                 print(
                     "  info: inferred task_type=review from task text "
@@ -3675,7 +3689,7 @@ def _dispatch_command(argv=None) -> None:
                                  task_type=_effective_task_type,
                                  task_type_explicit=bool(getattr(args, "task_type", None)),
                                  model_tier=getattr(args, "model_tier", None),
-                                 model=getattr(args, "model", None),
+                                 model=dispatch_model,
                                  effort=getattr(args, "effort", None),
                                  task_domain=getattr(args, "task_domain", None),
                                  criticality=getattr(args, "criticality", 1.0),

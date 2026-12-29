@@ -526,6 +526,41 @@ def test_cli_dispatch_reports_deferred_job_without_assuming_started_pid(
     assert "dispatched  PID" not in output
 
 
+@pytest.mark.parametrize("harness_args", [["auto"], []])
+def test_cli_dispatch_uses_selected_harness_model(
+    project_dir, monkeypatch, harness_args
+):
+    import synlynk as sl
+    import synlynk.cli as cli_mod
+
+    monkeypatch.setattr(
+        "synlynk.dispatch._resolve_dispatch_agent", lambda *a, **kw: "codex"
+    )
+    monkeypatch.setattr(
+        "synlynk.dispatch._infer_dispatch_defaults",
+        lambda *a, **kw: {
+            "harness": "codex", "role": "dev", "worktree": "full",
+            "permission_profile": "default",
+        },
+    )
+    monkeypatch.setattr(
+        "synlynk.models.valid_harness_model_ids", lambda *a, **kw: ["gpt-5.3-codex"]
+    )
+
+    def dispatch(harness, task, **kwargs):
+        assert harness == "codex"
+        assert kwargs["model"] is None
+        return {"deferred": True, "job_id": "job-model"}
+
+    monkeypatch.setattr(sl, "dispatch_agent", dispatch)
+    monkeypatch.setattr(
+        "sys.argv",
+        ["synlynk", "dispatch", *harness_args, "--task", "inspect logs",
+         "--model", "claude-sonnet-4-6"],
+    )
+    cli_mod.main()
+
+
 def test_cli_dispatch_dry_run_empty_task_fails_closed_before_preview(project_dir, monkeypatch, capsys):
     import synlynk as sl
     import synlynk.cli as cli_mod
