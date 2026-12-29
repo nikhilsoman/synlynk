@@ -7376,7 +7376,10 @@ def test_reconcile_daemon_jobs_does_not_relabel_settled_done_when_gh_verificatio
     ).fetchone()
     conn2.close()
     assert row[0] == "failed_verification"
-    assert row[1] == 1
+    # An unverified GitHub effect is a labelling problem, not a process failure:
+    # the job genuinely exited 0, so exit_code is preserved rather than
+    # rewritten to a fabricated 1 (gh:#6135).
+    assert row[1] == 0
     assert row[2] == "unknown"
 
 
