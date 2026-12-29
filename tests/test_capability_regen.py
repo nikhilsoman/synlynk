@@ -11,7 +11,7 @@ def _db(path):
     conn.executescript(
         """
         CREATE TABLE capability_ratings (
-            agent TEXT NOT NULL, discipline TEXT NOT NULL, correct INTEGER
+            agent TEXT NOT NULL, task_type TEXT NOT NULL, correct INTEGER
         );
         CREATE TABLE daemon_jobs (
             agent TEXT, harness TEXT, actual_harness TEXT,
@@ -20,7 +20,7 @@ def _db(path):
         """
     )
     conn.executemany(
-        "INSERT INTO capability_ratings(agent, discipline, correct) VALUES (?, ?, ?)",
+        "INSERT INTO capability_ratings(agent, task_type, correct) VALUES (?, ?, ?)",
         [("codex", "implement", 1)] * 5 + [("claude", "implement", 1)] * 5,
     )
     conn.executemany(

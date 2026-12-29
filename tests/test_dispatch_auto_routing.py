@@ -116,13 +116,13 @@ class TestResolveDispatchAgent(unittest.TestCase):
 def _make_db_with_floor(agent: str, task_type: str, cycles: float, n: int):
     import sqlite3
     conn = sqlite3.connect(":memory:")
-    conn.execute("CREATE TABLE capability_ratings (story_id TEXT, agent TEXT, discipline TEXT, pr_review_cycles REAL)")
+    conn.execute("CREATE TABLE capability_ratings (story_id TEXT, agent TEXT, task_type TEXT, pr_review_cycles REAL)")
     conn.execute("CREATE TABLE cost_entries (agent TEXT, type_id TEXT, total_cost_usd REAL, estimate_basis TEXT)")
     conn.execute("CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries WHERE COALESCE(estimate_basis, '') != 'superseded_by_transcript'")
     conn.execute("CREATE TABLE routing_rotation_state (task_type TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, updated_at TEXT)")
     for i in range(n):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) VALUES (?, ?, ?, ?)",
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) VALUES (?, ?, ?, ?)",
             (f"s{i}", agent, task_type, cycles),
         )
     conn.commit()
@@ -136,7 +136,7 @@ def test_auto_consults_live_router_instead_of_static_fallback(tmp_path):
     conn = _make_db_with_floor("codex", "implement", 1.0, 5)
     for i in range(5):
         conn.execute(
-            "INSERT INTO capability_ratings (story_id, agent, discipline, pr_review_cycles) VALUES (?, ?, ?, ?)",
+            "INSERT INTO capability_ratings (story_id, agent, task_type, pr_review_cycles) VALUES (?, ?, ?, ?)",
             (f"g{i}", "grok", "implement", 3.0),
         )
     conn.commit()
