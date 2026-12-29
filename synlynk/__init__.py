@@ -1259,7 +1259,8 @@ _WORKSPACE_KEYS = [
     "dispatch_mode", "fenced_commands", "nudges", "exec_timeout_minutes",
     "stall_timeout_minutes", "review_stall_timeout_minutes", "swarm_runners",
     "last_housekeeping_date", "features", "repo_id", "dr_sync_path", "mode",
-    "termination_grace_seconds", "cleanup_verification_timeout_seconds", "issue_tracking",
+    "termination_grace_seconds", "cleanup_verification_timeout_seconds",
+    "reconcile_max_age_days", "issue_tracking",
 ]
 _BILLING_KEYS = ["budget", "harness_billing", "payment_models", "capability_sweep"]
 _POLICY_MIGRATED_KEYS = ["qa_gate_mode", "roles", "story_classification", "sentinel"]
@@ -1295,6 +1296,7 @@ def _apply_workspace_defaults(config: dict) -> dict:
         "review_stall_timeout_minutes": 90,
         "termination_grace_seconds": 5,
         "cleanup_verification_timeout_seconds": 300,
+        "reconcile_max_age_days": 7,
         "agents": {},
         "features": {},
         "repo_id": None,

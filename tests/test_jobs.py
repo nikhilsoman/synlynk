@@ -3849,24 +3849,27 @@ def test_terminal_false_negative_replay_accepts_later_stronger_evidence(
     project_dir, monkeypatch, job_id, old_status, target
 ):
     """Historical false negatives must be revisable by verified GitHub evidence."""
+    from datetime import datetime, timedelta
     import synlynk as sl
     import synlynk.jobs as jobs_mod
 
+    started_ts = (datetime.now() - timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S")
+    ended_ts = (datetime.now() - timedelta(minutes=59)).strftime("%Y-%m-%dT%H:%M:%S")
     conn = sl._get_db()
     conn.execute(
         "INSERT INTO daemon_jobs (job_id, agent, task, status, pid, enqueued_at, "
         "started_at, requires_gh_write, gh_write_target, worktree_branch, "
         "terminal_evidence_strength) VALUES (?, 'codex', 'review PR', ?, NULL, "
-        "'2026-10-10T10:00:00', '2026-10-10T10:00:00', 1, ?, ?, 'local')",
-        (job_id, old_status, target, f"dispatch/codex/{job_id}"),
+        "?, ?, 1, ?, ?, 'local')",
+        (job_id, old_status, started_ts, started_ts, target, f"dispatch/codex/{job_id}"),
     )
     conn.commit()
     sl._save_jobs([{
         "id": job_id,
         "status": "done",
         "exit_code": 0,
-        "started_at": "2026-10-10T10:00:00",
-        "ended_at": "2026-10-10T10:01:00",
+        "started_at": started_ts,
+        "ended_at": ended_ts,
         "requires_gh_write": True,
         "gh_write_target": target,
         "worktree_branch": f"dispatch/codex/{job_id}",
