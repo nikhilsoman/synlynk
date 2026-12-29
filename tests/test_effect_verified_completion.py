@@ -16,6 +16,7 @@ from synlynk.jobs import (
     STATUS_COMPLETED_WITHOUT_CHANGES,
     STATUS_FAILED_NOOP_DENIED,
     STATUS_FAILED_VERIFICATION,
+    STATUS_PENDING_VERIFICATION,
 )
 from synlynk.verify_effects import verify_job_effects
 
@@ -148,15 +149,16 @@ def test_review_verification_uses_github_even_without_remote_branch(temp_git_wor
     assert calls[0]["target"] == "pr:1825"
 
 
-def test_review_verification_fails_closed_when_github_is_unreachable(monkeypatch):
+def test_review_verification_stays_pending_when_github_is_unreachable(monkeypatch):
     monkeypatch.setattr("synlynk.verify_effects.gh_write_verified", lambda **kwargs: None)
     result = verify_job_effects(
         task_class="review",
         gh_verify_kwargs={"target": "pr:1825", "expect": "review_posted"},
         exit_code=0,
     )
-    assert result.status == STATUS_FAILED_NOOP_DENIED
+    assert result.status == STATUS_PENDING_VERIFICATION
     assert result.verified is False
+    assert result.gh_verified is None
 
 
 def test_reconcile_gh_write_unverified_becomes_failed_noop_denied(temp_git_worktree, tmp_path, monkeypatch):

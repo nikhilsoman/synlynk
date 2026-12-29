@@ -14,6 +14,7 @@ from synlynk.jobs import (
     STATUS_COMPLETED_WITHOUT_CHANGES,
     STATUS_FAILED_NOOP_DENIED,
     STATUS_FAILED_VERIFICATION,
+    STATUS_PENDING_VERIFICATION,
 )
 
 
@@ -227,6 +228,20 @@ def test_gh_write_task_unverified_returns_failed_noop_denied():
         assert result.gh_verified is False
 
 
+def test_gh_write_task_unknown_stays_pending_verification():
+    from synlynk.verify_effects import verify_job_effects
+
+    with patch("synlynk.verify_effects.gh_write_verified", return_value=None):
+        result = verify_job_effects(
+            task_class="gh_write",
+            expected_gh_effect="review_posted",
+            gh_verify_kwargs={"target": "pr:100", "expect_author": "qa"},
+        )
+        assert result.verified is False
+        assert result.status == STATUS_PENDING_VERIFICATION
+        assert result.gh_verified is None
+
+
 def test_gh_write_task_verified_returns_completed():
     from synlynk.verify_effects import verify_job_effects
 
@@ -430,5 +445,59 @@ def test_extract_transcript_gh_evidence_handles_review_and_merge():
     assert evidence["review_approved"] is True
     assert evidence["pr_merged"] is True
     assert evidence["pr_number"] == "2375"
+
+
+def test_extract_transcript_gh_evidence_matches_approved_pr_variants():
+    from synlynk.verify_effects import extract_transcript_gh_evidence
+
+    ev_plain = extract_transcript_gh_evidence("Approved PR #6326 on head abc.")
+    assert ev_plain["review_approved"] is True
+    assert ev_plain["pr_number"] == "6326"
+
+    ev_bold = extract_transcript_gh_evidence("Approved PR **#6328** at head 782f70b.")
+    assert ev_bold["review_approved"] is True
+    assert ev_bold["pr_number"] == "6328"
+
+
+def test_extract_transcript_gh_evidence_matches_bare_gh_pr_review_approve_with_contract_target():
+    from synlynk.verify_effects import extract_transcript_gh_evidence
+
+    log = "gh pr review --approve exited 0.\n"
+    ev_with_target = extract_transcript_gh_evidence(log, target="pr:6326")
+    assert ev_with_target["review_approved"] is True
+    assert ev_with_target["pr_number"] == "6326"
+
+    ev_with_flags = extract_transcript_gh_evidence("gh pr review -b 'LGTM' --approve\n", target="6326")
+    assert ev_with_flags["review_approved"] is True
+    assert ev_with_flags["pr_number"] == "6326"
+
+    ev_no_target = extract_transcript_gh_evidence(log)
+    assert not ev_no_target.get("review_approved")
+
+    ev_issue_target = extract_transcript_gh_evidence(log, target="issue:6326")
+    assert not ev_issue_target.get("review_approved")
+
+
+def test_review_task_with_bare_gh_pr_review_approve_and_contract_target_succeeds():
+    from synlynk.verify_effects import verify_job_effects
+
+    log = "Ran review.\ngh pr review --approve exited 0.\n"
+    with patch("synlynk.verify_effects.gh_write_verified", return_value=None):
+        res = verify_job_effects(
+            worktree_path=None,
+            task_class="review",
+            expected_gh_effect="review_posted",
+            exit_code=0,
+            structured_telemetry={"available": False},
+            gh_verify_kwargs={
+                "log_text": log,
+                "expect": "review_posted",
+                "target": "pr:6326",
+            },
+        )
+    assert res.verified is True
+    assert res.status == STATUS_COMPLETED
+    assert res.gh_verified is True
+    assert res.evidence.get("pr_number") == "6326"
 
 
