@@ -225,3 +225,50 @@ def test_roadmap_reassign_accepts_goal_id(tmp_path, monkeypatch, capsys):
     finally:
         conn.close()
     assert "goal-lone" in capsys.readouterr().out
+
+
+def test_preflight_and_closeout_share_incomplete_goals_predicate(tmp_path, monkeypatch):
+    """Both gates must consult one shared incomplete-goals predicate (gh:#6303 review)."""
+    import synlynk.release_publish as rp
+
+    monkeypatch.chdir(tmp_path)
+    _seed_arc_goal(arc="v2.0.0", goal_id="goal-done", status="done")
+    monkeypatch.setattr(rp, "_incomplete_arc_goal_ids", lambda conn, arc: ["goal-shared"])
+    with pytest.raises(RuntimeError, match="goal-shared"):
+        rp._assert_no_incomplete_arc_goals("2.0.0")
+    with pytest.raises(RuntimeError, match="goal-shared"):
+        rp._validate_release_closeout("2.0.0")
+
+
+def test_incomplete_goals_lookup_error_refuses_release(tmp_path, monkeypatch):
+    """A lookup that errors must refuse the release, never pass (fail closed)."""
+    import sqlite3
+
+    import synlynk.release_publish as rp
+
+    monkeypatch.chdir(tmp_path)
+    _seed_arc_goal(arc="v2.0.1", goal_id="goal-done", status="done")
+
+    class _FailingConn:
+        def execute(self, *args, **kwargs):
+            raise sqlite3.OperationalError("boom")
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(rp, "_get_db", lambda: _FailingConn())
+    with pytest.raises(RuntimeError, match="refused"):
+        rp._assert_no_incomplete_arc_goals("2.0.1")
+    with pytest.raises(RuntimeError, match="refused"):
+        rp._validate_release_closeout("2.0.1")
+
+
+def test_closeout_refusal_lists_goal_ids(tmp_path, monkeypatch):
+    """Publish closeout refusal must list the blocking goal ids."""
+    import synlynk.release_publish as rp
+
+    monkeypatch.chdir(tmp_path)
+    _seed_arc_goal(arc="v3.0.0", goal_id="goal-a", status="active")
+    _seed_arc_goal(arc="v3.0.0", goal_id="goal-b", status="planned")
+    with pytest.raises(RuntimeError, match="goal-a.*goal-b|goal-b.*goal-a"):
+        rp._validate_release_closeout("3.0.0")
