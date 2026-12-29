@@ -378,6 +378,27 @@ def test_migration_0016_adds_cost_entries_pr_number_column(tmp_path, monkeypatch
     conn.close()
 
 
+def test_cost_log_repairs_database_missing_pr_number(project_dir):
+    import synlynk as sl
+    from synlynk.db import cmd_cost_log
+
+    cmd_cost_log("codex", 100, 20, note="existing row")
+    conn = sl._get_db()
+    conn.execute("ALTER TABLE cost_entries DROP COLUMN pr_number")
+    conn.execute("PRAGMA user_version = 61")
+    conn.commit()
+    conn.close()
+
+    cmd_cost_log("codex", 100, 20, pr=123, note="linked row")
+    conn = sl._get_db()
+    try:
+        assert conn.execute(
+            "SELECT notes, pr_number FROM cost_entries_effective ORDER BY id"
+        ).fetchall() == [("existing row", None), ("linked row", 123)]
+    finally:
+        conn.close()
+
+
 def test_migration_0017_adds_typed_task_metadata_to_existing_jobs(tmp_path, monkeypatch):
     import sqlite3
     from synlynk.migrations import runner
