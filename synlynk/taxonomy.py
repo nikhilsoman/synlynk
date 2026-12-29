@@ -522,6 +522,12 @@ COMMAND_TAXONOMY = [
          "observe terminal label mismatch rate",
          "print observe-only label evaluation",
      ], "hook_event": None},
+    {"command": "eval labels", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": [
+         "report per-label false positive and false negative rates",
+         "record the daily label accuracy run",
+     ], "hook_event": None},
     {"command": "gc", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["garbage collect merged worktrees", "clean up orphaned state shards"],
