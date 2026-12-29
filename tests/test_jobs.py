@@ -1778,8 +1778,19 @@ def test_maybe_open_worktree_pr_injects_role_app_token(tmp_path, monkeypatch):
 
 def test_push_worktree_branch_uses_role_app_environment(tmp_path, monkeypatch):
     """Automatic finalization must not push with the host GitHub identity."""
+    import os
+    from pathlib import Path
     import subprocess
     import synlynk.jobs as jobs_mod
+    from synlynk.product_store import identity_slug_from_config
+
+    slug = identity_slug_from_config(str(tmp_path))
+    ws_policy = Path(os.environ["HOME"]) / ".synlynk" / "workspaces" / slug / "policy.json"
+    ws_policy.parent.mkdir(parents=True, exist_ok=True)
+    ws_policy.write_text(
+        json.dumps({"schema_version": 1, "defaults": {"merge_authority": {"push_gate": "merge"}}}),
+        encoding="utf-8",
+    )
 
     seen = {}
 

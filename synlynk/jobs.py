@@ -1013,13 +1013,14 @@ def _push_worktree_branch_if_needed(
 
     from synlynk.push_gate import (
         _resolve_head_sha_from_git_dir,
-        is_protected_ref,
+        evaluate_role_push,
         record_role_push_audit,
         redact_tokens,
     )
 
-    if is_protected_ref(worktree_branch):
-        print(f"  ⚠ git push refused for protected ref {worktree_branch}")
+    decision = evaluate_role_push(worktree_branch, repo_path=worktree_path)
+    if not decision.allowed:
+        print(f"  ⚠ git push refused for {worktree_branch}: {decision.reason}")
         return False
 
     ahead_count = _git_rev_list_count(worktree_path, f"origin/{worktree_branch}..HEAD")
@@ -1058,23 +1059,14 @@ def _push_worktree_branch_if_needed(
 
     if role_token and os.path.isdir(os.path.join(worktree_path, ".synlynk")):
         try:
-            push_gate = "push"
-            policy_file = os.path.join(worktree_path, ".synlynk", "policy.json")
-            if os.path.isfile(policy_file):
-                with open(policy_file, encoding="utf-8") as fh:
-                    raw_policy = json.load(fh)
-                candidate = (raw_policy.get("overrides") or {}).get("merge_authority", {}).get("push_gate")
-                if candidate in ("push", "merge"):
-                    push_gate = candidate
-
             role = (env or {}).get("SYNLYNK_GH_ROLE") or "dev"
             head_sha = (git_state or {}).get("head_sha") or _resolve_head_sha_from_git_dir(worktree_path)
             record_role_push_audit(
                 role=role,
-                branch=worktree_branch,
+                branch=decision.branch,
                 head_sha=head_sha,
                 repo_path=worktree_path,
-                push_gate=push_gate,
+                push_gate=decision.push_gate,
                 extra_tokens=extra_tokens,
             )
         except Exception:

@@ -109,6 +109,8 @@ def _has_force_flag(push_args: Sequence[str]) -> bool:
         token = str(arg).strip()
         if not token:
             continue
+        if token == "--":
+            break
         if token in _FORCE_OR_DESTRUCTIVE_FLAGS:
             return True
         if token.startswith("--force-with-lease="):
@@ -116,6 +118,22 @@ def _has_force_flag(push_args: Sequence[str]) -> bool:
         if token.startswith("-") and not token.startswith("--") and ("f" in token[1:] or "d" in token[1:]):
             return True
     return False
+
+
+def _extract_push_refspecs(push_args: Sequence[str]) -> list[str]:
+    """Extract positional refspec arguments from *push_args*, including after '--'."""
+    refspecs: list[str] = []
+    after_double_dash = False
+    for arg in push_args:
+        token = str(arg).strip()
+        if not after_double_dash:
+            if token == "--":
+                after_double_dash = True
+                continue
+            if token.startswith("-") and not any(ch.isspace() for ch in token):
+                continue
+        refspecs.append(token)
+    return refspecs
 
 
 def _parse_push_refspec(refspec: str) -> tuple[str, bool, bool]:
@@ -128,6 +146,9 @@ def _parse_push_refspec(refspec: str) -> tuple[str, bool, bool]:
     if is_force:
         raw = raw[1:]
 
+    if raw.startswith("-"):
+        return raw, is_force, True
+
     if ":" in raw:
         src, dst = raw.split(":", 1)
         if not src.strip():
@@ -139,8 +160,8 @@ def _parse_push_refspec(refspec: str) -> tuple[str, bool, bool]:
     else:
         target = raw
 
-    if not target:
-        return "", is_force, True
+    if not target or target.startswith("-"):
+        return target, is_force, True
 
     if target.startswith("refs/heads/"):
         branch = target[len("refs/heads/"):]
@@ -169,7 +190,7 @@ def is_protected_ref(branch_or_ref: Optional[str]) -> bool:
         raw = raw[len("refs/heads/"):]
     elif raw.startswith("refs/"):
         return True
-    if not raw or raw in PROTECTED_BRANCHES:
+    if not raw or raw.startswith("-") or raw in PROTECTED_BRANCHES:
         return True
     return any(raw.startswith(prefix) for prefix in PROTECTED_REF_PREFIXES)
 
@@ -198,8 +219,7 @@ def evaluate_role_push(
     resolved_repo = repo_path if repo_path is not None else os.getcwd()
     gate = get_push_gate(repo_path=resolved_repo, workspace_name=workspace_name)
 
-    extra_refspecs = [str(a) for a in push_args if not str(a).startswith("-")]
-    if force or _has_force_flag(push_args) or any(r.startswith("+") for r in extra_refspecs):
+    if force or _has_force_flag(push_args):
         return PushGateDecision(
             allowed=False,
             push_gate=gate,
@@ -208,66 +228,72 @@ def evaluate_role_push(
             is_force=True,
         )
 
-    branch, refspec_force, protected = _parse_push_refspec(branch_or_refspec or "")
-    if refspec_force:
-        return PushGateDecision(
-            allowed=False,
-            push_gate=gate,
-            branch=branch,
-            reason="force-push refspecs (+) and ref deletions are refused regardless of push_gate",
-            is_force=True,
-        )
+    extra_refspecs = _extract_push_refspecs(push_args)
+    parsed_refspecs = [_parse_push_refspec(raw) for raw in (branch_or_refspec or "", *extra_refspecs)]
 
-    if protected:
-        return PushGateDecision(
-            allowed=False,
-            push_gate=gate,
-            branch=branch,
-            reason=f"push to protected ref {branch!r} is refused regardless of push_gate",
-            is_protected=True,
-        )
+    for branch, refspec_force, _ in parsed_refspecs:
+        if refspec_force:
+            return PushGateDecision(
+                allowed=False,
+                push_gate=gate,
+                branch=branch,
+                reason="force-push refspecs (+) and ref deletions are refused regardless of push_gate",
+                is_force=True,
+            )
+
+    for branch, _, protected in parsed_refspecs:
+        if protected:
+            return PushGateDecision(
+                allowed=False,
+                push_gate=gate,
+                branch=branch,
+                reason=f"push to protected ref {branch!r} is refused regardless of push_gate",
+                is_protected=True,
+            )
 
     has_owner_approval = bool(owner_approved) or bool((owner_approval_marker or "").strip())
+    primary_branch = parsed_refspecs[0][0]
     if gate == "merge":
-        if matches_work_branch(branch):
+        for branch, _, _ in parsed_refspecs:
+            if not matches_work_branch(branch) and not has_owner_approval:
+                return PushGateDecision(
+                    allowed=False,
+                    push_gate=gate,
+                    branch=branch,
+                    reason=(
+                        f"push_gate is 'merge', but branch {branch!r} does not match "
+                        "dispatch/*, chore/*, fix/*, feat/* and lacks an owner-approval marker"
+                    ),
+                    requires_owner_approval=True,
+                )
+        if all(matches_work_branch(branch) for branch, _, _ in parsed_refspecs):
             return PushGateDecision(
                 allowed=True,
                 push_gate=gate,
-                branch=branch,
-                reason=f"allowed by merge push_gate for work branch {branch!r}",
-            )
-        if has_owner_approval:
-            return PushGateDecision(
-                allowed=True,
-                push_gate=gate,
-                branch=branch,
-                reason=f"allowed with owner-approval marker for branch {branch!r}",
+                branch=primary_branch,
+                reason=f"allowed by merge push_gate for work branch {primary_branch!r}",
             )
         return PushGateDecision(
-            allowed=False,
+            allowed=True,
             push_gate=gate,
-            branch=branch,
-            reason=(
-                f"push_gate is 'merge', but branch {branch!r} does not match "
-                "dispatch/*, chore/*, fix/*, feat/* and lacks an owner-approval marker"
-            ),
-            requires_owner_approval=True,
+            branch=primary_branch,
+            reason=f"allowed with owner-approval marker for branch {primary_branch!r}",
         )
 
     if has_owner_approval:
         return PushGateDecision(
             allowed=True,
             push_gate=gate,
-            branch=branch,
-            reason=f"allowed with owner-approval marker under push_gate='push' for {branch!r}",
+            branch=primary_branch,
+            reason=f"allowed with owner-approval marker under push_gate='push' for {primary_branch!r}",
         )
 
     return PushGateDecision(
         allowed=False,
         push_gate=gate,
-        branch=branch,
+        branch=primary_branch,
         reason=(
-            f"push_gate is 'push': role-token push to {branch!r} requires an "
+            f"push_gate is 'push': role-token push to {primary_branch!r} requires an "
             "owner-approval marker"
         ),
         requires_owner_approval=True,

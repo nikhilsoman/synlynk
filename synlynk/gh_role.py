@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from collections.abc import Sequence
 
 from synlynk.charter_schema import KNOWN_ROLES
 from synlynk.dispatch import (
@@ -62,7 +63,7 @@ def push_as_role(
     repo_path: str | None = None,
     remote: str = "origin",
     force: bool = False,
-    push_args: tuple[str, ...] = (),
+    push_args: Sequence[str] = (),
     owner_approved: bool = False,
     owner_approval_marker: str | None = None,
 ):

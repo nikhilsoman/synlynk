@@ -411,3 +411,126 @@ def test_jobs_push_worktree_refuses_main_and_audits_role_push(tmp_path, monkeypa
     assert events[-1]["role"] == "dev"
     assert events[-1]["branch"] == "dispatch/agy/job-jobs-1"
     assert events[-1]["head_sha"] == head_sha
+
+
+@pytest.mark.parametrize(
+    "extra_args",
+    [
+        ("HEAD:main",),
+        ("HEAD:refs/heads/main",),
+        (":main",),
+        (":branch",),
+        ("+branch",),
+        ("HEAD:+branch",),
+        ("--", "HEAD:main"),
+        ("--", ":main"),
+        ("--", ":branch"),
+        ("--", "+branch"),
+        ("--", "HEAD:+feat/force"),
+        ("--", "-f"),
+        ("-- HEAD:main",),
+    ],
+)
+def test_push_args_extra_refspecs_and_double_dash_are_refused(tmp_path, monkeypatch, extra_args):
+    from synlynk.push_gate import PushRefusedError, push_with_role_token
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo, remote, _ = _init_repo_with_bare_remote(tmp_path, branch="feat/primary-valid")
+    _write_repo_policy(repo, {"merge_authority": {"push_gate": "merge"}})
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(PushRefusedError, match="refused"):
+        push_with_role_token(
+            "dev",
+            "feat/primary-valid",
+            repo_path=str(repo),
+            push_args=extra_args,
+            owner_approved=True,
+            token="ghs_secret_extra_refspec",
+        )
+
+    remote_refs = subprocess.check_output(
+        ["git", "--git-dir", str(remote), "show-ref"], text=True
+    )
+    assert "feat/primary-valid" not in remote_refs
+
+
+def test_push_args_non_work_branch_after_double_dash_refused_without_owner_approval(tmp_path, monkeypatch):
+    from synlynk.push_gate import PushRefusedError, push_with_role_token
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo, _, _ = _init_repo_with_bare_remote(tmp_path, branch="feat/primary-valid")
+    _write_repo_policy(repo, {"merge_authority": {"push_gate": "merge"}})
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(PushRefusedError, match="owner-approval"):
+        push_with_role_token(
+            "dev",
+            "feat/primary-valid",
+            repo_path=str(repo),
+            push_args=("--", "experiment/unapproved"),
+            token="ghs_secret_extra_nonwork",
+        )
+
+
+def test_jobs_push_worktree_refuses_branch_outside_allowed_prefixes(tmp_path, monkeypatch):
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo, remote, _ = _init_repo_with_bare_remote(tmp_path, branch="experiment/outside-prefix")
+    _write_repo_policy(repo, {"merge_authority": {"push_gate": "merge"}})
+    monkeypatch.chdir(repo)
+
+    assert jobs_mod._push_worktree_branch_if_needed(
+        str(repo),
+        "experiment/outside-prefix",
+        {"commits_ahead": 1},
+        force_push=True,
+        env={"GH_TOKEN": "ghs_jobs_outside_prefix", "SYNLYNK_GH_ROLE": "dev", "PATH": "/usr/bin:/bin"},
+    ) is False
+
+    remote_refs = subprocess.check_output(
+        ["git", "--git-dir", str(remote), "show-ref"], text=True
+    )
+    assert "experiment/outside-prefix" not in remote_refs
+
+
+def test_jobs_push_worktree_refuses_under_default_push_gate(tmp_path, monkeypatch):
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo, remote, _ = _init_repo_with_bare_remote(tmp_path, branch="feat/no-merge-policy")
+    monkeypatch.chdir(repo)
+
+    assert jobs_mod._push_worktree_branch_if_needed(
+        str(repo),
+        "feat/no-merge-policy",
+        {"commits_ahead": 1},
+        force_push=True,
+        env={"GH_TOKEN": "ghs_jobs_default_push_gate", "SYNLYNK_GH_ROLE": "dev", "PATH": "/usr/bin:/bin"},
+    ) is False
+
+    remote_refs = subprocess.check_output(
+        ["git", "--git-dir", str(remote), "show-ref"], text=True
+    )
+    assert "feat/no-merge-policy" not in remote_refs
+
+
+def test_gh_role_push_as_role_refuses_extra_push_args_refspec(tmp_path, monkeypatch):
+    from synlynk.gh_role import push_as_role
+    from synlynk.push_gate import PushRefusedError
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    repo, _, _ = _init_repo_with_bare_remote(tmp_path, branch="feat/gh-role-extra")
+    _write_repo_policy(repo, {"merge_authority": {"push_gate": "merge"}})
+    monkeypatch.chdir(repo)
+
+    with pytest.raises(PushRefusedError, match="refused"):
+        push_as_role(
+            "dev",
+            "feat/gh-role-extra",
+            repo_path=str(repo),
+            push_args=("--", "HEAD:main"),
+            owner_approved=True,
+        )
+
