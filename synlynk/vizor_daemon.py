@@ -1429,15 +1429,7 @@ def _service_environment() -> dict:
     }
 
 
-def _synlynk_import_root() -> str:
-    """Directory that must be on PYTHONPATH for `python -m synlynk.vizor_daemon`.
-
-    Launchd/systemd start with cwd `/` or `$HOME`. An editable install that
-    points at a deleted worktree is invisible from those cwds, which is the
-    LIVE-16/LIVE-30 crash-loop. If synlynk is running from an editable install
-    inside a git worktree, resolve the canonical durable repository root via
-    the git common directory so pruning worktrees never causes ModuleNotFoundError.
-    """
+def _fallback_synlynk_import_root() -> str:
     import synlynk
 
     raw_root = Path(synlynk.__file__).resolve().parent.parent
@@ -1459,6 +1451,22 @@ def _synlynk_import_root() -> str:
     except Exception:
         pass
     return str(raw_root)
+
+
+def _synlynk_import_root() -> str:
+    """Directory that must be on PYTHONPATH for `python -m synlynk.vizor_daemon`.
+
+    Launchd/systemd start with cwd `/` or `$HOME`. An editable install that
+    points at a deleted worktree is invisible from those cwds, which is the
+    LIVE-16/LIVE-30 crash-loop. Prefer an explicit/recorded stable install root
+    and fall back to git-common-dir / running package discovery, warning once
+    if the resolved path still contains `/worktrees/`.
+    """
+    from synlynk import _constants as _synlynk_constants
+
+    return _synlynk_constants.resolve_stable_import_root(
+        fallback=_fallback_synlynk_import_root
+    ) or _fallback_synlynk_import_root()
 
 
 def _plist_env_xml(env: dict) -> str:

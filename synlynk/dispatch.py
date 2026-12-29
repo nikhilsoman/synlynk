@@ -22,6 +22,7 @@ import time
 from contextlib import nullcontext
 from typing import List, Optional, Sequence, Tuple
 
+from synlynk import _constants as _synlynk_constants
 from synlynk._constants import (
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
     HARNESS_CAPABILITY_BASELINES,
@@ -1982,7 +1983,9 @@ def _build_subprocess_env(
     resolved_role = agent_role or _role_for_story(story_id)
     if resolved_role:
         proc_env["SYNLYNK_GH_ROLE"] = resolved_role
-    pythonpath = _worktree_pythonpath(worktree_path)
+    pythonpath = _synlynk_constants.resolve_stable_import_root(
+        fallback=lambda: _worktree_pythonpath(worktree_path)
+    )
     if pythonpath:
         proc_env["PYTHONPATH"] = pythonpath
     return proc_env, shim_dir
