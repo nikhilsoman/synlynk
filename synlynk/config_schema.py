@@ -76,6 +76,7 @@ WORKSPACE_SCHEMA = {
         "issue_tracking": {"type": str, "enum": ["github", "state_db_only", "both"]},
         "termination_grace_seconds": {"type": (int, float), "minimum": 0},
         "cleanup_verification_timeout_seconds": {"type": (int, float), "minimum": 0},
+        "reconcile_max_age_days": {"type": (int, float), "minimum": 0},
         "maintainer": {
             "type": dict,
             "fields": {

@@ -1633,6 +1633,14 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 )
             except sqlite3.OperationalError:
                 pass
+        if "reconcile_terminal_skipped" not in daemon_job_cols:
+            try:
+                conn.execute(
+                    "ALTER TABLE daemon_jobs ADD COLUMN "
+                    "reconcile_terminal_skipped INTEGER NOT NULL DEFAULT 0"
+                )
+            except sqlite3.OperationalError:
+                pass
         if "unpushed_branch_check_attempts" not in daemon_job_cols:
             try:
                 conn.execute(

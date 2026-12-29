@@ -4984,6 +4984,65 @@ def _daemon_job_worktree_path(job_id: str, log_path: Optional[str] = None) -> Op
     return None
 
 
+def _reconcile_max_age_days() -> float:
+    """Return configured age cutoff (days) for terminal jobs.json records."""
+    load_config_fn = _pkg("load_config")
+    config = load_config_fn() if load_config_fn else {}
+    raw = config.get("reconcile_max_age_days") if isinstance(config, dict) else None
+    if raw is None:
+        return 7.0
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return 7.0
+
+
+def _is_record_past_age_cutoff(ended_at: Optional[str], cutoff_dt: datetime) -> bool:
+    """Return True when a jobs.json record's ended_at precedes cutoff_dt."""
+    ended_dt = _parse_iso8601(ended_at, naive_as="local")
+    if ended_dt is None:
+        return False
+    return ended_dt < cutoff_dt
+
+
+def _can_settle_terminal_row(
+    old_status: str,
+    old_strength: Optional[str],
+    requires_gh_write: Any,
+    attempted_status: str,
+    gh_write_verification_attempts: int = 0,
+    cross_branch_pr: Optional[str] = None,
+) -> bool:
+    """Return whether an already-terminal daemon_jobs row can change from jobs.json."""
+    old_rank = _TERMINAL_EVIDENCE_RANK.get(old_strength or "unknown", 0)
+    if old_rank >= 2:
+        return False
+    if not requires_gh_write:
+        return old_rank == 0 and old_status != attempted_status
+    if old_status in ("done", STATUS_ALREADY_DONE, "cancelled", "killed_zombie", STATUS_CIRCUIT_BREAKER_TRIPPED):
+        return False
+    if (
+        old_status == STATUS_FAILED_VERIFICATION
+        and not cross_branch_pr
+        and int(gh_write_verification_attempts or 0) >= _GH_WRITE_VERIFICATION_RETRY_CAP
+    ):
+        return False
+    if old_status == attempted_status and old_status not in ("failed_unverified", "succeeded_gh_write_failed"):
+        return False
+    return True
+
+
+def _mark_reconcile_terminal_skipped(conn, job_id: str) -> None:
+    """Persist in state.db that this terminal jobs.json record is not settleable."""
+    try:
+        conn.execute(
+            "UPDATE daemon_jobs SET reconcile_terminal_skipped=1 WHERE job_id=?",
+            (job_id,),
+        )
+    except sqlite3.OperationalError:
+        pass
+
+
 def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
     """Apply terminal flat-file events with monotonic evidence strength.
 
@@ -5014,21 +5073,60 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
         if job_id and status:
             terminal_jobs[job_id] = (job, status)
 
+    if not terminal_jobs:
+        return 0
+
+    ensure_cols = _pkg("_ensure_daemon_job_columns")
+    if ensure_cols is None:
+        from synlynk.dispatch import _ensure_daemon_job_columns as ensure_cols
+    ensure_cols(conn, {
+        "terminal_evidence_strength": "TEXT NOT NULL DEFAULT 'unknown'",
+        "gh_write_verification_attempts": "INTEGER NOT NULL DEFAULT 0",
+        "reconcile_terminal_skipped": "INTEGER NOT NULL DEFAULT 0",
+        "cross_branch_pr": "TEXT",
+    })
+
+    cutoff_dt = datetime.now(timezone.utc) - timedelta(days=_reconcile_max_age_days())
     repaired = 0
+    dirty = False
     for job_id, (job, status) in terminal_jobs.items():
         row = conn.execute(
             "SELECT status, requires_gh_write, gh_write_target, gh_write_author, gh_write_expect, "
-            "worktree_path, worktree_branch "
+            "worktree_path, worktree_branch, COALESCE(terminal_evidence_strength, 'unknown'), "
+            "COALESCE(gh_write_verification_attempts, 0), "
+            "COALESCE(reconcile_terminal_skipped, 0), cross_branch_pr "
             "FROM daemon_jobs WHERE job_id=?",
             (job_id,),
         ).fetchone()
         if not row:
             continue
-        old_status, requires_gh_write, target, author, expect, worktree_path, worktree_branch = row
+        (
+            old_status, requires_gh_write, target, author, expect,
+            worktree_path, worktree_branch, old_strength,
+            gh_attempts, already_skipped, cross_branch_pr,
+        ) = row
+        is_non_terminal = old_status in (STATUS_RUNNING, "queued", STATUS_PENDING_VERIFICATION)
+        if not is_non_terminal:
+            if already_skipped:
+                continue
+            if _is_record_past_age_cutoff(job.get("ended_at"), cutoff_dt):
+                continue
+            if not _can_settle_terminal_row(
+                old_status,
+                old_strength,
+                requires_gh_write,
+                status,
+                gh_write_verification_attempts=gh_attempts,
+                cross_branch_pr=cross_branch_pr,
+            ):
+                _mark_reconcile_terminal_skipped(conn, job_id)
+                dirty = True
+                continue
+
         evidence_strength = "local"
         preferred_path = worktree_path or _daemon_job_worktree_path(job_id, job.get("log_path"))
         preferred_branch = worktree_branch or job.get("worktree_branch")
-        if old_status in (STATUS_RUNNING, "queued", STATUS_PENDING_VERIFICATION):
+        if is_non_terminal:
             preferred_state = None
             if preferred_path:
                 try:
@@ -5075,11 +5173,12 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
                 worktree_branch=preferred_branch,
                 allow_network=allow_network,
             )
+            dirty = True
             if verified == "true" or verified == "false":
                 evidence_strength = "github"
             elif verified == "unknown":
                 evidence_strength = "unknown"
-                if _gh_write_verification_retry_pending(conn, job_id, True, verified):
+                if is_non_terminal and _gh_write_verification_retry_pending(conn, job_id, True, verified):
                     conn.commit()
                     continue
                 status = STATUS_FAILED_VERIFICATION
@@ -5099,6 +5198,9 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
             process_state=_terminal_process_state(conn, job_id),
         ):
             repaired += 1
+            if not is_non_terminal and verified == "unknown":
+                _mark_reconcile_terminal_skipped(conn, job_id)
+                dirty = True
             emit_event(
                 "job_terminal",
                 {
@@ -5109,7 +5211,7 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
                 },
                 emitted_by="_reconcile_terminal_jobs_json",
             )
-        elif old_status != status:
+        elif is_non_terminal and old_status != status:
             _RECONCILE_NOOP_COUNTER["count"] += 1
             print(
                 f"  [reconcile] no-op: jobs.json terminal record for {job_id} "
@@ -5118,7 +5220,10 @@ def _reconcile_terminal_jobs_json(conn, allow_network: bool = True) -> int:
                 f"settleable state (old_status={old_status})",
                 file=sys.stderr,
             )
-    if repaired:
+        elif not is_non_terminal:
+            _mark_reconcile_terminal_skipped(conn, job_id)
+            dirty = True
+    if repaired or dirty:
         conn.commit()
     return repaired
 

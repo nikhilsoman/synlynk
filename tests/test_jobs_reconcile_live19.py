@@ -18,14 +18,15 @@ def _patch_reconcile_dependencies(monkeypatch, synlynk, jobs):
     monkeypatch.setattr(jobs, "_write_sentinel_alert", lambda *args, **kwargs: None)
 
 
-def test_reconcile_terminal_jobs_json_logs_noop_when_settle_declines(
+def test_reconcile_terminal_jobs_json_skips_settled_row_without_noop_spam(
     monkeypatch, project_dir, capsys
 ):
-    """gh:#2139 — an already-settled daemon row must log, not silently no-op."""
+    """gh:#6343 (supersedes gh:#2139) — an already-settled terminal row is skipped quietly."""
     import synlynk
     import synlynk.jobs as jobs_mod
 
     monkeypatch.setattr(synlynk, "DB_PATH", os.path.join(project_dir, "state.db"))
+    monkeypatch.setattr(jobs_mod, "_RECONCILE_NOOP_COUNTER", {"count": 0})
 
     conn = synlynk._get_db()
     conn.execute(
@@ -67,8 +68,8 @@ def test_reconcile_terminal_jobs_json_logs_noop_when_settle_declines(
 
     captured = capsys.readouterr()
     assert repaired == 0
-    assert "job-2139-noop" in captured.err
-    assert "no-op" in captured.err.lower()
+    assert "no-op" not in captured.err.lower()
+    assert jobs_mod._RECONCILE_NOOP_COUNTER["count"] == 0
 
 
 def test_reconcile_terminal_jobs_json_does_not_count_already_applied_status(
