@@ -1855,18 +1855,41 @@ def _apply_dispatch_gate(job: dict) -> None:
         return
     load_config_fn = _pkg("load_config")
     config = load_config_fn() if load_config_fn else {}
-    gate_suite_cmd = (config.get("dispatch") or {}).get("gate_suite_cmd", "")
+    dispatch_cfg = config.get("dispatch") or {}
+    gate_suite_cmd = dispatch_cfg.get("gate_suite_cmd", "")
     if gate_suite_cmd:
         run_gate = _pkg("_run_dispatch_gate")
         if run_gate:
-            suite_result = run_gate(job, gate_suite_cmd)
+            if "gate_suite_timeout_seconds" in dispatch_cfg:
+                try:
+                    sig = inspect.signature(run_gate)
+                except (TypeError, ValueError):
+                    sig = None
+                if sig is not None and (
+                    "timeout" in sig.parameters
+                    or any(
+                        p.kind == inspect.Parameter.VAR_KEYWORD
+                        for p in sig.parameters.values()
+                    )
+                ):
+                    suite_result = run_gate(
+                        job,
+                        gate_suite_cmd,
+                        timeout=dispatch_cfg.get("gate_suite_timeout_seconds"),
+                    )
+                else:
+                    suite_result = run_gate(job, gate_suite_cmd)
+            else:
+                suite_result = run_gate(job, gate_suite_cmd)
             if suite_result is not None:
                 suite_result["ran_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
                 job["suite_result"] = suite_result
                 if suite_result.get("failed", 0) > 0:
                     job["status"] = "needs_fix"
+                    reason = suite_result.get("reason")
+                    reason_suffix = f" ({reason})" if reason else ""
                     print(
-                        f"  ⚠ gate suite failed for job {job.get('id', '')}: "
+                        f"  ⚠ gate suite failed for job {job.get('id', '')}{reason_suffix}: "
                         f"{suite_result['failed']} failed, {suite_result['passed']} passed "
                         f"— status downgraded to needs_fix"
                     )
@@ -6392,10 +6415,18 @@ def _reconcile_daemon_jobs_once(conn=None, allow_network: bool = True) -> None:
                         if status == "needs_fix" and daemon_job.get("suite_result"):
                             suite_res = daemon_job["suite_result"]
                             summary_status = "NEEDS_FIX"
-                            summary_note = (
-                                f"gate suite failed ({suite_res.get('failed', 0)} failed, "
-                                f"{suite_res.get('passed', 0)} passed)"
-                            )
+                            reason = suite_res.get("reason")
+                            if reason:
+                                summary_note = (
+                                    f"gate suite failed ({reason}; "
+                                    f"{suite_res.get('failed', 0)} failed, "
+                                    f"{suite_res.get('passed', 0)} passed)"
+                                )
+                            else:
+                                summary_note = (
+                                    f"gate suite failed ({suite_res.get('failed', 0)} failed, "
+                                    f"{suite_res.get('passed', 0)} passed)"
+                                )
                         elif status in ("stale_base", "instruction_receipt_untrusted"):
                             summary_status = status.upper()
 
