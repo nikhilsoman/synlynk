@@ -533,6 +533,12 @@ def test_cli_dispatch_uses_selected_harness_model(
     import synlynk as sl
     import synlynk.cli as cli_mod
 
+    # Explicit auto routing opens the project database in read-only mode.
+    state_db = project_dir / ".synlynk" / "state.db"
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(state_db))
+    with closing(sl._get_db(db_path=str(state_db))):
+        pass
+
     monkeypatch.setattr(
         "synlynk.dispatch._resolve_dispatch_agent", lambda *a, **kw: "codex"
     )
