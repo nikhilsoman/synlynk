@@ -116,6 +116,37 @@ def test_forced_harness_ignores_story_auto_routing(monkeypatch):
     assert resolved == "codex"
 
 
+def test_explicit_harness_story_reroute_reports_reason_and_resolves_model(
+    monkeypatch, capsys
+):
+    import synlynk as sl
+    import synlynk.dispatch as dispatch_mod
+
+    class ModelResolutionReached(Exception):
+        pass
+
+    monkeypatch.setattr(sl, "_best_agent_for_story", lambda _story_id: "agy")
+    monkeypatch.setattr(
+        "synlynk.story_provisioning.validate_explicit_story_id", lambda *a, **kw: True
+    )
+
+    def resolve_model(harness, task, **kwargs):
+        assert harness == "agy"
+        assert kwargs["model"] is None
+        assert kwargs["model_tier"] == "pro"
+        raise ModelResolutionReached
+
+    monkeypatch.setattr(dispatch_mod, "resolve_dispatch_model", resolve_model)
+    with pytest.raises(ModelResolutionReached):
+        dispatch_agent(
+            "codex", "inspect the change", story_id="story-routed-to-agy",
+            model="gpt-5.3-codex", model_tier="pro",
+        )
+    output = capsys.readouterr().out
+    assert "rerouted 'codex' -> 'agy'" in output
+    assert "routing selected 'agy'" in output
+
+
 def test_forced_harness_ignores_role_auto_routing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     from synlynk import agent_store
@@ -251,12 +282,16 @@ def test_non_forced_startup_failure_still_fails_over(monkeypatch, tmp_path):
     import synlynk.dispatch as dispatch_mod
 
     patches = _forced_startup_failure_patches(tmp_path, secondary="claude", touched=[])
+    monkeypatch.setattr(
+        "synlynk.models.valid_harness_model_ids", lambda _agent, **kw: ["gemini-3-pro"]
+    )
     calls = []
     real_dispatch = dispatch_mod.dispatch_agent
 
     def recording_dispatch(agent, *args, **kwargs):
         calls.append(agent)
         if len(calls) > 1:
+            assert kwargs.get("model") is None
             return {"job_id": "job-failover", "agent": agent}
         return real_dispatch(agent, *args, **kwargs)
 
@@ -266,6 +301,7 @@ def test_non_forced_startup_failure_still_fails_over(monkeypatch, tmp_path):
             "agy",
             task="implement the requested fix",
             force_agent=False,
+            model="gemini-3-pro",
             skip_preflight=True,
         )
     finally:

@@ -5153,18 +5153,20 @@ def _capability_reroute_message(initial_agent: str, resolved_agent: str, probed_
     Story routing can also select a different capable harness (gh:#5011).
     That line must not claim the CLI harness failed the capability probe.
     """
-    if probed_agent and probed_agent != initial_agent and probed_agent == resolved_agent:
+    if probed_agent is None:
+        return (
+            f"  ↪ rerouted '{initial_agent}' -> '{resolved_agent}' "
+            f"(routing selected '{resolved_agent}')"
+        )
+    if probed_agent != initial_agent and probed_agent == resolved_agent:
         return (
             f"  ↪ rerouted '{initial_agent}' -> '{resolved_agent}' "
             f"(routing selected '{resolved_agent}'; the capability probe "
             f"did not reject '{initial_agent}')"
         )
-    blamed = probed_agent or initial_agent
-    if blamed == resolved_agent:
-        blamed = initial_agent
     return (
         f"  ↪ rerouted '{initial_agent}' -> '{resolved_agent}' "
-        f"(capability-probed: '{blamed}' lacks required capability for task)"
+        f"(capability-probed: '{probed_agent}' lacks required capability for task)"
     )
 
 
@@ -5594,28 +5596,6 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 (a["value"] for a in entry["aliases"] if a["kind"] == "role_slug"), None
             )
     resolved_agent_role = role or resolved_agent_role
-    requested_model_input = model
-    model_routing = resolve_dispatch_model(
-        agent,
-        task,
-        role=resolved_agent_role,
-        task_type=task_type,
-        model=model,
-        model_tier=model_tier,
-        repo_root=os.getcwd(),
-        scope_paths=scope_paths,
-    )
-    # Preserve the old model parameter/flag while making the resolved
-    # model explicit in the job contract.
-    model = model_routing["resolved_model"]
-    if local_pilot_receipt:
-        if (
-            model != local_pilot_receipt.get("effective_model")
-            or model not in local_pilot_receipt.get("qualified_models", [])
-        ):
-            raise RuntimeError(
-                "resolved Local Pilot model differs from the qualified admission receipt"
-            )
     # W5: when a product registry exists, role/type dispatch must resolve the
     # product-owned type rather than silently treating an arbitrary string as
     # an identity. Legacy repos without a registry retain role-only dispatch.
@@ -5727,9 +5707,9 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             "Register an adapter before dispatching it."
         ) from exc
 
-    # A capability gate may reroute the harness (for example, Grok write
-    # denial or GitHub-write routing). Re-resolve against the final harness so
-    # automatic model defaults never leak across sandbox boundaries.
+    # The explicit model belongs to the requested harness. The tier can
+    # carry across a reroute and resolve against the final harness.
+    requested_model_input = model if agent == initial_agent else None
     model_routing = resolve_dispatch_model(
         agent,
         task,
@@ -5742,6 +5722,13 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         require_live_inventory=(agent == "local"),
     )
     model = model_routing["resolved_model"]
+    if local_pilot_receipt and (
+        model != local_pilot_receipt.get("effective_model")
+        or model not in local_pilot_receipt.get("qualified_models", [])
+    ):
+        raise RuntimeError(
+            "resolved Local Pilot model differs from the qualified admission receipt"
+        )
 
     import hashlib as _hashlib_early
     if not job_id:
@@ -7023,7 +7010,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 static_baseline=static_baseline, task_type=task_type, requires=requires,
                 grants=grants, revokes=revokes, job_id=job_id, issue=issue, base=base,
                 scope_paths=scope_paths, session_id=session_id,
-                gh_write_target_kind=gh_write_target_kind, model=requested_model_input, role=role,
+                gh_write_target_kind=gh_write_target_kind, role=role,
                 model_tier=model_tier,
                 db_conn=db_conn, _startup_failover=False,
                 container_image=container_image,
