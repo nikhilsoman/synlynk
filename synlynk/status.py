@@ -449,6 +449,24 @@ def _format_status_terminal(
     return "\n".join(lines)
 
 
+def _load_label_eval_status(db_conn):
+    from synlynk.label_eval import latest_label_eval_run
+
+    report = latest_label_eval_run(db_conn, window="7d")
+    if report is None:
+        return None
+
+    # Completion marks entry into pending verification for finished jobs.
+    age_seconds = db_conn.execute(
+        """SELECT MAX(unixepoch('now') - unixepoch(COALESCE(completed_at, enqueued_at)))
+           FROM daemon_jobs WHERE status = 'pending_verification'"""
+    ).fetchone()[0]
+    return {
+        "mismatch_rate": report["mismatch_rate"],
+        "oldest_pending_verification_age_seconds": age_seconds,
+    }
+
+
 def cmd_status(
     db_conn=None,
     json_output: bool = False,
@@ -499,6 +517,7 @@ def cmd_status(
     except Exception:
         reassessment = {"overdue": False, "last_sweep_at": None, "jobs_since_sweep": 0, "job_threshold": 25, "max_age_days": 30}
     host_auth_events = _host_auth_audit_events()
+    label_eval = _load_label_eval_status(db_conn) if db_conn is not None else None
     output = _format_status_terminal(
         harness_rows,
         cycle_map,
@@ -514,9 +533,24 @@ def cmd_status(
     if json_output:
         payload = json.loads(output)
         payload["sweeps"] = sweeps
+        payload["label_eval"] = label_eval
         output = json.dumps(payload, indent=2)
     else:
         extra_lines = ["Sweep health:", *(format_sweep_health(row) for row in sweeps)]
+        if label_eval is None:
+            extra_lines.append("Label eval: no run recorded")
+        else:
+            age = label_eval["oldest_pending_verification_age_seconds"]
+            if age is None:
+                age_text = "none"
+            else:
+                hours, seconds = divmod(max(age, 0), 3600)
+                age_text = f"{hours}h {seconds // 60}m"
+            extra_lines.extend([
+                "Label eval:",
+                f"  Mismatch rate: {label_eval['mismatch_rate']:.1%}",
+                f"  Oldest pending verification: {age_text}",
+            ])
         if reassessment["overdue"]:
             extra_lines.append(
                 "⚠ capability sweep overdue - run `synlynk capability sweep --story <linked-story-id>` "
@@ -530,7 +564,7 @@ def cmd_status(
                 "(gh:#2139) — jobs.json terminal records that could not be applied "
                 "to daemon_jobs"
             )
-        if db_conn is not None and is_smoke_test_stale(db_conn, threshold_days=7):
+        if include_worktree_hint and db_conn is not None and is_smoke_test_stale(db_conn, threshold_days=7):
             extra_lines.append(
                 "⚠ smoke test overdue - run `synlynk selftest --live` or enable `auto_smoke_test` in config"
             )
