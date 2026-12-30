@@ -657,6 +657,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--apply", action="store_true", help="Write high-confidence headers (default: dry run)"
     )
     docs_backfill_parser.add_argument("--min-confidence", choices=("low", "medium", "high"), default="high")
+    docs_links_parser = docs_subparsers.add_parser("links", help="Observe unresolved documentation paths")
+    docs_links_parser.add_argument("--json", action="store_true", help="Print all findings as JSON")
 
     audit_docs_parser = subparsers.add_parser(
         "audit-docs", help="Detect (and optionally fix) devlog author-identity drift"
@@ -4618,6 +4620,10 @@ def _dispatch_command(argv=None) -> None:
         from synlynk import _working_tree_root
 
         root = Path(_working_tree_root())
+        if args.docs_action == "links":
+            from synlynk.docs_links import cmd_docs_links
+
+            sys.exit(cmd_docs_links(root, json_output=args.json))
         if args.docs_action == "backfill":
             from synlynk.docs_backfill import cmd_docs_backfill
 
