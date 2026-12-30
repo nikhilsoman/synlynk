@@ -1,13 +1,43 @@
+import json
 import subprocess
 
 import pytest
 
-from synlynk import release_publish, release_sop
+from synlynk import gh_role, release_publish, release_sop
 from synlynk.release_approval import Candidate
 
 
 def git(repo, *args):
     return subprocess.check_output(["git", "-C", str(repo), *args], text=True).strip()
+
+
+def mock_tag_api(monkeypatch, origin):
+    calls = []
+
+    def run(role, args, **kwargs):
+        assert role == "pm"
+        assert args[0] == "api"
+        calls.append(args[1])
+        fields = dict(field.split("=", 1) for field in args[3::2])
+        if args[1] == "repos/example/project/git/tags":
+            sha = fields["object"]
+            tag = fields["tag"]
+            assert fields["type"] == "commit"
+            assert fields["message"] == f"Release {tag}\n\nsynlynk-release: {sha}"
+            obj = subprocess.check_output(
+                ["git", "-C", str(origin), "mktag"],
+                input=f"object {sha}\ntype commit\ntag {tag}\n"
+                      f"tagger App <app@example.invalid> 1234567890 +0000\n\n{fields['message']}\n",
+                text=True,
+            ).strip()
+            return subprocess.CompletedProcess(args, 0, json.dumps({"sha": obj}), "")
+        assert args[1] == "repos/example/project/git/refs"
+        git(origin, "update-ref", fields["ref"], fields["sha"])
+        return subprocess.CompletedProcess(args, 0, "{}", "")
+
+    monkeypatch.setattr(release_sop, "_approval_repo", lambda root: "example/project")
+    monkeypatch.setattr(gh_role, "run_gh_as_role", run)
+    return calls
 
 
 @pytest.fixture
@@ -39,15 +69,21 @@ def publish(worktree, candidate):
     release_publish._run_auto_publish(str(worktree), "1.2.3", False, {}, False, candidate)
 
 
-def test_detached_candidate_pushes_only_tag(release_repo, tmp_path):
+def test_detached_candidate_publishes_and_aligns_tag(release_repo, tmp_path, monkeypatch):
     origin, repo, worktree, candidate = release_repo
+    calls = mock_tag_api(monkeypatch, origin)
+    monkeypatch.delenv("GH_TOKEN", raising=False)
+    git(worktree, "tag", "-m", f"Release v1.2.3\n\nsynlynk-release: {candidate.commit_sha}", "v1.2.3")
+    original = git(worktree, "rev-parse", "v1.2.3")
     pushes = tmp_path / "pushes"
     hook = repo / ".git/hooks/pre-push"
     hook.write_text(f'#!/bin/sh\necho push >> "{pushes}"\n')
     hook.chmod(0o755)
     publish(worktree, candidate)
     assert git(origin, "rev-parse", "v1.2.3^{}") == candidate.commit_sha
-    assert pushes.read_text().splitlines() == ["push"]
+    assert not pushes.exists()
+    assert calls == ["repos/example/project/git/tags", "repos/example/project/git/refs"]
+    assert git(worktree, "rev-parse", "v1.2.3") == git(origin, "rev-parse", "v1.2.3") != original
     assert (repo / ".git/synlynk-release.lock").exists()
 
 
@@ -83,6 +119,7 @@ def test_candidate_refuses_remote_only_release_tag(release_repo, annotation):
 
 def test_candidate_can_retry_from_another_worktree(release_repo, monkeypatch):
     origin, repo, worktree, candidate = release_repo
+    calls = mock_tag_api(monkeypatch, origin)
     monkeypatch.setattr(release_sop, "publish_github_release", lambda *a, **kw: (False, "retry"))
     with pytest.raises(RuntimeError, match="retry"):
         publish(worktree, candidate)
@@ -92,6 +129,7 @@ def test_candidate_can_retry_from_another_worktree(release_repo, monkeypatch):
     monkeypatch.setattr(release_sop, "publish_github_release", lambda *a, **kw: (True, "published"))
     publish(repo, candidate)
     assert git(origin, "rev-parse", "v1.2.3") == tag
+    assert len(calls) == 2
     assert not pending.exists()
 
 
@@ -99,3 +137,12 @@ def test_legacy_publish_still_requires_main(release_repo):
     _, _, worktree, _ = release_repo
     with pytest.raises(RuntimeError, match="requires the main release branch"):
         publish(worktree, None)
+
+
+def test_candidate_refuses_same_remote_tag_at_different_commit(release_repo, monkeypatch):
+    origin, _, worktree, candidate = release_repo
+    git(origin, "update-ref", "refs/tags/v1.2.3", candidate.commit_sha + "^")
+    calls = mock_tag_api(monkeypatch, origin)
+    with pytest.raises(RuntimeError, match="origin refs/tags/v1.2.3 points to a different commit"):
+        publish(worktree, candidate)
+    assert calls == []

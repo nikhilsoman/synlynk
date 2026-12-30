@@ -307,8 +307,8 @@ def _publish_release_from_worktree(
                 pending.unlink()
             raise
 
-    validate_local_release_tag(version, repo_root=root)
     if not candidate:
+        validate_local_release_tag(version, repo_root=root)
         try:
             _release_git(root, "push", "--no-follow-tags", "origin", "HEAD:refs/heads/main")
         except RuntimeError as exc:

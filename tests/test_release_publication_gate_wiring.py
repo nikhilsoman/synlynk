@@ -7,6 +7,7 @@ import pytest
 
 from synlynk import policy, release_approval_github, release_publish, release_sop, tpm_sweep
 from synlynk.release_approval import ApprovalResult, build_candidate, short_digest
+from test_release_publish_worktree import mock_tag_api
 
 
 @pytest.fixture
@@ -128,6 +129,7 @@ def test_auto_publish_claim_and_release_order(release_repo, monkeypatch, failure
         "approval_gate_mode": "enforce", "approvers": ["owner"],
     }})
     events = []
+    mock_tag_api(monkeypatch, remote)
 
     def remote_tags():
         return subprocess.check_output(["git", "tag"], cwd=remote, text=True)
