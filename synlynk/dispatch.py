@@ -280,6 +280,8 @@ def _start_dispatch_circuit_breaker_watchdog(proc, job: dict, config: Optional[d
 
 def _job_purpose(role: str | None, task_type: str | None, *, explicit: bool = True) -> str:
     """Classify provenance from dispatch's explicit role and task type."""
+    if task_type == "shadow-review":
+        return "shadow_review"
     if not explicit:
         return "other"
     if role == "qa" and task_type == "review":
@@ -5209,6 +5211,13 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     (both real story_id and synthetic role-dispatch story lookups) and
     forces the deterministic _harness_for_org_role static pick.
     """
+    if task_type == "shadow-review":
+        from synlynk.dispatch_pipeline import validate_shadow_dispatch
+
+        return validate_shadow_dispatch(
+            agent, force_agent, has_effects=bool(requires_gh_write or requires or grants),
+        )
+
     resolved_agent_role = None
     if agent_id:
         from synlynk import agent_store
@@ -5394,6 +5403,19 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    override_wip: Optional[str] = None,
                    admission: Optional[dict] = None,
                    create_story: bool = False) -> dict:
+    if task_type == "shadow-review":
+        from synlynk.dispatch_pipeline import (
+            refuse_unisolated_shadow_worker,
+            validate_shadow_dispatch,
+        )
+
+        validate_shadow_dispatch(
+            agent, force_agent or pin_harness,
+            has_effects=bool(requires_gh_write or requires or grants or skip_permissions
+                             or gh_write_expect or issue or pr),
+        )
+        refuse_unisolated_shadow_worker()
+
     if not task or not task.strip():
         raise ValueError(
             "--task is empty or whitespace-only; refusing to dispatch (see #720)"
