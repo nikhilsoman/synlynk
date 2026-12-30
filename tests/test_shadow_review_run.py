@@ -68,12 +68,11 @@ def preview(monkeypatch, tmp_path):
     ("missing", "missing or ambiguous implementer provenance"),
     ("stale", "stale implementer provenance"),
     ("muse", "muse-authored PR"),
-    ("closed", "PR must be open"),
-    ("oversized", "exceeds its size limit"),
     ("eligible", "eligibility=eligible"),
 ])
-def test_preview_eligibility(preview, capsys, case, message):
-    conn, inputs = preview
+def test_preview_eligibility(pinned_input, capsys, case, message):
+    """Budget and provenance gates, over the offline revision a dry run must use."""
+    conn, inputs, _, _ = pinned_input
     if case == "budget":
         inputs["spend"] = shadow_review.WEEKLY_CAP
     elif case == "missing":
@@ -82,12 +81,27 @@ def test_preview_eligibility(preview, capsys, case, message):
         inputs["head"] = "c" * 40
     elif case == "muse":
         conn.execute("UPDATE daemon_jobs SET actual_harness='muse'")
-    elif case == "closed":
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == (0 if case == "eligible" else 1)
+    assert message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("case", "message"), [
+    ("closed", "PR must be open"),
+    ("oversized", "exceeds its size limit"),
+    ("open", "isolation"),
+])
+def test_observe_validates_the_live_revision(preview, monkeypatch, capsys, case, message):
+    """``observe`` reaches GitHub, so the live fetch keeps its own lifecycle gates."""
+    _, inputs = preview
+    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_MODE", "observe")
+    monkeypatch.delenv("SYNLYNK_SHADOW_TICKET_ROLE", raising=False)
+    if case == "closed":
         inputs["pr"]["state"] = "closed"
     elif case == "oversized":
         inputs["diff"] = b"x" * (128 * 1024 + 1)
 
-    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == (0 if case == "eligible" else 1)
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
     assert message in capsys.readouterr().out
 
 
@@ -103,8 +117,13 @@ def pinned_input(preview, monkeypatch, tmp_path):
     import socket
 
     conn, inputs = preview
-    payload = {"repository": "owner/repo", "head_sha": "a" * 40,
-               "branch": "dispatch/codex/job-1", "diff": "diff --git a/x b/x\n"}
+    payload = {"repository": "owner/repo", "pr_number": 1, "state": "open",
+               "head_sha": "a" * 40, "branch": "dispatch/codex/job-1",
+               "diff": "diff --git a/x b/x\n",
+               "reviews": [{"repository": "owner/repo", "pr_number": 1,
+                            "head_sha": "a" * 40, "verdict": "APPROVE", "id": 123,
+                            "url": "https://example.com/review/123",
+                            "reviewer": "qa[bot]"}]}
     path = tmp_path / "pinned.json"
     path.write_text(json.dumps(payload))
 
@@ -161,13 +180,79 @@ def test_pinned_input_refuses_a_malformed_revision(pinned_input, capsys, overrid
     assert message in capsys.readouterr().out
 
 
+# --- Review finding 1: a dry run may never fall back to the live fetch ---
+
+@pytest.mark.parametrize("unset", [True, False])
+def test_dry_run_without_a_fixture_fails_closed(preview, monkeypatch, capsys, unset):
+    """A missing or empty fixture refuses; it must not reach GitHub instead.
+
+    Falling back to the live fetch would make a dry run silently network- and
+    token-dependent, which is exactly what pinning the revision removes.
+    """
+    def no_fetch(*args, **kwargs):
+        raise AssertionError("a dry run must never call the live fetch")
+
+    if unset:
+        monkeypatch.delenv("SYNLYNK_SHADOW_PINNED_INPUT", raising=False)
+    else:
+        monkeypatch.setenv("SYNLYNK_SHADOW_PINNED_INPUT", "")
+    monkeypatch.setattr(shadow_review, "_read_pinned_diff", no_fetch)
+    monkeypatch.setattr(shadow_review, "urlopen", no_fetch)
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert "requires an offline pinned revision" in capsys.readouterr().out
+
+
+# --- Review finding 2: the fixture must prove the revision it claims ---
+
+@pytest.mark.parametrize(("overrides", "message"), [
+    # The fixture must name the PR it is a revision of, so a revision of some
+    # other PR cannot be previewed as this one.
+    ({"pr_number": 2}, "must name PR #1"),
+    ({"pr_number": None}, "must name PR #1"),
+    ({"pr_number": "1"}, "must name PR #1"),
+    ({"pr_number": True}, "must name PR #1"),  # ``True == 1``, but names no PR
+    # Closed and merged PRs are rejected by the lifecycle, so they can never
+    # produce an eligibility result.
+    ({"state": "closed"}, "PR must be open"),
+    ({"state": None}, "PR must be open"),
+    # Eligibility needs a binding review of this exact revision to compare against.
+    ({"reviews": []}, "eligible binding review"),
+    ({"reviews": None}, "eligible binding review"),
+])
+def test_pinned_input_refuses_an_unproven_revision(pinned_input, capsys, overrides, message):
+    _, _, path, payload = pinned_input
+    path.write_text(json.dumps({**payload, **overrides}))
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert message in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("override", [
+    {"head_sha": "c" * 40},          # a review of a different revision
+    {"pr_number": 2},                # a review of a different PR
+    {"repository": "other/repo"},    # a review in a different repository
+    {"verdict": "COMMENTED"},        # not a binding verdict
+    {"reviewer": ""},                # unattributable
+    {"url": ""},                     # no artifact to link
+])
+def test_pinned_input_refuses_a_non_binding_review(pinned_input, capsys, override):
+    """Only a binding verdict on *this* head counts as the comparison baseline."""
+    _, _, path, payload = pinned_input
+    reviews = [{**payload["reviews"][0], **override}]
+    path.write_text(json.dumps({**payload, "reviews": reviews}))
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert "eligible binding review" in capsys.readouterr().out
+
+
 def test_pinned_input_refuses_job_context(pinned_input, monkeypatch, capsys):
     """Only a coordinator outside a job may read a pinned revision."""
     _, _, path, _ = pinned_input
     monkeypatch.setenv("SYNLYNK_JOB_ID", "job-shadow")
 
     with pytest.raises(ValueError, match="outside job context"):
-        shadow_review._read_pinned_fixture(str(path))
+        shadow_review._read_pinned_fixture(str(path), 1)
 
 
 def test_pinned_input_is_ignored_outside_dry_run(preview, monkeypatch, tmp_path):
