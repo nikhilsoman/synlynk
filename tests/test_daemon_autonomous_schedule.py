@@ -129,3 +129,143 @@ def test_autonomy_pass_manual_skips_scheduling(scheduler_db, monkeypatch):
     scheduler_mod._autonomy_pass()
 
     assert scheduled == []
+
+
+# --- daily label-eval stage (gh:#6171 Phase 1 step 3) -------------------------
+
+
+def _today():
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _seed_terminal_job(db_path, job_id, status="completed_without_changes"):
+    """A terminal job with no branch: every probe is unknown, so no `gh` read."""
+    conn = sqlite3.connect(db_path)
+    conn.execute(
+        """INSERT INTO daemon_jobs (job_id, agent, task, status, enqueued_at,
+                                    completed_at, process_state)
+           VALUES (?, 'worker', 'task', ?, ?, ?, 'stopped_verified')""",
+        (job_id, status, _today(), _today()),
+    )
+    conn.commit()
+    conn.close()
+
+
+def _forbid_subprocess(monkeypatch):
+    """Fail loudly if the stage shells out -- the daemon tick must stay local."""
+    import synlynk.label_eval as label_eval_mod
+
+    class _Banned:
+        @staticmethod
+        def run(*args, **kwargs):
+            raise AssertionError(f"daily label-eval stage shelled out: {args}")
+
+    monkeypatch.setattr(label_eval_mod, "subprocess", _Banned)
+
+
+def _label_eval_runs(db_path):
+    conn = sqlite3.connect(db_path)
+    rows = conn.execute(
+        "SELECT id, status, evidence_json FROM eval_finding "
+        "WHERE kind = 'label_eval_run' ORDER BY id"
+    ).fetchall()
+    conn.close()
+    return rows
+
+
+def test_autonomy_pass_records_the_daily_label_eval_run(scheduler_db, monkeypatch):
+    """The daily run is wired into the daemon tick, not just callable by hand."""
+    from synlynk import scheduler as scheduler_mod
+
+    _set_mode("manual")
+    _disable_backlog_stages(monkeypatch, scheduler_mod)
+    _seed_terminal_job(scheduler_db, "job-term")
+    _forbid_subprocess(monkeypatch)
+
+    scheduler_mod._autonomy_pass()
+
+    runs = _label_eval_runs(scheduler_db)
+    assert len(runs) == 1
+    run_id, status, evidence = runs[0]
+    assert run_id == f"label-eval-run-7d-{_today()}"
+    assert status == "acknowledged"
+    assert json.loads(evidence)["samples"] == 1
+
+
+def test_autonomy_pass_label_eval_changes_no_job_status(scheduler_db, monkeypatch):
+    """Phase 1 is observe-only: the stage may append records, never relabel."""
+    from synlynk import scheduler as scheduler_mod
+
+    _set_mode("manual")
+    _disable_backlog_stages(monkeypatch, scheduler_mod)
+    _seed_terminal_job(scheduler_db, "job-term", "completed_without_changes")
+    _seed_terminal_job(scheduler_db, "job-other", "failed")
+    _forbid_subprocess(monkeypatch)
+
+    scheduler_mod._autonomy_pass()
+
+    conn = sqlite3.connect(scheduler_db)
+    statuses = dict(conn.execute("SELECT job_id, status FROM daemon_jobs"))
+    conn.close()
+    assert statuses == {
+        "job-term": "completed_without_changes",
+        "job-other": "failed",
+    }
+
+
+def test_autonomy_pass_records_the_label_eval_run_once_per_day(
+    scheduler_db, monkeypatch
+):
+    """A second tick the same day re-uses the record instead of duplicating it."""
+    from synlynk import scheduler as scheduler_mod
+
+    _set_mode("manual")
+    _disable_backlog_stages(monkeypatch, scheduler_mod)
+    _seed_terminal_job(scheduler_db, "job-term")
+    _forbid_subprocess(monkeypatch)
+
+    scheduler_mod._autonomy_pass()
+    scheduler_mod._autonomy_pass()
+
+    assert len(_label_eval_runs(scheduler_db)) == 1
+
+
+def test_daily_label_eval_stage_skips_measuring_when_already_recorded(
+    scheduler_db, monkeypatch
+):
+    """The guard is read-first: an already-recorded day costs no measurement."""
+    from synlynk import scheduler as scheduler_mod
+
+    _seed_terminal_job(scheduler_db, "job-term")
+    _forbid_subprocess(monkeypatch)
+    scheduler_mod._run_daily_label_eval_pass()
+
+    measured = []
+    monkeypatch.setattr(
+        "synlynk.label_eval.run_daily_label_eval",
+        lambda *args, **kwargs: measured.append(True),
+    )
+    scheduler_mod._run_daily_label_eval_pass()
+
+    assert measured == []
+
+
+def test_daily_label_eval_stage_failure_does_not_break_the_tick(
+    scheduler_db, monkeypatch, capsys
+):
+    """A broken stage is reported, never silent, and never aborts the pass."""
+    from synlynk import scheduler as scheduler_mod
+
+    _set_mode("manual")
+    _disable_backlog_stages(monkeypatch, scheduler_mod)
+    monkeypatch.setattr(
+        scheduler_mod,
+        "_run_daily_label_eval_pass",
+        lambda **kwargs: (_ for _ in ()).throw(RuntimeError("boom")),
+    )
+
+    scheduler_mod._autonomy_pass()
+
+    assert "daily_label_eval" in capsys.readouterr().out
