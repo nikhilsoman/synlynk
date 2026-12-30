@@ -434,18 +434,21 @@ def _prepare_release(
     blog_dir = os.path.join(root, "docs", "blog")
     print(f"Proposed version: v{next_version}")
 
+    readme_notes: list[str] = []
     findings = validate_readme_for_release(
         root,
         expected_readme_version,
         waivers=waivers,
         pr_mode=pr_mode,
         check_docs=check_docs,
+        notes=readme_notes,
     )
     if findings and not check_docs:
         print(f"⚡ [Marketing Ceremony] Auto-synchronizing README.md for v{expected_readme_version}...")
         from synlynk.release_readme import collect_pytest_test_count, sync_readme_for_release
         collected = collect_pytest_test_count(root)
         preview = sync_readme_for_release(root, expected_readme_version, collected_count=collected, **({"dry_run": True} if dry_run else {}))
+        readme_notes.clear()
         findings = validate_readme_for_release(
             root,
             expected_readme_version,
@@ -453,10 +456,11 @@ def _prepare_release(
             pr_mode=pr_mode,
             check_docs=check_docs,
             **({"readme_text": preview} if dry_run and isinstance(preview, str) else {}),
+            notes=readme_notes,
         )
 
     report = format_readme_check_report(
-        findings, expected_readme_version, waivers=waivers
+        findings, expected_readme_version, waivers=waivers, notes=readme_notes
     )
     print(report)
     if check_docs:
