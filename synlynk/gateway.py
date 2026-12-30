@@ -1,12 +1,281 @@
-"""Registry-driven OpenRouter dispatch and connectivity probes."""
+"""Registry-driven OpenRouter dispatch, gateway resolution, and connectivity probes."""
 
 import json
 import os
+import sqlite3
 import urllib.error
+import urllib.parse
 import urllib.request
+from collections.abc import Mapping
+from typing import Any, Optional
 
 
 GATEWAY_TIMEOUT_SECONDS = 30
+NATIVE_GATEWAY = "native"
+
+_DIRECT_DISCOVERY_GATEWAYS = ("ollama", "omlx", "vllm", "openrouter", "native")
+_OPENAI_COMPATIBLE_PREFIXES = ("openai_compatible:", "openai_gateway:", "local_ai:")
+_VENDOR_HARNESSES = frozenset({"claude", "codex", "agy", "grok", "muse"})
+_LOCAL_HARNESSES = frozenset({"local", "aider", "synlynk", "gateway", ""})
+_VENDOR_PROXY_ENV_KEYS = {
+    "codex": "OPENAI_BASE_URL",
+    "claude": "ANTHROPIC_BASE_URL",
+    "agy": "GEMINI_BASE_URL",
+}
+_VENDOR_NATIVE_HOSTS = frozenset({
+    "api.openai.com",
+    "api.anthropic.com",
+    "generativelanguage.googleapis.com",
+    "api.x.ai",
+})
+
+
+def _extract_host(raw: str) -> str:
+    """Return lowercased ``host[:port]`` from a URL or host string without credentials."""
+    candidate = raw.strip()
+    if not candidate:
+        return ""
+    if "://" not in candidate:
+        candidate = f"//{candidate}"
+    parsed = urllib.parse.urlsplit(candidate)
+    host = (parsed.hostname or "").strip().lower()
+    if not host:
+        return ""
+    try:
+        port = parsed.port
+    except ValueError:
+        port = None
+    return f"{host}:{port}" if port is not None else host
+
+
+def _gateway_from_endpoint(endpoint: str) -> str:
+    """Map an OpenAI-compatible or gateway endpoint URL to a gateway identifier."""
+    host = _extract_host(endpoint)
+    if host and ("openrouter.ai" == host or host.endswith(".openrouter.ai") or host.startswith("openrouter.ai:")):
+        return "openrouter"
+    return f"openai_compatible:{host}" if host else "openai_compatible"
+
+
+def gateway_from_discovery_source(discovery_source: Optional[str]) -> Optional[str]:
+    """Derive a gateway identifier from a model ``discovery_source`` string.
+
+    Returns ``None`` for non-gateway discovery metadata such as ``cli:*``,
+    ``config_file``, or ``curated_fallback``.
+    """
+    if not isinstance(discovery_source, str):
+        return None
+    src = discovery_source.strip()
+    if not src:
+        return None
+    lower = src.lower()
+
+    if lower.startswith("vllm:"):
+        host = _extract_host(src.split(":", 1)[1])
+        return f"vllm:{host}" if host else "vllm"
+
+    for prefix in _DIRECT_DISCOVERY_GATEWAYS:
+        if lower == prefix or lower.startswith(f"{prefix}:"):
+            return prefix
+
+    if lower == "openai_compatible":
+        return "openai_compatible"
+
+    for prefix in _OPENAI_COMPATIBLE_PREFIXES:
+        if lower.startswith(prefix):
+            return _gateway_from_endpoint(src.split(":", 1)[1])
+
+    return None
+
+
+def _extract_model_meta(model: Any) -> tuple[str, Optional[str], Optional[str]]:
+    """Return ``(model_id, discovery_source, provider)`` from a model name, dict, or ModelSpec."""
+    if model is None:
+        return "", None, None
+    if isinstance(model, str):
+        return model.strip(), None, None
+    if isinstance(model, Mapping):
+        model_id = str(model.get("model_id") or model.get("model") or "").strip()
+        return model_id, model.get("discovery_source"), model.get("provider")
+    model_id = str(getattr(model, "model_id", "") or "").strip()
+    return (
+        model_id,
+        getattr(model, "discovery_source", None),
+        getattr(model, "provider", None),
+    )
+
+
+def _lookup_db_discovery(
+    conn: sqlite3.Connection,
+    harness_norm: str,
+    model_id: str,
+) -> tuple[Optional[str], Optional[str]]:
+    """Look up ``(discovery_source, provider)`` for a model in ``harness_models`` or ``models``."""
+    try:
+        has_hm = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='harness_models'"
+        ).fetchone()
+        if has_hm:
+            hm_cols = {row[1] for row in conn.execute("PRAGMA table_info(harness_models)").fetchall()}
+            provider_expr = "provider" if "provider" in hm_cols else "NULL"
+            status_order = "CASE WHEN status='active' THEN 0 ELSE 1 END, " if "status" in hm_cols else ""
+            if harness_norm:
+                row = conn.execute(
+                    f"SELECT discovery_source, {provider_expr} FROM harness_models "
+                    f"WHERE lower(harness_name) = ? AND model_id = ? "
+                    f"ORDER BY {status_order}rowid DESC LIMIT 1",
+                    (harness_norm, model_id),
+                ).fetchone()
+                if row:
+                    return row[0], row[1]
+            row = conn.execute(
+                f"SELECT discovery_source, {provider_expr} FROM harness_models "
+                f"WHERE model_id = ? ORDER BY {status_order}rowid DESC LIMIT 1",
+                (model_id,),
+            ).fetchone()
+            if row:
+                return row[0], row[1]
+
+        has_models = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='models'"
+        ).fetchone()
+        if has_models:
+            if harness_norm:
+                row = conn.execute(
+                    "SELECT discovery_source FROM models "
+                    "WHERE lower(harness_binding) = ? AND model_id = ? LIMIT 1",
+                    (harness_norm, model_id),
+                ).fetchone()
+                if row:
+                    return row[0], None
+            row = conn.execute(
+                "SELECT discovery_source FROM models WHERE model_id = ? LIMIT 1",
+                (model_id,),
+            ).fetchone()
+            if row:
+                return row[0], None
+    except sqlite3.Error:
+        return None, None
+    return None, None
+
+
+def _env_value(environ: Mapping[str, str], key: str) -> str:
+    raw = environ.get(key)
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def resolve_gateway(
+    harness: Optional[str],
+    model: Any = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    discovery_source: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> str:
+    """Resolve the gateway identifier for a ``(harness, model, env)`` target.
+
+    Derives local and OpenAI-compatible gateways from ``discovery_source`` (either
+    passed directly, carried on a ``ModelSpec``/mapping, via ``SYNLYNK_DISCOVERY_SOURCE``,
+    or stored in ``harness_models``/``models`` when ``conn`` is provided), falling back
+    to harness-scoped environment signals and ``'native'`` by default.
+    """
+    harness_norm = (harness or "").strip().lower()
+    environ: Mapping[str, str] = os.environ if env is None else env
+    model_id, model_source, model_provider = _extract_model_meta(model)
+
+    effective_source = (
+        (discovery_source or "").strip()
+        or (model_source or "").strip()
+        or _env_value(environ, "SYNLYNK_DISCOVERY_SOURCE")
+        or _env_value(environ, "DISCOVERY_SOURCE")
+        or _env_value(environ, "discovery_source")
+    )
+    effective_provider = (model_provider or "").strip().lower()
+
+    if not effective_source and conn is not None and model_id:
+        db_source, db_provider = _lookup_db_discovery(conn, harness_norm, model_id)
+        if db_source:
+            effective_source = str(db_source).strip()
+        if not effective_provider and db_provider:
+            effective_provider = str(db_provider).strip().lower()
+
+    derived = gateway_from_discovery_source(effective_source)
+    if derived is not None:
+        return derived
+
+    if effective_provider and effective_provider != NATIVE_GATEWAY:
+        if effective_provider == "openrouter":
+            return "openrouter"
+        provider_derived = gateway_from_discovery_source(effective_provider)
+        if provider_derived is not None:
+            return provider_derived
+
+    explicit_gateway = _env_value(environ, "SYNLYNK_GATEWAY")
+    if explicit_gateway:
+        return explicit_gateway
+
+    if harness_norm == "openrouter":
+        return "openrouter"
+
+    if harness_norm in _VENDOR_HARNESSES:
+        proxy_key = _VENDOR_PROXY_ENV_KEYS.get(harness_norm)
+        if proxy_key:
+            proxy_url = _env_value(environ, proxy_key)
+            if proxy_url:
+                host = _extract_host(proxy_url)
+                hostname = host.split(":", 1)[0] if host else ""
+                if hostname not in _VENDOR_NATIVE_HOSTS:
+                    return _gateway_from_endpoint(proxy_url)
+        return NATIVE_GATEWAY
+
+    if harness_norm in _LOCAL_HARNESSES:
+        if _env_value(environ, "VLLM_BASE_URL"):
+            return "vllm"
+        if _env_value(environ, "OLLAMA_HOST"):
+            return "ollama"
+        if _env_value(environ, "OMLX_BASE_URL") or _env_value(environ, "OMLX_MODELS_DIR"):
+            return "omlx"
+        endpoint_url = _env_value(environ, "OPENAI_BASE_URL") or _env_value(
+            environ, "SYNLYNK_LOCAL_AI_URL"
+        )
+        if endpoint_url:
+            return _gateway_from_endpoint(endpoint_url)
+        if _env_value(environ, "OPENROUTER_BASE_URL"):
+            return "openrouter"
+
+    return NATIVE_GATEWAY
+
+
+def target_key(
+    harness: Optional[str],
+    gateway: Optional[str],
+    model: Optional[str],
+) -> tuple[str, str, str]:
+    """Build the canonical ``(harness, gateway, model)`` routing target key."""
+    return (
+        (harness or "").strip(),
+        (gateway or "").strip() or NATIVE_GATEWAY,
+        (model or "").strip(),
+    )
+
+
+def resolve_target_key(
+    harness: Optional[str],
+    model: Any = None,
+    env: Optional[Mapping[str, str]] = None,
+    *,
+    discovery_source: Optional[str] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> tuple[str, str, str]:
+    """Resolve the canonical ``(harness, gateway, model)`` target key."""
+    model_id, _, _ = _extract_model_meta(model)
+    gateway = resolve_gateway(
+        harness,
+        model,
+        env,
+        discovery_source=discovery_source,
+        conn=conn,
+    )
+    return target_key(harness, gateway, model_id)
 
 
 def _read_gateway_config(config_path: str) -> dict:

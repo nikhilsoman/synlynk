@@ -16,6 +16,13 @@ from pathlib import Path
 from statistics import median
 from typing import Optional
 
+from synlynk.gateway import (
+    gateway_from_discovery_source,
+    resolve_gateway,
+    resolve_target_key,
+    target_key,
+)
+
 SAMPLE_SIZE_FLOOR = 5
 EXPLORATION_SPEND_CAP_USD = 10.0
 

@@ -21,6 +21,13 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Iterable
 
+from synlynk.gateway import (
+    gateway_from_discovery_source,
+    resolve_gateway,
+    resolve_target_key,
+    target_key,
+)
+
 
 class EntitlementTier(str, Enum):
     INCLUDED_IN_BASE = "included_in_base"
