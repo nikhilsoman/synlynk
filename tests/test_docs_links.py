@@ -26,11 +26,15 @@ def test_markdown_findings(tmp_path):
 [missing](missing.md) [reference][ref]
 [ref]: another.md
 [worktree](/Users/example/dev/synlynk-wt/old/docs/file.md)
+[worktree](/Users/example/dev/worktrees/job/docs/file.md)
+[worktree](/Users/example/dev/.worktrees/job/docs/file.md)
 """)
     assert [(item.category, item.target) for item in scan(tmp_path)] == [
         ("relative link", "missing.md"),
         ("relative link", "another.md"),
         ("absolute path", "/Users/example/dev/synlynk-wt/old/docs/file.md"),
+        ("absolute path", "/Users/example/dev/worktrees/job/docs/file.md"),
+        ("absolute path", "/Users/example/dev/.worktrees/job/docs/file.md"),
     ]
 
 
@@ -39,15 +43,19 @@ def test_plan_inputs_are_repo_relative(tmp_path):
 
     _write(tmp_path, "synlynk/exists.py")
     _write(tmp_path, "docs/superpowers/plans/example.md", """
-**Inputs:**
+**Inputs:** nightly ops after reap/windowed sentinel
 - `synlynk/exists.py`
 - `synlynk/missing.py` - required
+- synlynk/bare.py
+- <synlynk/explicit-directory>
 
 ## Tasks
 - `synlynk/skip.py`
 """)
     assert [(item.category, item.target) for item in scan(tmp_path)] == [
         ("Inputs path", "synlynk/missing.py"),
+        ("Inputs path", "synlynk/bare.py"),
+        ("Inputs path", "synlynk/explicit-directory"),
     ]
 
 

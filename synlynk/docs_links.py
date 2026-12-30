@@ -17,7 +17,8 @@ _REFERENCE = re.compile(r"^ {0,3}\[[^\]]+\]:\s*" + _DESTINATION)
 _INPUTS = re.compile(r"^\s*(?:#{1,6}\s+)?(?:\*\*)?Inputs\b:?(?:\*\*)?:?\s*(.*)$")
 _BULLET = re.compile(r"^\s*(?:[-+*]|\d+[.)])\s+(.*)$")
 _PATH = re.compile(r"`([^`]+)`|<([^>]+)>|([^\s,]+)")
-_WORKTREE = re.compile(r"(?:^|/)(?:worktrees|[^/]+-wt)(?:/|$)", re.IGNORECASE)
+_EXTENSION = re.compile(r"[^./\\]\.[a-zA-Z0-9]+(?:[?#].*)?$")
+_WORKTREE = re.compile(r"(?:^|/)(?:\.?worktrees|[^/]+-wt)(?:/|$)", re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -78,7 +79,7 @@ def _destinations(lines, plan, skip_images):
         tokens = list(_PATH.finditer(candidates.split(" - ", 1)[0]))
         for token in tokens[:1] if bullet else tokens:
             target = next(part for part in token.groups() if part is not None)
-            if "/" in target or "\\" in target or "." in target or token[1] or token[2]:
+            if token[1] or token[2] or _EXTENSION.search(target):
                 yield number, "Inputs path", target
 
 
@@ -89,6 +90,7 @@ def _category(root, base, category, target):
     path = unquote(re.split(r"[?#]", target, maxsplit=1)[0])
     path = re.sub(r"\\([ ()])", r"\1", path)
     if Path(path).is_absolute() or PureWindowsPath(path).is_absolute():
+        # Non-worktree absolute site-root links are intentionally ignored.
         return "absolute path" if _WORKTREE.search(path.replace("\\", "/")) else None
     try:
         resolved = (base / path).resolve()
