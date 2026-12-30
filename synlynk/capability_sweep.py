@@ -669,8 +669,15 @@ def _measured_sample_count(
     gh:#2547 Workstream E: rows with signal_source='baseline_seed' are synthetic
     calibration seeds and must never count toward the n>=5 sample threshold that
     gates routing decisions.
+
+    gh:#5821: advisory shadow-review projections are excluded for the same
+    reason. They are evidence *about* a candidate reviewer, gathered before it
+    is trusted, so counting them would let a harness clear the routing floor on
+    the strength of reviews that were never binding.
     """
-    conditions = ["signal_source != 'baseline_seed'"]
+    from synlynk.shadow_review_projection import BINDING_EXCLUSION_SQL
+
+    conditions = ["signal_source != 'baseline_seed'", BINDING_EXCLUSION_SQL]
     params: list = []
 
     if agent is not None:
