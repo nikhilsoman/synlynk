@@ -1597,6 +1597,58 @@ def test_resolve_default_base_branch_prefers_origin_head_then_fallbacks(
     assert jobs_mod._resolve_default_base_branch(str(worktree_path)) == expected_base
 
 
+@pytest.mark.parametrize(
+    "lookup,expected",
+    [("same-tree", 17), ("same-commit", 17), ("different-tree", 42),
+     ("error", 42), ("skip", None)],
+)
+def test_maybe_open_worktree_pr_checks_other_heads(tmp_path, monkeypatch, capsys, lookup, expected):
+    import subprocess
+    import synlynk.jobs as jobs_mod
+
+    monkeypatch.setattr(jobs_mod, "_role_gh_env_for_job", lambda job: {"GH_TOKEN": "test"})
+    monkeypatch.setattr(
+        jobs_mod, "_pkg",
+        lambda name, default=None: (lambda: ("octo", "repo")) if name == "detect_remote_owner_repo" else default,
+    )
+    monkeypatch.setattr(jobs_mod, "_resolve_worktree_pr_base_branch", lambda *args: "main")
+    agent_head = "a" * 40
+    local_head = agent_head if lookup == "same-commit" else "b" * 40
+    create_calls = []
+    lookup_calls = []
+
+    def fake_run(cmd, **kwargs):
+        if cmd[:3] == ["gh", "pr", "list"]:
+            if "--head" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, "[]", "")
+            lookup_calls.append(cmd)
+            if lookup == "error":
+                raise subprocess.CalledProcessError(1, cmd, stderr="lookup failed")
+            return subprocess.CompletedProcess(
+                cmd, 0,
+                '[{"number":17,"headRefOid":"' + agent_head + '","headRefName":"feat/agent"}]',
+                "",
+            )
+        if cmd[:3] == ["gh", "pr", "create"]:
+            create_calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "https://github.com/octo/repo/pull/42", "")
+        assert cmd[:4] == ["git", "-C", str(tmp_path), "rev-parse"]
+        refs = {
+            "HEAD": local_head,
+            "HEAD^{tree}": "c" * 40,
+            agent_head + "^{tree}": ("d" if lookup == "different-tree" else "c") * 40,
+        }
+        return subprocess.CompletedProcess(cmd, 0, refs[cmd[-1]] + "\n", "")
+
+    monkeypatch.setattr(jobs_mod.subprocess, "run", fake_run)
+    task = "Do not start a separate pull request" if lookup == "skip" else "fix the job"
+    assert jobs_mod._maybe_open_worktree_pr({"task": task}, str(tmp_path), "dispatch/job") == expected
+    assert len(create_calls) == (1 if expected == 42 else 0)
+    assert len(lookup_calls) == (0 if lookup == "skip" else 1)
+    if expected == 17:
+        assert "PR #17" in capsys.readouterr().out
+
+
 def test_maybe_open_worktree_pr_uses_resolved_base_branch(tmp_path, monkeypatch):
     import subprocess
     import synlynk.jobs as jobs_mod

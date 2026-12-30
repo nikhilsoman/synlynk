@@ -1584,6 +1584,37 @@ def _maybe_open_worktree_pr(job: dict, worktree_path: str, worktree_branch: Opti
     if existing_prs:
         return existing_prs[0].get("number")
 
+    def resolve_ref(ref: str) -> str:
+        result = subprocess.run(
+            ["git", "-C", worktree_path, "rev-parse", "--verify", ref],
+            capture_output=True, text=True, check=False,
+        )
+        return result.stdout.strip() if result.returncode == 0 else ""
+
+    try:
+        open_pr_args = [
+            "gh", "pr", "list", "--repo", repo_slug, "--state", "open",
+            "--limit", "1000", "--json", "number,headRefOid,headRefName",
+        ]
+        if host_auth:
+            record_host_auth_gh_call(open_pr_args[1:], env=gh_env)
+        open_pr_result = subprocess.run(
+            open_pr_args, capture_output=True, text=True, check=True, env=gh_env,
+        )
+        open_prs = json.loads(open_pr_result.stdout)
+        if open_prs:
+            head = resolve_ref("HEAD")
+            head_tree = resolve_ref("HEAD^{tree}")
+            if not head or not head_tree:
+                raise ValueError("could not resolve worktree HEAD or tree")
+            for pr in open_prs:
+                oid = pr["headRefOid"]
+                if oid == head or resolve_ref(f"{oid}^{{tree}}") == head_tree:
+                    print(f"  Reusing PR #{pr['number']} ({pr['headRefName']}) for {worktree_branch}")
+                    return pr["number"]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+        print(f"  Cross-branch PR lookup failed for {worktree_branch}: {exc}")
+
     task_line = _task_summary_line(job.get("task") or "")
     title = _commit_subject_for_job(job)
     body = (
