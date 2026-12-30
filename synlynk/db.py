@@ -219,6 +219,11 @@ def _native_cost_entry_identity(
              FROM cost_entries_effective
             WHERE pr_number=?
               AND job_id IS NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM daemon_jobs dj
+                   WHERE dj.session_id=cost_entries_effective.session_id
+                     AND (dj.purpose='shadow_review' OR dj.task_type='shadow-review')
+              )
               {role_sql}
             ORDER BY id DESC LIMIT 2""",
         (pr_number, *roles),
@@ -267,6 +272,7 @@ def _review_job_for_pr(conn, pr_number: int):
         """SELECT job_id, gh_write_author, started_at, completed_at
              FROM daemon_jobs
             WHERE purpose='review' AND gh_write_target=?
+              AND COALESCE(task_type, '') != 'shadow-review'
               AND gh_write_expect='review_posted'
             ORDER BY job_id""", (target,)
     ).fetchall()
@@ -6534,6 +6540,25 @@ def _check_pr_reservations(conn, pr_number):
     return True
 
 
+def shadow_job_context(env=None) -> bool:
+    """Look up the attributed job type in the coordinator ledger."""
+    from contextlib import closing
+    from synlynk import _get_db
+
+    job_id = (os.environ if env is None else env).get("SYNLYNK_JOB_ID")
+    if not job_id:
+        return False
+    try:
+        with closing(_get_db(read_only=True)) as conn:
+            return conn.execute(
+                "SELECT 1 FROM daemon_jobs WHERE job_id=? "
+                "AND (purpose='shadow_review' OR task_type='shadow-review')",
+                (job_id,),
+            ).fetchone() is not None
+    except (OSError, sqlite3.Error, RuntimeError):
+        return False
+
+
 def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
     """Hard-blocks merge if any capability_ratings row has model_version='unknown'
     or if --impact-attested fails.
@@ -6541,6 +6566,10 @@ def cmd_pr_check(pr_number=None, impact_attested: bool = False) -> None:
     Exit code 1 if blocked. Exit code 0 if clean.
     """
     from synlynk import _GREEN, _RESET, _get_db
+
+    if shadow_job_context():
+        print("BLOCKED: shadow review jobs cannot authorize a PR merge")
+        raise SystemExit(1)
 
     if impact_attested:
         from synlynk.pr_check import check_pr_impact_attestation

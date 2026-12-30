@@ -404,10 +404,22 @@ def link_session(conn, session_id, pr_number, *, role="implementer", source="man
 
 
 def linked_session_identity(conn, pr_number, role):
+    # Standalone capture ledgers can exist without dispatch history.
+    has_jobs = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='daemon_jobs'"
+    ).fetchone()
+    exclude_shadow = (
+        "AND NOT EXISTS (SELECT 1 FROM daemon_jobs dj "
+        "WHERE (dj.job_id=ce.job_id OR dj.session_id=l.session_id) "
+        "AND (dj.purpose='shadow_review' OR dj.task_type='shadow-review')) "
+        if has_jobs else ""
+    )
     row = conn.execute(
         "SELECT ce.harness, ce.model FROM session_pr_links l JOIN cost_entries_effective ce "
         "ON ce.session_id = l.session_id AND ce.cost_source='transcript_derived' "
-        "WHERE l.pr_number=? AND l.role=? ORDER BY ce.output_tokens DESC LIMIT 1", (pr_number, role)).fetchone()
+        "WHERE l.pr_number=? AND l.role=? "
+        + exclude_shadow +
+        "ORDER BY ce.output_tokens DESC LIMIT 1", (pr_number, role)).fetchone()
     return tuple(row) if row else None
 
 

@@ -55,7 +55,11 @@ def cmd_policy_check_merge(role: str) -> int:
     # calling harness identity is in the environment. A shadow job must never
     # clear the merge check. Unlike approve/request-changes, the review upgrade
     # flag does NOT lift this: merge stays refused until a separate upgrade.
-    from synlynk.db import _shadow_harnesses
+    from synlynk.db import _shadow_harnesses, shadow_job_context
+
+    if shadow_job_context():
+        print("BLOCKED: shadow review jobs cannot merge")
+        return 1
 
     harness = (os.environ.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
     if harness in _shadow_harnesses():

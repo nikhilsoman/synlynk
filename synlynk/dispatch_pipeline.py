@@ -11,6 +11,18 @@ from synlynk.harness_adapters.base import HarnessAdapter
 from synlynk.harness_adapters.request import DispatchRequest
 
 
+def validate_shadow_dispatch(agent: str, forced: bool, *, has_effects: bool) -> str:
+    if agent != "muse" or not forced:
+        raise ValueError("Shadow review requires an explicitly forced Muse harness")
+    if has_effects:
+        raise ValueError("Shadow review does not accept permission overrides or effects")
+    return agent
+
+
+def refuse_unisolated_shadow_worker() -> None:
+    raise RuntimeError("Shadow review worker isolation is unavailable; launch refused")
+
+
 def resolve(request: DispatchRequest) -> DispatchRequest:
     """Resolve the requested harness using the existing dispatch router."""
     from synlynk.dispatch import resolve_dispatch_harness
@@ -71,6 +83,14 @@ def prepare_worktree(request: DispatchRequest) -> dict:
 
 def spawn(request: DispatchRequest, adapter: HarnessAdapter, env: dict, cwd: str) -> dict:
     """Build and execute a harness command, preserving its raw output."""
+    if request.task_type == "shadow-review":
+        validate_shadow_dispatch(
+            request.agent, request.force_agent or request.pin_harness,
+            has_effects=bool(request.requires_gh_write or request.requires or request.grants
+                             or request.permissions or request.skip_permissions
+                             or request.gh_write_expect or request.issue),
+        )
+        refuse_unisolated_shadow_worker()
     proc = subprocess.Popen(
         adapter.build_cmd(request),
         stdout=subprocess.PIPE,

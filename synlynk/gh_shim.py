@@ -261,6 +261,11 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
     review gate, not this function.
     """
     values = env if env is not None else os.environ
+    if values.get("SYNLYNK_JOB_ID"):
+        from synlynk.db import shadow_job_context
+
+        if shadow_job_context(values):
+            return "synlynk gh refused: typed shadow review jobs cannot use GitHub"
     harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
     if harness not in _shadow_harnesses():
         return None
