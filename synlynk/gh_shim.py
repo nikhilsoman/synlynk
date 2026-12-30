@@ -245,6 +245,9 @@ def _tokens_include_short_flag(tokens: list, letter: str) -> bool:
 def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) -> Optional[str]:
     """Refuse binding review/merge calls from shadow harnesses (P5.3).
 
+    When the coordinator ledger identifies ``SYNLYNK_JOB_ID`` as a typed
+    shadow review job, the shim refuses every GitHub command.
+
     A job with ``SYNLYNK_HARNESS_NAME`` in the shadow set (``muse`` by default,
     from ``capability_policy.shadow_only_harnesses``) is refused approve,
     request-changes and merge through the shim: only ``COMMENT`` reviews are
@@ -261,6 +264,11 @@ def shadow_harness_refusal(args: list, env: Optional[Mapping[str, str]] = None) 
     review gate, not this function.
     """
     values = env if env is not None else os.environ
+    if values.get("SYNLYNK_JOB_ID"):
+        from synlynk.db import shadow_job_context
+
+        if shadow_job_context(values):
+            return "synlynk gh refused: typed shadow review jobs cannot use GitHub"
     harness = (values.get("SYNLYNK_HARNESS_NAME") or "").strip().lower()
     if harness not in _shadow_harnesses():
         return None
