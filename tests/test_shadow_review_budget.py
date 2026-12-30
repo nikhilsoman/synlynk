@@ -1,3 +1,4 @@
+import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -92,6 +93,43 @@ def test_unknown_process_state_keeps_reservation_and_pauses_admission(db):
     assert budget.week_spend(db, NOW) == 3
     with pytest.raises(budget.AdmissionDenied, match="paused"):
         reserve(db, 1)
+
+
+def test_pause_outbox_deduplicates_repeated_recovery(db):
+    job = reserve(db)
+    for _ in range(2):
+        budget.recover(db, job, outcome="failed", known_cost=4, now=NOW)
+
+    reason = "per-job budget breached"
+    rows = db.execute("""
+        SELECT outbox.reason, outbox.payload, outbox.delivery_state, outbox.attempt_count
+        FROM shadow_review_pause_outbox AS outbox
+        JOIN shadow_review_pause AS pause ON pause.outbox_key = outbox.dedup_key
+    """).fetchall()
+    assert len(rows) == 1
+    assert rows[0][0] == reason
+    assert json.loads(rows[0][1]) == {"reason": reason}
+    assert rows[0][2:] == ("pending", 0)
+    assert db.execute("SELECT count(*) FROM shadow_review_pause_outbox").fetchone() == (1,)
+
+
+def test_pause_outbox_rolls_back_with_recovery(db, monkeypatch):
+    job = reserve(db)
+    pause = budget._pause
+
+    def fail_after_pause(*args):
+        pause(*args)
+        assert db.execute("SELECT count(*) FROM shadow_review_pause").fetchone() == (1,)
+        assert db.execute("SELECT count(*) FROM shadow_review_pause_outbox").fetchone() == (1,)
+        raise RuntimeError("injected recovery failure")
+
+    monkeypatch.setattr(budget, "_pause", fail_after_pause)
+    with pytest.raises(RuntimeError, match="injected recovery failure"):
+        budget.recover(db, job, outcome="failed", terminated=True, actual_cost=4, now=NOW)
+
+    assert db.execute("SELECT count(*) FROM shadow_review_pause").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM shadow_review_pause_outbox").fetchone() == (0,)
+    assert db.execute("SELECT status, actual_cost_usd FROM shadow_reviews").fetchone() == ("reserved", None)
 
 
 def test_two_consecutive_muse_failures_pause_admission(db):
