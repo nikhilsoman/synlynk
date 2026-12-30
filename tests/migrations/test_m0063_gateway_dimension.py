@@ -92,7 +92,9 @@ def test_m0063_adds_gateway_and_backfills_native_preserving_existing_rows(tmp_pa
 
     run_pending_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 63
+    assert conn.execute(
+        "SELECT name FROM migration_history WHERE version = ?", (MIGRATION.version,)
+    ).fetchone() == (MIGRATION.name,)
 
     for table in ("cost_entries", "capability_ratings", "harness_quotas"):
         cols = {row[1]: row for row in conn.execute(f"PRAGMA table_info({table})")}
