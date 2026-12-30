@@ -2,7 +2,10 @@ import logging
 import sqlite3
 from contextlib import closing
 
+import pytest
+
 from synlynk.db import _migrate_db
+from synlynk.migrations import runner
 from synlynk.migrations.runner import check_migration_drift, run_pending_migrations
 
 
@@ -14,6 +17,13 @@ PROJECTION_INDEXES = {
     "idx_stories_archived_created",
     "idx_stories_goal_id",
 }
+
+
+@pytest.fixture(autouse=True)
+def migration_64_baseline(monkeypatch):
+    monkeypatch.setattr(runner, "MIGRATIONS", [
+        migration for migration in runner.MIGRATIONS if migration.version <= 64
+    ])
 
 
 def _assert_schema(conn):
