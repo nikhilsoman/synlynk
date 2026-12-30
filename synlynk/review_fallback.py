@@ -145,6 +145,7 @@ def _eligible(conn, pr_number, task, *, model_override=None):
         _filter_dispatch_harnesses,
         resolve_dispatch_model,
     )
+    from synlynk.models import valid_harness_model_ids
     from synlynk.quota import provider_pool_preflight
 
     job = _implementation_job_from_branch(conn, pr_number)
@@ -159,8 +160,13 @@ def _eligible(conn, pr_number, task, *, model_override=None):
     )
     eligible = {}
     for harness in harnesses:
+        compatible_override = (
+            model_override
+            if model_override and model_override in valid_harness_model_ids(harness, conn=conn)
+            else None
+        )
         model = resolve_dispatch_model(
-            harness, task, role="qa", task_type="review", model=model_override,
+            harness, task, role="qa", task_type="review", model=compatible_override,
         )["resolved_model"]
         if (not author_model or model != author_model) and (
             provider_pool_preflight(conn, harness, model, None).get("status") != "exhausted"
