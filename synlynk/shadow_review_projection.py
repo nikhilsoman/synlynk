@@ -5,7 +5,7 @@ the PR it shadowed. This module turns each verified, settled comparison in
 ``shadow_reviews`` into exactly one advisory ``capability_ratings`` row so the
 upgrade conversation can be had from stored data instead of recollection.
 
-Three properties keep the projection non-binding, and all three are
+Four properties keep the projection non-binding, and all four are
 structural rather than conventional:
 
 1. ``task_type`` is ``shadow-review``, which is deliberately outside
@@ -19,6 +19,15 @@ structural rather than conventional:
    ``db._cross_harness_review_verdict``) key on ``capability_ratings.pr_number``,
    so a shadow row supplies no provenance for the PR it shadowed. The PR stays
    recorded in the row's ``note`` for tracing only.
+4. The row carries no reviewer identity. ``verifier_agent`` is NULL and the
+   ``note`` holds only :data:`PROJECTED_NOTE_FIELDS`, so a binding reviewer —
+   who may be an individual — is never duplicated out of ``shadow_reviews``
+   into capability evidence. ``shadow_review_id`` is the join back.
+
+Readers that aggregate ``capability_ratings.quality`` must filter with
+:data:`BINDING_EXCLUSION_SQL`: a projected row carries a real score, and both
+``daemon``'s ``/capability`` endpoint and ``support_engineer``'s capability-drop
+signal would otherwise average and count it as binding evidence.
 
 The advisory floor here (five qualified samples per candidate harness+model)
 is a reporting aid. It does not change the binding qualification report in
@@ -81,6 +90,21 @@ _SETTLED_COMPARISONS_SQL = f"""
        AND binding_verdict IN ({", ".join("'%s'" % v for v in _BINDING_VERDICTS)})
      ORDER BY id
 """
+
+
+#: The only comparison fields carried into a projected row. A binding reviewer
+#: may be an individual, and the coordinator already records the full
+#: comparison (reviewer login, review ID/URL, binding job, head SHA) in
+#: ``shadow_reviews``. The projection keeps ``shadow_review_id`` as the join
+#: back to that record and nothing else that names a person.
+PROJECTED_NOTE_FIELDS = ("shadow_review_id", "pr_number", "agreement",
+                         "false_approval", "measured_cost_usd", "resolved_at")
+
+
+def _projection_note(comparison: dict) -> str:
+    """Minimal advisory metrics for one comparison, keyed by its shadow row ID."""
+    return json.dumps({field: comparison.get(field) for field in PROJECTED_NOTE_FIELDS},
+                      sort_keys=True)
 
 
 def shadow_story_id(shadow_review_id: int) -> str:
@@ -169,7 +193,7 @@ def project(conn: sqlite3.Connection) -> int:
                 " model_at_dispatch, model_at_completion, engg_domain, discipline, role,"
                 " stage, phase, signal_source, task_type, quality, quality_auto, correct,"
                 " verifier_agent, pr_number, note)"
-                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'done', 'build', ?, ?, ?, ?, ?, ?, NULL, ?"
+                " SELECT ?, ?, ?, ?, ?, ?, ?, ?, 'done', 'build', ?, ?, ?, ?, ?, NULL, NULL, ?"
                 " WHERE NOT EXISTS (SELECT 1 FROM capability_ratings"
                 "                    WHERE story_id = ? AND signal_source = ?)",
                 (story_id, comparison["candidate_harness"], comparison["candidate_model"],
@@ -177,8 +201,8 @@ def project(conn: sqlite3.Connection) -> int:
                  SHADOW_DISCIPLINE, SHADOW_DISCIPLINE, SHADOW_ROLE,
                  SIGNAL_SOURCE, SHADOW_TASK_TYPE,
                  10.0 * comparison["agreement"], 10.0 * comparison["agreement"],
-                 int(not comparison["false_approval"]), comparison["binding_reviewer"],
-                 json.dumps(comparison, sort_keys=True), story_id, SIGNAL_SOURCE),
+                 int(not comparison["false_approval"]),
+                 _projection_note(comparison), story_id, SIGNAL_SOURCE),
             )
             inserted += result.rowcount
     return inserted

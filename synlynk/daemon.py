@@ -1006,11 +1006,17 @@ def _make_daemon_handler(daemon_instance):
             self._send_json(200, dict(zip(cols, row)))
 
         def _handle_capability(self):
+            # Advisory shadow-review rows carry a quality score but are not
+            # binding evidence: including them would move both this average
+            # and its sample count (gh:#5821).
+            from synlynk.shadow_review_projection import BINDING_EXCLUSION_SQL
+
             conn = _pkg("_get_db")()
             try:
                 rows = conn.execute(
                     "SELECT agent, engg_domain, AVG(quality), COUNT(*) "
-                    "FROM capability_ratings GROUP BY agent, engg_domain"
+                    f"FROM capability_ratings WHERE {BINDING_EXCLUSION_SQL} "
+                    "GROUP BY agent, engg_domain"
                 ).fetchall()
             finally:
                 conn.close()

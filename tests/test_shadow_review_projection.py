@@ -9,6 +9,7 @@ import json
 import sqlite3
 from contextlib import closing
 from statistics import median
+from types import SimpleNamespace
 
 import pytest
 
@@ -29,10 +30,48 @@ CANDIDATE_MODEL = "muse-spark-1"
 
 
 @pytest.fixture
-def db(tmp_path):
-    with closing(sqlite3.connect(tmp_path / "state.db")) as conn:
+def db_path(tmp_path):
+    return tmp_path / "state.db"
+
+
+@pytest.fixture
+def db(db_path):
+    with closing(sqlite3.connect(db_path)) as conn:
         _migrate_db(conn)
         yield conn
+
+
+def seed_binding_rating(conn, *, agent="muse", quality=10.0, engg_domain="backend",
+                        task_type="review", ts=None, suffix=""):
+    """Insert one ordinary (binding) capability rating, as a dispatch would."""
+    story_id = f"story-binding-{agent}-{engg_domain}-{quality}-{suffix}"
+    conn.execute(
+        "INSERT OR IGNORE INTO stories (story_id, title, stage, readiness)"
+        " VALUES (?, 'binding story', 'done', 'done')", (story_id,))
+    conn.execute(
+        "INSERT INTO capability_ratings (story_id, agent, model_version, engg_domain,"
+        " discipline, role, stage, phase, signal_source, task_type, quality, quality_auto,"
+        " correct, ts) VALUES (?, ?, ?, ?, 'implement', 'qa', 'done', 'build', 'dispatch',"
+        f" ?, ?, ?, 1, {'?' if ts else 'CURRENT_TIMESTAMP'})",
+        (story_id, agent, CANDIDATE_MODEL, engg_domain, task_type, quality, quality)
+        + ((ts,) if ts else ()),
+    )
+    conn.commit()
+    return story_id
+
+
+def capability_endpoint(monkeypatch, db_path):
+    """Call the daemon's real ``/capability`` handler against this database."""
+    import synlynk
+    from synlynk import daemon as daemon_module
+
+    handler_cls = daemon_module._make_daemon_handler(SimpleNamespace(sentinel_path=None))
+    handler = object.__new__(handler_cls)
+    captured = {}
+    handler._send_json = lambda code, data: captured.update(code=code, data=data)
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(db_path), raising=False)
+    handler._handle_capability()
+    return captured["data"]
 
 
 def seed_comparison(conn, *, pr_number=101, head_sha="a" * 40, muse_verdict="WOULD-APPROVE",
@@ -214,6 +253,87 @@ def test_shadow_rows_are_excluded_from_pr_provenance_lookups(db):
         assert db.execute(
             "SELECT COUNT(*) FROM capability_ratings WHERE pr_number=?", (pr_number,)
         ).fetchone()[0] == 0
+
+
+# --- Review finding 1: shadow rows stay out of the real quality readers ---
+
+def test_daemon_capability_endpoint_ignores_shadow_rows(db, db_path, monkeypatch):
+    """``/capability`` averages and counts quality; shadow rows must not reach it."""
+    seed_binding_rating(db, quality=8.0, suffix="a")
+    seed_binding_rating(db, quality=6.0, suffix="b")
+    baseline = capability_endpoint(monkeypatch, db_path)
+    assert baseline == [{"agent": "muse", "domain": "backend",
+                         "avg_quality": 7.0, "count": 2}]
+
+    seed_qualified(db, 6)  # six projected rows, each scored 10.0
+    assert len(ratings(db)) == 8
+
+    # Neither the average nor the count may move, and no shadow group may appear.
+    assert capability_endpoint(monkeypatch, db_path) == baseline
+
+
+def test_capability_drop_signal_ignores_shadow_rows(db, db_path, monkeypatch):
+    """A run of disagreeing shadow rows must not read as a capability regression."""
+    import synlynk
+    from synlynk import support_engineer
+
+    # Prior window: two binding ratings at the top of the scale.
+    for index in range(2):
+        seed_binding_rating(db, quality=10.0, ts="2026-12-20T00:00:00", suffix=f"p{index}")
+    monkeypatch.setattr(synlynk, "_get_db", lambda: sqlite3.connect(db_path), raising=False)
+    assert support_engineer._collect_capability_drop({}) == []
+
+    # Recent window: six disagreeing shadow comparisons, each projected at quality 0.
+    for index in range(6):
+        seed_comparison(db, pr_number=500 + index, head_sha=f"{index:040x}",
+                        binding_verdict="REQUEST_CHANGES", job_id=f"job-drop-{index}")
+    assert projection.project(db) == 6
+
+    assert support_engineer._collect_capability_drop({}) == []
+
+
+def test_measured_sample_count_ignores_shadow_rows(db):
+    """The n>=5 routing gate must not be cleared by never-binding shadow reviews."""
+    from synlynk.capability_sweep import _measured_sample_count
+
+    seed_binding_rating(db, quality=9.0, suffix="m")
+    assert _measured_sample_count(db, "muse") == 1
+
+    seed_qualified(db, 6)
+    assert len(ratings(db)) == 7
+    assert _measured_sample_count(db, "muse") == 1
+    assert _measured_sample_count(db, "muse") < 5
+
+
+# --- Review finding 2: reviewer identity is not duplicated into the projection ---
+
+def test_projection_does_not_duplicate_the_binding_reviewer_identity(db):
+    """A binding reviewer may be an individual: keep the shadow row ID, not them."""
+    shadow_id = seed_comparison(db)  # seeded with binding_reviewer 'qa-app'
+    assert projection.project(db) == 1
+
+    row = db.execute("SELECT * FROM capability_ratings").fetchone()
+    columns = [description[0] for description in db.execute(
+        "SELECT * FROM capability_ratings LIMIT 1").description]
+    stored = dict(zip(columns, row))
+
+    assert stored["verifier_agent"] is None
+    assert stored["verifier_model"] is None
+    # The reviewer login appears in no column of the projected row.
+    assert "qa-app" not in " ".join(str(value) for value in stored.values())
+
+    note = json.loads(stored["note"])
+    assert note["shadow_review_id"] == shadow_id  # traceability is retained
+    assert not {"binding_reviewer", "binding_review_id", "binding_review_url",
+                "binding_job_id"} & set(note)
+
+
+def test_projection_note_carries_only_the_metrics_it_needs(db):
+    seed_comparison(db)
+    projection.project(db)
+    note = json.loads(ratings(db)[0][-1])
+    assert set(note) == {"shadow_review_id", "pr_number", "agreement",
+                         "false_approval", "measured_cost_usd", "resolved_at"}
 
 
 def test_binding_exclusion_filter_removes_every_projected_row(db):

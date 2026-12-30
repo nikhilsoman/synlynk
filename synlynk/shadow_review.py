@@ -240,6 +240,55 @@ def _resolved_rows(conn) -> list:
     return rows
 
 
+#: Maximum pinned diff size, shared by the live fetch and the fixture reader.
+MAX_PINNED_DIFF_BYTES = 128 * 1024
+
+
+def _read_pinned_fixture(path: str) -> tuple[str, str, str, str]:
+    """Load a pre-fetched pinned revision from disk, without touching the network.
+
+    A ``dry_run`` only has to report whether a revision *would* be eligible, so
+    it does not need to reach GitHub: it needs a revision to judge. Reading one
+    the coordinator already fetched keeps the dry run runnable with no read App
+    token and no egress, while leaving the eligibility verdict unchanged —
+    ``_assert_implementer_provenance`` still proves the pinned head is the
+    implementer worktree's verified revision, so a fixture naming some other
+    revision is refused rather than qualified.
+
+    The fixture supplies ``repository``, ``head_sha``, ``branch`` and either an
+    inline ``diff`` or a ``diff_path``. It is validated exactly as a fetched
+    revision is: no short or non-hex SHA, no unqualified repository, no
+    oversized diff.
+    """
+    if "SYNLYNK_JOB_ID" in os.environ:
+        raise ValueError("Pinned diff fetch requires a coordinator outside job context")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Pinned input is not readable JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Pinned input must be a JSON object")
+
+    repository = str(data.get("repository") or "")
+    head = str(data.get("head_sha") or "")
+    branch = str(data.get("branch") or "")
+    diff = data.get("diff")
+    if diff is None and data.get("diff_path"):
+        with open(str(data["diff_path"]), encoding="utf-8") as handle:
+            diff = handle.read(MAX_PINNED_DIFF_BYTES + 1)
+
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+        raise ValueError("Pinned input requires an owner/name repository")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("Pinned input requires a full 40-character head SHA")
+    if not branch or not isinstance(diff, str):
+        raise ValueError("Pinned input requires a branch and a diff")
+    if len(diff.encode("utf-8")) > MAX_PINNED_DIFF_BYTES:
+        raise ValueError("Shadow review input exceeds its size limit")
+    return repository.lower(), head, diff, branch
+
+
 def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
     """Fetch a size-bounded diff using the coordinator's dedicated read token."""
     if "SYNLYNK_JOB_ID" in os.environ:
@@ -269,7 +318,8 @@ def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
     head_repo = pr["head"].get("repo") or {}
     if head_repo.get("full_name", "").lower() != repository.lower():
         raise ValueError("Missing implementer provenance for the PR head repository")
-    diff = read(f"compare/{base}...{head}", "application/vnd.github.diff", 128 * 1024)
+    diff = read(f"compare/{base}...{head}", "application/vnd.github.diff",
+                MAX_PINNED_DIFF_BYTES)
     return repository.lower(), head, diff, pr["head"]["ref"]
 
 
@@ -419,7 +469,12 @@ def settle_exact_head(conn, job_id, *, repository, pr_number, current_head, revi
 
 def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
                           *, force_harness: Optional[str] = None) -> int:
-    """Preview a pinned revision or refuse an unisolated live launch."""
+    """Preview a pinned revision or refuse an unisolated live launch.
+
+    In ``dry_run``, ``SYNLYNK_SHADOW_PINNED_INPUT`` points at a pre-fetched
+    revision on disk, so the preview needs no read App token and no network.
+    ``observe`` always fetches the live revision.
+    """
     mode = os.environ.get("SYNLYNK_SHADOW_REVIEW_MODE")
     if mode is None and force_harness is None:
         return _legacy_shadow_review_run(job_estimate)
@@ -438,8 +493,16 @@ def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
             and "SYNLYNK_JOB_ID" not in os.environ):
         deliver_pause_tickets(_get_db(), _send_pause_ticket)
 
+    # A dry run only reports eligibility, so it may judge a revision the
+    # coordinator already fetched instead of reaching GitHub itself. Same-head
+    # provenance is still proved below, so this changes where the revision comes
+    # from, never whether it qualifies.
+    pinned_input = os.environ.get("SYNLYNK_SHADOW_PINNED_INPUT")
     try:
-        repository, head, diff, branch = _read_pinned_diff(pr_number)
+        if mode == "dry_run" and pinned_input:
+            repository, head, diff, branch = _read_pinned_fixture(pinned_input)
+        else:
+            repository, head, diff, branch = _read_pinned_diff(pr_number)
         conn = _get_db()
         spend = shadow_week_spend(conn)
         budget_ok = shadow_budget_ok(spend, job_estimate, consecutive_failures=0)

@@ -91,6 +91,104 @@ def test_preview_eligibility(preview, capsys, case, message):
     assert message in capsys.readouterr().out
 
 
+# --- Review finding 3: a dry run can qualify a revision without the network ---
+
+@pytest.fixture
+def pinned_input(preview, monkeypatch, tmp_path):
+    """Dry run from a pre-fetched pinned revision: no read token, no network.
+
+    Any socket use or ``urlopen`` call fails loudly, so a passing test is
+    positive evidence that the pinned path reaches its verdict offline.
+    """
+    import socket
+
+    conn, inputs = preview
+    payload = {"repository": "owner/repo", "head_sha": "a" * 40,
+               "branch": "dispatch/codex/job-1", "diff": "diff --git a/x b/x\n"}
+    path = tmp_path / "pinned.json"
+    path.write_text(json.dumps(payload))
+
+    def no_network(*args, **kwargs):
+        raise AssertionError("a pinned dry run must not touch the network")
+
+    # The pinned path must not need the coordinator's read App token either.
+    monkeypatch.delenv("SYNLYNK_SHADOW_READ_APP_TOKEN", raising=False)
+    monkeypatch.setenv("SYNLYNK_SHADOW_PINNED_INPUT", str(path))
+    monkeypatch.setattr(shadow_review, "urlopen", no_network)
+    monkeypatch.setattr(socket.socket, "connect", no_network)
+    monkeypatch.setattr(socket, "create_connection", no_network)
+    return conn, inputs, path, payload
+
+
+def test_pinned_dry_run_qualifies_a_revision_offline(pinned_input, monkeypatch, capsys):
+    from synlynk import shadow_review_budget
+
+    conn, _, _, payload = pinned_input
+    monkeypatch.setattr(shadow_review_budget, "reserve", lambda *a, **k: pytest.fail(
+        "a dry run must perform no spend operation"))
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 0
+    out = capsys.readouterr().out
+    assert "eligibility=eligible" in out
+    assert f"head={payload['head_sha']}" in out
+    assert f"diff_bytes={len(payload['diff'].encode('utf-8'))}" in out
+    # No reservation, no shadow row, nothing spent.
+    assert conn.execute("SELECT COUNT(*) FROM shadow_reviews").fetchone()[0] == 0
+
+
+def test_pinned_dry_run_still_requires_same_head_provenance(pinned_input, capsys):
+    """The pinned head must match the implementer worktree's verified revision."""
+    _, inputs, _, _ = pinned_input
+    inputs["head"] = "c" * 40  # local implementer HEAD moved off the pinned revision
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert "stale implementer provenance" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(("overrides", "message"), [
+    ({"repository": "not-a-repo"}, "owner/name repository"),
+    ({"head_sha": "a" * 7}, "40-character head SHA"),
+    ({"head_sha": "z" * 40}, "40-character head SHA"),
+    ({"branch": ""}, "branch and a diff"),
+    ({"diff": None}, "branch and a diff"),
+    ({"diff": "x" * (128 * 1024 + 1)}, "exceeds its size limit"),
+])
+def test_pinned_input_refuses_a_malformed_revision(pinned_input, capsys, overrides, message):
+    _, _, path, payload = pinned_input
+    path.write_text(json.dumps({**payload, **overrides}))
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert message in capsys.readouterr().out
+
+
+def test_pinned_input_refuses_job_context(pinned_input, monkeypatch, capsys):
+    """Only a coordinator outside a job may read a pinned revision."""
+    _, _, path, _ = pinned_input
+    monkeypatch.setenv("SYNLYNK_JOB_ID", "job-shadow")
+
+    with pytest.raises(ValueError, match="outside job context"):
+        shadow_review._read_pinned_fixture(str(path))
+
+
+def test_pinned_input_is_ignored_outside_dry_run(preview, monkeypatch, tmp_path):
+    """``observe`` keeps fetching the live revision; the fixture is dry-run only."""
+    path = tmp_path / "pinned.json"
+    path.write_text(json.dumps({"repository": "owner/repo", "head_sha": "a" * 40,
+                                "branch": "dispatch/codex/job-1", "diff": "d\n"}))
+    monkeypatch.setenv("SYNLYNK_SHADOW_PINNED_INPUT", str(path))
+    monkeypatch.setenv("SYNLYNK_SHADOW_REVIEW_MODE", "observe")
+    monkeypatch.delenv("SYNLYNK_SHADOW_TICKET_ROLE", raising=False)
+    fetched = []
+    monkeypatch.setattr(shadow_review, "_read_pinned_fixture",
+                        lambda path: pytest.fail("observe must not use the fixture"))
+    real_read = shadow_review._read_pinned_diff
+    monkeypatch.setattr(shadow_review, "_read_pinned_diff",
+                        lambda pr: (fetched.append(pr), real_read(pr))[1])
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert fetched == [1]
+
+
 def test_outbox_releases_write_lock_during_send(tmp_path):
     from contextlib import closing
     from synlynk.shadow_review_budget import _pause
