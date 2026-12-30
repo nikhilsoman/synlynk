@@ -2080,6 +2080,20 @@ def _check_model_catalogs() -> HealthCheck:
     return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
 
 
+def _hc_docs_links():
+    from pathlib import Path
+
+    from synlynk import _working_tree_root
+    from synlynk.docs_links import counts, format_counts, scan
+
+    try:
+        root = Path(_working_tree_root())
+    except RuntimeError:
+        return HealthCheck("docs links", "warn", "worktree unavailable")
+    findings = scan(root)
+    return HealthCheck("docs links", "warn" if findings else "ok", format_counts(counts(findings)))
+
+
 HEALTH_CHECKS = [
     _hc_python_version,
     _hc_cli_entrypoint_health,
@@ -2091,6 +2105,7 @@ HEALTH_CHECKS = [
     _check_model_catalogs,
     _hc_codex_model_catalog,
     _hc_docs_dir,
+    _hc_docs_links,
     _hc_todo_drift,
     _hc_native_capture,
     _hc_pricing_coverage,
