@@ -2020,7 +2020,8 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
                 turn_usage_json   TEXT,
                 session_id        TEXT REFERENCES sessions(session_id),
                 pr_number         INTEGER,
-                requested_harness TEXT
+                requested_harness TEXT,
+                gateway           TEXT NOT NULL DEFAULT 'native'
             );
             CREATE TABLE IF NOT EXISTS remediation_actions (
                 id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -2318,6 +2319,7 @@ def _run_legacy_migration_and_repairs(conn: sqlite3.Connection) -> None:
             CREATE TABLE IF NOT EXISTS harness_quotas (
                 id           INTEGER PRIMARY KEY AUTOINCREMENT,
                 harness      TEXT NOT NULL,
+                gateway      TEXT NOT NULL DEFAULT 'native',
                 track        TEXT NOT NULL DEFAULT 'default',
                 model        TEXT NOT NULL DEFAULT 'unknown',
                 quota_type   TEXT NOT NULL,
