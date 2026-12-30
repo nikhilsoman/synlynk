@@ -1779,6 +1779,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     shadow_run_parser = shadow_review_sub.add_parser(
         "run", help="Dispatch a muse shadow-review job for a PR")
     shadow_run_parser.add_argument("pr", type=int, help="PR number to shadow-review")
+    shadow_run_parser.add_argument("--force-harness", choices=["muse"])
     shadow_run_parser.add_argument("--job-estimate", type=float, default=1.0,
         help="Estimated job cost in USD (default: 1.0)")
     shadow_resolve_parser = shadow_review_sub.add_parser(
@@ -3813,7 +3814,7 @@ def _dispatch_command(argv=None) -> None:
         action = getattr(args, "shadow_review_action", None)
         if action == "run":
             raise SystemExit(cmd_shadow_review_run(
-                args.pr, job_estimate=getattr(args, "job_estimate", 1.0)))
+                args.pr, job_estimate=args.job_estimate, force_harness=args.force_harness))
         elif action == "resolve":
             raise SystemExit(cmd_shadow_review_resolve(
                 args.pr, verdict=getattr(args, "verdict", None),
