@@ -122,29 +122,32 @@ def _job_costs(conn) -> dict:
     return {}
 
 
-def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
-    """Sum shadow review spend in the trailing 7 days (the $25 weekly cap input).
-
-    Each row counts the larger of its recorded estimate and the captured
-    ``cost_entries`` total for the same job, so a zero or understated estimate
-    cannot hide real spend. Rows are written at dispatch time, so failed jobs
-    are included.
-    """
-    now = now or datetime.now(timezone.utc)
-    cutoff = now - timedelta(days=7)
-    actual = _job_costs(conn)
-    total = 0.0
-    for cost, created_at, job_id in conn.execute(
-            "SELECT cost_usd, created_at, job_id FROM shadow_reviews"):
+def _shadow_charges(conn):
+    """Yield originating UTC timestamps, sweep IDs, and charged costs."""
+    ledger = _job_costs(conn)
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(shadow_reviews)")}
+    run_columns = ("sweep_id, reserved_usd, actual_cost_usd, known_cost_usd"
+                   if "reserved_usd" in columns else "NULL, 0, NULL, 0")
+    for created, job, legacy, sweep, reserved, actual, known in conn.execute(
+            f"SELECT created_at, job_id, cost_usd, {run_columns} FROM shadow_reviews"):
         try:
-            when = datetime.fromisoformat(str(created_at).replace("Z", "+00:00"))
+            when = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
         except ValueError:
             continue
         if when.tzinfo is None:
             when = when.replace(tzinfo=timezone.utc)
-        if when >= cutoff:
-            total += max(float(cost or 0.0), actual.get(job_id, 0.0))
-    return total
+        observed = ledger.get(job, 0.0)
+        if actual is None:
+            charge = max(float(legacy or 0), reserved or 0, known, observed)
+        else:
+            charge = max(actual, observed)
+        yield when.astimezone(timezone.utc), sweep, charge
+
+
+def shadow_week_spend(conn, now: Optional[datetime] = None) -> float:
+    """Sum legacy spend and current run charges in the trailing seven days."""
+    cutoff = (now or datetime.now(timezone.utc)) - timedelta(days=7)
+    return sum(charge for when, _, charge in _shadow_charges(conn) if when >= cutoff)
 
 
 def assert_reviewable(implementer_harness: str) -> None:
