@@ -46,14 +46,15 @@ jobs:
     # checks keep reporting; other OS legs carry the OS in the name and are
     # informational until they are added to the required list.
     name: ${{ matrix.os == 'ubuntu-latest' && format('test ({0})', matrix.python-version) || format('test ({0}, {1})', matrix.os, matrix.python-version) }}
-    strategy:
+    strategy: &test-strategy
       fail-fast: true
       matrix: ${{ fromJson(needs.matrix-plan.outputs.matrix) }}
 
     runs-on: ${{ matrix.os }}
 
     steps:
-      - uses: actions/checkout@v4
+      - &test-checkout
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
@@ -64,7 +65,8 @@ jobs:
       # docs/brainstorm/**, CHANGELOG.md, .gitattributes, .gitignore, roadmap.md,
       # todo.md, .synlynk/config.json). Spec/plan-only diffs run the tests
       # that reference those trees. See gh:#2505, gh:#2529 and gh:#6134.
-      - name: Select test scope
+      - &test-scope
+        name: Select test scope
         id: diff
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
@@ -105,7 +107,8 @@ jobs:
             exit 1
           fi
 
-      - name: Set up Python ${{ matrix.python-version }}
+      - &test-python
+        name: Set up Python ${{ matrix.python-version }}
         if: steps.diff.outputs.bookkeeping_only != 'true'
         uses: actions/setup-python@v5
         with:
@@ -113,7 +116,8 @@ jobs:
           cache: pip
           cache-dependency-path: pyproject.toml
 
-      - name: Install pytest & pytest-xdist
+      - &test-dependencies
+        name: Install pytest & pytest-xdist
         if: steps.diff.outputs.bookkeeping_only != 'true'
         run: pip install pytest pytest-xdist pytest-timeout
 
@@ -121,7 +125,8 @@ jobs:
         if: steps.diff.outputs.bookkeeping_only != 'true'
         run: python -m py_compile bin/synlynk.py
 
-      - name: Run tests
+      - &run-tests
+        name: Run tests
         if: steps.diff.outputs.bookkeeping_only != 'true'
         env:
           TEST_PATHS: ${{ steps.diff.outputs.test_paths }}
@@ -133,8 +138,26 @@ jobs:
           import sys
 
           test_paths = json.loads(os.environ["TEST_PATHS"] or '["tests/"]')
+          slow_tests = [
+              "tests/test_zero_risk_packaging.py::test_hermetic_wheel_build_and_sandbox_run",
+              "tests/test_standalone_venv.py::test_standalone_release_creation_and_atomic_swap",
+              "tests/test_upgrade_uninstall.py::test_execute_upgrade_refreshes_instructions_and_db",
+              "tests/test_domain_pack_lifecycle.py::test_mobile_reference_cli_lifecycle",
+              "tests/test_planning_cli.py::test_plan_cli_with_fake_transport",
+              "tests/test_cli_distribution_e2e.py::test_wheel_build_and_cli_endpoints_e2e",
+          ]
+          if os.environ.get("CI_TEST_SUITE") == "slow":
+              test_paths = [
+                  nodeid for nodeid in slow_tests
+                  if "tests/" in test_paths or nodeid.split("::", 1)[0] in test_paths
+              ]
+              if not test_paths:
+                  sys.exit(0)
+              deselect = []
+          else:
+              deselect = [f"--deselect={nodeid}" for nodeid in slow_tests]
           subprocess.run([
-              sys.executable, "-m", "pytest", "-q", *test_paths,
+              sys.executable, "-m", "pytest", "-q", *test_paths, *deselect,
               "-m", "not local_hardware and not performance and not soak",
               "-n", "4", "--dist", "loadfile", "--durations=25",
               "--timeout=300", "--timeout-method=thread",
@@ -155,6 +178,20 @@ jobs:
 
       # Timing-sensitive cold-start checks run in the dedicated performance
       # workflow so shared-runner CPU variance cannot block unrelated changes.
+
+  test-slow:
+    needs: matrix-plan
+    name: test-slow (${{ matrix.os }}, ${{ matrix.python-version }})
+    strategy: *test-strategy
+    runs-on: ${{ matrix.os }}
+    env:
+      CI_TEST_SUITE: slow
+    steps:
+      - *test-checkout
+      - *test-scope
+      - *test-python
+      - *test-dependencies
+      - *run-tests
 
   test-package-e2e:
     name: test-package-e2e
@@ -207,12 +244,25 @@ jobs:
   # parallel with no cross-file ordering, so a standalone qa-gate.yml
   # almost always saw the test matrix as pending and fail-closed.
   qa-gate:
-    needs: [test, test-package-e2e, test-acceptance-testbed]
+    needs: [test, test-slow, test-package-e2e, test-acceptance-testbed]
     if: >-
-      github.event_name == 'pull_request' ||
-      github.event_name == 'workflow_dispatch'
+      always() && (github.event_name == 'pull_request' ||
+      github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     steps:
+      - name: Require successful test jobs
+        env:
+          SLOW_RESULT: ${{ needs.test-slow.result }}
+          TEST_RESULT: ${{ needs.test.result }}
+          PACKAGE_RESULT: ${{ needs.test-package-e2e.result }}
+          TESTBED_RESULT: ${{ needs.test-acceptance-testbed.result }}
+        run: |
+          for result in "$SLOW_RESULT" "$TEST_RESULT" "$PACKAGE_RESULT" "$TESTBED_RESULT"; do
+            if [ "$result" != success ]; then
+              echo "::error::A required test job did not succeed."
+              exit 1
+            fi
+          done
       - uses: actions/checkout@v4
 
       - name: Set up Python
@@ -227,7 +277,7 @@ jobs:
 
   release-docs:
     name: release-docs
-    needs: test
+    needs: [test, test-slow]
     if: >-
       github.event_name == 'pull_request' ||
       github.event_name == 'workflow_dispatch' ||

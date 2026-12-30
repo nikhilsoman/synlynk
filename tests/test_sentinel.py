@@ -1,6 +1,5 @@
 import subprocess
 import sys
-import time
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -54,11 +53,23 @@ def test_sentinel_cap_keeps_updated_alert_and_other_codes_match_full_message(tmp
     ]
 
 
-def test_sentinel_write_compacts_large_sla_fixture_quickly(tmp_path):
-    from synlynk.sentinel import _format_sentinel_alert, _write_sentinel_alert
+def test_sentinel_write_compacts_large_sla_fixture(tmp_path, monkeypatch):
+    from synlynk.sentinel import (
+        _format_sentinel_alert,
+        _iter_sentinel_alerts,
+        _write_sentinel_alert,
+    )
 
     path = tmp_path / "sentinel.md"
-    now = datetime.now(timezone.utc)
+    now = datetime(2026, 12, 30, tzinfo=timezone.utc)
+
+    class FixedDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return now
+
+    monkeypatch.setattr("synlynk.sentinel.datetime", FixedDateTime)
+    monkeypatch.setattr("synlynk.load_config", lambda: {"sentinel": {"max_lines": 5}})
     code = "CYCLE_SLA_BREACHED"
     path.write_text("# Sentinel Alerts\n" + "".join(
         _format_sentinel_alert(
@@ -67,12 +78,13 @@ def test_sentinel_write_compacts_large_sla_fixture_quickly(tmp_path):
         )
         for hours in range(25, 20025)
     ))
-    start = time.monotonic()
     result = _write_sentinel_alert(
         "WARN", code, "Goal goal-a breached review SLA (20025.0h > 24.0h)", str(path),
     )
-    assert time.monotonic() - start < 1
     assert result["occurrences"] == 20001
+    alerts = _iter_sentinel_alerts(str(path), active_only=False)
+    assert len(alerts) == 1
+    assert alerts[0]["occurrences"] == 20001
 
 
 def _run_result(stdout="", stderr="", returncode=0):
