@@ -240,7 +240,7 @@ def _resolved_rows(conn) -> list:
     return rows
 
 
-def _read_pinned_diff(pr_number: int) -> tuple[str, str, str]:
+def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
     """Fetch a size-bounded diff using the coordinator's dedicated read token."""
     if "SYNLYNK_JOB_ID" in os.environ:
         raise ValueError("Pinned diff fetch requires a coordinator outside job context")
@@ -266,8 +266,43 @@ def _read_pinned_diff(pr_number: int) -> tuple[str, str, str]:
     base, head = pr["base"]["sha"], pr["head"]["sha"]
     if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
         raise ValueError("PR must have full base and head SHAs")
+    head_repo = pr["head"].get("repo") or {}
+    if head_repo.get("full_name", "").lower() != repository.lower():
+        raise ValueError("Missing implementer provenance for the PR head repository")
     diff = read(f"compare/{base}...{head}", "application/vnd.github.diff", 128 * 1024)
-    return repository.lower(), head, diff
+    return repository.lower(), head, diff, pr["head"]["ref"]
+
+
+def _assert_implementer_provenance(conn, repository, head, branch):
+    """Require a completed implementation job with a matching local revision."""
+    from synlynk.db import _job_has_implementation_purpose
+
+    jobs = conn.execute("""
+        SELECT job_id, worktree_path, COALESCE(NULLIF(actual_harness, ''),
+                                               NULLIF(harness, ''), agent)
+        FROM daemon_jobs WHERE worktree_branch = ? AND status = 'done'
+    """, (branch,)).fetchall()
+    implementers = [row for row in jobs if _job_has_implementation_purpose(conn, row[0])]
+    if len(implementers) != 1 or not all(implementers[0]):
+        raise ValueError("missing or ambiguous implementer provenance")
+    _, worktree, harness = implementers[0]
+    assert_reviewable(harness)
+
+    def git_read(*args):
+        return subprocess.run(
+            ["git", "-C", worktree, *args], check=True,
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+
+    try:
+        origin = git_read("config", "--get", "remote.origin.url")
+        local_head = git_read("rev-parse", "--verify", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("missing implementer worktree provenance") from None
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(.+)",
+                         origin, re.IGNORECASE)
+    if not match or match[1].removesuffix(".git").lower() != repository or local_head != head:
+        raise ValueError("stale implementer provenance for the pinned revision")
 
 
 def deliver_pause_tickets(conn, send) -> int:
@@ -275,32 +310,40 @@ def deliver_pause_tickets(conn, send) -> int:
     from synlynk.wal_ledger import write_transaction
 
     keys = conn.execute(
-        "SELECT dedup_key FROM shadow_review_pause_outbox WHERE delivery_state = 'pending'"
+        """SELECT dedup_key FROM shadow_review_pause_outbox
+           WHERE delivery_state = 'pending' AND updated_at <= datetime('now')"""
     ).fetchall()
     delivered = 0
     for (key,) in keys:
         with write_transaction(conn):
+            # A future updated_at leases the pending row without a schema change.
+            # The lease exceeds both subprocess timeouts and permits crash recovery.
             row = conn.execute("""
-                SELECT reason FROM shadow_review_pause_outbox
-                WHERE dedup_key = ? AND delivery_state = 'pending'
+                UPDATE shadow_review_pause_outbox SET updated_at = datetime('now', '+5 minutes')
+                WHERE dedup_key = ? AND delivery_state = 'pending' AND updated_at <= datetime('now')
+                RETURNING reason, updated_at
             """, (key,)).fetchone()
             if row is None:
                 continue
-            conn.execute("""
+        reason, lease = row
+        try:
+            send(key, reason)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            with write_transaction(conn):
+                conn.execute("""
+                    UPDATE shadow_review_pause_outbox
+                    SET attempt_count = attempt_count + 1, updated_at = datetime('now')
+                    WHERE dedup_key = ? AND updated_at = ? AND delivery_state = 'pending'
+                """, (key, lease))
+            continue
+        with write_transaction(conn):
+            result = conn.execute("""
                 UPDATE shadow_review_pause_outbox
-                SET attempt_count = attempt_count + 1, updated_at = datetime('now')
-                WHERE dedup_key = ?
-            """, (key,))
-            try:
-                send(key, row[0])
-            except (RuntimeError, OSError, subprocess.SubprocessError):
-                continue
-            conn.execute("""
-                UPDATE shadow_review_pause_outbox
-                SET delivery_state = 'delivered', delivered_at = datetime('now')
-                WHERE dedup_key = ?
-            """, (key,))
-            delivered += 1
+                SET delivery_state = 'delivered', delivered_at = datetime('now'),
+                    updated_at = datetime('now')
+                WHERE dedup_key = ? AND updated_at = ? AND delivery_state = 'pending'
+            """, (key, lease))
+            delivered += result.rowcount
     return delivered
 
 
@@ -319,11 +362,12 @@ def _send_pause_ticket(key, reason):
     env = dict(os.environ, GH_TOKEN=token, GH_CONFIG_DIR=_isolated_gh_config_dir())
     marker = f"<!-- {key} -->"
     listed = subprocess.run(
-        ["gh", "api", "--paginate", f"repos/{repository}/issues?state=all&per_page=100",
-         "--jq", ".[] | select(has(\"pull_request\") | not) | .body"],
-        env=env, check=True, capture_output=True, text=True, timeout=30,
+        ["gh", "issue", "list", "--repo", repository, "--search", f'"{key}" in:body',
+         "--state", "all", "--limit", "5", "--json", "number,body"],
+        env=env, check=True, capture_output=True, text=True, timeout=10,
     )
-    if marker not in listed.stdout.splitlines():
+    if not any(marker in (issue.get("body") or "").splitlines()
+               for issue in json.loads(listed.stdout)):
         subprocess.run(
             ["gh", "issue", "create", "--repo", repository, "--title", "Shadow review paused",
              "--body", f"{reason}\n\n{marker}"],
@@ -388,33 +432,39 @@ def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
     if force_harness != "muse" or pr_number <= 0:
         print("Shadow review requires a positive PR number and --force-harness muse")
         return 1
+    from synlynk import _get_db
+
+    if (mode == "observe" and os.environ.get("SYNLYNK_SHADOW_TICKET_ROLE")
+            and "SYNLYNK_JOB_ID" not in os.environ):
+        deliver_pause_tickets(_get_db(), _send_pause_ticket)
+
+    try:
+        repository, head, diff, branch = _read_pinned_diff(pr_number)
+        conn = _get_db()
+        spend = shadow_week_spend(conn)
+        budget_ok = shadow_budget_ok(spend, job_estimate, consecutive_failures=0)
+        if not budget_ok:
+            raise ValueError("budget_ok=False: shadow review budget exceeded")
+        _assert_implementer_provenance(conn, repository, head, branch)
+    except ValueError as exc:
+        print(f"Shadow review refused: {exc}")
+        return 1
+    except (KeyError, URLError, OSError, sqlite3.Error) as exc:
+        print(f"Shadow review preview refused ({type(exc).__name__})")
+        return 1
     if mode == "observe":
         from synlynk.dispatch_pipeline import refuse_unisolated_shadow_worker
 
-        if os.environ.get("SYNLYNK_SHADOW_TICKET_ROLE") and "SYNLYNK_JOB_ID" not in os.environ:
-            from synlynk import _get_db
-
-            deliver_pause_tickets(_get_db(), _send_pause_ticket)
         try:
             refuse_unisolated_shadow_worker()
         except RuntimeError as exc:
             print(exc)
         return 1
-
-    from synlynk import _get_db
-
-    try:
-        repository, head, diff = _read_pinned_diff(pr_number)
-        spend = shadow_week_spend(_get_db())
-    except (ValueError, KeyError, URLError, OSError) as exc:
-        print(f"Shadow review preview refused ({type(exc).__name__})")
-        return 1
-    budget_ok = shadow_budget_ok(spend, job_estimate, consecutive_failures=0)
     print(f"candidate=muse repository={repository} pr={pr_number} head={head}"
           f" diff_bytes={len(diff.encode('utf-8'))} week_spend={spend}"
           f" budget_ok={budget_ok} proposed_reservation_usd={PER_JOB_CAP}"
-          " eligibility=unverified")
-    return 1
+          " eligibility=eligible")
+    return 0
 
 
 def _legacy_shadow_review_run(job_estimate: float) -> int:
