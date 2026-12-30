@@ -13,6 +13,9 @@ import os
 import re
 import sqlite3
 import statistics
+import subprocess
+from urllib.error import URLError
+from urllib.request import Request, urlopen
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -237,7 +240,234 @@ def _resolved_rows(conn) -> list:
     return rows
 
 
-def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0) -> int:
+def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
+    """Fetch a size-bounded diff using the coordinator's dedicated read token."""
+    if "SYNLYNK_JOB_ID" in os.environ:
+        raise ValueError("Pinned diff fetch requires a coordinator outside job context")
+    token = os.environ.get("SYNLYNK_SHADOW_READ_APP_TOKEN")
+    repository = os.environ.get("SYNLYNK_SHADOW_REPOSITORY", "")
+    if not token or not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+        raise ValueError("Coordinator read App token and repository are required")
+
+    def read(endpoint, accept, limit):
+        request = Request(f"https://api.github.com/repos/{repository}/{endpoint}", headers={
+            "Authorization": f"Bearer {token}",
+            "Accept": accept,
+        })
+        with urlopen(request, timeout=15) as response:
+            data = response.read(limit + 1)
+        if len(data) > limit:
+            raise ValueError("Shadow review input exceeds its size limit")
+        return data.decode("utf-8")
+
+    pr = json.loads(read(f"pulls/{pr_number}", "application/vnd.github+json", 1024 * 1024))
+    if pr["state"] != "open":
+        raise ValueError("PR must be open")
+    base, head = pr["base"]["sha"], pr["head"]["sha"]
+    if not all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
+        raise ValueError("PR must have full base and head SHAs")
+    head_repo = pr["head"].get("repo") or {}
+    if head_repo.get("full_name", "").lower() != repository.lower():
+        raise ValueError("Missing implementer provenance for the PR head repository")
+    diff = read(f"compare/{base}...{head}", "application/vnd.github.diff", 128 * 1024)
+    return repository.lower(), head, diff, pr["head"]["ref"]
+
+
+def _assert_implementer_provenance(conn, repository, head, branch):
+    """Require a completed implementation job with a matching local revision."""
+    from synlynk.db import _job_has_implementation_purpose
+
+    jobs = conn.execute("""
+        SELECT job_id, worktree_path, COALESCE(NULLIF(actual_harness, ''),
+                                               NULLIF(harness, ''), agent)
+        FROM daemon_jobs WHERE worktree_branch = ? AND status = 'done'
+    """, (branch,)).fetchall()
+    implementers = [row for row in jobs if _job_has_implementation_purpose(conn, row[0])]
+    if len(implementers) != 1 or not all(implementers[0]):
+        raise ValueError("missing or ambiguous implementer provenance")
+    _, worktree, harness = implementers[0]
+    assert_reviewable(harness)
+
+    def git_read(*args):
+        return subprocess.run(
+            ["git", "-C", worktree, *args], check=True,
+            capture_output=True, text=True, timeout=5,
+        ).stdout.strip()
+
+    try:
+        origin = git_read("config", "--get", "remote.origin.url")
+        local_head = git_read("rev-parse", "--verify", "HEAD")
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("missing implementer worktree provenance") from None
+    match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)(.+)",
+                         origin, re.IGNORECASE)
+    if not match or match[1].removesuffix(".git").lower() != repository or local_head != head:
+        raise ValueError("stale implementer provenance for the pinned revision")
+
+
+def deliver_pause_tickets(conn, send) -> int:
+    """Retry pending deliveries. The sender must use the key for remote deduplication."""
+    from synlynk.wal_ledger import write_transaction
+
+    keys = conn.execute(
+        """SELECT dedup_key FROM shadow_review_pause_outbox
+           WHERE delivery_state = 'pending' AND updated_at <= datetime('now')"""
+    ).fetchall()
+    delivered = 0
+    for (key,) in keys:
+        with write_transaction(conn):
+            # A future updated_at leases the pending row without a schema change.
+            # The lease exceeds both subprocess timeouts and permits crash recovery.
+            row = conn.execute("""
+                UPDATE shadow_review_pause_outbox SET updated_at = datetime('now', '+5 minutes')
+                WHERE dedup_key = ? AND delivery_state = 'pending' AND updated_at <= datetime('now')
+                RETURNING reason, updated_at
+            """, (key,)).fetchone()
+            if row is None:
+                continue
+        reason, lease = row
+        try:
+            send(key, reason)
+        except (RuntimeError, OSError, ValueError, subprocess.SubprocessError):
+            with write_transaction(conn):
+                conn.execute("""
+                    UPDATE shadow_review_pause_outbox
+                    SET attempt_count = attempt_count + 1, updated_at = datetime('now')
+                    WHERE dedup_key = ? AND updated_at = ? AND delivery_state = 'pending'
+                """, (key, lease))
+            continue
+        with write_transaction(conn):
+            result = conn.execute("""
+                UPDATE shadow_review_pause_outbox
+                SET delivery_state = 'delivered', delivered_at = datetime('now'),
+                    updated_at = datetime('now')
+                WHERE dedup_key = ? AND updated_at = ? AND delivery_state = 'pending'
+            """, (key, lease))
+            delivered += result.rowcount
+    return delivered
+
+
+def _send_pause_ticket(key, reason):
+    """Publish under a dedicated role App, recovering an already published marker."""
+    from synlynk.dispatch import _isolated_gh_config_dir, _resolve_dispatch_gh_token
+
+    repository = os.environ.get("SYNLYNK_SHADOW_REPOSITORY", "")
+    role = os.environ.get("SYNLYNK_SHADOW_TICKET_ROLE")
+    if "SYNLYNK_JOB_ID" in os.environ or not role or not re.fullmatch(
+            r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+        raise RuntimeError("Pause ticket requires an external coordinator and ticket role")
+    token = _resolve_dispatch_gh_token(role)
+    if not token or token == os.environ.get("SYNLYNK_SHADOW_READ_APP_TOKEN"):
+        raise RuntimeError("A separate ticket role App token is required")
+    env = dict(os.environ, GH_TOKEN=token, GH_CONFIG_DIR=_isolated_gh_config_dir())
+    marker = f"<!-- {key} -->"
+    listed = subprocess.run(
+        ["gh", "issue", "list", "--repo", repository, "--search", f'"{key}" in:body',
+         "--state", "all", "--limit", "5", "--json", "number,body"],
+        env=env, check=True, capture_output=True, text=True, timeout=10,
+    )
+    if not any(marker in (issue.get("body") or "").splitlines()
+               for issue in json.loads(listed.stdout)):
+        subprocess.run(
+            ["gh", "issue", "create", "--repo", repository, "--title", "Shadow review paused",
+             "--body", f"{reason}\n\n{marker}"],
+            env=env, check=True, capture_output=True, timeout=30,
+        )
+
+
+def settle_exact_head(conn, job_id, *, repository, pr_number, current_head, reviews):
+    """Compare a settled sample with coordinator-verified binding review evidence."""
+    from synlynk.wal_ledger import write_transaction
+
+    if not re.fullmatch(r"[0-9a-f]{40}", current_head):
+        return False
+    with write_transaction(conn):
+        row = conn.execute("""
+            SELECT head_sha, muse_verdict FROM shadow_reviews
+            WHERE job_id = ? AND repository = ? AND pr_number = ?
+              AND status = 'verdict_recorded' AND verdict_artifact_ref <> ''
+              AND settled_at IS NOT NULL AND actual_cost_usd IS NOT NULL
+              AND needs_reconciliation = 0
+        """, (job_id, repository.lower(), pr_number)).fetchone()
+        if row is None or row[1] not in VERDICTS:
+            return False
+        head, muse = row
+        if head != current_head:
+            conn.execute("UPDATE shadow_reviews SET status = 'stale' WHERE job_id = ?", (job_id,))
+            return False
+        matches = [
+            review for review in reviews
+            if review["repository"].lower() == repository.lower()
+            and review["pr_number"] == pr_number and review["head_sha"] == head
+            and review["verdict"] in {"APPROVE", "REQUEST_CHANGES"}
+            and review["id"] and review["url"] and review["reviewer"]
+        ]
+        if len(matches) != 1:
+            return False
+        binding = matches[0]
+        verdict = binding["verdict"]
+        conn.execute("""
+            UPDATE shadow_reviews
+            SET status = 'resolved', binding_review_id = ?, binding_review_url = ?,
+                binding_reviewer = ?, binding_verdict = ?, binding_job_id = ?,
+                agreement = ?, false_approval = ?, resolved_at = datetime('now')
+            WHERE job_id = ?
+        """, (binding["id"], binding["url"], binding["reviewer"], verdict, binding.get("job_id"),
+              int(agrees(muse, verdict)), int(is_false_approval(muse, verdict)), job_id))
+        return True
+
+
+def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
+                          *, force_harness: Optional[str] = None) -> int:
+    """Preview a pinned revision or refuse an unisolated live launch."""
+    mode = os.environ.get("SYNLYNK_SHADOW_REVIEW_MODE")
+    if mode is None and force_harness is None:
+        return _legacy_shadow_review_run(job_estimate)
+    if mode == "enforce":
+        print("Shadow review enforce mode is unsupported")
+        return 1
+    if mode not in {"dry_run", "observe"}:
+        print("Shadow review is off")
+        return 1
+    if force_harness != "muse" or pr_number <= 0:
+        print("Shadow review requires a positive PR number and --force-harness muse")
+        return 1
+    from synlynk import _get_db
+
+    if (mode == "observe" and os.environ.get("SYNLYNK_SHADOW_TICKET_ROLE")
+            and "SYNLYNK_JOB_ID" not in os.environ):
+        deliver_pause_tickets(_get_db(), _send_pause_ticket)
+
+    try:
+        repository, head, diff, branch = _read_pinned_diff(pr_number)
+        conn = _get_db()
+        spend = shadow_week_spend(conn)
+        budget_ok = shadow_budget_ok(spend, job_estimate, consecutive_failures=0)
+        if not budget_ok:
+            raise ValueError("budget_ok=False: shadow review budget exceeded")
+        _assert_implementer_provenance(conn, repository, head, branch)
+    except ValueError as exc:
+        print(f"Shadow review refused: {exc}")
+        return 1
+    except (KeyError, URLError, OSError, sqlite3.Error) as exc:
+        print(f"Shadow review preview refused ({type(exc).__name__})")
+        return 1
+    if mode == "observe":
+        from synlynk.dispatch_pipeline import refuse_unisolated_shadow_worker
+
+        try:
+            refuse_unisolated_shadow_worker()
+        except RuntimeError as exc:
+            print(exc)
+        return 1
+    print(f"candidate=muse repository={repository} pr={pr_number} head={head}"
+          f" diff_bytes={len(diff.encode('utf-8'))} week_spend={spend}"
+          f" budget_ok={budget_ok} proposed_reservation_usd={PER_JOB_CAP}"
+          " eligibility=eligible")
+    return 0
+
+
+def _legacy_shadow_review_run(job_estimate: float) -> int:
     """Muse shadow-review dispatch. Intentionally not wired yet.
 
     Wiring needs (a) a diff fetch through a role token (never raw ``gh``/the
@@ -289,8 +519,11 @@ def cmd_shadow_review_resolve(pr_number: int, verdict: Optional[str] = None,
         return 1
     conn = _get_db()
     matched = []
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(shadow_reviews)")}
+    legacy_filter = " AND status IS NULL" if "status" in columns else ""
     for rid, sha in conn.execute(
-        "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL",
+        "SELECT id, head_sha FROM shadow_reviews WHERE pr_number = ? AND resolved_at IS NULL"
+        + legacy_filter,
         (pr_number,),
     ).fetchall():
         stored = (sha or "").strip().lower()
