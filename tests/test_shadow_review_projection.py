@@ -292,6 +292,76 @@ def test_capability_drop_signal_ignores_shadow_rows(db, db_path, monkeypatch):
     assert support_engineer._collect_capability_drop({}) == []
 
 
+def seed_active_model(conn, *, harness="muse", model=CANDIDATE_MODEL):
+    """Register a probe-discovered, never-calibrated active model."""
+    conn.execute(
+        "INSERT INTO harness_models (harness_name, model_id, first_seen_at,"
+        " last_seen_at, status, discovery_source)"
+        " VALUES (?, ?, '2026-12-30', '2026-12-30', 'active', 'self_report')",
+        (harness, model),
+    )
+    conn.commit()
+
+
+def test_stage0_cold_start_survives_a_projected_shadow_row(db):
+    """gh:#5821 QA finding 1: one shadow row must not cost a model its cold start.
+
+    ``_apply_stage0_explore_bonus``'s ``model_associations`` CTE reads
+    ``capability_ratings``. A projected shadow row carries discipline
+    ``shadow_review``, so it moves ``COUNT(ma.model_id)`` from zero to one while
+    matching no real story coordinate — which would drop an uncalibrated model
+    out of cold-start eligibility entirely. Driven through the real query.
+    """
+    from synlynk import jobs
+
+    seed_active_model(db)
+    before = jobs._apply_stage0_explore_bonus(db, [], discipline="backend", phase="build")
+    assert {model for _agent, _score, model in before} == {CANDIDATE_MODEL}
+
+    seed_comparison(db)
+    assert projection.project(db) == 1
+
+    after = jobs._apply_stage0_explore_bonus(db, [], discipline="backend", phase="build")
+    assert {model for _agent, _score, model in after} == {CANDIDATE_MODEL}, (
+        "a shadow_review association must not remove cold-start eligibility")
+    assert {model: score for _agent, score, model in after} == {
+        model: score for _agent, score, model in before}
+
+
+def test_stage0_explore_bonus_survives_a_projected_shadow_row(db):
+    """The bonus for an already-scored but uncalibrated model also survives."""
+    from synlynk import jobs
+
+    seed_active_model(db)
+    seed_qualified(db, 6)
+
+    result = jobs._apply_stage0_explore_bonus(
+        db, [("muse", 0.6, CANDIDATE_MODEL)], discipline="backend", phase="build")
+
+    scores = {model: score for _agent, score, model in result}
+    assert scores[CANDIDATE_MODEL] == 0.6 + jobs._STAGE0_EXPLORE_BONUS
+
+
+def test_stage0_still_excludes_a_real_nonmatching_discipline_association(db):
+    """The exclusion is narrow: a genuine binding association still disqualifies."""
+    from synlynk import jobs
+
+    seed_active_model(db, model="muse-frontend-1")
+    story_id = "story-frontend-assoc"
+    db.execute(
+        "INSERT INTO stories (story_id, title, stage, readiness)"
+        " VALUES (?, 'frontend story', 'done', 'done')", (story_id,))
+    db.execute(
+        "INSERT INTO capability_ratings (story_id, agent, model_version, engg_domain,"
+        " discipline, role, stage, phase, signal_source, task_type, quality, correct, ts)"
+        " VALUES (?, 'muse', 'muse-frontend-1', 'frontend', 'frontend', 'dev', 'done',"
+        " 'build', 'dispatch', 'implement', 9.0, 1, CURRENT_TIMESTAMP)", (story_id,))
+    db.commit()
+
+    result = jobs._apply_stage0_explore_bonus(db, [], discipline="backend", phase="build")
+    assert "muse-frontend-1" not in {model for _agent, _score, model in result}
+
+
 def test_measured_sample_count_ignores_shadow_rows(db):
     """The n>=5 routing gate must not be cleared by never-binding shadow reviews."""
     from synlynk.capability_sweep import _measured_sample_count

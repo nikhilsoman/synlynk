@@ -264,6 +264,22 @@ def binding_reviews_on_head(reviews, *, repository: str, pr_number: int,
     ]
 
 
+def sole_binding_review_on_head(reviews, *, repository: str, pr_number: int,
+                                head_sha: str) -> Optional[dict]:
+    """The one binding review of this revision, or ``None`` if there isn't exactly one.
+
+    Settlement can only score a comparison against a single binding verdict: two
+    eligible reviews of the same head give no unambiguous answer, and a
+    disagreeing pair would score the candidate differently depending on which
+    was picked. Both the settle path and the pinned fixture reader route their
+    cardinality check through here, so a revision can never be reported eligible
+    by one and left unresolvable by the other (gh:#5821).
+    """
+    matches = binding_reviews_on_head(reviews, repository=repository,
+                                      pr_number=pr_number, head_sha=head_sha)
+    return matches[0] if len(matches) == 1 else None
+
+
 def _read_pinned_fixture(path: str, pr_number: int) -> tuple[str, str, str, str]:
     """Load a pre-fetched pinned revision from disk, without touching the network.
 
@@ -316,10 +332,13 @@ def _read_pinned_fixture(path: str, pr_number: int) -> tuple[str, str, str, str]
         raise ValueError(f"Pinned input must name PR #{pr_number}")
     if str(data.get("state") or "").lower() != "open":
         raise ValueError("PR must be open")
-    if not binding_reviews_on_head(data.get("reviews"), repository=repository,
-                                   pr_number=pr_number, head_sha=head):
+    # Exactly one, as settlement requires: a fixture carrying two eligible
+    # binding reviews of this head describes a comparison that settlement would
+    # refuse to resolve, so it must not be reported eligible here (gh:#5821).
+    if sole_binding_review_on_head(data.get("reviews"), repository=repository,
+                                   pr_number=pr_number, head_sha=head) is None:
         raise ValueError(
-            f"Pinned input requires an eligible binding review on {head}")
+            f"Pinned input requires exactly one eligible binding review on {head}")
     return repository.lower(), head, diff, branch
 
 
@@ -479,11 +498,10 @@ def settle_exact_head(conn, job_id, *, repository, pr_number, current_head, revi
         if head != current_head:
             conn.execute("UPDATE shadow_reviews SET status = 'stale' WHERE job_id = ?", (job_id,))
             return False
-        matches = binding_reviews_on_head(
+        binding = sole_binding_review_on_head(
             reviews, repository=repository, pr_number=pr_number, head_sha=head)
-        if len(matches) != 1:
+        if binding is None:
             return False
-        binding = matches[0]
         verdict = binding["verdict"]
         conn.execute("""
             UPDATE shadow_reviews

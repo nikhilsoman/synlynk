@@ -2540,16 +2540,24 @@ def _apply_stage0_explore_bonus(conn, candidates: list, discipline: str, phase: 
     """
     known_models = {model for _agent, _score, model in candidates}
 
+    # Advisory shadow-review projections are not a story coordinate: they carry
+    # discipline 'shadow_review', which matches no real one, so counting them
+    # here would move COUNT(ma.model_id) from zero to one and strip an
+    # uncalibrated model of its cold-start eligibility and explore bonus on the
+    # strength of reviews that were never binding (gh:#5821).
+    from synlynk.shadow_review_projection import BINDING_EXCLUSION_SQL
+
     # Calibration tasks carry the discipline association through their SFIA
     # skill. Existing capability ratings carry both discipline and phase. A
     # model with no association is a genuine cold-start model and remains
     # eligible; a model associated only with another story coordinate does not.
     thin_rows = conn.execute(
-        """
+        f"""
         WITH model_associations AS (
             SELECT agent AS harness_name, model_version AS model_id,
                    discipline, phase
             FROM capability_ratings
+            WHERE {BINDING_EXCLUSION_SQL}
             UNION ALL
             SELECT ccr.harness_name, ccr.model_id,
                    CASE cct.skill

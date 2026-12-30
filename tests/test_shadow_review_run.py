@@ -246,6 +246,50 @@ def test_pinned_input_refuses_a_non_binding_review(pinned_input, capsys, overrid
     assert "eligible binding review" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("second", [
+    {"id": 456, "url": "https://example.com/review/456", "reviewer": "qa2[bot]"},
+    # Same verdict, different reviewer: still ambiguous, settlement still rejects.
+    {"id": 456, "url": "https://example.com/review/456", "reviewer": "qa2[bot]",
+     "verdict": "REQUEST_CHANGES"},
+])
+def test_pinned_input_refuses_ambiguous_binding_reviews(pinned_input, capsys, second):
+    """gh:#5821 QA finding 2: eligibility and settlement must agree on the count.
+
+    ``settle_exact_head`` resolves only when exactly one binding review matches
+    the head. A fixture carrying two would previously print
+    ``eligibility=eligible`` for a comparison that settlement rejects outright.
+    """
+    _, _, path, payload = pinned_input
+    reviews = [payload["reviews"][0], {**payload["reviews"][0], **second}]
+    path.write_text(json.dumps({**payload, "reviews": reviews}))
+
+    assert shadow_review.cmd_shadow_review_run(1, force_harness="muse") == 1
+    assert "exactly one eligible binding review" in capsys.readouterr().out
+
+
+def test_sole_binding_review_is_the_one_cardinality_rule():
+    """Eligibility and settlement share one definition of "the" binding review.
+
+    ``test_exact_head_comparison[ambiguous]`` covers settlement's refusal; this
+    pins the helper both call sites now route through, so the fixture reader
+    cannot drift back to accepting what settlement rejects.
+    """
+    head = "a" * 40
+    review = dict(repository="owner/repo", pr_number=1, head_sha=head,
+                  verdict="APPROVE", id=123, url="https://example.com/review/123",
+                  reviewer="qa[bot]")
+    coordinate = dict(repository="owner/repo", pr_number=1, head_sha=head)
+
+    assert shadow_review.sole_binding_review_on_head([review], **coordinate) == review
+    assert shadow_review.sole_binding_review_on_head([], **coordinate) is None
+    # Two eligible matches resolve to no sole review, exactly as settlement reads it.
+    assert shadow_review.sole_binding_review_on_head(
+        [review, dict(review, id=456)], **coordinate) is None
+    # A non-binding extra does not make an otherwise-sole review ambiguous.
+    assert shadow_review.sole_binding_review_on_head(
+        [review, dict(review, id=456, verdict="COMMENTED")], **coordinate) == review
+
+
 def test_pinned_input_refuses_job_context(pinned_input, monkeypatch, capsys):
     """Only a coordinator outside a job may read a pinned revision."""
     _, _, path, _ = pinned_input
