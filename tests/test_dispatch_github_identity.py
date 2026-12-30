@@ -3,6 +3,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import closing
 
 import pytest
 
@@ -243,6 +244,10 @@ def _dispatch_with_fake_popen(
         monkeypatch.setattr(dispatch_mod, "_resolve_dispatch_gh_token", token_resolver)
     if role_for_story is not None:
         monkeypatch.setattr(dispatch_mod, "_role_for_story", lambda _story_id: role_for_story)
+
+    if story_id is not None:
+        with closing(sl._get_db()) as conn, conn:
+            conn.execute("INSERT INTO stories (story_id) VALUES (?)", (story_id,))
 
     job = dispatch_mod.dispatch_agent(
         agent,

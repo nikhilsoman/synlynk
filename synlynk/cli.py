@@ -3676,6 +3676,12 @@ def _dispatch_command(argv=None) -> None:
                         "--task is empty or whitespace-only; refusing to dispatch (see #720)"
                     )
                 from synlynk.dispatch import _render_dispatch_preview
+                from synlynk.story_provisioning import validate_explicit_story_id
+
+                if args.story_id is not None and (
+                    not args.create_story or args.story_id.startswith("gh:#")
+                ):
+                    validate_explicit_story_id(args.story_id)
 
                 context_mode = getattr(args, "context_mode", "task")
                 preview = _render_dispatch_preview(

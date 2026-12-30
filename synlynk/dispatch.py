@@ -5426,11 +5426,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     resolve_story = _pkg("resolve_or_create_story_id")
     explicit_story = bool(story_id and not story_id.startswith("gh:#"))
-    story_validated = False
-    if explicit_story and not create_story:
+    if story_id is not None and (not create_story or not explicit_story):
         from synlynk.story_provisioning import validate_explicit_story_id
 
-        story_validated = validate_explicit_story_id(story_id, db_conn=db_conn)
+        validate_explicit_story_id(story_id, db_conn=db_conn)
 
     def frontier_fallback(reason: str, receipt: Optional[dict] = None) -> dict:
         """Refuse Local and continue only on the frontier selected for this task."""
@@ -6016,7 +6015,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     # Issue aliases must resolve to existing linked stories; provisioning one as
     # a story ID would create a second identity for the same issue.
     if resolve_story:
-        if explicit_story and not story_validated:
+        if explicit_story and create_story:
             story_id = resolve_story(
                 task, issue=issue, timestamp=dispatch_time, story_id=story_id,
                 create_story=True,
@@ -7026,7 +7025,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 failover_route = dict(routing_fallback)
                 failover_route["actual_harness"] = secondary
             return dispatch_agent(
-                secondary, task, story_id=story_id, agent_id=agent_id,
+                secondary, task, story_id=caller_story_id, agent_id=agent_id,
                 force_agent=force_agent, context_mode=context_mode, cycle=cycle,
                 skip_preflight=skip_preflight, requires_gh_write=requires_gh_write,
                 static_baseline=static_baseline, task_type=task_type, requires=requires,
@@ -7041,7 +7040,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 override=override,
                 override_wip=override_wip,
                 admission=admission,
-                create_story=not story_validated,
+                create_story=create_story,
             )
 
     if local_pilot_receipt:

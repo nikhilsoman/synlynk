@@ -2,6 +2,7 @@ import sys
 import os
 import time
 import json
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 import pytest
 import subprocess
@@ -4577,7 +4578,16 @@ def test_init_writes_workgroup_nudge_to_config(tmp_path, monkeypatch):
     assert config.get("workgroup_invite_email") == "nikhil@example.com"
 
 
-def test_dispatch_agent_creates_job_entry(project_dir, monkeypatch):
+@pytest.fixture
+def dispatch_story(project_dir, request):
+    story_id = request.param
+    with closing(synlynk._get_db()) as conn, conn:
+        conn.execute("INSERT INTO stories (story_id) VALUES (?)", (story_id,))
+    return story_id
+
+
+@pytest.mark.parametrize("dispatch_story", ["14"], indirect=True)
+def test_dispatch_agent_creates_job_entry(dispatch_story, monkeypatch):
     import synlynk as sl
     launched = []
     class FakeProc:
@@ -4587,7 +4597,7 @@ def test_dispatch_agent_creates_job_entry(project_dir, monkeypatch):
         return FakeProc()
     monkeypatch.setattr("subprocess.Popen", fake_popen)
     monkeypatch.setattr(sl, "_preflight_dispatch", lambda agent_name, dispatch_flags, db_conn=None: {"passed": True, "sentinel": None, "reason": None})
-    job = sl.dispatch_agent("claude", "implement auth fix", story_id="14")
+    job = sl.dispatch_agent("claude", "implement auth fix", story_id=dispatch_story)
     assert job["agent"] == "claude"
     assert job["pid"] == 12345
     assert job["status"] == "running"
@@ -4597,7 +4607,8 @@ def test_dispatch_agent_creates_job_entry(project_dir, monkeypatch):
     assert any(j["id"] == job["id"] for j in jobs)
 
 
-def test_dispatch_agent_claude_uses_scoped_permissions_by_default(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["14"], indirect=True)
+def test_dispatch_agent_claude_uses_scoped_permissions_by_default(dispatch_story, monkeypatch):
     import synlynk as sl
     captured = {}
 
@@ -4613,13 +4624,14 @@ def test_dispatch_agent_claude_uses_scoped_permissions_by_default(project_dir, m
     monkeypatch.setattr(sl, "_probe_model_version", lambda *a, **kw: "unknown")
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
 
-    sl.dispatch_agent("claude", "implement auth fix", story_id="14")
+    sl.dispatch_agent("claude", "implement auth fix", story_id=dispatch_story)
     shell_cmd = captured["cmd"][-1]
     assert "--allowedTools" in shell_cmd
     assert "--dangerously-skip-permissions" not in shell_cmd
 
 
-def test_dispatch_agent_claude_skip_permissions_is_explicit_opt_in(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["14"], indirect=True)
+def test_dispatch_agent_claude_skip_permissions_is_explicit_opt_in(dispatch_story, monkeypatch):
     import synlynk as sl
     captured = {}
 
@@ -4636,12 +4648,13 @@ def test_dispatch_agent_claude_skip_permissions_is_explicit_opt_in(project_dir, 
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
 
     sl.dispatch_agent(
-        "claude", "implement auth fix", story_id="14", skip_permissions=True
+        "claude", "implement auth fix", story_id=dispatch_story, skip_permissions=True
     )
     assert "--dangerously-skip-permissions" in captured["cmd"][-1]
 
 
-def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["14"], indirect=True)
+def test_grok_dispatch_uses_always_approve(dispatch_story, monkeypatch):
     import synlynk as sl
     captured = {}
 
@@ -4673,14 +4686,15 @@ def test_grok_dispatch_uses_always_approve(project_dir, monkeypatch):
     # requires Agy Task 1 — passes after feat/v0.9.7-grok-agy merges
     if "grok" not in sl.HARNESS_CAPABILITY_BASELINES:
         pytest.xfail("requires Agy Task 1 — passes after feat/v0.9.7-grok-agy merges")
-    sl.dispatch_agent("grok", "implement auth fix", story_id="14", force_agent=True, skip_permissions=True)
+    sl.dispatch_agent("grok", "implement auth fix", story_id=dispatch_story, force_agent=True, skip_permissions=True)
     shell_cmd = captured["cmd"][2]
     assert "--always-approve" in shell_cmd
     assert "--permission-mode dontAsk" not in shell_cmd
     assert "--output-format json" in shell_cmd
 
 
-def test_grok_fallback_permission_mode(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["14"], indirect=True)
+def test_grok_fallback_permission_mode(dispatch_story, monkeypatch):
     import synlynk as sl
     captured = {}
 
@@ -4712,14 +4726,15 @@ def test_grok_fallback_permission_mode(project_dir, monkeypatch):
 
     if "grok" not in sl.HARNESS_CAPABILITY_BASELINES:
         pytest.xfail("requires Agy Task 1 — passes after feat/v0.9.7-grok-agy merges")
-    sl.dispatch_agent("grok", "implement auth fix", story_id="14", force_agent=True, skip_permissions=True)
+    sl.dispatch_agent("grok", "implement auth fix", story_id=dispatch_story, force_agent=True, skip_permissions=True)
     shell_cmd = captured["cmd"][2]
     assert "--permission-mode bypassPermissions" in shell_cmd
     assert "--always-approve" not in shell_cmd
     assert "--output-format json" in shell_cmd
 
 
-def test_grok_dispatch_single_flag_placed_before_prompt(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["99"], indirect=True)
+def test_grok_dispatch_single_flag_placed_before_prompt(dispatch_story, monkeypatch):
     """--single must immediately precede $PROMPT; other flags must come before it."""
     import synlynk as sl
     captured = {}
@@ -4748,7 +4763,7 @@ def test_grok_dispatch_single_flag_placed_before_prompt(project_dir, monkeypatch
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
     monkeypatch.setattr(sl, "load_config", lambda: {"roles": {"grok": ["implement", "test"]}})
 
-    sl.dispatch_agent("grok", "fix the login bug", story_id="99", force_agent=True, skip_permissions=True)
+    sl.dispatch_agent("grok", "fix the login bug", story_id=dispatch_story, force_agent=True, skip_permissions=True)
     shell_cmd = captured["cmd"][2]
     # --single must appear after the Grok permission flags and directly before "$PROMPT"
     assert "--always-approve" in shell_cmd
@@ -4776,7 +4791,8 @@ def test_agy_prompt_flag_split_from_non_interactive_flags():
     )
 
 
-def test_agy_dispatch_prompt_flag_after_other_flags(project_dir, monkeypatch):
+@pytest.mark.parametrize("dispatch_story", ["7"], indirect=True)
+def test_agy_dispatch_prompt_flag_after_other_flags(dispatch_story, monkeypatch):
     """-p must appear after any dispatch_flags, immediately before $PROMPT.
 
     Injects a synthetic dispatch_flag into the agy baseline to prove the ordering
@@ -4813,7 +4829,7 @@ def test_agy_dispatch_prompt_flag_after_other_flags(project_dir, monkeypatch):
     monkeypatch.setattr(sl, "_probe_model_version", lambda *a, **kw: "unknown")
     monkeypatch.setattr(sl, "generate_context", lambda scope="full", out_path=None: "")
 
-    sl.dispatch_agent("agy", "summarise PRs", story_id="7", force_agent=True)
+    sl.dispatch_agent("agy", "summarise PRs", story_id=dispatch_story, force_agent=True)
     shell_cmd = captured["cmd"][2]
     assert "--some-flag" in shell_cmd
     assert "-p" in shell_cmd
