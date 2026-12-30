@@ -5,9 +5,9 @@ import json
 import os
 import sqlite3
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
-from synlynk.eval_trace import record_finding, record_stage_event
+from synlynk.eval_trace import EVAL_WINDOWS, record_finding, record_stage_event
 from synlynk.job_truth import STATUS_ALIASES, TERMINAL_STATUSES
 from synlynk.jobs import TERMINAL_JOB_STATUSES
 from synlynk.sentinel import capture_process_identity
@@ -141,21 +141,23 @@ def _compare(job, outcome):
         if observed[field] is not None and observed[field] != expected
     ]
     if contradictions:
-        return "mismatch", contradictions
+        return "mismatch", contradictions, claims
     if claims and all(observed[field] is not None for field in claims):
-        return "match", []
-    return "unknown", []
+        return "match", [], claims
+    return "unknown", [], claims
 
 
-def evaluate_terminal_jobs(conn, repo, *, read=_read, window="7d"):
+def evaluate_terminal_jobs(conn, repo, *, read=_read, window="7d", now=None):
     """Collect one sample per terminal job and record proven contradictions.
 
     Missing probes remain unknown. The caller supplies a migrated connection
-    and the checkout for this job database's repository.
+    and the checkout for this job database's repository. Only jobs that
+    reached a terminal label inside ``window`` are sampled.
     """
     statuses = sorted((TERMINAL_JOB_STATUSES | TERMINAL_STATUSES | STATUS_ALIASES.keys())
                       - {"unknown", "verifying", "pending_verification"})
     placeholders = ", ".join("?" for _ in statuses)
+    cutoff = window_cutoff(window, now)
     cursor = conn.execute(
         f"""SELECT j.job_id, j.story_id, j.status, j.purpose, j.worktree_branch,
                    j.worktree_path, j.started_at, j.completed_at, j.enqueued_at,
@@ -165,21 +167,25 @@ def evaluate_terminal_jobs(conn, repo, *, read=_read, window="7d"):
             LEFT JOIN job_effect_contract AS c ON c.job_id = j.job_id
             LEFT JOIN review_attempts AS r ON r.job_id = j.job_id
             WHERE j.status IN ({placeholders})
+              AND COALESCE(j.completed_at, j.enqueued_at) >= ?
             ORDER BY j.job_id""",
-        statuses,
+        (*statuses, cutoff),
     )
     columns = [column[0] for column in cursor.description]
     results = []
     for row in cursor.fetchall():
         job = dict(zip(columns, row))
         outcome, number = _observe(job, repo, read)
-        verdict, contradictions = _compare(job, outcome)
+        verdict, contradictions, claims = _compare(job, outcome)
         evidence = {
             "job_id": job["job_id"], "stored_label": job["status"],
             "verified_outcome": outcome, "verdict": verdict,
             "contradictions": contradictions, "pr_number": number,
         }
-        results.append(evidence)
+        results.append({
+            **evidence,
+            "error_kinds": classify_contradictions(claims, contradictions),
+        })
         record_stage_event(
             conn, story_id=job["story_id"] or job["job_id"], stage="job_terminal",
             ts=job["completed_at"] or job["enqueued_at"], source="github",
@@ -198,18 +204,13 @@ def evaluate_terminal_jobs(conn, repo, *, read=_read, window="7d"):
     return results
 
 
-def summarize_terminal_labels(conn, repo, *, read=_read, window="7d"):
-    """Count observe-only samples and label contradictions for a window."""
-    results = evaluate_terminal_jobs(conn, repo, read=read, window=window)
-    samples = len(results)
-    contradictions = sum(1 for row in results if row["verdict"] == "mismatch")
-    rate = (contradictions / samples) if samples else 0.0
-    return {
-        "window": window,
-        "samples": samples,
-        "contradictions": contradictions,
-        "mismatch_rate": rate,
-    }
+def summarize_terminal_labels(conn, repo, *, read=_read, window="7d", now=None):
+    """Count observe-only samples and label contradictions for a window.
+
+    Returns the full per-label report; `format_label_eval_report` reads only
+    the headline keys, so existing callers are unaffected.
+    """
+    return summarize_label_accuracy(conn, repo, read=read, window=window, now=now)
 
 
 def format_label_eval_report(summary) -> str:
@@ -225,4 +226,220 @@ def cmd_jobs_label_eval(conn, repo, *, read=_read, window="7d") -> int:
     print(format_label_eval_report(
         summarize_terminal_labels(conn, repo, read=read, window=window)
     ))
+    return 0
+
+
+# --- window handling ----------------------------------------------------------
+
+# Derived from eval_trace.EVAL_WINDOWS so the reportable windows and the
+# windows `record_finding` accepts cannot drift apart.
+_WINDOW_DAYS = {window: int(window.removesuffix("d")) for window in EVAL_WINDOWS}
+
+
+def window_cutoff(window: str, now=None) -> str:
+    """Return the inclusive date floor for a rolling window.
+
+    Day granularity on purpose: `daemon_jobs` timestamps are a mix of
+    date-only and full ISO-8601 strings, and a date-only floor compares
+    correctly against both as a string prefix.
+    """
+    if window not in _WINDOW_DAYS:
+        raise ValueError(
+            f"invalid window {window!r}; expected one of "
+            f"{', '.join(sorted(_WINDOW_DAYS))}"
+        )
+    now = now or datetime.now(timezone.utc)
+    return (now - timedelta(days=_WINDOW_DAYS[window])).strftime("%Y-%m-%d")
+
+
+def classify_contradictions(claims, contradictions) -> list:
+    """Name each contradiction as an over-claim or an under-claim.
+
+    A label that asserted an effect the verifier did not observe is a false
+    positive; a label that denied an effect the verifier did observe is a
+    false negative.
+    """
+    kinds = {
+        "false_positive" if claims[field] else "false_negative"
+        for field in contradictions
+    }
+    return sorted(kinds)
+
+
+# --- per-label accuracy report (gh:#6171 Phase 1 step 3) ----------------------
+
+
+def _empty_label_counts() -> dict:
+    return {
+        "samples": 0,
+        "decided": 0,
+        "matches": 0,
+        "mismatches": 0,
+        "false_positives": 0,
+        "false_negatives": 0,
+    }
+
+
+def _rate(count: int, total: int) -> float:
+    return (count / total) if total else 0.0
+
+
+def summarize_label_accuracy(conn, repo, *, read=_read, window="7d", now=None) -> dict:
+    """Per-label false-positive and false-negative rates over a window.
+
+    Rates are reported over *decided* samples — those where every claim the
+    label makes had observable evidence. Undecided samples are counted and
+    reported separately rather than silently deflating a rate.
+    """
+    now = now or datetime.now(timezone.utc)
+    results = evaluate_terminal_jobs(conn, repo, read=read, window=window, now=now)
+
+    labels: dict = {}
+    for row in results:
+        counts = labels.setdefault(row["stored_label"], _empty_label_counts())
+        counts["samples"] += 1
+        if row["verdict"] == "unknown":
+            continue
+        counts["decided"] += 1
+        if row["verdict"] == "match":
+            counts["matches"] += 1
+            continue
+        counts["mismatches"] += 1
+        if "false_positive" in row["error_kinds"]:
+            counts["false_positives"] += 1
+        if "false_negative" in row["error_kinds"]:
+            counts["false_negatives"] += 1
+
+    for counts in labels.values():
+        decided = counts["decided"]
+        counts["false_positive_rate"] = _rate(counts["false_positives"], decided)
+        counts["false_negative_rate"] = _rate(counts["false_negatives"], decided)
+
+    samples = len(results)
+    decided = sum(counts["decided"] for counts in labels.values())
+    contradictions = sum(counts["mismatches"] for counts in labels.values())
+    return {
+        "window": window,
+        "generated_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "samples": samples,
+        "decided": decided,
+        "contradictions": contradictions,
+        "mismatch_rate": _rate(contradictions, samples),
+        "labels": dict(sorted(labels.items())),
+    }
+
+
+def format_label_accuracy_report(report) -> str:
+    """Headline line (unchanged format) followed by one line per label."""
+    lines = [
+        format_label_eval_report(report),
+        f"  decided={report['decided']} labels={len(report['labels'])} "
+        f"generated_at={report['generated_at']}",
+    ]
+    for label, counts in report["labels"].items():
+        lines.append(
+            f"  label={label} samples={counts['samples']} "
+            f"decided={counts['decided']} match={counts['matches']} "
+            f"mismatch={counts['mismatches']} fp={counts['false_positives']} "
+            f"fn={counts['false_negatives']} "
+            f"fp_rate={counts['false_positive_rate']:.3f} "
+            f"fn_rate={counts['false_negative_rate']:.3f}"
+        )
+    return "\n".join(lines)
+
+
+# --- persisted run record for a daily scheduled run ---------------------------
+
+#: `eval_finding.kind` for a recorded report. Distinct from `label_mismatch`
+#: so TPM-sweep intake can read findings without seeing run records.
+LABEL_EVAL_RUN_KIND = "label_eval_run"
+
+
+def label_eval_run_id(window: str, run_date: str) -> str:
+    """The deterministic `eval_finding.id` for one window's run on one day.
+
+    Single source of truth: `record_label_eval_run` inserts under this id and
+    `label_eval_run_recorded` checks for it. If the two spellings drifted, the
+    scheduler's skip-guard would silently stop matching and every tick would
+    re-measure.
+    """
+    return f"label-eval-run-{window}-{run_date}"
+
+
+def label_eval_run_recorded(conn, *, window="7d", run_date=None, now=None) -> bool:
+    """True when this window's run is already recorded for that day.
+
+    Lets the daily scheduled pass skip the measurement itself — which costs a
+    bounded GitHub read per terminal job — instead of paying for it and only
+    then discovering the duplicate at insert time.
+    """
+    run_date = run_date or (now or datetime.now(timezone.utc)).strftime("%Y-%m-%d")
+    return conn.execute(
+        "SELECT 1 FROM eval_finding WHERE id = ?",
+        (label_eval_run_id(window, run_date),),
+    ).fetchone() is not None
+
+
+def record_label_eval_run(conn, report, *, run_date=None):
+    """Persist one report in `eval_finding`; return (finding_id, created).
+
+    Idempotent per (window, day) so a daily scheduled run can re-run — after
+    a crash, or twice in one day — without duplicating history. Recorded with
+    status `acknowledged`: a run record is measurement, not actionable intake.
+    """
+    run_date = run_date or report["generated_at"][:10]
+    finding_id = label_eval_run_id(report["window"], run_date)
+    try:
+        record_finding(
+            conn,
+            kind=LABEL_EVAL_RUN_KIND,
+            subject=f"window:{report['window']}",
+            window=report["window"],
+            evidence=report,
+            status="acknowledged",
+            finding_id=finding_id,
+            created_at=report["generated_at"],
+        )
+    except sqlite3.IntegrityError:
+        if not conn.execute(
+            "SELECT 1 FROM eval_finding WHERE id = ?", (finding_id,)
+        ).fetchone():
+            raise
+        return finding_id, False
+    return finding_id, True
+
+
+def run_daily_label_eval(conn, repo, *, read=_read, window="7d", now=None):
+    """One scheduled run: measure the window, persist the record.
+
+    Returns (report, finding_id, created). Changes no job label.
+    """
+    report = summarize_label_accuracy(conn, repo, read=read, window=window, now=now)
+    finding_id, created = record_label_eval_run(conn, report)
+    return report, finding_id, created
+
+
+def latest_label_eval_run(conn, *, window=None):
+    """Most recently recorded report, or None when no run has been recorded."""
+    sql = (
+        "SELECT evidence_json FROM eval_finding WHERE kind = ?"
+        + (' AND "window" = ?' if window else "")
+        + " ORDER BY created_at DESC, id DESC LIMIT 1"
+    )
+    params = (LABEL_EVAL_RUN_KIND, window) if window else (LABEL_EVAL_RUN_KIND,)
+    row = conn.execute(sql, params).fetchone()
+    if not row or not row[0]:
+        return None
+    return json.loads(row[0])
+
+
+def cmd_eval_labels(
+    conn, repo, *, read=_read, window="7d", record=False, json_output=False, now=None
+) -> int:
+    """`synlynk eval labels` - observe-only per-label accuracy report."""
+    report = summarize_label_accuracy(conn, repo, read=read, window=window, now=now)
+    if record:
+        record_label_eval_run(conn, report)
+    print(json.dumps(report, indent=2) if json_output
+          else format_label_accuracy_report(report))
     return 0

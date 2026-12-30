@@ -344,7 +344,7 @@ _TOP_LEVEL_COMMANDS = (
     "backfill-capability-ratings",
     "shadow-review",
     "board", "concierge", "addon", "autonomy", "context",
-    "gateway", "spec", "onboard",
+    "gateway", "spec", "onboard", "eval",
 )
 
 
@@ -1665,6 +1665,35 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     jobs_sub.add_parser(
         "label-eval",
         help="Print observe-only terminal label sample, contradiction, and mismatch rate",
+    )
+
+    eval_parser = subparsers.add_parser(
+        "eval", help="Continuous-eval reports (observe only; changes nothing)"
+    )
+    eval_sub = eval_parser.add_subparsers(dest="eval_cmd")
+    eval_labels_p = eval_sub.add_parser(
+        "labels",
+        help="Per-label false-positive and false-negative rates over a window",
+    )
+    # `report` is the documented spelling (gh:#6171 Phase 1 step 3) and is
+    # optional, so the shorter `synlynk eval labels` keeps working. An
+    # explicit choices list keeps a typo an error rather than a silent no-op.
+    eval_labels_p.add_argument(
+        "eval_labels_action", nargs="?", default="report", choices=["report"],
+        metavar="report",
+        help="Report the rates (default, and the only action)",
+    )
+    eval_labels_p.add_argument(
+        "--window", default="7d", choices=["7d", "28d"],
+        help="Rolling window to report over (default: 7d)",
+    )
+    eval_labels_p.add_argument(
+        "--record", action="store_true",
+        help="Persist the run record (idempotent per window and day)",
+    )
+    eval_labels_p.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Output machine-readable JSON",
     )
 
     relay_parser = subparsers.add_parser("relay", help="Relay event broker commands")
@@ -3846,6 +3875,21 @@ def _dispatch_command(argv=None) -> None:
                      stalled=getattr(args, "stalled", False),
                      json_output=getattr(args, "json_output", False),
                      verify=getattr(args, "verify", False))
+    elif args.command == "eval":
+        if getattr(args, "eval_cmd", None) == "labels":
+            from synlynk.db import _get_db
+            from synlynk.label_eval import cmd_eval_labels
+            eval_conn = _get_db()
+            try:
+                raise SystemExit(cmd_eval_labels(
+                    eval_conn, os.getcwd(),
+                    window=getattr(args, "window", "7d"),
+                    record=getattr(args, "record", False),
+                    json_output=getattr(args, "json_output", False),
+                ))
+            finally:
+                eval_conn.close()
+        parser.parse_args(["eval", "--help"])
     elif args.command == "relay":
         action = getattr(args, "relay_action", None)
         if action == "start":
