@@ -306,21 +306,29 @@ def _collect_capability_drop(signal_cfg: dict) -> list:
     """Compare each agent's avg quality: last 7 days vs. prior 7 days.
     Skip agents with fewer than 2 ratings in either window."""
     import hashlib as _hashlib
+
+    # Advisory shadow-review rows are not binding quality evidence. A run of
+    # disagreeing shadow comparisons scores 0 and would otherwise read as a
+    # capability regression for the candidate harness (gh:#5821).
+    from synlynk.shadow_review_projection import BINDING_EXCLUSION_SQL
+
     drop_threshold = signal_cfg.get("drop_threshold", 1.5)
     conn = _pkg("_get_db")()
     agents = [r[0] for r in conn.execute(
-        "SELECT DISTINCT agent FROM capability_ratings"
+        f"SELECT DISTINCT agent FROM capability_ratings WHERE {BINDING_EXCLUSION_SQL}"
     ).fetchall()]
     findings = []
     for agent in agents:
         recent = conn.execute(
             "SELECT AVG(quality), COUNT(*) FROM capability_ratings "
-            "WHERE agent=? AND ts > datetime('now', '-7 days')",
+            f"WHERE agent=? AND {BINDING_EXCLUSION_SQL} "
+            "  AND ts > datetime('now', '-7 days')",
             (agent,)
         ).fetchone()
         prior = conn.execute(
             "SELECT AVG(quality), COUNT(*) FROM capability_ratings "
-            "WHERE agent=? AND ts <= datetime('now', '-7 days') "
+            f"WHERE agent=? AND {BINDING_EXCLUSION_SQL} "
+            "  AND ts <= datetime('now', '-7 days') "
             "  AND ts > datetime('now', '-14 days')",
             (agent,)
         ).fetchone()

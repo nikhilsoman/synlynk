@@ -240,6 +240,108 @@ def _resolved_rows(conn) -> list:
     return rows
 
 
+#: Maximum pinned diff size, shared by the live fetch and the fixture reader.
+MAX_PINNED_DIFF_BYTES = 128 * 1024
+
+
+def binding_reviews_on_head(reviews, *, repository: str, pr_number: int,
+                            head_sha: str) -> list:
+    """Binding reviews that provably decided this exact revision of this PR.
+
+    One definition, shared by the settle path and the pinned fixture reader, so
+    a revision can never be called eligible by one and unresolvable by the
+    other. A review qualifies only when it names this repository, this PR and
+    this head, carries a binding verdict, and is attributable (an id, a URL and
+    a reviewer) — a ``COMMENTED`` or unattributable review decides nothing.
+    """
+    return [
+        review for review in (reviews or [])
+        if str(review.get("repository") or "").lower() == repository.lower()
+        and review.get("pr_number") == pr_number
+        and review.get("head_sha") == head_sha
+        and review.get("verdict") in {"APPROVE", "REQUEST_CHANGES"}
+        and review.get("id") and review.get("url") and review.get("reviewer")
+    ]
+
+
+def sole_binding_review_on_head(reviews, *, repository: str, pr_number: int,
+                                head_sha: str) -> Optional[dict]:
+    """The one binding review of this revision, or ``None`` if there isn't exactly one.
+
+    Settlement can only score a comparison against a single binding verdict: two
+    eligible reviews of the same head give no unambiguous answer, and a
+    disagreeing pair would score the candidate differently depending on which
+    was picked. Both the settle path and the pinned fixture reader route their
+    cardinality check through here, so a revision can never be reported eligible
+    by one and left unresolvable by the other (gh:#5821).
+    """
+    matches = binding_reviews_on_head(reviews, repository=repository,
+                                      pr_number=pr_number, head_sha=head_sha)
+    return matches[0] if len(matches) == 1 else None
+
+
+def _read_pinned_fixture(path: str, pr_number: int) -> tuple[str, str, str, str]:
+    """Load a pre-fetched pinned revision from disk, without touching the network.
+
+    A ``dry_run`` only has to report whether a revision *would* be eligible, so
+    it does not need to reach GitHub: it needs a revision to judge. Reading one
+    the coordinator already fetched keeps the dry run runnable with no read App
+    token and no egress, while leaving the eligibility verdict unchanged —
+    ``_assert_implementer_provenance`` still proves the pinned head is the
+    implementer worktree's verified revision, so a fixture naming some other
+    revision is refused rather than qualified.
+
+    The fixture supplies ``repository``, ``pr_number``, ``state``, ``head_sha``,
+    ``branch``, ``reviews`` and either an inline ``diff`` or a ``diff_path``. It
+    carries every fact the live fetch would have established, and is held to the
+    same gates: no short or non-hex SHA, no unqualified repository, no oversized
+    diff, no PR other than the one under review, no closed or merged PR, and no
+    revision without an eligible binding review of that exact head to compare
+    against. Without those, ``eligibility=eligible`` would rest on provenance
+    and budget alone and claim more than the fixture proves.
+    """
+    if "SYNLYNK_JOB_ID" in os.environ:
+        raise ValueError("Pinned diff fetch requires a coordinator outside job context")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Pinned input is not readable JSON: {exc}") from exc
+    if not isinstance(data, dict):
+        raise ValueError("Pinned input must be a JSON object")
+
+    repository = str(data.get("repository") or "")
+    head = str(data.get("head_sha") or "")
+    branch = str(data.get("branch") or "")
+    diff = data.get("diff")
+    if diff is None and data.get("diff_path"):
+        with open(str(data["diff_path"]), encoding="utf-8") as handle:
+            diff = handle.read(MAX_PINNED_DIFF_BYTES + 1)
+
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repository, re.ASCII):
+        raise ValueError("Pinned input requires an owner/name repository")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise ValueError("Pinned input requires a full 40-character head SHA")
+    if not branch or not isinstance(diff, str):
+        raise ValueError("Pinned input requires a branch and a diff")
+    if len(diff.encode("utf-8")) > MAX_PINNED_DIFF_BYTES:
+        raise ValueError("Shadow review input exceeds its size limit")
+    claimed = data.get("pr_number")
+    # ``True == 1`` in Python, so a JSON boolean must not pass for PR #1.
+    if isinstance(claimed, bool) or not isinstance(claimed, int) or claimed != pr_number:
+        raise ValueError(f"Pinned input must name PR #{pr_number}")
+    if str(data.get("state") or "").lower() != "open":
+        raise ValueError("PR must be open")
+    # Exactly one, as settlement requires: a fixture carrying two eligible
+    # binding reviews of this head describes a comparison that settlement would
+    # refuse to resolve, so it must not be reported eligible here (gh:#5821).
+    if sole_binding_review_on_head(data.get("reviews"), repository=repository,
+                                   pr_number=pr_number, head_sha=head) is None:
+        raise ValueError(
+            f"Pinned input requires exactly one eligible binding review on {head}")
+    return repository.lower(), head, diff, branch
+
+
 def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
     """Fetch a size-bounded diff using the coordinator's dedicated read token."""
     if "SYNLYNK_JOB_ID" in os.environ:
@@ -269,7 +371,8 @@ def _read_pinned_diff(pr_number: int) -> tuple[str, str, str, str]:
     head_repo = pr["head"].get("repo") or {}
     if head_repo.get("full_name", "").lower() != repository.lower():
         raise ValueError("Missing implementer provenance for the PR head repository")
-    diff = read(f"compare/{base}...{head}", "application/vnd.github.diff", 128 * 1024)
+    diff = read(f"compare/{base}...{head}", "application/vnd.github.diff",
+                MAX_PINNED_DIFF_BYTES)
     return repository.lower(), head, diff, pr["head"]["ref"]
 
 
@@ -395,16 +498,10 @@ def settle_exact_head(conn, job_id, *, repository, pr_number, current_head, revi
         if head != current_head:
             conn.execute("UPDATE shadow_reviews SET status = 'stale' WHERE job_id = ?", (job_id,))
             return False
-        matches = [
-            review for review in reviews
-            if review["repository"].lower() == repository.lower()
-            and review["pr_number"] == pr_number and review["head_sha"] == head
-            and review["verdict"] in {"APPROVE", "REQUEST_CHANGES"}
-            and review["id"] and review["url"] and review["reviewer"]
-        ]
-        if len(matches) != 1:
+        binding = sole_binding_review_on_head(
+            reviews, repository=repository, pr_number=pr_number, head_sha=head)
+        if binding is None:
             return False
-        binding = matches[0]
         verdict = binding["verdict"]
         conn.execute("""
             UPDATE shadow_reviews
@@ -419,7 +516,13 @@ def settle_exact_head(conn, job_id, *, repository, pr_number, current_head, revi
 
 def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
                           *, force_harness: Optional[str] = None) -> int:
-    """Preview a pinned revision or refuse an unisolated live launch."""
+    """Preview a pinned revision or refuse an unisolated live launch.
+
+    In ``dry_run``, ``SYNLYNK_SHADOW_PINNED_INPUT`` must point at a pre-fetched
+    revision on disk: the preview is offline by contract, needing no read App
+    token and no network, and refuses rather than falling back to a live fetch.
+    ``observe`` always fetches the live revision.
+    """
     mode = os.environ.get("SYNLYNK_SHADOW_REVIEW_MODE")
     if mode is None and force_harness is None:
         return _legacy_shadow_review_run(job_estimate)
@@ -438,8 +541,24 @@ def cmd_shadow_review_run(pr_number: int, job_estimate: float = 1.0,
             and "SYNLYNK_JOB_ID" not in os.environ):
         deliver_pause_tickets(_get_db(), _send_pause_ticket)
 
+    # A dry run only reports eligibility, so it judges a revision the
+    # coordinator already fetched instead of reaching GitHub itself. The fixture
+    # carries the PR number, the open state and the binding review on that head,
+    # and same-head provenance is still proved below, so this changes where the
+    # revision comes from, never whether it qualifies.
+    pinned_input = os.environ.get("SYNLYNK_SHADOW_PINNED_INPUT")
     try:
-        repository, head, diff, branch = _read_pinned_diff(pr_number)
+        if mode == "dry_run":
+            # Fail closed: without a fixture a dry run has nothing offline to
+            # judge, and falling back to the live fetch would quietly make it
+            # network- and read-token-dependent again.
+            if not pinned_input:
+                raise ValueError(
+                    "dry run requires an offline pinned revision in"
+                    " SYNLYNK_SHADOW_PINNED_INPUT")
+            repository, head, diff, branch = _read_pinned_fixture(pinned_input, pr_number)
+        else:
+            repository, head, diff, branch = _read_pinned_diff(pr_number)
         conn = _get_db()
         spend = shadow_week_spend(conn)
         budget_ok = shadow_budget_ok(spend, job_estimate, consecutive_failures=0)
