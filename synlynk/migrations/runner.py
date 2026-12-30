@@ -44,6 +44,7 @@ from synlynk.migrations.m0048_terminal_outbox import MIGRATION as M0048
 from synlynk.migrations.m0049_coordinator_ledger import MIGRATION as M0049
 from synlynk.migrations.m0050_attempt_fencing import MIGRATION as M0050
 from synlynk.migrations.m0051_write_reservations import MIGRATION as M0051
+from synlynk.migrations.m0052_todo_projection_indexes import INDEXES_BY_TABLE
 from synlynk.migrations.m0052_todo_projection_indexes import MIGRATION as M0052
 from synlynk.migrations.m0053_sweep_runs import MIGRATION as M0053
 from synlynk.migrations.m0054_eval_trace_tables import MIGRATION as M0054
@@ -82,8 +83,23 @@ def _ensure_migration_history_table(conn: sqlite3.Connection) -> None:
     )
 
 
+# Each entry is (SQLite object type, name, prerequisite table, required columns).
+_EXPECTED_OBJECTS = {
+    M0044.version: (
+        ("table", "shadow_reviews", None, ()),
+        ("index", "idx_shadow_reviews_pr_sha_job", None, ()),
+        ("index", "idx_shadow_reviews_pr_number", None, ()),
+    ),
+    M0052.version: tuple(
+        ("index", name, table, columns)
+        for table, indexes in INDEXES_BY_TABLE.items()
+        for name, columns in indexes
+    ),
+}
+
+
 def check_migration_drift(conn: sqlite3.Connection) -> None:
-    """Warn about recorded names that differ from the migration registry."""
+    """Warn about recorded migrations with mismatched names or missing objects."""
     try:
         recorded_names = {
             row[0]: row[1]
@@ -96,6 +112,29 @@ def check_migration_drift(conn: sqlite3.Connection) -> None:
                     "Migration %d name mismatch: code=%r, recorded=%r",
                     migration.version, migration.name, recorded_name,
                 )
+
+        expected_versions = _EXPECTED_OBJECTS.keys() & recorded_names.keys()
+        if not expected_versions:
+            return
+        objects = {
+            (row[0], row[1]) for row in conn.execute("SELECT type, name FROM main.sqlite_master")
+        }
+        columns_by_table = {}
+        for version in sorted(expected_versions):
+            missing = []
+            for kind, name, table, required_columns in _EXPECTED_OBJECTS[version]:
+                if (kind, name) in objects:
+                    continue
+                if table is not None:
+                    if table not in columns_by_table:
+                        columns_by_table[table] = {
+                            row[1] for row in conn.execute(f"PRAGMA main.table_info({table})")
+                        }
+                    if not columns_by_table[table].issuperset(required_columns):
+                        continue
+                missing.append(name)
+            if missing:
+                logger.warning("Migration %d missing schema objects: %s", version, ", ".join(missing))
     except Exception:
         # This diagnostic must not prevent database startup.
         pass

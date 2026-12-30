@@ -3,7 +3,7 @@ import sqlite3
 from contextlib import closing
 
 from synlynk.db import _migrate_db
-from synlynk.migrations.runner import run_pending_migrations
+from synlynk.migrations.runner import check_migration_drift, run_pending_migrations
 
 
 PROJECTION_INDEXES = {
@@ -83,3 +83,51 @@ def test_runner_accepts_empty_history(caplog):
         run_pending_migrations(conn)
         assert conn.execute("SELECT * FROM migration_history").fetchall() == []
         assert not caplog.records
+
+
+def test_drift_warns_about_missing_objects_for_recorded_versions(caplog):
+    with closing(sqlite3.connect(":memory:")) as conn:
+        _migrate_db(conn)
+        conn.execute("DROP TABLE shadow_reviews")
+        for name in PROJECTION_INDEXES:
+            conn.execute(f"DROP INDEX {name}")
+        conn.execute("UPDATE migration_history SET name = 'terminal_outbox' WHERE version = 44")
+        conn.execute("UPDATE migration_history SET name = 'goals_v2_schema' WHERE version = 52")
+
+        check_migration_drift(conn)
+
+        for version, names in (
+            (44, {"shadow_reviews", "idx_shadow_reviews_pr_sha_job", "idx_shadow_reviews_pr_number"}),
+            (52, PROJECTION_INDEXES),
+        ):
+            assert any(
+                record.levelno == logging.WARNING
+                and f"Migration {version} missing" in record.message
+                and all(name in record.message for name in names)
+                for record in caplog.records
+            )
+
+
+def test_drift_is_silent_on_healthy_database(caplog):
+    with closing(sqlite3.connect(":memory:")) as conn:
+        _migrate_db(conn)
+        caplog.clear()
+        check_migration_drift(conn)
+        assert not caplog.records
+
+
+def test_drift_skips_indexes_without_required_columns(caplog):
+    with closing(sqlite3.connect(":memory:")) as conn:
+        conn.executescript("""
+            CREATE TABLE migration_history (version INTEGER, name TEXT);
+            INSERT INTO migration_history VALUES (52, 'todo_projection_indexes');
+            CREATE TABLE stories (archived_at TEXT);
+        """)
+        check_migration_drift(conn)
+        assert not caplog.records
+
+
+def test_drift_does_not_raise_on_closed_connection():
+    conn = sqlite3.connect(":memory:")
+    conn.close()
+    check_migration_drift(conn)
