@@ -72,9 +72,14 @@ def test_cmd_status_platform_with_harness_record(project_dir, monkeypatch, capsy
 def test_cmd_status_platform_drift_detected(project_dir, capsys):
     import synlynk
 
+    # Build the alert timestamp from "now" so the alert stays inside the
+    # sentinel active-TTL window. A hard-coded date silently expires once the
+    # TTL elapses, after which "DRIFT" never renders and this test fails for
+    # reasons unrelated to status rendering.
+    alert_ts = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M")
     (project_dir / ".synlynk" / "sentinel.md").write_text(
         "# Sentinel Alerts\n"
-        "- [WARNING] [2026-07-03 00:00] HARNESS_VERSION_DRIFT: Agent 'claude' version drift detected\n"
+        f"- [WARNING] [{alert_ts}] HARNESS_VERSION_DRIFT: Agent 'claude' version drift detected\n"
     )
 
     with pytest.raises(SystemExit):
