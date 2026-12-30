@@ -199,6 +199,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `worktree clean` (secondary) — sustain
 - `docs index` (secondary) — sustain
 - `docs backfill` (secondary) — sustain
+- `docs links` (secondary) — sustain
 - `audit-docs` (secondary) — sustain
 - `exec` (secondary) — execute
 - `tui` (secondary) — execute
