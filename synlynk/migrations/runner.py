@@ -59,6 +59,7 @@ from synlynk.migrations.m0062_repair_cost_entries_pr_number import MIGRATION as 
 from synlynk.migrations.m0063_gateway_dimension import MIGRATION as M0063
 from synlynk.migrations.m0064_repair_shadow_reviews_and_indexes import MIGRATION as M0064
 from synlynk.migrations.m0065_shadow_review_runs import MIGRATION as M0065
+from synlynk.migrations.m0066_shadow_review_evidence import MIGRATION as M0066
 from synlynk.wal_ledger import write_transaction
 
 logger = logging.getLogger(__name__)
@@ -72,6 +73,7 @@ MIGRATIONS: list[Migration] = [
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
     M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062, M0063, M0064,
     M0065,
+    M0066,
 ]
 
 
@@ -158,7 +160,7 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         if migration.version in {
             M0024.version, M0026.version, M0049.version, M0050.version, M0051.version,
             M0052.version, M0059.version, M0061.version, M0062.version, M0063.version,
-            M0064.version, M0065.version,
+            M0064.version, M0065.version, M0066.version,
         }:
             with write_transaction(conn):
                 migration.up(conn)

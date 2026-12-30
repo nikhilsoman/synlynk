@@ -210,4 +210,15 @@ def recover(conn, job_id, *, outcome, terminated=False, verified_prespawn=False,
 
 
 def _pause(conn, reason):
-    conn.execute("INSERT OR IGNORE INTO shadow_review_pause VALUES (1, ?)", (reason,))
+    dedup_key = f"shadow-review-pause:{reason}"
+    conn.execute("""
+        INSERT INTO shadow_review_pause_outbox (dedup_key, reason, payload)
+        VALUES (?, ?, ?)
+        ON CONFLICT(dedup_key) DO NOTHING
+    """, (dedup_key, reason, json.dumps({"reason": reason})))
+    conn.execute("""
+        INSERT INTO shadow_review_pause (id, reason, outbox_key) VALUES (1, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET outbox_key = excluded.outbox_key
+        WHERE shadow_review_pause.reason = excluded.reason
+            AND shadow_review_pause.outbox_key IS NULL
+    """, (reason, dedup_key))
