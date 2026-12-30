@@ -3,6 +3,7 @@
 Versions 1-15 are applied by synlynk.db._run_legacy_migration_and_repairs
 before this runner is ever called — see synlynk/migrations/__init__.py.
 """
+import logging
 import sqlite3
 from datetime import datetime, timezone
 
@@ -54,7 +55,10 @@ from synlynk.migrations.m0059_review_attempts_fallback_pending import MIGRATION 
 from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION as M0060
 from synlynk.migrations.m0061_daemon_jobs_reconcile_skipped import MIGRATION as M0061
 from synlynk.migrations.m0062_repair_cost_entries_pr_number import MIGRATION as M0062
+from synlynk.migrations.m0064_repair_shadow_reviews_and_indexes import MIGRATION as M0064
 from synlynk.wal_ledger import write_transaction
+
+logger = logging.getLogger(__name__)
 
 # Static, explicitly-imported registry. Append future Migration entries here
 # in ascending version order — no dynamic directory scanning.
@@ -63,7 +67,7 @@ MIGRATIONS: list[Migration] = [
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
-    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062,
+    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062, M0064,
 ]
 
 
@@ -75,6 +79,25 @@ def _ensure_migration_history_table(conn: sqlite3.Connection) -> None:
             applied_at TEXT NOT NULL
         )"""
     )
+
+
+def check_migration_drift(conn: sqlite3.Connection) -> None:
+    """Warn about recorded names that differ from the migration registry."""
+    try:
+        recorded_names = {
+            row[0]: row[1]
+            for row in conn.execute("SELECT version, name FROM migration_history")
+        }
+        for migration in MIGRATIONS:
+            recorded_name = recorded_names.get(migration.version)
+            if recorded_name is not None and recorded_name != migration.name:
+                logger.warning(
+                    "Migration %d name mismatch: code=%r, recorded=%r",
+                    migration.version, migration.name, recorded_name,
+                )
+    except Exception:
+        # This diagnostic must not prevent database startup.
+        pass
 
 
 def run_pending_migrations(conn: sqlite3.Connection) -> None:
@@ -90,7 +113,10 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         # These migrations avoid executescript, so their schema changes,
         # version markers, and history entries can be committed atomically.
         # Earlier migrations predate this contract and may use executescript.
-        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version, M0051.version, M0052.version, M0059.version, M0061.version, M0062.version}:
+        if migration.version in {
+            M0024.version, M0026.version, M0049.version, M0050.version, M0051.version,
+            M0052.version, M0059.version, M0061.version, M0062.version, M0064.version,
+        }:
             with write_transaction(conn):
                 migration.up(conn)
                 conn.execute(f"PRAGMA user_version = {migration.version}")
@@ -107,3 +133,5 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
             (migration.version, migration.name, datetime.now(timezone.utc).isoformat()),
         )
         conn.commit()
+
+    check_migration_drift(conn)
