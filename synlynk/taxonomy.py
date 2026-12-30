@@ -480,6 +480,10 @@ COMMAND_TAXONOMY = [
     # --- Tier 2: Execute ---
     {"command": "dispatch", "governs_stage": "execute", "maturity_tier": 2, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
+     "options": {
+         "--story <id>": "Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.",
+         "--create-story": "Allow dispatch to create the explicit story ID supplied with `--story`.",
+     },
      "trigger_phrases": ["let's build X", "can you implement...", "hand this to codex"], "hook_event": None},
     {"command": "backfill-capability-ratings", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",

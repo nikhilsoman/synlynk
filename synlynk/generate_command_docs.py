@@ -45,6 +45,8 @@ def render_reference_doc() -> str:
         for e in entries:
             prom = f" ({e['prominence']})" if e["prominence"] else ""
             lines.append(f"- `{e['command']}`{prom} — {e['governs_stage']}")
+            for option, description in e.get("options", {}).items():
+                lines.append(f"  - `{option}`. {description}")
         lines.append("")
         if tier == 2:
             lines.extend([
