@@ -198,6 +198,66 @@ def validate_local_release_tag(
     return True
 
 
+def _remote_release_tags(root: str, pattern: str) -> dict[str, str]:
+    output = subprocess.check_output(
+        ["git", "ls-remote", "--tags", "origin", pattern],
+        cwd=root, text=True, timeout=15,
+    )
+    return {ref: sha for sha, ref in (line.split() for line in output.splitlines())}
+
+
+def _publish_candidate_tag(root: str, tag: str, sha: str, *, exists: bool) -> None:
+    from synlynk.gh_role import run_gh_as_role
+
+    ref = f"refs/tags/{tag}"
+    if not exists:
+        endpoint = f"repos/{_approval_repo(root)}/git"
+        result = run_gh_as_role(
+            "pm", ["api", f"{endpoint}/tags", "-f", f"tag={tag}",
+                   "-f", f"message=Release {tag}\n\nsynlynk-release: {sha}",
+                   "-f", f"object={sha}", "-f", "type=commit"],
+            cwd=root, timeout=30,
+        )
+        if result.returncode:
+            raise RuntimeError(f"Cannot create annotated tag {tag} through the pm role")
+        tag_object = json.loads(result.stdout)["sha"]
+        result = run_gh_as_role(
+            "pm", ["api", f"{endpoint}/refs", "-f", f"ref={ref}", "-f", f"sha={tag_object}"],
+            cwd=root, timeout=30,
+        )
+        # A concurrent or interrupted create may have landed the ref.
+        if result.returncode and ref not in _remote_release_tags(root, ref):
+            raise RuntimeError(f"Cannot publish {ref} through the pm role")
+
+    remote = _remote_release_tags(root, f"{ref}*")
+    remote_object = remote.get(ref)
+    if not remote_object or remote.get(ref + "^{}", remote_object) != sha:
+        raise RuntimeError(f"refusing to tag {tag}: origin {ref} points to a different commit"
+                           if remote_object else f"Cannot verify {ref} on origin")
+
+    local = subprocess.run(
+        ["git", "rev-parse", "-q", "--verify", ref],
+        cwd=root, text=True, capture_output=True, timeout=15,
+    )
+    if local.returncode not in (0, 1):
+        raise RuntimeError(f"Cannot inspect local {ref}")
+    if local.stdout.strip() != remote_object:
+        # Fetch into FETCH_HEAD first, then atomically replace the local ref.
+        subprocess.check_output(
+            ["git", "fetch", "--no-tags", "origin", ref],
+            cwd=root, text=True, stderr=subprocess.PIPE, timeout=30,
+        )
+        fetched = subprocess.check_output(
+            ["git", "rev-parse", "FETCH_HEAD"], cwd=root, text=True, timeout=15,
+        ).strip()
+        if fetched != remote_object:
+            raise RuntimeError(f"Origin {ref} changed during fetch")
+        subprocess.check_output(
+            ["git", "update-ref", ref, fetched, local.stdout.strip() or "0" * len(fetched)],
+            cwd=root, text=True, stderr=subprocess.PIPE, timeout=15,
+        )
+
+
 def create_and_push_git_tag(
     version: str,
     repo_root: str = ".",
@@ -245,15 +305,7 @@ def create_and_push_git_tag(
             version, repo_root, expected_sha=candidate.commit_sha if candidate else None,
         )
         if candidate and push:
-            remote_tags = dict(
-                (ref, sha)
-                for sha, ref in (
-                    line.split() for line in subprocess.check_output(
-                        ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"],
-                        cwd=repo_root, text=True, timeout=15,
-                    ).splitlines()
-                )
-            )
+            remote_tags = _remote_release_tags(repo_root, "refs/tags/v*")
             release_ref = f"refs/tags/{tag_name}"
             for ref, sha in remote_tags.items():
                 if ref.endswith("^{}"):
@@ -264,6 +316,10 @@ def create_and_push_git_tag(
                 if ref == release_ref and target != candidate.commit_sha:
                     return False, f"refusing to tag {tag_name}: origin {ref} points to a different commit"
             _claim_release(candidate, repo_root, approval)
+            _publish_candidate_tag(
+                repo_root, tag_name, candidate.commit_sha, exists=release_ref in remote_tags,
+            )
+            return True, f"Git tag {tag_name} published and verified on origin."
         if not tag_exists:
             head_sha_res = subprocess.run(
                 ["git", "rev-parse", "HEAD"],
