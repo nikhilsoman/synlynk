@@ -78,7 +78,7 @@ def _load_workflow():
             "-ryaml",
             "-rjson",
             "-e",
-            "puts JSON.generate(YAML.load_file(ARGV[0]))",
+            "puts JSON.generate(YAML.safe_load(File.read(ARGV[0]), aliases: true))",
             str(WORKFLOW),
         ],
         check=True,
@@ -152,3 +152,18 @@ def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
     assert 'json.loads(os.environ["TEST_PATHS"]' in run_tests["run"]
     assert '"pytest", "-q", *test_paths' in run_tests["run"]
     assert "grep -qvE '^(docs/|project-docs/|.*\\.md$)'" not in text
+
+
+def test_slow_suite_runs_in_parallel_and_blocks_qa_on_failure():
+    doc, _ = _load_workflow()
+    jobs = doc["jobs"]
+    slow = jobs["test-slow"]
+    assert slow["needs"] == jobs["test"]["needs"]
+    assert slow["strategy"] == jobs["test"]["strategy"]
+    assert slow["env"]["CI_TEST_SUITE"] == "slow"
+    assert slow["steps"][-1] == next(
+        step for step in jobs["test"]["steps"] if step.get("name") == "Run tests"
+    )
+    assert "test-slow" in jobs["qa-gate"]["needs"]
+    assert "always()" in jobs["qa-gate"]["if"]
+    assert "needs.test-slow.result" in jobs["qa-gate"]["steps"][0]["env"]["SLOW_RESULT"]
