@@ -3,6 +3,7 @@
 Versions 1-15 are applied by synlynk.db._run_legacy_migration_and_repairs
 before this runner is ever called — see synlynk/migrations/__init__.py.
 """
+import logging
 import sqlite3
 from datetime import datetime, timezone
 
@@ -43,6 +44,7 @@ from synlynk.migrations.m0048_terminal_outbox import MIGRATION as M0048
 from synlynk.migrations.m0049_coordinator_ledger import MIGRATION as M0049
 from synlynk.migrations.m0050_attempt_fencing import MIGRATION as M0050
 from synlynk.migrations.m0051_write_reservations import MIGRATION as M0051
+from synlynk.migrations.m0052_todo_projection_indexes import INDEXES_BY_TABLE
 from synlynk.migrations.m0052_todo_projection_indexes import MIGRATION as M0052
 from synlynk.migrations.m0053_sweep_runs import MIGRATION as M0053
 from synlynk.migrations.m0054_eval_trace_tables import MIGRATION as M0054
@@ -55,7 +57,10 @@ from synlynk.migrations.m0060_capability_ratings_task_type import MIGRATION as M
 from synlynk.migrations.m0061_daemon_jobs_reconcile_skipped import MIGRATION as M0061
 from synlynk.migrations.m0062_repair_cost_entries_pr_number import MIGRATION as M0062
 from synlynk.migrations.m0063_gateway_dimension import MIGRATION as M0063
+from synlynk.migrations.m0064_repair_shadow_reviews_and_indexes import MIGRATION as M0064
 from synlynk.wal_ledger import write_transaction
+
+logger = logging.getLogger(__name__)
 
 # Static, explicitly-imported registry. Append future Migration entries here
 # in ascending version order — no dynamic directory scanning.
@@ -64,7 +69,7 @@ MIGRATIONS: list[Migration] = [
     M0024, M0025, M0026, M0027, M0028, M0029, M0030, M0031,
     M0032, M0033, M0034, M0035, M0036, M0037, M0038, M0039, M0040, M0041,
     M0042, M0043, M0044, M0045, M0046, M0047, M0048, M0049, M0050, M0051, M0052,
-    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062, M0063,
+    M0053, M0054, M0055, M0056, M0057, M0058, M0059, M0060, M0061, M0062, M0063, M0064,
 ]
 
 
@@ -76,6 +81,63 @@ def _ensure_migration_history_table(conn: sqlite3.Connection) -> None:
             applied_at TEXT NOT NULL
         )"""
     )
+
+
+# Each entry is (SQLite object type, name, prerequisite table, required columns).
+_EXPECTED_OBJECTS = {
+    M0044.version: (
+        ("table", "shadow_reviews", None, ()),
+        ("index", "idx_shadow_reviews_pr_sha_job", None, ()),
+        ("index", "idx_shadow_reviews_pr_number", None, ()),
+    ),
+    M0052.version: tuple(
+        ("index", name, table, columns)
+        for table, indexes in INDEXES_BY_TABLE.items()
+        for name, columns in indexes
+    ),
+}
+
+
+def check_migration_drift(conn: sqlite3.Connection) -> None:
+    """Warn about recorded migrations with mismatched names or missing objects."""
+    try:
+        recorded_names = {
+            row[0]: row[1]
+            for row in conn.execute("SELECT version, name FROM migration_history")
+        }
+        for migration in MIGRATIONS:
+            recorded_name = recorded_names.get(migration.version)
+            if recorded_name is not None and recorded_name != migration.name:
+                logger.warning(
+                    "Migration %d name mismatch: code=%r, recorded=%r",
+                    migration.version, migration.name, recorded_name,
+                )
+
+        expected_versions = _EXPECTED_OBJECTS.keys() & recorded_names.keys()
+        if not expected_versions:
+            return
+        objects = {
+            (row[0], row[1]) for row in conn.execute("SELECT type, name FROM main.sqlite_master")
+        }
+        columns_by_table = {}
+        for version in sorted(expected_versions):
+            missing = []
+            for kind, name, table, required_columns in _EXPECTED_OBJECTS[version]:
+                if (kind, name) in objects:
+                    continue
+                if table is not None:
+                    if table not in columns_by_table:
+                        columns_by_table[table] = {
+                            row[1] for row in conn.execute(f"PRAGMA main.table_info({table})")
+                        }
+                    if not columns_by_table[table].issuperset(required_columns):
+                        continue
+                missing.append(name)
+            if missing:
+                logger.warning("Migration %d missing schema objects: %s", version, ", ".join(missing))
+    except Exception:
+        # This diagnostic must not prevent database startup.
+        pass
 
 
 def run_pending_migrations(conn: sqlite3.Connection) -> None:
@@ -91,7 +153,11 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         # These migrations avoid executescript, so their schema changes,
         # version markers, and history entries can be committed atomically.
         # Earlier migrations predate this contract and may use executescript.
-        if migration.version in {M0024.version, M0026.version, M0049.version, M0050.version, M0051.version, M0052.version, M0059.version, M0061.version, M0062.version, M0063.version}:
+        if migration.version in {
+            M0024.version, M0026.version, M0049.version, M0050.version, M0051.version,
+            M0052.version, M0059.version, M0061.version, M0062.version, M0063.version,
+            M0064.version,
+        }:
             with write_transaction(conn):
                 migration.up(conn)
                 conn.execute(f"PRAGMA user_version = {migration.version}")
@@ -108,3 +174,5 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
             (migration.version, migration.name, datetime.now(timezone.utc).isoformat()),
         )
         conn.commit()
+
+    check_migration_drift(conn)
