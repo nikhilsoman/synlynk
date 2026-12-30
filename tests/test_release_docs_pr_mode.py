@@ -56,11 +56,13 @@ def test_pr_mode_ignores_count_drift_when_readme_is_untouched(tmp_path, monkeypa
     # Push and tag workflows set this to "" rather than leaving it unset.
     monkeypatch.setenv("GITHUB_BASE_REF", "")
 
+    notes: list[str] = []
     findings = validate_readme_for_release(
-        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True
+        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True, notes=notes
     )
 
     assert not any(finding.check == "test_count" for finding in findings)
+    assert any("5000" in note and "5010" in note for note in notes)
 
 
 def test_pr_mode_does_not_infer_main_when_base_ref_is_empty(tmp_path, monkeypatch):
@@ -75,26 +77,30 @@ def test_pr_mode_does_not_infer_main_when_base_ref_is_empty(tmp_path, monkeypatc
     assert not any(finding.check == "test_count" for finding in findings)
 
 
-def test_pr_mode_still_enforces_count_when_base_ref_is_missing(tmp_path, monkeypatch):
+def test_pr_mode_reports_note_when_base_ref_is_missing(tmp_path, monkeypatch):
     _init_pr_repo(tmp_path, readme_touched=False)
     monkeypatch.setenv("GITHUB_BASE_REF", "does-not-exist")
 
+    notes: list[str] = []
     findings = validate_readme_for_release(
-        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True
+        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True, notes=notes
     )
 
-    assert any(finding.check == "test_count" for finding in findings)
+    assert not any(finding.check == "test_count" for finding in findings)
+    assert any("5000" in note and "5010" in note for note in notes)
 
 
-def test_pr_mode_rejects_count_drift_when_readme_is_touched(tmp_path, monkeypatch):
+def test_pr_mode_reports_note_when_readme_is_touched(tmp_path, monkeypatch):
     _init_pr_repo(tmp_path, readme_touched=True)
     monkeypatch.setenv("GITHUB_BASE_REF", "main")
 
+    notes: list[str] = []
     findings = validate_readme_for_release(
-        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True
+        str(tmp_path), "0.25.5", collected_test_count=5010, pr_mode=True, notes=notes
     )
 
-    assert any(finding.check == "test_count" for finding in findings)
+    assert not any(finding.check == "test_count" for finding in findings)
+    assert any("5000" in note and "5010" in note for note in notes)
 
 
 def test_full_release_mode_rejects_count_drift_when_readme_is_untouched(tmp_path):

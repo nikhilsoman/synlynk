@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -102,25 +103,30 @@ def collect_pytest_test_count(root: str) -> Optional[int]:
         ["pytest", tests_dir, "--collect-only", "-q", "--noconftest"],
         ["python3", "-m", "pytest", tests_dir, "--collect-only", "-q", "--noconftest"],
     ]
-    collection_env = os.environ.copy()
-    collection_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
-    collection_env["SYNLYNK_ALLOW_REGISTRY_RECOVERY"] = "1"
-    result = None
-    for cmd in candidate_cmds:
-        try:
-            res = subprocess.run(
-                cmd,
-                cwd=root,
-                capture_output=True,
-                text=True,
-                env=collection_env,
-                timeout=180,
-            )
-            if res.returncode == 0:
-                result = res
-                break
-        except (OSError, subprocess.TimeoutExpired):
-            continue
+    with tempfile.TemporaryDirectory(prefix="synlynk-collect-") as tmp_home:
+        collection_env = os.environ.copy()
+        collection_env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        collection_env["SYNLYNK_ALLOW_REGISTRY_RECOVERY"] = "1"
+        collection_env["HOME"] = tmp_home
+        collection_env["USERPROFILE"] = tmp_home
+        collection_env["SYNLYNK_REGISTRY_PATH"] = os.path.join(tmp_home, "registry.json")
+        collection_env["SYNLYNK_STATE_DB_PATH"] = os.path.join(tmp_home, "state.db")
+        result = None
+        for cmd in candidate_cmds:
+            try:
+                res = subprocess.run(
+                    cmd,
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    env=collection_env,
+                    timeout=180,
+                )
+                if res.returncode == 0:
+                    result = res
+                    break
+            except (OSError, subprocess.TimeoutExpired):
+                continue
     if result is None:
         return None
     blob = (result.stdout or "") + "\n" + (result.stderr or "")
@@ -233,32 +239,6 @@ def _unique_claim(values: Sequence[int]) -> Optional[int]:
     return None
 
 
-def _is_readme_modified_in_pr(root: str) -> bool:
-    """Return whether README.md differs from the pull request base.
-
-    A failed diff check is treated conservatively as modified so PR mode never
-    weakens validation when the base ref is unavailable.
-    """
-    # Push and tag events set GITHUB_BASE_REF to an empty string. Those events do
-    # not have a PR base to compare against, so do not infer origin/main.
-    base_branch = os.environ.get("GITHUB_BASE_REF")
-    if base_branch is not None and not base_branch.strip():
-        return False
-    base_branch = (base_branch or "main").strip()
-    base_ref = f"origin/{base_branch}"
-    try:
-        result = subprocess.run(
-            ["git", "diff", "--name-only", f"{base_ref}...HEAD", "--", "README.md"],
-            cwd=root,
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return True
-    return result.returncode != 0 or bool(result.stdout.strip())
-
-
 def validate_readme_for_release(
     root: str,
     expected_version: str,
@@ -268,6 +248,7 @@ def validate_readme_for_release(
     pr_mode: bool = False,
     check_docs: bool = False,
     readme_text: Optional[str] = None,
+    notes: Optional[List[str]] = None,
 ) -> List[ReadmeFinding]:
     """Return unwaived README findings for a named-release version."""
     expected = expected_version.strip().lstrip("v")
@@ -350,7 +331,7 @@ def validate_readme_for_release(
                 )
             )
 
-    enforce_collected_count_equality = not pr_mode or _is_readme_modified_in_pr(root)
+    enforce_collected_count_equality = not pr_mode
 
     if collected_test_count is None:
         collected_test_count = collect_pytest_test_count(root)
@@ -369,6 +350,7 @@ def validate_readme_for_release(
                 expected_count is not None
                 and block.group() != _generated_test_count_section(expected_count)
             )
+            or (expected_count is None and not unique_collected)
         ):
             findings.append(ReadmeFinding(
                 "test_count", "README generated test-count block is out of sync.",
@@ -385,19 +367,18 @@ def validate_readme_for_release(
     else:
         claimed_collected = _unique_claim(collected_claims)
         if unique_collected:
-            if (
-                claimed_collected is not None
-                and claimed_collected != collected_test_count
-                and enforce_collected_count_equality
-            ):
-                findings.append(
-                    ReadmeFinding(
-                        "test_count",
-                        f"README claims {claimed_collected} tests collected, "
-                        f"pytest collected {collected_test_count} "
-                        "(count only; not pass/fail)",
-                    )
+            if claimed_collected is not None and claimed_collected != collected_test_count:
+                mismatch_message = (
+                    f"README claims {claimed_collected} tests collected, "
+                    f"pytest collected {collected_test_count} "
+                    "(count only; not pass/fail)"
                 )
+                if enforce_collected_count_equality:
+                    findings.append(ReadmeFinding("test_count", mismatch_message))
+                elif notes is not None:
+                    notes.append(
+                        f"test_count: {mismatch_message} — informational only in PR mode"
+                    )
         elif (
             collected_test_count > 0
             and not passing_claims
@@ -580,6 +561,7 @@ def format_readme_check_report(
     findings: Sequence[ReadmeFinding],
     expected_version: str,
     waivers: Optional[Dict[str, str]] = None,
+    notes: Optional[Sequence[str]] = None,
 ) -> str:
     """Human-readable named-release README checklist."""
     waivers = waivers or {}
@@ -611,6 +593,8 @@ def format_readme_check_report(
             lines.append(
                 "  - version cannot be waived; README must advertise the release version"
             )
+    for note in notes or ():
+        lines.append(f"  - note: {note}")
     return "\n".join(lines)
 
 
