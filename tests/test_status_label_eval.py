@@ -48,3 +48,22 @@ def test_status_label_eval(tmp_path, monkeypatch, capsys, recorded, json_output)
         assert "Label eval:\n  Mismatch rate: 12.5%\n  Oldest pending verification: 2h" in output
     else:
         assert "Label eval: no run recorded" in output
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_status_label_eval_without_eval_finding(tmp_path, monkeypatch, capsys, json_output):
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "state.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        _migrate_db(conn)
+        conn.execute("DROP TABLE eval_finding")
+        conn.commit()
+
+    with closing(sqlite3.connect(f"{db_path.as_uri()}?mode=ro", uri=True)) as conn:
+        cmd_status(db_conn=conn, json_output=json_output, include_worktree_hint=False)
+
+    output = capsys.readouterr().out
+    if json_output:
+        assert json.loads(output)["label_eval"] is None
+    else:
+        assert "Label eval: no run recorded" in output

@@ -452,15 +452,20 @@ def _format_status_terminal(
 def _load_label_eval_status(db_conn):
     from synlynk.label_eval import latest_label_eval_run
 
-    report = latest_label_eval_run(db_conn, window="7d")
-    if report is None:
+    try:
+        report = latest_label_eval_run(db_conn, window="7d")
+        if report is None:
+            return None
+
+        # Completion marks entry into pending verification for finished jobs.
+        age_seconds = db_conn.execute(
+            """SELECT MAX(CAST(strftime('%s', 'now') AS INTEGER)
+                          - CAST(strftime('%s', COALESCE(completed_at, enqueued_at)) AS INTEGER))
+               FROM daemon_jobs WHERE status = 'pending_verification'"""
+        ).fetchone()[0]
+    except sqlite3.Error:
         return None
 
-    # Completion marks entry into pending verification for finished jobs.
-    age_seconds = db_conn.execute(
-        """SELECT MAX(unixepoch('now') - unixepoch(COALESCE(completed_at, enqueued_at)))
-           FROM daemon_jobs WHERE status = 'pending_verification'"""
-    ).fetchone()[0]
     return {
         "mismatch_rate": report["mismatch_rate"],
         "oldest_pending_verification_age_seconds": age_seconds,
