@@ -100,6 +100,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `backlog ingest` (secondary) — open
 - `backlog triage` (primary) — open
 - `backlog auto-promote` (secondary) — open
+- `features` (secondary) — visualize
 - `roadmap add` (secondary) — sustain
 - `roadmap update` (secondary) — sustain
 - `roadmap reassign` (secondary) — sustain
