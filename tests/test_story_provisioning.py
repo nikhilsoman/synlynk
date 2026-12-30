@@ -81,8 +81,12 @@ def test_story_lookup_error_blocks_creation(story_ledgers, monkeypatch, failure)
 
 
 def test_unknown_issue_like_story_stops_dispatch(story_ledgers):
-    with pytest.raises(ValueError, match="Unknown story ID 'gh:#123'"):
+    with pytest.raises(ValueError, match="Unknown story ID 'gh:#123'") as error:
         story_ledgers.dispatch_agent("codex", "work", story_id="gh:#123")
+    assert "Nearest story IDs:" in str(error.value)
+    assert {"story-release", "story-releases", "story-release-plan"} <= set(
+        str(error.value).split("Nearest story IDs: ")[1].split(".")[0].split(", ")
+    )
 
 
 def test_dry_run_rejects_unknown_story(story_ledgers, monkeypatch, capsys):

@@ -114,12 +114,18 @@ def validate_explicit_story_id(story_id: str, db_conn=None) -> bool:
         number = str(int(alias[1]))
         if f"story-issue-{number}" in ids:
             return True, ids
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+        reference_columns = [column for column in ("gh_issue", "source_ref") if column in columns]
+        if not reference_columns:
+            return False, ids
         references = (number, f"#{number}", f"gh:#{number}")
         url = f"https://github.com/%/issues/{number}"
+        conditions = " OR ".join(
+            f"({column} IN (?, ?, ?) OR {column} LIKE ?)" for column in reference_columns
+        )
         match = conn.execute(
-            "SELECT 1 FROM stories WHERE gh_issue IN (?, ?, ?) OR source_ref IN (?, ?, ?) "
-            "OR gh_issue LIKE ? OR source_ref LIKE ? LIMIT 1",
-            (*references, *references, url, url),
+            f"SELECT 1 FROM stories WHERE {conditions} LIMIT 1",
+            (*references, url) * len(reference_columns),
         ).fetchone()
         return bool(match), ids
 
