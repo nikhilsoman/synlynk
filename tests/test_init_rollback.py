@@ -27,6 +27,51 @@ def _stub_init_inputs(monkeypatch):
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
 
+@pytest.mark.parametrize("marker", ["workspace.json", "config.json"])
+def test_quickstart_preserves_initialized_worktree(tmp_path, monkeypatch, marker):
+    from synlynk.coldstart import cmd_quickstart
+
+    monkeypatch.chdir(tmp_path)
+    _init_git_repo(tmp_path)
+    _stub_init_inputs(monkeypatch)
+    monkeypatch.setattr(synlynk, "install_pre_commit_hook", lambda repo_root: None)
+    monkeypatch.setattr(synlynk, "discover_agents", lambda: [
+        {"name": "codex", "functional": True, "roles": [], "version": "test"}
+    ])
+    monkeypatch.setattr(synlynk, "dispatch_agent", lambda *args, **kwargs: {
+        "id": "job-1", "status": "running"
+    })
+
+    def git(*args):
+        return subprocess.check_output(["git", *args])
+
+    tracked = tmp_path / "tracked.txt"
+    tracked.write_bytes(b"committed\n")
+    git("add", "tracked.txt")
+    git("commit", "-qm", "seed")
+    tracked.write_bytes(b"staged\n")
+    git("add", "tracked.txt")
+    tracked.write_bytes(b"unstaged\n")
+    (tmp_path / "notes.txt").write_bytes(b"untracked\n")
+    (tmp_path / ".synlynk").mkdir()
+    (tmp_path / ".synlynk" / marker).write_bytes(b"{}\n")
+
+    def snapshot():
+        return {
+            path.relative_to(tmp_path): path.read_bytes()
+            for path in tmp_path.rglob("*")
+            if path.is_file() and ".git" not in path.relative_to(tmp_path).parts
+        }
+
+    before = snapshot()
+    staged = git("diff", "--cached", "--binary")
+
+    assert cmd_quickstart()["status"] == "verified"
+    assert git("stash", "list") == b""
+    assert snapshot() == before
+    assert git("diff", "--cached", "--binary") == staged
+
+
 def test_init_preserves_existing_claude_content_on_success(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     _init_git_repo(tmp_path)
