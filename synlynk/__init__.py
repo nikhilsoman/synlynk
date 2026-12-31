@@ -3874,9 +3874,9 @@ def init(force: bool = False, agents: list = None,
         # Seed the split billing/policy files so `synlynk doctor` validates a
         # fresh workspace instead of falling back to legacy config.json (which
         # carries no harness_billing) or skipping policy_schema entirely.
-        if not os.path.exists(billing_path) or force:
+        if not os.path.exists(billing_path):
             _write_json_atomic(billing_path, _apply_billing_defaults({}))
-        if not os.path.exists(policy_path) or force:
+        if not os.path.exists(policy_path):
             _write_json_atomic(
                 policy_path,
                 default_policy_payload(repo or scan["project_name"]),

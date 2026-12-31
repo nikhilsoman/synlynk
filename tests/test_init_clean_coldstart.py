@@ -27,3 +27,20 @@ def test_init_clean_repo_no_stale_warning(tmp_path, monkeypatch, capsys):
     captured = capsys.readouterr().out
     assert "⚠ .synlynk/ already exists" not in captured
     assert os.path.exists(".synlynk/config.json")
+
+
+def test_force_init_preserves_split_configuration(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    init(non_interactive=True)
+    config_dir = tmp_path / ".synlynk"
+    existing = {
+        "billing.json": b'{"harness_billing": {"codex": {"monthly_budget": 123}}}\n',
+        "policy.json": b'{"merge_authority": {"roles": ["qa"]}}\n',
+    }
+    for name, content in existing.items():
+        (config_dir / name).write_bytes(content)
+
+    init(force=True, non_interactive=True)
+
+    for name, content in existing.items():
+        assert (config_dir / name).read_bytes() == content, name

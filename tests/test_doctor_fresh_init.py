@@ -149,8 +149,8 @@ def graphify_prerequisite(tmp_path_factory):
     `.github/workflows/graph-fidelity.yml` installs — and it supports every Python
     version the CI matrix runs, so no leg is left without the real binary.
 
-    Nothing is stubbed: doctor runs the genuine `graphify --version`. The tests
-    skip only if the package cannot be obtained at all (offline, no installer).
+    Doctor runs the genuine `graphify --version`. Provisioning failures fail
+    the regression with the failed step and its exit status.
     """
     from synlynk._constants import SUPPORTED_GRAPHIFY_VERSIONS
 
@@ -159,24 +159,25 @@ def graphify_prerequisite(tmp_path_factory):
         return str(Path(existing).parent)
 
     venv = tmp_path_factory.mktemp("graphify-install") / "venv"
-    subprocess.run(
+    created = subprocess.run(
         [sys.executable, "-m", "venv", str(venv)], capture_output=True, text=True
     )
+    if created.returncode:
+        pytest.fail(f"Graphify prerequisite: venv creation failed (exit {created.returncode})")
     venv_pip = venv / "bin" / "pip"
-    if venv_pip.exists():
-        subprocess.run(
-            [str(venv_pip), "install", f"graphifyy=={SUPPORTED_GRAPHIFY_VERSIONS[0]}"],
-            capture_output=True,
-            text=True,
-        )
-        venv_graphify = venv / "bin" / "graphify"
-        if venv_graphify.exists():
-            return str(venv_graphify.parent)
-
-    pytest.skip(
-        "graphify prerequisite unavailable: installing the graphifyy package "
-        "produced no graphify binary (offline, or no usable installer)"
+    if not venv_pip.is_file():
+        pytest.fail("Graphify prerequisite: isolated venv has no pip executable")
+    installed = subprocess.run(
+        [str(venv_pip), "install", f"graphifyy=={SUPPORTED_GRAPHIFY_VERSIONS[0]}"],
+        capture_output=True,
+        text=True,
     )
+    if installed.returncode:
+        pytest.fail(f"Graphify prerequisite: graphifyy install failed (exit {installed.returncode})")
+    venv_graphify = venv / "bin" / "graphify"
+    if not venv_graphify.is_file():
+        pytest.fail("Graphify prerequisite: graphifyy install produced no graphify executable")
+    return str(venv_graphify.parent)
 
 
 def _configure_host_prerequisites(tmp_path, monkeypatch, graphify_bin_dir):
