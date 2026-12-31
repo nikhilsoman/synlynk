@@ -21,6 +21,7 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | P1 | `pool` column (`subscription` / `extra_credits` / `api_payg` / `gateway_budget`) on quota state | Decision 2 is phase P1 in #6400. Migration 67 below deliberately leaves room for it: a later migration can `ALTER TABLE harness_parks ADD COLUMN pool` without rewriting rows, and no code in this plan assumes more than one pool exists (owner addition to Decision 2: the design must work for a user with exactly one pool). |
 | P1 | Reconciling the poller against an observed rejection | #6400 phase P1. |
 | P1 | **Show-cause completion: `synlynk quota`'s own park rendering, `synlynk doctor`, the daily summary, and the `synlynk logs --job` workspace-log fallback** | #6400's P0 line names `synlynk jobs` and status, and nothing else. Decision 7's "show the cause everywhere" names five surfaces; the remaining ones (including the main-repo log fallback that hid the 2026-12-30 cause after the worktree was pruned, and `cmd_quota`'s park line) are the P1 show-cause completion. The P1 phase kickoff on #6400 files its own tracking issue — **this slice files no follow-up issue**; see "Handover to P1" below for the exact text to carry over. |
+| P1 | **A per-route concurrency cap** | P0's only concurrency bound is `_select_and_admit`'s per-invocation, DAG-global `max_parallel` slice (L4.3). Capping concurrent launches on one `(harness, gateway, track)` route is a different control, and a useful one once P1's pool model lands, but it is not needed for "classify, back off, show the cause": nothing retries into a refused route, and the first launch that re-parks a route defers every later admission in the same pass. Nothing in this plan assumes such a cap exists. |
 | P1 | A finer account scope than `gateway` | The park key is `(harness, gateway, track)`, which is every account/route dimension `harness_quotas` has today. A user running two accounts behind one gateway on one track still has both parked together. Narrowing that needs the pool/key model from Decision 2. |
 | P2 | Dispatching a canary probe at reset | #6400 phase P2. P0 only has to behave safely when the reset is unknown — it parks with a conservative interval and lets the next ordinary dispatch be the probe. |
 | P2 | Chaos fixtures replaying every recorded failure through dispatch | #6400 phase P2. P0 ships unit fixtures of the real error text against the classifier only (Task 1), not an end-to-end replay harness. |
@@ -54,8 +55,8 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `docs/reference/commands.md`, `README.md` (modify) | Regenerated after each taxonomy change — never hand-edited. | 4, 7 |
 | `tests/test_quota_park_preflight.py` (create) | Parked route blocks preflight, survives `--force-harness`, yields only to an approved override. | 4 |
 | `synlynk/scheduler.py` (modify) | `_compute_schedule_plan` excludes a candidate whose own route is parked. | 5 |
-| `synlynk/launch_dag.py` (modify) | **The runner integration file.** Three seams: the failover chain (`_next_failover_harness`, `handle_job_outcome`), the one readiness trigger (`get_ready_nodes` → `reconcile_quota_parks`), and the admission seam (`LaunchDAG.admit_claimed_node`, called from `cmd_run_dag`). See "Node lifecycle model" below. | 5 |
-| `tests/test_quota_park_retry_budget.py` (create) | The only focused tests for the runner integration — `tests/` has no `launch_dag` suite. Covers: one rejection does not produce repeated dispatches; nested retries stop; the block derives durably from the ledger across a DAG rebuild; a blocked node revives on whichever route of its failover set returns first; expiry and manual release both revive inside a readiness pass; two contenders arbitrate over one slot; a re-park between selection and admission blocks without spending a retry. | 5 |
+| `synlynk/launch_dag.py` (modify) | **The runner integration file.** Three seams: the failover chain (`_next_failover_harness`, `handle_job_outcome`), the one readiness trigger (`get_ready_nodes`, restructured into lift → readiness walk → reroute/apply via `_lift_quota_parked_nodes` and `_resolve_quota_routes`), and the admission seam (`LaunchDAG.admit_claimed_node` / `_defer_claimed_node`, reached through `_select_and_admit` from `cmd_run_dag`). See "Node lifecycle model" below. | 5 |
+| `tests/test_quota_park_retry_budget.py` (create) | The only focused tests for the runner integration — `tests/` has no `launch_dag` suite. Covers: one rejection does not produce repeated dispatches; nested retries stop; the block derives durably from the ledger across a DAG rebuild; a blocked node revives on whichever route of its failover set returns first; a fresh or lease-revived node on a parked route is re-pointed onto an eligible one rather than yielded on the refused route; expiry and manual release both revive inside a readiness pass; one capacity slot admits exactly one of two distinct revived nodes, and `claim_node` is shown to be per-node mutual exclusion rather than capacity; a re-park between selection and admission blocks without spending a retry; a stale lease token neither admits nor blocks. | 5 |
 | `synlynk/jobs.py`, `synlynk/status.py` (modify) | Render the cause on `synlynk jobs` and `synlynk status`. | 6 |
 | `tests/test_quota_show_cause.py` (create) | Both surfaces print kind + next eligible. | 6 |
 | `tests/test_quota_parks_cli.py` (create) | `quota parks` / `quota unpark`, the unpark authority gate, and its scoping: omitted `--gateway`/`--track` leave sibling parks intact, and a failed or empty release does not spend the approval. | 7 |
@@ -84,43 +85,65 @@ Consequences, stated plainly rather than implied:
 
 ### L2. There is exactly one readiness trigger: `LaunchDAG.get_ready_nodes()`
 
-`get_ready_nodes` is the only place the DAG decides what may run next (`cmd_run_dag` line 474, and every other scheduling caller). It gains one new first statement, `self.reconcile_quota_parks()`, which reconciles node state against the ledger **in both directions** on the same pass:
+`get_ready_nodes` is the only place the DAG decides what may run next (`cmd_run_dag` line 474, and every other scheduling caller). It reconciles node state against the ledger **in three directions**, in a fixed order, on the same pass. The order is load-bearing, because two of the three can only be decided once readiness itself is known:
 
-| Direction | Condition | Effect |
-|---|---|---|
-| **Apply** (makes the block durable) | node would otherwise be yielded as `ready`, and no route in its failover set is eligible | `blocked` with the `quota_parked:` error |
-| **Lift** | node is `blocked` with a `quota_parked:` error, and some route in its failover set is eligible | `ready`, pointed at that route |
+| # | Direction | Runs | Condition | Effect |
+|---|---|---|---|---|
+| 1 | **Lift** | **before** the readiness walk — the walk skips `blocked` unconditionally | node is `blocked` with a `quota_parked:` error, and some route in its failover set is eligible | `ready`, **pointed at that route** |
+| 2 | **Reroute** | **after** the readiness walk, over exactly the nodes it produced | node is about to be yielded, its own route is parked, and some *other* route in its failover set is eligible | stays `ready`, **re-pointed at that route**, and is still yielded |
+| 3 | **Apply** (makes the block durable) | **after** the readiness walk, same candidate list | node is about to be yielded and **no** route in its failover set is eligible | `blocked` with the `quota_parked:` error, and dropped from the yielded list |
+
+**Why 2 and 3 run after the walk, not before it.** Readiness is not a property of the node's status field alone: `get_ready_nodes` itself resolves `deps_done`, promotes `pending` → `ready`, and reclaims a `running` node whose lease has expired back to `ready` (`launch_dag.py:217-221`). A reconcile pass that ran *before* that walk would examine the wrong set in both directions — it would consider a `pending` node whose dependencies are not done (and could block it for a park that will have expired long before it is runnable), and it would miss a node the walk is about to revive by lease expiry on this very pass. Running the route decisions over the walk's own output makes "otherwise runnable" mean exactly what the scheduler means by it, and gives lease-revived and newly-dependency-satisfied nodes the same route treatment as every other candidate. The lift direction is the one that must precede the walk, for the mirror-image reason: a `blocked` node is never in the walk's output at all, so nothing downstream of the walk could ever revive it.
+
+**Reroute is not an optimisation; omitting it is a defect.** A node whose own route is parked while an alternative is healthy is *runnable* — on the alternative. If direction 2 is dropped and only 1 and 3 exist, such a node is neither blocked (an alternative is eligible, so direction 3 declines) nor re-pointed, so it is yielded on the parked route, refused at admission (L4), and blocked; the next invocation rebuilds it from `stories` on the same parked default route and repeats the cycle indefinitely. The three directions are therefore exhaustive over the candidate set by construction: for every otherwise-runnable node, either its own route is eligible (yield unchanged), or an alternative is (direction 2), or none is (direction 3).
+
+**One eligibility predicate per pass, shared by all three directions.** It is built once at the top of `get_ready_nodes` and handed to each phase, so lift, reroute and apply cannot disagree about the ledger within one pass, and it is discarded when the pass returns (L4.1).
 
 The *apply* direction is what L1 means by "derived": a node blocked in a previous invocation is re-blocked by the first readiness pass of the next one, from the ledger alone. The handler write in Task 5 Step 4 is only the within-pass fast path for a node that just failed; the reconcile pass is the durable path, and the two must produce the same `quota_parked:` error prefix (hence the shared `_QUOTA_PARK_ERROR_PREFIX` constant).
 
 **`cmd_run_dag` makes one readiness pass and returns.** It is not a tick loop, and nothing in the repo calls it on a schedule (`grep -rn 'cmd_run_dag' synlynk/` → `synlynk/cli.py:3978` only). This plan therefore does **not** claim a "next tick" inside one invocation. The next readiness pass is the next invocation of `synlynk run --dag --unattended`, by an operator or by whatever external cadence already drives it; L1's derivation is what makes that next invocation see the same block. **No recurring scheduling entry point is added by P0.** Of the two ways to make a deferral survive — add a recurring scheduler, or persist the block across invocations — this plan takes the second, by derivation from the ledger.
 
-**Tests may not call `reconcile_quota_parks` directly** to prove a revival. Every lifecycle test drives `get_ready_nodes()` (and, where admission matters, `claim_node` + `admit_claimed_node`), so the trigger wiring is under test and not just the helper.
+**Tests may not call the phase helpers (`_lift_quota_parked_nodes`, `_resolve_quota_routes`) directly** to prove a revival, a reroute or a block. Every lifecycle test drives `get_ready_nodes()` (and, where admission matters, `claim_node` + `admit_claimed_node`), so the trigger wiring and the phase ordering are under test and not just the helpers.
 
-### L3. Revival re-evaluates the same route-aware failover set, and persists the route it picks
+### L3. Every route decision re-evaluates the same failover set, and persists the route it picks
 
 A node is blocked only when **no** route in its failover set is eligible. It must therefore revive when **any** of them becomes eligible — not only when its own current route does. A current route with an indefinite `auth` or `balance` park (no reset on a timer, Task 1) and a sibling candidate whose `burst` park expires in 60 seconds is the exact case a current-harness-only check strands forever.
 
-So both the block decision (Task 5 Step 4) and the lift decision (L2) call **the same helper with the same arguments**:
+**The same rule governs a node that was never blocked.** A node whose own route is parked is in exactly the same position whether it arrived there by failing over, by a lift on an earlier pass, or by being rebuilt fresh from `stories` onto a parked default route (L1) — in all three cases the failover set is the thing that decides, and the route it returns must be *assigned*, not merely consulted. A route decision that resolves an eligible alternative and then leaves `node.harness` pointing at the parked route has done nothing: the node is yielded on the refused route, bounced at admission, and rebuilt onto the same route next invocation (L2 direction 2). **Every call site that asks the helper must either assign its answer or block the node; none may test it and discard it.**
+
+So the failover decision (Task 5 Step 4), the lift decision, the reroute decision and the apply decision (L2 directions 1-3) all call **the same helper with the same arguments**:
 
 ```python
 _next_failover_harness(node.harness, node.failed_harnesses, node.required_capabilities, is_parked=...)
 ```
 
 - Returns `None` → nothing eligible → stay/become `blocked`.
-- Returns a harness → **assign it to `node.harness`** (that is what "persists the selected route" means — the revived node runs on the route that actually came back, not on the one it was parked on) and set `ready`.
-- `node.retry_count` and `node.failed_harnesses` are **not read for mutation and not written** on either edge. Re-pointing the harness on revival deliberately does not append the parked route to `failed_harnesses`: the route was never tried, it was refused before the attempt.
+- Returns a harness → **assign it to `node.harness`** (that is what "persists the selected route" means — the node runs on the route that is actually eligible, not on the one it was parked on or rebuilt onto) and leave/set the node `ready`.
+- `node.retry_count` and `node.failed_harnesses` are **not read for mutation and not written** on any of these edges. Re-pointing the harness deliberately does not append the parked route to `failed_harnesses`: the route was never tried, it was refused before the attempt.
 
-`_next_failover_harness` returns `current` unchanged when `current` is unparked, so the common case — the node's own route returning — keeps today's behaviour.
+`_next_failover_harness` returns `current` unchanged when `current` is unparked, so the common case — the node's own route being healthy, or returning — keeps today's behaviour, and the assignment is a no-op rather than a special case the callers have to branch on.
 
-### L4. Admission: fresh exact-route validation, claim-based arbitration, deferral as a resumable block
+### L4. Admission: fresh exact-route validation, a current lease, and deferral as one guarded transition
 
-Selection (`get_ready_nodes` → `claim_node`) and dispatch are separated in time, so a park recorded *after* selection must still be honoured, and a cached eligibility answer must never be the thing a launch is authorised on.
+Selection (`get_ready_nodes` → `claim_node`) and dispatch are separated in time, so a park recorded *after* selection must still be honoured, a cached eligibility answer must never be the thing a launch is authorised on, and a *lease* issued before that gap must still be the current one when admission acts on it.
 
-1. **The reconcile pass's predicate cache is per pass.** It is built inside `reconcile_quota_parks` and discarded when the pass returns, so no eligibility answer crosses a pass boundary. It is a read-consistency device for one pass, never an admission token.
+1. **The reconcile pass's predicate cache is per pass.** It is built once at the top of `get_ready_nodes`, shared by the three phases of that pass, and discarded when the pass returns, so no eligibility answer crosses a pass boundary. It is a read-consistency device for one pass, never an admission token.
 2. **Fresh exact-route validation at admission.** `LaunchDAG.admit_claimed_node(node_id, token)` re-resolves the node's concrete route and re-reads the ledger with **no cache**, immediately before launch. A stale "eligible" from selection cannot admit anything; the ledger read at admission is the authority. The same holds one layer down: `provider_pool_preflight` (Task 4) re-reads the ledger for the exact `(harness, gateway, track)` on every call, so a dispatch that slips past the DAG is still refused.
-3. **Arbitration uses the existing claim and capacity mechanism — nothing new is added.** Capacity is `cmd_run_dag`'s `max_parallel` slice of the ready list; mutual exclusion is `claim_node`, which returns `None` unless `node.status == "ready"` and flips it to `running` on success. Two revived contenders for the last slot therefore resolve by claim: one gets a token, the other gets `None` and stays `ready` for the next pass. Reviving several nodes onto the same route is safe for exactly this reason — the losers are not launched, and each winner re-validates at admission, so the first launch that re-parks the route causes every later admission in the same pass to defer.
-4. **A quota deferral at admission is a resumable block, not a failure.** When `admit_claimed_node` finds the route parked — or when a dispatch it wraps returns `{"deferred": True, "reason": "quota_parked:…"}` (Task 4) — it must, in this order: `release_claim(node_id, token)`, then `advance_node(node_id, "blocked", error=f"{_QUOTA_PARK_ERROR_PREFIX} …")`, and **charge no retry**. `retry_count` and `failed_harnesses` are untouched: a launch refused by preflight is not an attempt. The node is then an ordinary `quota_parked:` block and revives through L2/L3 like any other.
+3. **Capacity and mutual exclusion are two different mechanisms, and only one of them bounds concurrency.** This distinction is pinned here because conflating them produces tests that look like contention tests and prove nothing.
+
+   | Mechanism | Owner | Scope | What it actually guarantees |
+   |---|---|---|---|
+   | **Capacity** | `_select_and_admit(dag, max_parallel)`, called by `cmd_run_dag` (Task 5 Step 6) — the single named capacity owner | **Per invocation, DAG-global**: at most `max_parallel` nodes are claimed and admitted per readiness pass, counted across the whole DAG | A bound on total concurrent launches per pass. It is **not** per route, per harness or per gateway, and it does not know a route from any other. |
+   | **Mutual exclusion** | `LaunchDAG.claim_node` | **Per node** | That one node is claimed once: it returns `None` unless `node.status == "ready"` and flips it to `running`. It is an idempotence guard on a single node, **not** a capacity device. |
+
+   The consequence a reviewer should check: **claiming `n1` does not in any way prevent claiming `n2`, including on the very same route.** If both fall inside the `max_parallel` slice, both get tokens. What stops the second one launching on a route that was re-parked in between is not the claim — it is admission's own uncached ledger read (point 2), which each node performs independently. **A test that claims one node twice exercises mutual exclusion only**; proving the one-slot behaviour requires two *distinct* nodes driven through `_select_and_admit` with `max_parallel=1`.
+
+   **P0 adds no per-route capacity.** A route-level concurrency cap ("at most N concurrent launches on `grok native/default`") does not exist today and is not introduced here; it is recorded in "Handover to P1". Reviving several nodes onto one route is therefore safe only in the sense that each re-validates at admission and the first re-park defers all the later ones in that pass — not in the sense that the route is rate-limited.
+4. **A quota deferral at admission requires a current lease and is one guarded transition.** Admission acts on a node it does not exclusively own: the lease can expire and `get_ready_nodes` can reclaim the node (`launch_dag.py:217-221`), after which another pass may re-claim it under a *new* token. So:
+
+   - **A current lease token is required for both outcomes, admit and defer.** `admit_claimed_node` first checks `node.lease_token == token` and that `node.lease_expires` has not passed. A stale or superseded token admits nothing *and blocks nothing* — it returns a refusal and leaves the node exactly as it is. Without this check a holder of an expired token could admit a launch for a node another pass now owns, or could block a node that is legitimately running under a newer claim.
+   - **Clearing the lease and writing the block are a single guarded operation**, `_defer_claimed_node(node_id, token, error)`, which re-checks the token and then performs both under that one guard. The earlier draft's `release_claim(...)` followed by `advance_node(..., "blocked")` is wrong in two ways: it ignores `release_claim`'s return value, so a token that had already been replaced produced an unconditional `advance_node` that clobbered the newer claim; and it passes through a transient `ready` state (`release_claim` sets `running` → `ready`) that another reader can observe between the two calls. One guarded transition has neither problem — and `advance_node` already clears the lease itself, so no separate release call is needed.
+   - **Charge no retry.** `retry_count` and `failed_harnesses` are untouched: a launch refused by preflight is not an attempt. The node is then an ordinary `quota_parked:` block and revives through L2/L3 like any other.
 
 A node can therefore cycle `ready → running → blocked → ready` across passes without spending budget. That cycle is bounded by the re-park's own duration, not by the retry budget, and it is the intended shape: the work is deferred until the provider accepts it, and `synlynk jobs` / `synlynk status` (Task 6) show the cause throughout.
 
@@ -151,27 +174,33 @@ This is the only copy of this table in the plan.
 | From | Trigger (named entry point) | To | `retry_count` | `failed_harnesses` | `harness` |
 |---|---|---|---|---|---|
 | `pending` | dependencies all `done` — `get_ready_nodes` | `ready` | unchanged | unchanged | unchanged |
-| `ready` | route ineligible at reconcile — `get_ready_nodes` → `reconcile_quota_parks` (**new**, L2 apply) | `blocked` (`quota_parked:`) | **unchanged** | **unchanged** | **unchanged** |
+| `ready` | no route in the failover set eligible — `get_ready_nodes` → `_resolve_quota_routes` (**new**, L2 direction 3 / apply) | `blocked` (`quota_parked:`) | **unchanged** | **unchanged** | **unchanged** |
+| `ready` | own route parked, an alternative eligible — `get_ready_nodes` → `_resolve_quota_routes` (**new**, L2 direction 2 / reroute) | `ready` (still yielded) | **unchanged** | **unchanged** | **the eligible alternative** |
 | `ready` | `claim_node` | `running` | unchanged | unchanged | unchanged |
-| `ready` | `claim_node` loses the last slot to a contender | `ready` | unchanged | unchanged | unchanged |
+| `ready` | not inside this pass's `max_parallel` slice — `_select_and_admit` (capacity, L4.3) | `ready` | unchanged | unchanged | unchanged |
+| `ready` | `claim_node` returns `None` (node no longer `ready`) — per-node mutual exclusion, **not** capacity (L4.3) | `ready` | unchanged | unchanged | unchanged |
 | `running` | lease expiry — `get_ready_nodes` | `ready` | unchanged | unchanged | unchanged |
 | `running` | `release_claim` | `ready` | unchanged | unchanged | unchanged |
 | `running` | success — `handle_job_outcome` | `done` | unchanged | unchanged | unchanged |
-| `running` | route parked at admission, or dispatch returned `deferred` — `admit_claimed_node` (**new**, L4.4; releases the claim first) | `blocked` (`quota_parked:`) | **unchanged** | **unchanged** | **unchanged** |
+| `running` | route parked at admission, or dispatch returned `deferred`, **with a current lease token** — `admit_claimed_node` → `_defer_claimed_node` (**new**, L4.4; one guarded transition, no separate release) | `blocked` (`quota_parked:`) | **unchanged** | **unchanged** | **unchanged** |
+| `running` | admission called with a **stale or superseded** lease token — `admit_claimed_node` (**new**, L4.4) | `running` (**no transition**; refusal only) | unchanged | unchanged | unchanged |
 | `running` | failure, `retry_count >= max_retries` — `handle_job_outcome` (L6 step 1, evaluated **before** any park check) | `failed` (terminal) | unchanged | unchanged | unchanged |
 | `running` | failure, budget left, **no** eligible route in the failover set — `handle_job_outcome` (**new**, L6 step 2) | `blocked` (`quota_parked:`) | **unchanged** | **unchanged** | **unchanged** |
 | `running` | failure, budget left, an eligible failover route exists — `handle_job_outcome` (L6 step 3) | `ready` | **+1** | current appended | next route |
-| `blocked` (`quota_parked:`) | some route in the failover set became eligible, by expiry or by `quota unpark` — `get_ready_nodes` → `reconcile_quota_parks` (**new**, L2 lift / L3) | `ready` | **unchanged** | **unchanged** | **the eligible route** (current if unparked, else the first unparked failover candidate) |
+| `blocked` (`quota_parked:`) | some route in the failover set became eligible, by expiry or by `quota unpark` — `get_ready_nodes` → `_lift_quota_parked_nodes` (**new**, L2 direction 1 / L3) | `ready` | **unchanged** | **unchanged** | **the eligible route** (current if unparked, else the first unparked failover candidate) |
 | `blocked` (`quota_parked:`) | no route eligible — same pass | `blocked` | unchanged | unchanged | unchanged |
 | `blocked` (`quota_parked:`) | `dispatch --override-quota-park` — admission exception only, no ledger change (L5) | `blocked` | unchanged | unchanged | unchanged |
-| `blocked` (any other error) | any pass — the reconcile pass is scoped by the `quota_parked:` prefix | `blocked` | unchanged | unchanged | unchanged |
+| `blocked` (any other error) | any pass — the lift phase is scoped by the `quota_parked:` prefix | `blocked` | unchanged | unchanged | unchanged |
 | `pending` \| `ready` \| `running` \| `failed` | `escalate_node` | `awaiting_approval` | unchanged | unchanged | unchanged |
 | `blocked` (`quota_parked:`) | `escalate_node` | **not reachable** | — | — | — |
 
-Two rows carry the invariants a reviewer should check hardest:
+Note what the `harness` column shows: **every** row that consults the failover set either writes a route into `harness` or moves the node to `blocked`. There is no row where the helper is asked and its answer discarded — that absence is L3's assignment rule, stated as a property of the table (L2 direction 2 is the row that the earlier draft was missing).
+
+Three rows carry the invariants a reviewer should check hardest:
 
 - **The bolded "unchanged" columns are the budget-preservation invariant.** Every edge into and out of a `quota_parked:` block leaves `retry_count` and `failed_harnesses` exactly as they were. A park is a deferral in both directions.
 - **Parking alone never escalates and never terminates.** The last row is the reconciliation of the old table's unrestricted `any → escalate_node` row: a `quota_parked:` blocked node is not an escalation source. It must first return to `ready` (L2/L3) and run again; escalation then comes from that run's outcome, not from the park. `escalate_node`'s own guard enumerates the states above, and the `quota_parked:` block is not among them.
+- **Only a current lease token moves a `running` node, and the two `running` → `blocked`/no-transition rows are the pair to read together.** A stale token is a refusal with no state change at all; a current token performs the lease clear and the block as one guarded step (L4.4). No row writes `blocked` over a node another pass now owns, and no row passes through `ready` on the way there.
 
 ---
 
@@ -2146,7 +2175,7 @@ Audit of the four retry/failover entry points:
 | `synlynk/jobs.py:_retry_internal_timeout_job` (line 1962) | Yes — it calls `dispatch()` | No code change. Add a test that it stops, because this is the nested-retry path that the budget must visibly cut off. |
 | `synlynk/review_fallback.py:_eligible` (line 136) | Yes — it already filters on `provider_pool_preflight(...)["status"] != "exhausted"` | No code change. Add a test that a parked harness drops out of the eligible set and `next_attempt` escalates when every candidate is parked. |
 | `synlynk/scheduler.py:_compute_schedule_plan` (line ~90) | **No** — it reads `_quota_status_for_agent` directly, bypassing the park check | Change: exclude a candidate whose **own route** is parked from the per-story gate. |
-| `synlynk/launch_dag.py:_next_failover_harness` / `LaunchDAG.handle_job_outcome` (lines 90-405) | **No** — no quota awareness at all | Change: do not fail over *into* a parked **route**; when no route in the failover set is eligible, block the node rather than requeue the parked current route. Blocking is only one edge of the lifecycle — Steps 5 and 6 add the reconcile pass that lifts the block (L2/L3) and the admission seam that converts a quota deferral into one (L4). |
+| `synlynk/launch_dag.py:_next_failover_harness` / `LaunchDAG.handle_job_outcome` (lines 90-405) | **No** — no quota awareness at all | Change: do not fail over *into* a parked **route**; when no route in the failover set is eligible, block the node rather than requeue the parked current route. Blocking is only one edge of the lifecycle — Steps 5 and 6 add the three-direction readiness pass that lifts the block and re-points a runnable node onto an eligible route (L2/L3), and the admission seam that converts a quota deferral into a block under a current lease (L4). |
 
 Both changes ask `is_route_parked(conn, harness, …)` about the candidate's own
 route — never "does this harness have a park anywhere". The ledger is keyed on
@@ -2162,9 +2191,9 @@ track — when a node gains a model field, pass it through as `model=`.
 - Modify: **`synlynk/launch_dag.py`** — the runner integration file for this task. Four seams:
   - `_next_failover_harness` (route-aware predicate, `None` when nothing is eligible) — Step 4
   - `LaunchDAG.handle_job_outcome` (the three outcome handlers, in L6's evaluation order) — Step 4
-  - `LaunchDAG.get_ready_nodes` + new `LaunchDAG.reconcile_quota_parks` (**the one readiness trigger**, L2) — Step 5
-  - new `LaunchDAG.admit_claimed_node`, called from `cmd_run_dag`'s execution loop (**the admission seam**, L4) — Step 6
-- Test: `tests/test_quota_park_retry_budget.py` — the only focused tests for all four seams; `tests/` has no `launch_dag` suite, so do not create a second file. The runner-integration cases specifically are `test_a_quota_blocked_node_survives_a_dag_rebuild`, `test_an_alternative_route_revives_the_node_while_the_current_route_stays_parked`, `test_an_all_blocked_pass_revives_after_expiry`, `test_an_all_blocked_pass_revives_after_a_manual_unpark`, `test_a_park_that_expires_inside_the_readiness_pass_revives_the_node`, `test_two_contenders_arbitrate_over_one_slot`, `test_a_reparked_route_is_refused_at_admission_without_spending_a_retry`, and the parametrized `test_a_parked_current_route_is_never_requeued`.
+  - `LaunchDAG.get_ready_nodes` restructured into three phases + new `_lift_quota_parked_nodes` / `_resolve_quota_routes` (**the one readiness trigger**, L2) — Step 5
+  - new `LaunchDAG.admit_claimed_node` + `LaunchDAG._defer_claimed_node`, and new `_select_and_admit` (**the admission seam and the named capacity owner**, L4) called from `cmd_run_dag`'s execution loop — Step 6
+- Test: `tests/test_quota_park_retry_budget.py` — the only focused tests for all four seams; `tests/` has no `launch_dag` suite, so do not create a second file. The runner-integration cases specifically are `test_a_quota_blocked_node_survives_a_dag_rebuild`, `test_a_fresh_node_on_a_parked_route_is_rerouted_on_its_first_pass`, `test_a_node_revived_by_lease_expiry_is_rerouted_on_the_same_pass`, `test_an_alternative_route_revives_the_node_while_the_current_route_stays_parked`, `test_an_all_blocked_pass_revives_after_expiry`, `test_an_all_blocked_pass_revives_after_a_manual_unpark`, `test_a_park_that_expires_inside_the_readiness_pass_revives_the_node`, `test_one_slot_admits_exactly_one_of_two_revived_nodes`, `test_claim_node_is_per_node_mutual_exclusion_not_capacity`, `test_a_reparked_route_is_refused_at_admission_without_spending_a_retry`, `test_admission_refuses_a_stale_lease_token_without_blocking`, `test_a_stale_deferral_after_a_lease_replacement_is_refused`, and the parametrized `test_a_parked_current_route_is_never_requeued`.
 
 **Read "Node lifecycle model" (L1-L7) before Step 4.** It holds the one state
 table, the one readiness trigger, the admission contract, the
@@ -2172,9 +2201,9 @@ release/expiry/override distinction and the precedence rule for this whole
 slice. This task implements it; it does not restate it. In particular:
 
 - L1 — the block is derived from the ledger, because `LaunchDAG` is in-memory and `cmd_run_dag` makes one pass.
-- L2 — `get_ready_nodes` → `reconcile_quota_parks` is the single trigger, applying *and* lifting the block.
-- L3 — both edges call the same `_next_failover_harness` with the same arguments, and revival persists the selected route.
-- L4 — admission re-validates the exact route with no cache; `claim_node` arbitrates; a deferral releases the claim, blocks the node and charges no retry.
+- L2 — `get_ready_nodes` is the single trigger, in three ordered directions: lift (before the readiness walk), then reroute and apply (both *after* it, over the candidate list the walk produced).
+- L3 — every one of those edges calls the same `_next_failover_harness` with the same arguments, and **assigns** the route it returns; none may test it and discard it.
+- L4 — admission re-validates the exact route with no cache and requires a *current* lease token; capacity is `_select_and_admit`'s per-invocation DAG-global `max_parallel` slice, which is not what `claim_node` does; a deferral is one guarded transition and charges no retry.
 - L6 — an exhausted retry budget is evaluated **before** any park check.
 
 - [ ] **Step 1: Write the failing test**
@@ -2187,16 +2216,20 @@ Create `tests/test_quota_park_retry_budget.py`:
 Decision 3A: "One shared retry budget per harness across nested layers."
 
 The lifecycle cases below also pin the plan's "Node lifecycle model" (L1-L7):
-one readiness trigger, a block derived durably from the ledger, revival
-through the same route-aware failover set, admission-time revalidation, and
-the precedence of an exhausted budget over a quota deferral. They drive
-`get_ready_nodes()` / `claim_node()` / `admit_claimed_node()` only — never
-`reconcile_quota_parks` directly — so the trigger wiring is under test.
+one readiness trigger with three ordered directions, a block derived durably
+from the ledger, every route decision *assigning* the route it resolves,
+admission-time revalidation under a current lease, the distinction between
+DAG-global capacity and per-node mutual exclusion, and the precedence of an
+exhausted budget over a quota deferral. They drive `get_ready_nodes()` /
+`claim_node()` / `admit_claimed_node()` / `_select_and_admit()` only — never
+`_lift_quota_parked_nodes` or `_resolve_quota_routes` directly — so the
+trigger wiring and the phase ordering are under test, not just the helpers.
 
 Harness names here are the repo's own failover chain; model labels are
 synthetic (`model-a` / `route-a`), as in tests/test_quota_park_preflight.py.
 """
 
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -2426,7 +2459,7 @@ def test_an_all_blocked_pass_revives_after_a_manual_unpark(
     # however long the park lasts: a permanent block, not a deferral.
     #
     # Note what this test does NOT do: it never calls
-    # `reconcile_quota_parks` itself. Revival must happen through the one
+    # `_lift_quota_parked_nodes` itself. Revival must happen through the one
     # readiness trigger (L2), so the only thing driven here is
     # `get_ready_nodes()` — the wiring is under test, not just the helper.
     monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
@@ -2589,13 +2622,119 @@ def test_a_quota_blocked_node_survives_a_dag_rebuild(
     assert [n.node_id for n in rebuilt.get_ready_nodes()] == ["n1"]
 
 
-def test_two_contenders_arbitrate_over_one_slot(
+def test_a_fresh_node_on_a_parked_route_is_rerouted_on_its_first_pass(
     project_dir, db_conn, monkeypatch
 ):
-    # L4.3. Reviving several nodes onto the same route is safe because
-    # `claim_node` is the arbiter: it returns None unless the node is still
-    # `ready`. Nothing new is added for capacity — the loser simply stays
-    # ready for the next pass, with its budget untouched.
+    # L2 direction 2 / L3. The rebuild case's other half, and the one the
+    # earlier draft got wrong. A fresh node — never run, no error, rebuilt
+    # from `stories` onto its default route — whose own route carries an
+    # *indefinite* park while an alternative is healthy. Only one route is
+    # parked, so the apply direction correctly declines to block it; if the
+    # reroute direction does not then assign the alternative, the node is
+    # yielded on the parked route, bounced at admission, and rebuilt onto the
+    # same parked route next invocation — forever. So this drives the whole
+    # first pass: readiness, claim, and admission.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.launch_dag import _HARNESS_FAILOVER_CHAIN, LaunchDAG
+
+    _park(db_conn, harness="codex")  # indefinite: balance has no timed reset
+    alternative = next(h for h in _HARNESS_FAILOVER_CHAIN if h != "codex")
+
+    dag = LaunchDAG()
+    _node(dag, harness="codex")
+
+    ready = dag.get_ready_nodes()
+    node = dag.nodes["n1"]
+    assert [n.node_id for n in ready] == ["n1"]     # runnable, not blocked
+    assert node.status == "ready"
+    assert node.harness == alternative              # re-pointed, not just tested
+    assert node.error is None
+    assert node.retry_count == 0                    # rerouting spends nothing
+    assert node.failed_harnesses == []              # codex was refused, not tried
+
+    # And the reroute is real all the way to launch: the claimed node is
+    # admitted, because admission re-reads the ledger for the route the node
+    # now actually carries.
+    token = dag.claim_node("n1")
+    assert token is not None
+    admitted, reason = dag.admit_claimed_node("n1", token)
+    assert (admitted, reason) == (True, "admitted")
+    assert dag.nodes["n1"].status == "running"
+
+
+def test_a_node_revived_by_lease_expiry_is_rerouted_on_the_same_pass(
+    project_dir, db_conn, monkeypatch
+):
+    # L2's ordering rule. `get_ready_nodes` itself reclaims a `running` node
+    # whose lease has expired back to `ready` (launch_dag.py:217-221). A route
+    # decision that ran *before* that walk would never see this node, so it
+    # would be yielded on its parked route. Running reroute/apply over the
+    # walk's own output is what covers it.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.launch_dag import _HARNESS_FAILOVER_CHAIN, LaunchDAG
+
+    _park(db_conn, harness="codex")
+    alternative = next(h for h in _HARNESS_FAILOVER_CHAIN if h != "codex")
+
+    dag = LaunchDAG()
+    node = _node(dag, harness="codex", status="running")
+    node.lease_token = "stale-token"
+    node.lease_expires = time.time() - 1        # expired before this pass
+
+    assert [n.node_id for n in dag.get_ready_nodes()] == ["n1"]
+    assert dag.nodes["n1"].status == "ready"
+    assert dag.nodes["n1"].harness == alternative
+    assert dag.nodes["n1"].retry_count == 0
+
+
+def test_one_slot_admits_exactly_one_of_two_revived_nodes(
+    project_dir, db_conn, monkeypatch
+):
+    # L4.3, capacity. Two *distinct* nodes revived onto the same route, driven
+    # through the real one-slot path: `_select_and_admit(dag, max_parallel=1)`
+    # — the named capacity owner — rather than by claiming one node twice.
+    # Capacity is the per-invocation, DAG-global `max_parallel` slice; it is
+    # the only thing that bounds concurrency here.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.launch_dag import LaunchDAG, _select_and_admit
+
+    dag = LaunchDAG()
+    _node(dag, "n1", harness="codex")
+    _node(dag, "n2", harness="codex")
+
+    admitted, deferred = _select_and_admit(dag, max_parallel=1)
+
+    # Exactly one node was admitted, and the other was never claimed at all:
+    # it did not lose a claim race, it was outside the capacity slice.
+    assert len(admitted) == 1
+    assert deferred == []
+    winner, token = admitted[0]
+    loser = "n2" if winner.node_id == "n1" else "n1"
+    assert dag.nodes[winner.node_id].status == "running"
+    assert dag.nodes[winner.node_id].lease_token == token
+    assert dag.nodes[loser].status == "ready"          # waits for the next pass
+    assert dag.nodes[loser].lease_token is None        # and was never claimed
+    assert dag.nodes[loser].retry_count == 0           # and spends nothing
+
+    # The next pass admits the other one: capacity defers, it does not drop.
+    admitted_2, _ = _select_and_admit(dag, max_parallel=1)
+    assert [n.node_id for n, _ in admitted_2] == [loser]
+
+
+def test_claim_node_is_per_node_mutual_exclusion_not_capacity(
+    project_dir, db_conn, monkeypatch
+):
+    # L4.3, mutual exclusion — the companion to the test above, pinning the
+    # distinction rather than conflating the two. A second claim on the *same*
+    # node is refused (idempotence), but claiming n1 does not reserve any
+    # capacity: n2 on the very same route is still claimable. This is why a
+    # double-claim of one node proves nothing about a one-slot bound.
     monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
     monkeypatch.setattr(db_conn, "close", lambda: None)
 
@@ -2604,17 +2743,12 @@ def test_two_contenders_arbitrate_over_one_slot(
     dag = LaunchDAG()
     _node(dag, "n1", harness="codex")
     _node(dag, "n2", harness="codex")
+    assert {n.node_id for n in dag.get_ready_nodes()} == {"n1", "n2"}
 
-    ready = dag.get_ready_nodes()
-    assert {n.node_id for n in ready} == {"n1", "n2"}
-
-    # One slot. The first claim wins, and a second claim on the same node is
-    # refused rather than handing out a second token for one slot.
     assert dag.claim_node("n1") is not None
-    assert dag.claim_node("n1") is None
-    assert dag.nodes["n1"].status == "running"
-    assert dag.nodes["n2"].status == "ready"       # the loser waits
-    assert dag.nodes["n2"].retry_count == 0        # and spends nothing
+    assert dag.claim_node("n1") is None            # same node: refused
+    assert dag.claim_node("n2") is not None        # same route: NOT refused
+    assert dag.nodes["n2"].status == "running"
 
 
 def test_a_reparked_route_is_refused_at_admission_without_spending_a_retry(
@@ -2622,8 +2756,8 @@ def test_a_reparked_route_is_refused_at_admission_without_spending_a_retry(
 ):
     # L4.2/L4.4. The park lands *between* selection and admission. The
     # selection-time answer must not authorise the launch: admission re-reads
-    # the ledger for the exact route with no cache, releases the claim, and
-    # blocks the node as a resumable deferral charging no retry.
+    # the ledger for the exact route with no cache and, under the node's
+    # current lease, blocks it as a resumable deferral charging no retry.
     monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
     monkeypatch.setattr(db_conn, "close", lambda: None)
 
@@ -2682,6 +2816,76 @@ def test_a_dispatch_deferral_at_admission_blocks_rather_than_failing(
     assert (node.error or "").startswith(_QUOTA_PARK_ERROR_PREFIX)
     assert node.retry_count == 0
     assert node.failed_harnesses == []
+
+
+def test_admission_refuses_a_stale_lease_token_without_blocking(
+    project_dir, db_conn, monkeypatch
+):
+    # L4.4. Admission does not exclusively own the node: the lease can expire
+    # and a later pass can re-claim it under a new token. A holder of the old
+    # token must neither admit a launch nor block a node that is legitimately
+    # running — it gets a refusal and changes nothing. The route is parked
+    # here too, so the test fails if the token check is skipped and the park
+    # check alone decides.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.launch_dag import LaunchDAG
+
+    _park(db_conn, harness="codex")
+
+    dag = LaunchDAG()
+    node = _node(dag, harness="codex", status="running")
+    node.lease_token = "current-token"
+    node.lease_expires = time.time() + 300
+
+    admitted, reason = dag.admit_claimed_node("n1", "superseded-token")
+    assert admitted is False
+    assert "lease" in reason                    # refused on the lease, not the park
+    assert dag.nodes["n1"].status == "running"  # untouched
+    assert dag.nodes["n1"].lease_token == "current-token"
+    assert dag.nodes["n1"].error is None
+
+
+def test_a_stale_deferral_after_a_lease_replacement_is_refused(
+    project_dir, db_conn, monkeypatch
+):
+    # L4.4, the deferral half. The dangerous ordering the earlier draft had:
+    # `release_claim` (whose False return it ignored) followed by an
+    # unconditional `advance_node(..., "blocked")`. With the claim replaced in
+    # between, that sequence blocks a node the new holder is running. The
+    # guarded transition must refuse instead, and must leave the newer claim
+    # intact.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.launch_dag import LaunchDAG
+
+    dag = LaunchDAG()
+    _node(dag, harness="codex")
+
+    first_token = dag.claim_node("n1")
+    assert first_token is not None
+
+    # The lease expires and the next readiness pass reclaims it; a later pass
+    # re-claims it under a new token.
+    dag.nodes["n1"].lease_expires = time.time() - 1
+    assert [n.node_id for n in dag.get_ready_nodes()] == ["n1"]
+    second_token = dag.claim_node("n1")
+    assert second_token is not None and second_token != first_token
+
+    # The holder of the first token now reports a quota deferral.
+    admitted, reason = dag.admit_claimed_node(
+        "n1", first_token,
+        dispatch_result={"deferred": True, "reason": "quota_parked:balance"},
+    )
+    node = dag.nodes["n1"]
+    assert admitted is False
+    assert "lease" in reason
+    assert node.status == "running"                  # not blocked out from under
+    assert node.lease_token == second_token          # newer claim survives
+    assert node.error is None
+    assert node.retry_count == 0
 
 
 def test_an_exhausted_retry_budget_outranks_a_quota_deferral(
@@ -2824,11 +3028,22 @@ Run: `pytest -q tests/test_quota_park_retry_budget.py`
 Expected: FAIL, in four distinguishable shapes — confirm all four appear, since each maps to a different step below:
 
 1. `_next_failover_harness() got an unexpected keyword argument 'is_parked'` (Step 4) and `cannot import name '_QUOTA_PARK_ERROR_PREFIX'` (Step 4).
-2. `AttributeError: 'LaunchDAG' object has no attribute 'admit_claimed_node'` (Step 6).
+2. `AttributeError: 'LaunchDAG' object has no attribute 'admit_claimed_node'` and `cannot import name '_select_and_admit'` (Step 6).
 3. The scheduler tests route both the parked-route story and the sibling-route story to `grok` (Step 3).
-4. Every lifecycle case fails on `node.status == "ready"` where it expects `blocked`, because before Step 4 the node is never blocked at all; once Step 4 lands they fail instead on the *revival* assertions, because Step 5's reconcile pass does not yet exist.
+4. Every lifecycle case fails on `node.status == "ready"` where it expects `blocked`, because before Step 4 the node is never blocked at all; once Step 4 lands they fail instead on the *revival* assertions, because Step 5's phases do not yet exist.
 
-Note that `test_a_quota_blocked_node_survives_a_dag_rebuild` and `test_a_park_that_expires_inside_the_readiness_pass_revives_the_node` fail even with Step 4 complete and nothing else: neither goes through `handle_job_outcome`, so they are only satisfied by Step 5's *apply* direction and lift direction respectively. They are the cases that pin L1 and L2 rather than the failover chain.
+Four cases fail even with Step 4 complete and nothing else, because none of them goes through `handle_job_outcome` — each is satisfied only by a specific later step, and together they are what keeps the lifecycle model honest rather than the failover chain:
+
+| Case | Satisfied only by | Pins |
+|---|---|---|
+| `test_a_quota_blocked_node_survives_a_dag_rebuild` | Step 5, apply direction | L1 |
+| `test_a_park_that_expires_inside_the_readiness_pass_revives_the_node` | Step 5, lift direction | L2 direction 1 |
+| `test_a_fresh_node_on_a_parked_route_is_rerouted_on_its_first_pass` | Step 5, **reroute** direction | L2 direction 2 / L3's assignment rule |
+| `test_a_node_revived_by_lease_expiry_is_rerouted_on_the_same_pass` | Step 5, reroute direction **running after the readiness walk** | L2's phase ordering |
+
+The last two fail in a specific and informative way if the reroute direction is missing or mis-ordered: the node is yielded `ready` with `node.harness` still pointing at the parked route (reroute absent), or is not yielded at all / not re-pointed (reroute present but running before the walk). Both read as "runnable on a refused route", which is exactly the defect the direction exists to prevent.
+
+Likewise `test_admission_refuses_a_stale_lease_token_without_blocking` and `test_a_stale_deferral_after_a_lease_replacement_is_refused` fail on the lease guard alone (Step 6) even once the park logic is right: without the token check the first blocks a node it does not own, and the second clobbers a newer claim.
 
 - [ ] **Step 3: Exclude a candidate whose own route is parked, in the scheduler**
 
@@ -2958,56 +3173,61 @@ The same shape goes at all three sites, differing only where a handler already p
 
 `return False` is correct for this branch: `handle_job_outcome`'s contract is "True if the node was failed over for re-dispatch", and a blocked node is not being re-dispatched.
 
-- [ ] **Step 5: Reconcile node state against the ledger, in both directions, on the one readiness trigger**
+- [ ] **Step 5: Reconcile node state against the ledger, in three ordered directions, on the one readiness trigger**
 
-Step 4 only writes the `blocked` state, and only for a node that has just failed. Two gaps remain, and one method closes both (L2):
+Step 4 only writes the `blocked` state, and only for a node that has just failed. Three gaps remain (L2):
 
-1. **Nothing ever moves a node *out* of `blocked`.** `LaunchDAG.get_ready_nodes` (line 210) opens with `if node.status in ("done", "blocked", "awaiting_approval"): continue`, and both Task 2's expiry and Task 7's `release_park` only touch the ledger. Without the lift direction a parked node is blocked forever, which is strictly worse than the retry storm it replaces.
-2. **The block does not survive the process.** `LaunchDAG` holds node state in memory only — `grep -n 'INSERT INTO\|UPDATE ' synlynk/launch_dag.py` returns nothing — and `cmd_run_dag` (line 435) rebuilds every node from the `stories` rows on each invocation, so the `blocked` status Step 4 wrote is simply gone next time. The apply direction re-derives it from the ledger, which is the durable thing (L1).
+1. **Nothing ever moves a node *out* of `blocked`.** `LaunchDAG.get_ready_nodes` (line 210) opens with `if node.status in ("done", "blocked", "awaiting_approval"): continue`, and both Task 2's expiry and Task 7's `release_park` only touch the ledger. Without the **lift** direction a parked node is blocked forever, which is strictly worse than the retry storm it replaces.
+2. **The block does not survive the process.** `LaunchDAG` holds node state in memory only — `grep -n 'INSERT INTO\|UPDATE ' synlynk/launch_dag.py` returns nothing — and `cmd_run_dag` (line 435) rebuilds every node from the `stories` rows on each invocation, so the `blocked` status Step 4 wrote is simply gone next time. The **apply** direction re-derives it from the ledger, which is the durable thing (L1).
+3. **A runnable node on a parked route is never re-pointed.** A node whose own route is parked while an alternative is healthy is not a block case at all — apply correctly declines it, because an alternative *is* eligible. But nothing assigns that alternative, so the node is yielded on the parked route, refused at admission (Step 6), blocked, and then rebuilt from `stories` onto the same parked default route by the next invocation — a loop that never terminates and never dispatches. The **reroute** direction closes it by assigning the route the helper already resolved (L3).
 
-Add one `LaunchDAG` method that does both, using the same predicate factory and the same failover helper as Step 4:
+**Restructure `get_ready_nodes` into three phases.** The ordering is the design, not an implementation detail — see L2 for why lift must precede the readiness walk and why reroute and apply must follow it:
 
 ```python
-    def reconcile_quota_parks(self) -> Dict[str, List[str]]:
-        """Reconcile node state against the park ledger, both ways.
+    def get_ready_nodes(self) -> List[DAGNode]:
+        """Return all nodes whose dependencies are done and status is ready or pending-ready."""
+        # One eligibility predicate for the whole pass, shared by all three
+        # phases and discarded when the pass returns: a read-consistency
+        # device for this pass only, never an admission token (L4.1).
+        # Admission re-reads the ledger itself (Step 6).
+        is_parked = self._route_park_predicate()
+
+        # Phase 1 (lift) — before the walk, which skips `blocked` outright.
+        self._lift_quota_parked_nodes(is_parked)
+
+        ready = []
+        now = time.time()
+        for node in self.nodes.values():
+            ...                               # the existing walk, unchanged:
+            ...                               # deps_done, pending -> ready,
+            ...                               # lease-expiry reclaim
+        # Phases 2 and 3 (reroute, apply) — over the walk's own output, so
+        # "otherwise runnable" means what the scheduler means by it.
+        return self._resolve_quota_routes(ready, is_parked)
+```
+
+The existing walk body is not modified. The two new phases are:
+
+```python
+    def _lift_quota_parked_nodes(
+        self, is_parked: Callable[[str], bool]
+    ) -> List[str]:
+        """Phase 1: revive `quota_parked:` blocked nodes (plan L2 direction 1).
 
         The ledger is the durable state; a node's `quota_parked:` block is a
-        projection of it (plan L1). This runs on the one readiness trigger
-        (L2) and is the only place either edge is written outside a job
-        outcome.
+        projection of it (L1). A blocked node whose failover set now holds an
+        eligible route becomes `ready` on **that** route (L3).
 
-        * lift  — a `quota_parked:` blocked node whose failover set now holds
-          an eligible route becomes `ready` on **that** route (L3).
-        * apply — a node that would otherwise be yielded as `ready` and whose
-          failover set holds no eligible route becomes `blocked`. This is what
-          makes the block outlive the process: a rebuilt DAG re-derives it.
-
-        Neither edge reads or writes `retry_count` or `failed_harnesses`
-        (L7's budget-preservation invariant). Returns
-        `{"lifted": [...], "applied": [...]}` for the caller's log line.
+        Runs before the readiness walk because the walk skips `blocked`
+        unconditionally, so no later phase could ever see these nodes.
+        Reads and writes neither `retry_count` nor `failed_harnesses` (L7).
         """
-        parked_blocked = [
-            node
-            for node in self.nodes.values()
-            if node.status == "blocked"
-            and (node.error or "").startswith(_QUOTA_PARK_ERROR_PREFIX)
-        ]
-        runnable = [
-            node
-            for node in self.nodes.values()
-            if node.status in ("ready", "pending")
-        ]
-        if not parked_blocked and not runnable:
-            return {"lifted": [], "applied": []}
-
-        # One predicate per pass, discarded when the pass returns: a
-        # read-consistency device for this pass only, never an admission
-        # token (L4.1). Admission re-reads the ledger itself (Step 6).
-        is_parked = self._route_park_predicate()
         lifted: List[str] = []
-        applied: List[str] = []
-
-        for node in parked_blocked:
+        for node in list(self.nodes.values()):
+            if node.status != "blocked":
+                continue
+            if not (node.error or "").startswith(_QUOTA_PARK_ERROR_PREFIX):
+                continue                      # not ours; leave it blocked
             route = _next_failover_harness(
                 node.harness,
                 node.failed_harnesses,
@@ -3016,25 +3236,56 @@ Add one `LaunchDAG` method that does both, using the same predicate factory and 
             )
             if route is None:
                 continue                      # still nothing eligible
-            node.harness = route              # persist the selected route
+            node.harness = route              # assign, never just test (L3)
             node.status = "ready"
             node.error = None
             node.lease_token = None
             node.lease_expires = None
             node.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
             lifted.append(node.node_id)
+        return lifted
 
-        for node in runnable:
+    def _resolve_quota_routes(
+        self, candidates: List[DAGNode], is_parked: Callable[[str], bool]
+    ) -> List[DAGNode]:
+        """Phases 2 and 3: settle the route of every yieldable node (L2).
+
+        `candidates` is the readiness walk's own output — nodes whose
+        dependencies are done, whose `pending` has been promoted and whose
+        expired lease has been reclaimed. For each one, exactly one of three
+        things is true, and this method makes the corresponding decision:
+
+        * its own route is eligible      -> yielded unchanged;
+        * an alternative route is        -> **re-pointed** at it and yielded
+          eligible (direction 2)            (a node on a parked route is
+                                             runnable *on the alternative*;
+                                             resolving the route without
+                                             assigning it is the defect this
+                                             direction exists to prevent);
+        * no route is eligible           -> `blocked` and dropped from the
+          (direction 3)                      returned list. This is what makes
+                                             the block outlive the process: a
+                                             rebuilt DAG re-derives it (L1).
+
+        Reads and writes neither `retry_count` nor `failed_harnesses` (L7).
+        """
+        yieldable: List[DAGNode] = []
+        for node in candidates:
             if not is_parked(node.harness):
-                continue                      # cheap path: own route is fine
-            if _next_failover_harness(
+                yieldable.append(node)        # cheap path: own route is fine
+                continue
+            route = _next_failover_harness(
                 node.harness,
                 node.failed_harnesses,
                 node.required_capabilities,
                 is_parked=is_parked,
-            ) is not None:
-                continue                      # an alternative is eligible
-            self.advance_node(
+            )
+            if route is not None:
+                node.harness = route          # direction 2: assign it
+                node.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
+                yieldable.append(node)
+                continue
+            self.advance_node(                # direction 3: block and drop
                 node.node_id,
                 "blocked",
                 error=(
@@ -3042,39 +3293,54 @@ Add one `LaunchDAG` method that does both, using the same predicate factory and 
                     f"{node.harness}; awaiting reset or synlynk quota unpark"
                 ),
             )
-            applied.append(node.node_id)
-
-        return {"lifted": lifted, "applied": applied}
+        return yieldable
 ```
 
-**Where it is called from: the one readiness trigger, and nowhere else.** Call it as the first statement of `get_ready_nodes`:
+Note the shape of the loop in `_resolve_quota_routes`: there is no `continue` that leaves a node both un-reassigned and in the returned list. Every branch either assigns a route and yields, or blocks and drops. That exhaustiveness is the fix for the reroute gap — a branch that merely *tested* the helper's answer is what produced the non-terminating cycle described in gap 3 above.
+
+**Where the phases are called from: the one readiness trigger, and nowhere else.** `get_ready_nodes` is the one place the DAG decides what may run next (`cmd_run_dag` line 474, and every other scheduling caller), which is what makes it the single trigger for all three directions. Neither phase helper is called anywhere else, and tests must drive `get_ready_nodes()` rather than the helpers (L2). Three things follow, and the plan commits to all three:
+
+- **No expiry hook and no unpark callback.** The ledger expires lazily on read (Task 2: `active_park` returns `None` once `next_eligible_at` has passed) and `release_park` marks the row released, so timed expiry and `synlynk quota unpark` are the *same* ledger wakeup to these phases — each simply makes the predicate false on the next readiness pass (L5). A hook would add a second, racier path to one transition for no behaviour gain. The owner-approved `--override-quota-park` is **not** in that list: it writes nothing to the ledger and lifts nothing (L5), and `test_an_override_does_not_revive_a_quota_blocked_node` pins that.
+- **No recurring in-process tick is added, and none is claimed.** `cmd_run_dag` makes one readiness pass and returns; nothing in the repo invokes it on a schedule. The next pass is the next `synlynk run --dag --unattended`. Persisting the block across invocations — via the apply direction above — is this plan's answer to that, and it needs no scheduler, no daemon and no new table.
+- **Ordering within a pass is what makes a same-pass revival work.** A node lifted by phase 1 enters the readiness walk as an ordinary `ready` node and is route-settled by phases 2-3 with the same predicate, so a park that expired just before the pass yields a ready node on that one pass rather than flapping (`test_a_park_that_expires_inside_the_readiness_pass_revives_the_node`). A node revived by the walk's own lease-expiry reclaim gets the same treatment, which a pre-walk reconcile could not give it (`test_a_node_revived_by_lease_expiry_is_rerouted_on_the_same_pass`).
+
+Five properties to get right:
+
+- **Scoped by the error prefix on the lift side.** Only nodes whose `error` starts with `_QUOTA_PARK_ERROR_PREFIX` are lift candidates. A node blocked for a merge conflict or any other reason stays blocked — `test_a_node_blocked_for_a_non_quota_reason_is_not_revived` pins this. Terminal states (`failed`, `done`) are in neither phase's input, so an exhausted-budget failure is never resurrected by a route returning (L6).
+- **Every direction uses the failover set, not `node.harness` alone, and assigns what it gets.** This is L3. Asking only about the node's current route strands a node whose own route has an indefinite `balance`/`auth` park while a sibling candidate's `burst` park expires (`test_an_alternative_route_revives_the_node_while_the_current_route_stays_parked`); resolving an alternative and not assigning it strands it differently, in an admission-bounce loop (`test_a_fresh_node_on_a_parked_route_is_rerouted_on_its_first_pass`). Both are regression tests for exactly these mistakes.
+- **Only otherwise-runnable nodes are blocked.** Because phase 3 runs over the walk's output, a `pending` node whose dependencies are not done is never examined and never blocked for a park that may well have expired by the time it becomes runnable. This is a deliberate consequence of the ordering, not an omission.
+- **No budget movement, in any direction.** `retry_count` and `failed_harnesses` are not read for mutation and not written. Combined with Step 4's "move the failover call ahead of both mutations" and Step 6's guarded deferral, a park costs zero retries on the way in and refunds none on the way out. Re-pointing `harness` deliberately does **not** append the parked route to `failed_harnesses`: that route was refused, never attempted.
+- **`ready`, not `pending`, on a lift.** `ready` is the state the node held before the park. The readiness walk re-evaluates `deps_done` on the same pass anyway, so a revived node whose dependency was somehow rolled back is still not yielded.
+
+Cost on a pass with no parks is one `is_parked` call per candidate node plus one per blocked node, each served from the per-pass cache after the first — so one ledger read per distinct harness in the DAG, and none at all when the DAG has no runnable and no `quota_parked:` blocked nodes.
+
+- [ ] **Step 6: Re-validate the exact route at admission under a current lease, and name the capacity owner**
+
+Selection and launch are separated in time, so the last word on eligibility cannot be the selection pass — and the *lease* issued at selection may no longer be the current one by the time admission acts (L4). Add the admission seam, the guarded deferral, and the named capacity owner.
+
+First the guarded transition, so admission has one place to refuse from:
 
 ```python
-    def get_ready_nodes(self) -> List[DAGNode]:
-        """Return all nodes whose dependencies are done and status is ready or pending-ready."""
-        self.reconcile_quota_parks()
-        ready = []
-        ...
+    def _defer_claimed_node(self, node_id: str, token: str, error: str) -> bool:
+        """Clear the lease and block the node as ONE guarded operation (L4.4).
+
+        Returns False and changes nothing if `token` is not the node's current
+        lease. Doing this as `release_claim(...)` followed by
+        `advance_node(..., "blocked")` is wrong twice over: `release_claim`'s
+        False return would be ignored, so a token already replaced by a newer
+        claim would still be blocked out from under its new holder; and the
+        pair passes through a transient `ready` state that another reader can
+        observe between the two calls. `advance_node` clears the lease itself,
+        so there is no separate release to make.
+        """
+        node = self.nodes.get(node_id)
+        if not node or not node.lease_token or node.lease_token != token:
+            return False
+        self.advance_node(node_id, "blocked", error=error)
+        return True
 ```
 
-`get_ready_nodes` is the one place the DAG decides what may run next (`cmd_run_dag` line 474, and every other scheduling caller), which is what makes it the single trigger for both edges. Three things follow, and the plan commits to all three:
-
-- **No expiry hook and no unpark callback.** The ledger expires lazily on read (Task 2: `active_park` returns `None` once `next_eligible_at` has passed) and `release_park` marks the row released, so timed expiry and `synlynk quota unpark` are the *same* ledger wakeup to this method — each simply makes the predicate false on the next readiness pass (L5). A hook would add a second, racier path to one transition for no behaviour gain. The owner-approved `--override-quota-park` is **not** in that list: it writes nothing to the ledger and lifts nothing (L5), and `test_an_override_does_not_revive_a_quota_blocked_node` pins that.
-- **No recurring in-process tick is added, and none is claimed.** `cmd_run_dag` makes one readiness pass and returns; nothing in the repo invokes it on a schedule. The next pass is the next `synlynk run --dag --unattended`. Persisting the block across invocations — via the apply direction above — is this plan's answer to that, and it needs no scheduler, no daemon and no new table.
-- **Ordering within a pass matters.** Lift runs before apply, over the two lists captured *before* either loop mutates anything. A node lifted on this pass is therefore not re-examined by the apply loop in the same pass, which is what lets a park that expired just before the pass produce a ready node on that one pass rather than flapping (`test_a_park_that_expires_inside_the_readiness_pass_revives_the_node`).
-
-Four properties to get right:
-
-- **Scoped by the error prefix on the lift side.** Only nodes whose `error` starts with `_QUOTA_PARK_ERROR_PREFIX` are lift candidates. A node blocked for a merge conflict or any other reason stays blocked — `test_a_node_blocked_for_a_non_quota_reason_is_not_revived` pins this. Terminal states (`failed`, `done`) are in neither list, so an exhausted-budget failure is never resurrected by a route returning (L6).
-- **Both edges use the failover set, not `node.harness` alone.** This is L3. Asking only about the node's current route strands a node whose own route has an indefinite `balance`/`auth` park while a sibling candidate's `burst` park expires — `test_an_alternative_route_revives_the_node_while_the_current_route_stays_parked` is the regression test for exactly that mistake.
-- **No budget movement, either way.** `retry_count` and `failed_harnesses` are not read for mutation and not written. Combined with Step 4's "move the failover call ahead of both mutations" and Step 6's claim release, a park costs zero retries on the way in and refunds none on the way out. Re-pointing `harness` on a lift deliberately does **not** append the parked route to `failed_harnesses`: that route was refused, never attempted.
-- **`ready`, not `pending`, on a lift.** `ready` is the state the node held before the park. `get_ready_nodes` re-evaluates `deps_done` on the same pass anyway, so a revived node whose dependency was somehow rolled back is still not yielded.
-
-Cost on a pass with no parks is one `is_parked` call per runnable node, each served from the per-pass cache after the first — so one ledger read per distinct harness in the DAG, and none at all when the DAG is empty of runnable and blocked nodes.
-
-- [ ] **Step 6: Re-validate the exact route at admission, and map a deferral to a resumable block**
-
-Selection and launch are separated in time, so the last word on eligibility cannot be the selection pass (L4). Add the admission seam:
+Then admission itself:
 
 ```python
     def admit_claimed_node(
@@ -3085,18 +3351,27 @@ Selection and launch are separated in time, so the last word on eligibility cann
     ) -> Tuple[bool, str]:
         """Last check before a claimed node is launched (plan L4).
 
-        Re-resolves the node's concrete route and re-reads the ledger with
-        **no cache** — a selection-time answer never authorises a launch. Also
-        accepts an already-returned dispatch result, so a preflight deferral
-        (Task 4's `{"deferred": True, "reason": "quota_parked:…"}`) maps to the
-        same resumable block.
+        Requires a **current** lease token, then re-resolves the node's
+        concrete route and re-reads the ledger with **no cache** — neither a
+        selection-time eligibility answer nor a superseded lease authorises a
+        launch. Also accepts an already-returned dispatch result, so a
+        preflight deferral (Task 4's `{"deferred": True,
+        "reason": "quota_parked:…"}`) maps to the same resumable block.
 
-        On refusal: release the claim first, then block, and charge no retry —
-        a launch refused by preflight is not an attempt.
+        On a quota refusal: block via the single guarded transition, and
+        charge no retry — a launch refused by preflight is not an attempt.
         """
         node = self.nodes.get(node_id)
         if not node:
             return False, "unknown node"
+
+        # The lease check comes first, and gates BOTH outcomes. A stale or
+        # superseded token admits nothing and blocks nothing: the node may be
+        # running under a newer claim, and this caller no longer owns it.
+        if not node.lease_token or node.lease_token != token:
+            return False, "stale lease: token is not the node's current lease"
+        if node.lease_expires is not None and node.lease_expires < time.time():
+            return False, "stale lease: lease expired before admission"
 
         reason = ""
         if dispatch_result and dispatch_result.get("deferred"):
@@ -3124,45 +3399,77 @@ Selection and launch are separated in time, so the last word on eligibility cann
         if not reason:
             return True, "admitted"
 
-        self.release_claim(node_id, token)
-        self.advance_node(
+        if not self._defer_claimed_node(
             node_id,
-            "blocked",
+            token,
             error=(
                 f"{reason} on {node.harness} at admission; "
                 f"awaiting reset or synlynk quota unpark"
             ),
-        )
+        ):
+            return False, "stale lease: claim was replaced before the deferral"
         return False, reason
 ```
 
-Then wire `cmd_run_dag`'s execution loop to it, immediately after the claim:
+Then the capacity owner — one named function, so "what bounds concurrency" has a single answer the tests can drive (L4.3):
 
 ```python
-    for node in ready_nodes[:max_parallel]:
+def _select_and_admit(
+    dag: "LaunchDAG", max_parallel: int
+) -> Tuple[List[Tuple[DAGNode, str]], List[Tuple[DAGNode, str]]]:
+    """The capacity owner: select, claim and admit one pass's worth of work.
+
+    Capacity is **this slice and nothing else** — at most `max_parallel`
+    nodes per invocation, counted DAG-globally, not per route, per harness or
+    per gateway (plan L4.3). `claim_node` below is per-node mutual exclusion,
+    not capacity: it stops the same node being claimed twice and has no
+    opinion about how many nodes share a route.
+
+    Returns `(admitted, deferred)` as `(node, token_or_reason)` pairs; the
+    caller does the reporting, so this function stays drivable from a test.
+    """
+    admitted: List[Tuple[DAGNode, str]] = []
+    deferred: List[Tuple[DAGNode, str]] = []
+    for node in dag.get_ready_nodes()[:max_parallel]:
         token = dag.claim_node(node.node_id)
         if token is None:
-            continue                        # lost the slot to a contender
-        admitted, reason = dag.admit_claimed_node(node.node_id, token)
-        if not admitted:
-            print(f"    - {node.node_id} deferred: {reason}")
+            continue                        # not `ready` any more; not ours
+        ok, reason = dag.admit_claimed_node(node.node_id, token)
+        if not ok:
+            deferred.append((node, reason))
             continue
+        admitted.append((node, token))
+    return admitted, deferred
+```
+
+and wire `cmd_run_dag`'s execution loop to it, replacing its own claim loop:
+
+```python
+    admitted, deferred = _select_and_admit(dag, max_parallel)
+    for node, reason in deferred:
+        print(f"    - {node.node_id} deferred: {reason}")
+    for node, token in admitted:
         print(f"    - Claimed {node.node_id} ({node.owner_role}/{node.harness}) [token: {token[:8]}]")
 ```
 
-Four points, each matching a case in Step 1:
+`cmd_run_dag` keeps its existing `ready_nodes` call for the report line it already prints; the slicing that used to live in its loop moves into `_select_and_admit` so there is exactly one place that applies `max_parallel`.
+
+Five points, each matching a case in Step 1:
 
 - **Fresh, exact, uncached.** `resolve_rejected_route` + `active_park` on the node's own `(harness, gateway, track)`, read here and not reused from the selection pass. A park recorded between selection and launch is honoured (`test_a_reparked_route_is_refused_at_admission_without_spending_a_retry`).
-- **Arbitration is the existing mechanism.** `claim_node` already returns `None` unless the node is `ready`; the `max_parallel` slice is already the capacity bound. The `if token is None: continue` above is the whole of the contention handling — the loser stays `ready` for the next pass with its budget intact (`test_two_contenders_arbitrate_over_one_slot`). No new lock, queue or reservation is introduced.
-- **Release the claim before blocking, in that order.** `release_claim` restores `ready` and clears the lease; `advance_node(..., "blocked")` then writes the block. Doing it the other way round leaves a lease on a blocked node, and `release_claim` would flip it back to `ready` with no park check.
-- **No retry is charged.** Neither `release_claim` nor the `blocked` write touches `retry_count` or `failed_harnesses`. The node is an ordinary `quota_parked:` block from here and revives through Step 5 like any other — so the worst case is a `ready → running → blocked → ready` cycle across passes that spends no budget and is bounded by the re-park's own duration, not by the retry cap.
+- **A current lease gates both outcomes.** The token check precedes the park check, so a superseded token cannot admit a launch and cannot block a node another pass now owns (`test_admission_refuses_a_stale_lease_token_without_blocking`, `test_a_stale_deferral_after_a_lease_replacement_is_refused`). This matters because `get_ready_nodes`' own lease-expiry reclaim can hand the node to a later pass between the claim and the admission.
+- **Capacity has one owner, and it is not the claim.** `_select_and_admit`'s `max_parallel` slice is the only concurrency bound, per invocation and DAG-global; `claim_node` is per-node mutual exclusion (L4.3). The one-slot behaviour is proven with two *distinct* nodes through this function (`test_one_slot_admits_exactly_one_of_two_revived_nodes`), and the claim's own narrower guarantee is pinned separately (`test_claim_node_is_per_node_mutual_exclusion_not_capacity`). No new lock, queue or reservation is introduced, and **no per-route cap is added** — that is a P1 item.
+- **Deferral is one guarded transition, not release-then-block.** `_defer_claimed_node` re-checks the token and writes the block in one step; `advance_node` clears the lease as part of it. There is no intermediate `ready` state and no path that ignores a failed release.
+- **No retry is charged.** Neither the guarded deferral nor the `blocked` write touches `retry_count` or `failed_harnesses`. The node is an ordinary `quota_parked:` block from here and revives through Step 5 like any other — so the worst case is a `ready → running → blocked → ready` cycle across passes that spends no budget and is bounded by the re-park's own duration, not by the retry cap.
 
 `cmd_run_dag`'s non-dry-run branch is a stub today (it claims and prints, and dispatches nothing), so this step adds the seam rather than a dispatch. The `dispatch_result` parameter is what the real dispatch will pass once it exists; `test_a_dispatch_deferral_at_admission_blocks_rather_than_failing` pins that path now so it cannot be wired up wrongly later. Add `Tuple` to the module's `typing` import if it is not already there.
+
+**Keep the dry-run path on the same seam.** `cmd_run_dag`'s `dry_run` branch currently claims and then immediately `advance_node(..., "done")` inside the same loop. Move that into the `for node, token in admitted:` loop above, so a dry run exercises the same selection → claim → admission path as a real run; otherwise the dry run would report a node as runnable that the real run defers, which is the opposite of what a dry run is for.
 
 - [ ] **Step 7: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_park_retry_budget.py`
-Expected: `24 passed` (22 test functions, one of which is parametrized over the three outcome handlers). Count the collected tests rather than trusting this number if you add a case: `pytest -q --collect-only tests/test_quota_park_retry_budget.py | tail -1`.
+Expected: `29 passed` (27 test functions, one of which is parametrized over the three outcome handlers). Count the collected tests rather than trusting this number if you add a case: `pytest -q --collect-only tests/test_quota_park_retry_budget.py | tail -1`.
 
 - [ ] **Step 8: Run the retry/routing suites**
 
@@ -3177,7 +3484,7 @@ pytest -q tests/test_quota_park_retry_budget.py \
          tests/test_dispatch_fallback_logging.py
 ```
 
-Expected: all pass, with no new failures against the pre-change baseline. **`synlynk/launch_dag.py` is the runner integration file for this task and `tests/` has no dedicated `launch_dag` suite** — `_next_failover_harness`, `handle_job_outcome`, `get_ready_nodes`, `reconcile_quota_parks` and `admit_claimed_node` are covered only by the new `tests/test_quota_park_retry_budget.py` cases above, so if you add any further launch_dag coverage, add it there rather than creating a second file. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
+Expected: all pass, with no new failures against the pre-change baseline. **`synlynk/launch_dag.py` is the runner integration file for this task and `tests/` has no dedicated `launch_dag` suite** — `_next_failover_harness`, `handle_job_outcome`, `get_ready_nodes`, `_lift_quota_parked_nodes`, `_resolve_quota_routes`, `admit_claimed_node`, `_defer_claimed_node` and `_select_and_admit` are covered only by the new `tests/test_quota_park_retry_budget.py` cases above, so if you add any further launch_dag coverage, add it there rather than creating a second file. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
 
 - [ ] **Step 9: Commit**
 
@@ -3193,14 +3500,19 @@ are pinned by test. One rejection no longer buys each nested layer its own
 attempts.
 
 Implements the plan's node lifecycle model. get_ready_nodes is the one
-readiness trigger: reconcile_quota_parks blocks a node whose whole failover
-set is parked and lifts it onto whichever route returns first, re-evaluating
-the same set each pass, so the block is derived from the ledger and survives
-the DAG rebuild that each run performs. admit_claimed_node re-reads the
-ledger for the exact route immediately before launch, releases the claim and
-blocks on a deferral. An exhausted retry budget is still terminal and is
-evaluated before any park check; parking itself spends no retry, refunds
-none, and never escalates.
+readiness trigger, in three ordered directions: it lifts a quota-blocked node
+onto whichever route returns first (before the readiness walk), and then, over
+the walk's own output, re-points an otherwise-runnable node whose route is
+parked onto an eligible alternative and blocks one with no eligible route at
+all. Every direction re-evaluates the same failover set and assigns the route
+it resolves, so a node is never yielded on a route the provider has refused,
+and the block is derived from the ledger and survives the DAG rebuild each run
+performs. admit_claimed_node requires a current lease token, re-reads the
+ledger for the exact route immediately before launch, and defers via one
+guarded transition; capacity is _select_and_admit's per-invocation
+DAG-global max_parallel slice, which claim_node's per-node mutual exclusion is
+not. An exhausted retry budget is still terminal and is evaluated before any
+park check; parking itself spends no retry, refunds none, and never escalates.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
@@ -3876,11 +4188,12 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 ## Handover to P1 (no issue filed by this slice)
 
-The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these three items into it verbatim; do not file them from inside this slice:
+The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these four items into it verbatim; do not file them from inside this slice:
 
 1. **Show-cause completion.** P0 shipped the cause on `synlynk jobs` and `synlynk status` (plus the new `synlynk quota parks`). Decision 7 also names `synlynk quota`'s own output, `synlynk doctor` and the daily summary, and the `synlynk logs --job` fallback to the main workspace log directory — the last of which is *why* the 2026-12-30 cause was invisible after the worktree was pruned, so it is the highest-value item of the four.
 2. **`sentinel.py`'s independent handling.** Its own `_force_exhaust_quota` call site (line ~1262) still zeroes the 5h window on its separate QUOTA_EXHAUSTED detection rather than classifying and parking. Worth routing through `quota_classifier` for consistency.
 3. **Durable DAG node state, and a readiness cadence.** `LaunchDAG` is in-memory and `cmd_run_dag` makes one readiness pass per invocation, so P0 derives the `quota_parked:` block from the ledger each pass rather than storing it (plan L1/L2), and a park that expires between invocations has no effect until the command runs again. Two things P1 may want, neither assumed by P0: persisting node state (which would also make `retry_count` meaningful across runs — it resets today for every failure reason, not just parks), and a recurring readiness cadence so a reset takes effect without an operator re-running the command. Both are deliberately outside P0's "classify, back off, show the cause" scope.
+4. **Per-route capacity.** P0's only concurrency bound is `_select_and_admit`'s per-invocation, DAG-global `max_parallel` slice (plan L4.3); there is no cap on how many of those launches may target the same `(harness, gateway, track)` route. Several nodes revived onto one route can therefore all be admitted in a single pass, each having independently re-read the ledger and found it clear. P0 is safe without the cap — the first launch that re-parks the route defers every later admission in the same pass, and nothing retries into a refused route — but a route-level cap is the natural next control once P1's pool model exists, and would reduce the window in which a route is probed concurrently. Explicitly not built here, and nothing in P0 assumes it.
 
 ---
 
@@ -3899,7 +4212,7 @@ Concretely, after Task 7, this sequence must hold on a scratch workspace:
 7. `synlynk quota unpark grok --approval-ref <resolved-approval>` clears it and the next ordinary dispatch runs; without `--approval-ref` it is refused. With `--gateway`/`--track` omitted it clears only the default route — a park listed by `synlynk quota parks` on a sibling track or gateway is still there afterwards. Run against a harness with no active park, it reports "nothing to release" and the approval is still `resolved`, i.e. reusable.
 8. A Claude job ending with a monthly spend limit parks for ~30 days, **not** 5 hours.
 9. An Agy job rejected on the `claude_proxy` track parks only that route: an Agy dispatch on a Gemini model still runs.
-10. **The DAG defers rather than storms, and resumes.** With every failover route parked, `synlynk run --dag --unattended` reports the node deferred and dispatches nothing; running it again — a second invocation, since one run makes one readiness pass — reports the same thing, with no attempt spent. After `synlynk quota unpark` on one of those routes (or after its reset passes), the next invocation of the same command dispatches the node on **that** route, not on the one that was refused.
+10. **The DAG defers rather than storms, and resumes.** With every failover route parked, `synlynk run --dag --unattended` reports the node deferred and dispatches nothing; running it again — a second invocation, since one run makes one readiness pass — reports the same thing, with no attempt spent. After `synlynk quota unpark` on one of those routes (or after its reset passes), the next invocation of the same command dispatches the node on **that** route, not on the one that was refused. And with only *one* route parked and a sibling route healthy, the **first** `synlynk run --dag --unattended` dispatches the node on the healthy route — it does not report the node deferred and it does not attempt the parked one, including on a workspace where the command has never been run before (the node is rebuilt onto its parked default route each invocation, so a re-point that only happened after a failure would never fire here).
 11. **An override does not unblock the DAG.** While a route is parked, `synlynk dispatch <harness> --task ... --override-quota-park <ref>` starts that one job, and `synlynk quota parks` still lists the park afterwards; a DAG node blocked on the same route is still reported deferred by the next `synlynk run --dag --unattended`. Only `quota unpark` or the reset changes that.
 
 This is a manual acceptance walk-through, not an automated test — the automated equivalent (replaying every recorded failure end-to-end through dispatch) is the P2 chaos-fixtures item and is explicitly out of this plan.
@@ -3912,7 +4225,10 @@ This is a manual acceptance walk-through, not an automated test — the automate
 - **The approval path adds a human round-trip to a blocked dispatch.** That is the intended cost: #6366 Decision 4 and the Invariants policy both put spend-bearing exceptions through the owner. The refusal is immediate and files the ticket itself, so the operator is never left guessing what to approve.
 - **Park scope could still be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, gateway, track)` and the route is resolved from the dispatched model (or the job's own `cost_entries` row), so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts behind one gateway on one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
 - **`_log_is_provider_quota_exhausted` now matches more text than before.** It delegates to the classifier, which includes `auth` and `burst` signatures the old three-phrase check did not. Task 3's back-compat test pins the original Agy phrases; before merging, run `grep -rn "_log_is_provider_quota_exhausted" synlynk/ tests/` and check nothing else keys off that boolean expecting the narrow behaviour.
-- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`, which puts the node into a `blocked` state the DAG has no exit from today. The exit is Step 5's `reconcile_quota_parks`, called from `get_ready_nodes`: **Steps 4, 5 and 6 must ship in the same commit**, since Step 4 alone converts a retry storm into a permanent block. `tests/test_quota_park_retry_budget.py` must confirm every half — the node blocks with a clear error instead of looping, it becomes dispatchable again with an unchanged retry count once *any* route in its failover set clears, and an admission-time re-park blocks it without spending a retry (there is no separate launch_dag suite).
+- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`, which puts the node into a `blocked` state the DAG has no exit from today. The exit is Step 5's lift direction, called from `get_ready_nodes`: **Steps 4, 5 and 6 must ship in the same commit**, since Step 4 alone converts a retry storm into a permanent block. `tests/test_quota_park_retry_budget.py` must confirm every part — the node blocks with a clear error instead of looping, it becomes dispatchable again with an unchanged retry count once *any* route in its failover set clears, an otherwise-runnable node on a parked route is re-pointed rather than yielded on it, and an admission-time re-park blocks it without spending a retry (there is no separate launch_dag suite).
+- **Resolving a route without assigning it is the subtlest failure mode in this task, and it does not look like a bug.** Three of the four seams ask `_next_failover_harness` the same question, and a caller that treats the answer as a yes/no eligibility test rather than as *the route to use* produces a node that is `ready`, unblocked, budget intact and completely stuck: yielded on a refused route, bounced at admission, rebuilt onto the same route next invocation, forever. Nothing about it reads as an error — no exception, no `failed` node, no retry spend — which is why L3 states the assignment rule as an invariant, L7's `harness` column shows it per edge, and `_resolve_quota_routes` is written with no branch that both skips the assignment and yields the node.
+- **Capacity and mutual exclusion are easy to conflate, and conflating them produces a vacuous test.** `claim_node` looks like an arbiter but bounds nothing beyond a single node; the only concurrency bound is `_select_and_admit`'s `max_parallel` slice (L4.3). A one-slot test written against `claim_node` by claiming one node twice passes without exercising capacity at all. P0 deliberately adds no per-route cap, so two nodes on the same route can both be admitted in one pass if the slice allows — what protects the second is admission's own ledger read, not any reservation.
+- **Admission does not exclusively own the node it is admitting.** The lease can expire and `get_ready_nodes` can reclaim the node mid-flight, after which a later pass re-claims it under a new token. Any admission or deferral performed on the old token would act on a node someone else now owns — the reason the token check gates both outcomes and the deferral is a single guarded transition rather than `release_claim` + `advance_node` (L4.4).
 - **The DAG's node state is not durable, and this plan leans on that rather than fixing it.** `LaunchDAG` keeps nodes in memory and `cmd_run_dag` rebuilds them from `stories` each invocation, so the block is *derived from the ledger* on every readiness pass instead of stored (L1). Two consequences worth stating: a node's `retry_count` already resets across invocations today, for every failure reason and not just parks, so "the park preserved the budget" is only observable within one run; and the apply direction now runs on every readiness pass, which makes a node whose route is parked visibly `blocked` even if it never ran. Both are deliberate. Making DAG node state durable is a larger change than P0 and **this slice files no follow-up issue for it** — it is recorded in "Handover to P1" with the rest.
 - **The one readiness trigger is only as frequent as its caller.** `synlynk run --dag --unattended` makes one pass and returns; no daemon drives it. A park that expires between invocations therefore has no effect until something runs that command again. P0 accepts that: the ledger holds the truth, every surface shows the park and its next eligible time (Task 6), and the first pass after the reset revives the node. Adding a scheduler is out of scope and is not a hidden prerequisite — nothing in this plan assumes a tick that does not exist.
 - **Migration 67 lands while the drift warning already fires** for versions 44 and 52 (`name mismatch` on this workspace's `state.db`). That is pre-existing (see gh:#6365's repair path) and unrelated; do not try to fix it inside this slice, but do confirm migration 67 records as `harness_parks` with no new mismatch.
