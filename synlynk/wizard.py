@@ -339,19 +339,6 @@ def _wiz_read_key() -> str:
     if not sys.stdin.isatty():
         line = sys.stdin.readline()
         return line[0] if line else "\r"
-
-
-def _read_launch_key() -> str:
-    """Key for the launch picker. EOF stops the picker instead of repeating Enter."""
-    reader = _pkg("_wiz_read_key")
-    if reader is not _wiz_read_key:
-        return reader()
-    if not sys.stdin.isatty():
-        line = sys.stdin.readline()
-        if not line:
-            raise EOFError("stdin closed")
-        return line[0]
-    return reader()
     try:
         import tty as _tty
         import termios as _termios
@@ -366,6 +353,18 @@ def _read_launch_key() -> str:
         # Windows or no termios — fall back to Enter-terminated input
         line = input()
         return line[0] if line else "\r"
+
+
+def _read_launch_key() -> str:
+    """Key for the launch picker. EOF stops the picker instead of repeating Enter."""
+    reader = _pkg("_wiz_read_key")
+    if reader is not _wiz_read_key or sys.stdin.isatty():
+        key = reader()
+    else:
+        key = sys.stdin.readline()[:1]
+    if not key:
+        raise EOFError("stdin closed")
+    return key
 
 def _kbhit() -> bool:
     """Return True if a keypress is waiting on stdin without blocking."""

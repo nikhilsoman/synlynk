@@ -3968,6 +3968,8 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "open":
         cmd_launch(args.agent, story_id=getattr(args, "story_id", None))
     elif args.command == "launch":
+        if not (args.dry_run or args.list_mode) and not sys.stdin.isatty():
+            return 0
         cmd_launch_ftue(
             dry_run=getattr(args, "dry_run", False),
             list_mode=getattr(args, "list_mode", False),

@@ -1,7 +1,12 @@
 """Non-TTY contract: launch must stop at EOF, tui must refuse a missing terminal."""
+import io
 import subprocess
 import sys
 from pathlib import Path
+
+import synlynk
+from synlynk import wizard
+from synlynk.cli import main
 
 REPO = Path(__file__).resolve().parents[1]
 CLI = REPO / "bin" / "synlynk.py"
@@ -25,6 +30,28 @@ def test_launch_closes_at_eof_with_bounded_output():
     output = result.stdout + result.stderr
     assert result.returncode == 0
     assert len(output) < _OUTPUT_BOUND
+
+
+def test_noninteractive_launch_skips_workspace_scan(monkeypatch):
+    scans = []
+
+    def scan_workspace(**options):
+        scans.append(options)
+        return {"workspace_name": "test"}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    monkeypatch.setattr(synlynk, "run_workspace_scan", scan_workspace)
+
+    assert main(["launch"]) == 0
+    assert scans == []
+
+
+def test_launch_reads_key_when_terminal_raw_mode_is_unavailable(monkeypatch):
+    stdin = io.StringIO("q\n")
+    monkeypatch.setattr(stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "stdin", stdin)
+
+    assert wizard._read_launch_key() == "q"
 
 
 def test_tui_needs_a_terminal_and_exits_nonzero():
