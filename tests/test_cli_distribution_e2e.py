@@ -163,8 +163,9 @@ def test_multi_user_tmp_isolation(tmp_path, monkeypatch):
 
 
 @pytest.mark.e2e
-def test_wheel_build_and_cli_endpoints_e2e(tmp_path):
+def test_wheel_build_and_cli_endpoints_e2e(tmp_path, monkeypatch):
     """Builds a real wheel, installs it in a clean venv, and exercises primary CLI endpoints."""
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     workspace_root = Path(__file__).resolve().parent.parent
     wheel_dir = tmp_path / "wheel_dist"
     wheel_dir.mkdir()
