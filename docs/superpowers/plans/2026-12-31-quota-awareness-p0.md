@@ -43,7 +43,7 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `synlynk/migrations/m0067_harness_parks.py` (create) | Migration 67: `harness_parks` table, keyed on `(harness, gateway, track)`, + indexes. | 2 |
 | `synlynk/migrations/runner.py` (modify) | Register M0067. | 2 |
 | `synlynk/db_schema.py` (modify) | Fresh-DB `harness_parks` DDL alongside `harness_reservations`. | 2 |
-| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park`, `is_route_parked`, `park_attempt_count`, `resolve_rejected_route`, `consume_park_override_approval`. | 2, 4 |
+| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park` (`commit=` for atomic callers), `is_route_parked`, `park_attempt_count`, `resolve_rejected_route`, `park_override_scope`, and the owner-approval API in two phases — `authorize_park_override` + `consume_park_override_ticket`, with `consume_park_override_approval` as the one-call wrapper for an admission that has no mutation. | 2, 4 |
 | `tests/test_quota_parks.py` (create) | Ledger semantics: one active park per route, expiry on read, release, route isolation. | 2 |
 | `synlynk/dispatch.py` (modify) | `_record_provider_quota_exhaustion` classifies and parks the rejected route; `_format_job_summary` names the kind. | 3 |
 | `synlynk/dispatch_pipeline.py` (modify) | `finalize` passes `model=request.model` into `_write_job_summary`, so the summary can name the parked route's track. | 3 |
@@ -58,7 +58,7 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `tests/test_quota_park_retry_budget.py` (create) | The only focused tests for the runner integration — `tests/` has no `launch_dag` suite. Covers: one rejection does not produce repeated dispatches; nested retries stop; the block derives durably from the ledger across a DAG rebuild; a blocked node revives on whichever route of its failover set returns first; expiry and manual release both revive inside a readiness pass; two contenders arbitrate over one slot; a re-park between selection and admission blocks without spending a retry. | 5 |
 | `synlynk/jobs.py`, `synlynk/status.py` (modify) | Render the cause on `synlynk jobs` and `synlynk status`. | 6 |
 | `tests/test_quota_show_cause.py` (create) | Both surfaces print kind + next eligible. | 6 |
-| `tests/test_quota_parks_cli.py` (create) | `quota parks` / `quota unpark`, including the unpark authority gate. | 7 |
+| `tests/test_quota_parks_cli.py` (create) | `quota parks` / `quota unpark`, the unpark authority gate, and its scoping: omitted `--gateway`/`--track` leave sibling parks intact, and a failed or empty release does not spend the approval. | 7 |
 
 Seven tasks, one commit each, each sized for one dispatched job. Order is load-bearing: 1 → 2 → 3 → 4 → 5 → 6 → 7.
 
@@ -93,7 +93,7 @@ Consequences, stated plainly rather than implied:
 
 The *apply* direction is what L1 means by "derived": a node blocked in a previous invocation is re-blocked by the first readiness pass of the next one, from the ledger alone. The handler write in Task 5 Step 4 is only the within-pass fast path for a node that just failed; the reconcile pass is the durable path, and the two must produce the same `quota_parked:` error prefix (hence the shared `_QUOTA_PARK_ERROR_PREFIX` constant).
 
-**`cmd_run_dag` makes one readiness pass and returns.** It is not a tick loop, and nothing in the repo calls it on a schedule (`grep -rn 'cmd_run_dag' synlynk/` → `synlynk/cli.py:3978` only). This plan therefore does **not** claim a "next tick" inside one invocation. The next readiness pass is the next invocation of `synlynk run --dag --unattended`, by an operator or by whatever external cadence already drives it; L1's derivation is what makes that next invocation see the same block. **No recurring scheduling entry point is added by P0** — persisting the block across invocations is the chosen mechanism of the two the reviewer named.
+**`cmd_run_dag` makes one readiness pass and returns.** It is not a tick loop, and nothing in the repo calls it on a schedule (`grep -rn 'cmd_run_dag' synlynk/` → `synlynk/cli.py:3978` only). This plan therefore does **not** claim a "next tick" inside one invocation. The next readiness pass is the next invocation of `synlynk run --dag --unattended`, by an operator or by whatever external cadence already drives it; L1's derivation is what makes that next invocation see the same block. **No recurring scheduling entry point is added by P0.** Of the two ways to make a deferral survive — add a recurring scheduler, or persist the block across invocations — this plan takes the second, by derivation from the ledger.
 
 **Tests may not call `reconcile_quota_parks` directly** to prove a revival. Every lifecycle test drives `get_ready_nodes()` (and, where admission matters, `claim_node` + `admit_claimed_node`), so the trigger wiring is under test and not just the helper.
 
@@ -1219,11 +1219,20 @@ def release_park(
     kind: Optional[str] = None,
     released_by: str = "auto",
     now: Optional[datetime] = None,
+    commit: bool = True,
 ) -> int:
     """Release active parks for `harness`; returns how many were released.
 
-    `gateway=None` / `track=None` release every route for the harness — the
-    operator's "this park is wrong, clear it" path.
+    `gateway=None` / `track=None` are **wildcards**: they release every
+    gateway / every track for the harness. That breadth is deliberate at the
+    accessor level, but it is dangerous at any authorised call site — an
+    approval is granted for one concrete route, so a caller that holds one
+    must pass concrete values (Task 7 Step 4). `synlynk quota unpark` never
+    passes a wildcard; it resolves the route first.
+
+    `commit=False` leaves the transaction open so the caller can make the
+    release and a second write — spending an owner approval — succeed or fail
+    together. The caller then owns the `commit()`/`rollback()`.
     """
     if not harness or not _table_exists(conn):
         return 0
@@ -1243,7 +1252,8 @@ def release_park(
         "WHERE " + " AND ".join(clauses),
         [_to_text(_now(now)), released_by] + params,
     )
-    conn.commit()
+    if commit:
+        conn.commit()
     return cursor.rowcount or 0
 ```
 
@@ -1598,10 +1608,12 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 ### Task 4: Enforce the park at preflight, with an owner-approved override
 
+**Read L4 and L5 of "Node lifecycle model" before this task.** Two properties of the override come from there and are not restated below: preflight re-reads the ledger for the exact `(harness, gateway, track)` on **every** call with no caching, so it is the admission authority and no earlier eligibility answer can stand in for it (L4.2); and the override is a **one-shot admission exception that writes nothing to the ledger** (L5) — the park stays active, the predicate stays true, and a `quota_parked:` blocked DAG node is *not* revived by it. An operator who wants a blocked node to run again uses `synlynk quota unpark` (Task 7), which writes the ledger and is therefore a wakeup.
+
 `--force-harness` must not bypass a park (Decision 3A). The only way past one is an override that carries a **resolved owner approval** through the repo's existing `approval_tickets` path — the same mechanism `tpm_sweep` uses for every action whose authority `requires_approval`: find a resolved ticket, consume it (single use), otherwise refuse and open the ticket. A bare `store_true` flag would let any session self-grant the bypass, which is exactly what the Invariants policy forbids.
 
 **Files:**
-- Modify: `synlynk/quota_parks.py` (add `consume_park_override_approval`)
+- Modify: `synlynk/quota_parks.py` (add `park_override_scope`, `authorize_park_override`, `consume_park_override_ticket`, `consume_park_override_approval`)
 - Modify: `synlynk/quota.py:1121-1168` (`provider_pool_preflight`)
 - Modify: `synlynk/dispatch.py:5903-5978` (the preflight call and the exhausted branch)
 - Modify: `synlynk/cli.py:1474-1487` (new `--override-quota-park` option on `dispatch`)
@@ -1851,6 +1863,61 @@ def park_override_scope(harness: str, gateway: str, track: str) -> str:
     return f"quota-park:{harness}:{gateway}:{track}"
 
 
+def authorize_park_override(
+    conn,
+    harness: str,
+    *,
+    gateway: str = DEFAULT_GATEWAY,
+    track: str = DEFAULT_TRACK,
+    approval_ref: Optional[str] = None,
+) -> tuple:
+    """Find — but do **not** consume — the owner approval for one route.
+
+    Authorisation is deliberately separate from consumption so a caller that
+    mutates state can consume the approval only once the mutation has
+    actually happened (see `cmd_quota_unpark`, Task 7). Returns
+    `(ticket_or_None, reason)`.
+
+    `gateway` and `track` must already be **concrete**. Never pass `None`
+    through to this function: the scope key it builds is what authorises the
+    mutation, and the mutation must be scoped to exactly the same key.
+
+    Reuses the repo's existing owner-approval path rather than inventing a
+    second one: `approval_tickets` rows, resolved by the owner on GitHub and
+    swept to `resolved` by `events._scan_approval_tickets`, found with
+    `db._find_ticket` — exactly how `tpm_sweep` gates every action whose
+    authority `requires_approval`.
+    """
+    from synlynk.db import _find_ticket
+
+    scope = park_override_scope(harness, gateway, track)
+    if not (approval_ref or "").strip():
+        return None, (
+            "quota park override refused: pass the resolved owner-approval "
+            f"reference for {scope} (see synlynk quota parks)"
+        )
+    ticket = _find_ticket(scope, PARK_OVERRIDE_ACTION, "resolved")
+    if not ticket:
+        return None, (
+            f"quota park override refused: no resolved owner approval for {scope}; "
+            f"ask the owner to approve the override ticket for action "
+            f"{PARK_OVERRIDE_ACTION!r}"
+        )
+    if approval_ref.strip() not in (ticket.get("issue_url") or ""):
+        return None, (
+            "quota park override refused: the approval reference does not match "
+            f"the resolved ticket for {scope}"
+        )
+    return ticket, f"owner approval {ticket['issue_url']} authorises {scope}"
+
+
+def consume_park_override_ticket(ticket) -> None:
+    """Spend one authorisation. Single use: the ticket becomes `consumed`."""
+    from synlynk.db import _mark_ticket_consumed
+
+    _mark_ticket_consumed(ticket["id"])
+
+
 def consume_park_override_approval(
     conn,
     harness: str,
@@ -1859,42 +1926,27 @@ def consume_park_override_approval(
     track: str = DEFAULT_TRACK,
     approval_ref: Optional[str] = None,
 ) -> tuple:
-    """Authorise one park override against a resolved owner approval.
+    """Authorise **and** consume, for an admission that has no mutation.
 
-    Reuses the repo's existing owner-approval path rather than inventing a
-    second one: `approval_tickets` rows, resolved by the owner on GitHub and
-    swept to `resolved` by `events._scan_approval_tickets`, found with
-    `db._find_ticket` and consumed with `db._mark_ticket_consumed` — exactly
-    how `tpm_sweep` gates every action whose authority `requires_approval`.
-
-    Single use by construction: consuming marks the ticket `consumed`, so a
-    second dispatch needs a second approval. Returns `(allowed, reason)`.
+    The dispatch override's only effect is to admit one dispatch past
+    preflight; there is no ledger write that could fail afterwards, so
+    authorise-then-consume in one call is correct here. A caller that
+    *mutates* the ledger must use `authorize_park_override` plus
+    `consume_park_override_ticket` instead, so a failed or empty mutation
+    cannot spend the approval. Returns `(allowed, reason)`.
     """
-    from synlynk.db import _find_ticket, _mark_ticket_consumed
-
-    scope = park_override_scope(harness, gateway, track)
-    if not (approval_ref or "").strip():
-        return False, (
-            "quota park override refused: pass the resolved owner-approval "
-            f"reference for {scope} (see synlynk quota parks)"
-        )
-    ticket = _find_ticket(scope, PARK_OVERRIDE_ACTION, "resolved")
-    if not ticket:
-        return False, (
-            f"quota park override refused: no resolved owner approval for {scope}; "
-            f"ask the owner to approve the override ticket for action "
-            f"{PARK_OVERRIDE_ACTION!r}"
-        )
-    if approval_ref.strip() not in (ticket.get("issue_url") or ""):
-        return False, (
-            "quota park override refused: the approval reference does not match "
-            f"the resolved ticket for {scope}"
-        )
-    _mark_ticket_consumed(ticket["id"])
-    return True, f"owner approval {ticket['issue_url']} consumed for {scope}"
+    ticket, reason = authorize_park_override(
+        conn, harness, gateway=gateway, track=track, approval_ref=approval_ref
+    )
+    if ticket is None:
+        return False, reason
+    consume_park_override_ticket(ticket)
+    return True, f"owner approval {ticket['issue_url']} consumed"
 ```
 
 When no ticket exists at all, the caller (Step 6) files one through the existing `approval_gate.raise_approval_ticket` + `db._insert_ticket` pair, with `story_id=scope` and `action=PARK_OVERRIDE_ACTION`, and then refuses — the same refuse-then-open sequence `tpm_sweep` uses, so the owner gets an actionable issue instead of a dead end.
+
+**One scope key, resolved once, used for both halves.** `park_override_scope` is the only place the key is built, and both the authorisation and whatever mutation it authorises must be given the *same concrete* `(harness, gateway, track)`. Passing an omitted filter straight through to a mutation that treats `None` as a wildcard is the defect Task 7's Step 4 exists to avoid — an approval scoped to `native/default` must never be able to clear a park on a sibling gateway or track.
 
 - [ ] **Step 5: Consult the park ledger in preflight**
 
@@ -3366,6 +3418,8 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 Once dispatch hard-blocks on a park, an operator needs a way to see every park and to clear a wrong one. `unpark` carries the **same owner authority as the dispatch override** (Task 4): clearing a park and overriding one are the same act — admitting work the provider refused — so both consume a resolved `quota_park_override` approval.
 
+They are not, however, the same *effect*, and Step 4 must keep them apart (L5): `unpark` writes to the ledger and is therefore a **ledger wakeup** that revives a blocked DAG node on the next readiness pass, while `dispatch --override-quota-park` writes nothing and only admits one dispatch. That difference is why `unpark` needs the two-phase approval API (authorise, mutate, then consume) while the dispatch override can authorise-and-consume in one call: only `unpark` has a mutation that can match nothing.
+
 **Files:**
 - Modify: `synlynk/quota.py` (add `cmd_quota_parks`, `cmd_quota_unpark`)
 - Modify: `synlynk/cli.py:2296` (two subparsers, after `federated_parser`) and `:4405-4450` (the `quota` command branch)
@@ -3481,7 +3535,12 @@ def test_unpark_releases_the_park_with_an_approval(project_dir, patched_db, caps
     assert "released 1" in capsys.readouterr().out
 
 
-def test_unpark_is_a_no_op_when_nothing_is_parked(project_dir, patched_db, capsys):
+def test_a_failed_or_empty_release_does_not_spend_the_approval(
+    project_dir, patched_db, capsys
+):
+    # Nothing is parked, so the release matches no rows. The approval must
+    # survive: authorisation and mutation are atomic, so the operator can fix
+    # the route and retry without asking the owner for a second approval.
     _approve(patched_db, "quota-park:grok:native:default")
     from synlynk.quota import cmd_quota_unpark
 
@@ -3490,6 +3549,55 @@ def test_unpark_is_a_no_op_when_nothing_is_parked(project_dir, patched_db, capsy
     )
     assert rc == 1
     assert "not parked" in capsys.readouterr().out
+
+    status = patched_db.execute(
+        "SELECT status FROM approval_tickets WHERE story_id=?",
+        ("quota-park:grok:native:default",),
+    ).fetchone()[0]
+    assert status == "resolved", "an empty release must not consume the approval"
+
+    # And it is still usable once there is something to release.
+    record_park(
+        patched_db, harness="grok", kind="balance", reason="balance:402",
+        matched_signature="402", next_eligible_at=None, now=NOW,
+    )
+    assert cmd_quota_unpark(
+        "grok", gateway="native", track="default", approval_ref=APPROVAL_URL
+    ) == 0
+    assert active_park(patched_db, "grok") is None
+
+
+def test_omitted_gateway_and_track_leave_sibling_parks_intact(
+    project_dir, patched_db, capsys
+):
+    # The scope bug this shape exists to prevent: with --gateway and --track
+    # omitted, the approval is granted for the *default* route, so the
+    # release must be scoped to that same concrete route. Passing the omitted
+    # filters straight through would hit `release_park`'s wildcards and clear
+    # sibling tracks and gateways an owner never approved.
+    for gateway, track in (
+        ("native", "default"),
+        ("native", "track-a"),      # sibling track, same gateway
+        ("gateway-a", "default"),   # sibling gateway, same track
+    ):
+        record_park(
+            patched_db, harness="grok", kind="balance", reason="balance:402",
+            matched_signature="402", next_eligible_at=None,
+            gateway=gateway, track=track, now=NOW,
+        )
+    _approve(patched_db, "quota-park:grok:native:default")
+    from synlynk.quota import cmd_quota_unpark
+
+    rc = cmd_quota_unpark("grok", approval_ref=APPROVAL_URL)  # both omitted
+    assert rc == 0
+
+    assert active_park(patched_db, "grok", gateway="native", track="default") is None
+    # The two the owner did not approve are untouched.
+    assert active_park(patched_db, "grok", gateway="native", track="track-a") is not None
+    assert active_park(patched_db, "grok", gateway="gateway-a", track="default") is not None
+    assert patched_db.execute(
+        "SELECT COUNT(*) FROM harness_parks WHERE status='active'"
+    ).fetchone()[0] == 2
 
 
 def test_both_commands_are_in_the_taxonomy():
@@ -3518,7 +3626,7 @@ def test_every_new_flag_is_registered_too():
 - [ ] **Step 3: Run the test to verify it fails**
 
 Run: `pytest -q tests/test_quota_parks_cli.py`
-Expected: FAIL — `ImportError: cannot import name 'cmd_quota_parks' from 'synlynk.quota'`.
+Expected: FAIL — `ImportError: cannot import name 'cmd_quota_parks' from 'synlynk.quota'`. Once Step 4 lands, the two scope cases must be the last to pass: `test_omitted_gateway_and_track_leave_sibling_parks_intact` fails with two sibling parks wrongly cleared if the omitted filters reach `release_park`, and `test_a_failed_or_empty_release_does_not_spend_the_approval` fails with `status == 'consumed'` if the approval is spent before the release is known to have matched a row. Both are the finding this step exists to pin — check them explicitly rather than reading the summary line.
 
 - [ ] **Step 4: Add the two commands**
 
@@ -3586,33 +3694,71 @@ def cmd_quota_unpark(
     Clearing a park admits work the provider refused, so it carries the same
     owner authority as `dispatch --override-quota-park`: a resolved
     `quota_park_override` approval ticket, consumed once (gh:#6366).
+
+    The route is resolved to concrete values **once**, and the same key
+    authorises and scopes the release, so an approval for one route can never
+    clear a park on a sibling gateway or track. Authorisation and release are
+    atomic: an empty or failed release spends no approval.
     """
-    from synlynk.quota_parks import consume_park_override_approval, release_park
+    from synlynk.quota_parks import (
+        DEFAULT_GATEWAY,
+        DEFAULT_TRACK,
+        authorize_park_override,
+        consume_park_override_ticket,
+        park_override_scope,
+        release_park,
+    )
+
+    # Resolve once. Omitted flags mean "this harness's default route", never
+    # "every route": `release_park` treats None as a wildcard, and a
+    # route-scoped approval must not reach it as one.
+    route_gateway = gateway or DEFAULT_GATEWAY
+    route_track = track or DEFAULT_TRACK
+    scope = park_override_scope(harness, route_gateway, route_track)
 
     conn = _pkg("_get_db")()
     try:
-        allowed, reason = consume_park_override_approval(
+        ticket, reason = authorize_park_override(
             conn,
             harness,
-            gateway=gateway or "native",
-            track=track or "default",
+            gateway=route_gateway,
+            track=route_track,
             approval_ref=approval_ref,
         )
-        if not allowed:
+        if ticket is None:
             print(f"  ✗ {reason}")
             return 2
-        released = release_park(
-            conn, harness, gateway=gateway, track=track, kind=kind,
-            released_by="operator",
-        )
+        try:
+            released = release_park(
+                conn, harness,
+                gateway=route_gateway,          # concrete, same key as `scope`
+                track=route_track,              # concrete, same key as `scope`
+                kind=kind,
+                released_by="operator",
+                commit=False,
+            )
+            if not released:
+                conn.rollback()                 # approval stays unspent
+            else:
+                consume_park_override_ticket(ticket)
+                conn.commit()
+        except Exception:
+            conn.rollback()                     # approval stays unspent
+            raise
     finally:
         conn.close()
     if released:
-        print(f"  ✓ {harness}: released {released} park(s)  [{reason}]")
+        print(f"  ✓ {scope}: released {released} park(s)  [{reason}]")
         return 0
-    print(f"  {harness} is not parked (nothing to release)")
+    print(f"  {scope} is not parked (nothing to release; approval not spent)")
     return 1
 ```
+
+Three things this shape gets right, each with a test in Step 2:
+
+- **One concrete key for both halves.** `route_gateway` / `route_track` are computed before anything else and handed unchanged to `park_override_scope` *and* to `release_park`. Omitting `--gateway` and `--track` therefore means "the default route", not "every route": a park on a sibling track survives (`test_omitted_gateway_and_track_leave_sibling_parks_intact`). An operator clearing several routes runs `unpark` once per route, as listed by `synlynk quota parks` — with one approval each, which is the point.
+- **Atomic.** The release runs with `commit=False` and the approval is spent only after a non-zero `rowcount`, inside the same transaction. A release that matches nothing rolls back and leaves the ticket `resolved`, so the operator can correct the route and try again without re-asking the owner (`test_a_failed_or_empty_release_does_not_spend_the_approval`).
+- **`kind` narrows, never widens.** It is an extra `AND`, so passing it can only match fewer rows than the route key already allows.
 
 - [ ] **Step 5: Add the subparsers**
 
@@ -3730,10 +3876,11 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 ## Handover to P1 (no issue filed by this slice)
 
-The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these two items into it verbatim; do not file them from inside this slice:
+The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these three items into it verbatim; do not file them from inside this slice:
 
 1. **Show-cause completion.** P0 shipped the cause on `synlynk jobs` and `synlynk status` (plus the new `synlynk quota parks`). Decision 7 also names `synlynk quota`'s own output, `synlynk doctor` and the daily summary, and the `synlynk logs --job` fallback to the main workspace log directory — the last of which is *why* the 2026-12-30 cause was invisible after the worktree was pruned, so it is the highest-value item of the four.
 2. **`sentinel.py`'s independent handling.** Its own `_force_exhaust_quota` call site (line ~1262) still zeroes the 5h window on its separate QUOTA_EXHAUSTED detection rather than classifying and parking. Worth routing through `quota_classifier` for consistency.
+3. **Durable DAG node state, and a readiness cadence.** `LaunchDAG` is in-memory and `cmd_run_dag` makes one readiness pass per invocation, so P0 derives the `quota_parked:` block from the ledger each pass rather than storing it (plan L1/L2), and a park that expires between invocations has no effect until the command runs again. Two things P1 may want, neither assumed by P0: persisting node state (which would also make `retry_count` meaningful across runs — it resets today for every failure reason, not just parks), and a recurring readiness cadence so a reset takes effect without an operator re-running the command. Both are deliberately outside P0's "classify, back off, show the cause" scope.
 
 ---
 
@@ -3749,18 +3896,23 @@ Concretely, after Task 7, this sequence must hold on a scratch workspace:
 4. `synlynk dispatch grok --task ... --force-harness` does **not** start a job; it queues with `blocked_reason=quota_parked:balance`, and `synlynk jobs --all` prints that reason plus the `synlynk quota parks` pointer under the job.
 5. Repeating step 4 twice more still queues and never spawns — one rejection does not buy three attempts, and the park's `rejections:` count is the single shared counter.
 6. `synlynk dispatch grok --task ... --override-quota-park <ref>` is **refused** with no resolved owner approval, and an approval ticket is opened. With a resolved approval it starts, and the approval is consumed — a second override needs a second approval.
-7. `synlynk quota unpark grok --approval-ref <resolved-approval>` clears it and the next ordinary dispatch runs; without `--approval-ref` it is refused.
+7. `synlynk quota unpark grok --approval-ref <resolved-approval>` clears it and the next ordinary dispatch runs; without `--approval-ref` it is refused. With `--gateway`/`--track` omitted it clears only the default route — a park listed by `synlynk quota parks` on a sibling track or gateway is still there afterwards. Run against a harness with no active park, it reports "nothing to release" and the approval is still `resolved`, i.e. reusable.
 8. A Claude job ending with a monthly spend limit parks for ~30 days, **not** 5 hours.
 9. An Agy job rejected on the `claude_proxy` track parks only that route: an Agy dispatch on a Gemini model still runs.
+10. **The DAG defers rather than storms, and resumes.** With every failover route parked, `synlynk run --dag --unattended` reports the node deferred and dispatches nothing; running it again — a second invocation, since one run makes one readiness pass — reports the same thing, with no attempt spent. After `synlynk quota unpark` on one of those routes (or after its reset passes), the next invocation of the same command dispatches the node on **that** route, not on the one that was refused.
+11. **An override does not unblock the DAG.** While a route is parked, `synlynk dispatch <harness> --task ... --override-quota-park <ref>` starts that one job, and `synlynk quota parks` still lists the park afterwards; a DAG node blocked on the same route is still reported deferred by the next `synlynk run --dag --unattended`. Only `quota unpark` or the reset changes that.
 
 This is a manual acceptance walk-through, not an automated test — the automated equivalent (replaying every recorded failure end-to-end through dispatch) is the P2 chaos-fixtures item and is explicitly out of this plan.
 
 ## Risks
 
 - **A signature table is a maintenance surface.** Decision 3A names this cost openly. P0 contains it by making an unmatched rejection classify as `unknown` with a one-hour park rather than falling through as healthy: a drifted provider message degrades to a conservative park, not to a retry storm.
-- **A wrong park blocks real work.** Mitigated three ways: `synlynk quota parks` makes every park visible with its evidence job, `synlynk status` surfaces it unprompted, and both the `unpark` and the dispatch override clear one — each requiring a resolved owner approval that is consumed on use, so no agent can self-grant its way past a park and every exercise leaves an auditable ticket (the audit requirement gh:#1992 records for the host-auth fallback).
+- **A wrong park blocks real work.** Mitigated three ways: `synlynk quota parks` makes every park visible with its evidence job, `synlynk status` surfaces it unprompted, and two different owner-approved exits exist — `quota unpark` clears the park, and the dispatch override admits one job without clearing it (L5). Both require a resolved owner approval that is consumed on use, so no agent can self-grant its way past a park and every exercise leaves an auditable ticket (the audit requirement gh:#1992 records for the host-auth fallback). `unpark` consumes its approval only once the release has actually matched a row, so a mistyped route costs nothing and the operator can retry without re-asking the owner.
+- **An over-broad unpark would be worse than the park.** `release_park`'s `gateway=None`/`track=None` wildcards exist at the accessor level, so a caller that forwarded an omitted CLI flag straight through would clear sibling tracks and gateways under an approval granted for one route. `cmd_quota_unpark` resolves the route to concrete values once and uses that same key for both the authorisation and the release; `test_omitted_gateway_and_track_leave_sibling_parks_intact` is the regression test. Any future authorised caller of `release_park` must do the same — the wildcard is for internal/automatic releases only.
 - **The approval path adds a human round-trip to a blocked dispatch.** That is the intended cost: #6366 Decision 4 and the Invariants policy both put spend-bearing exceptions through the owner. The refusal is immediate and files the ticket itself, so the operator is never left guessing what to approve.
 - **Park scope could still be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, gateway, track)` and the route is resolved from the dispatched model (or the job's own `cost_entries` row), so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts behind one gateway on one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
 - **`_log_is_provider_quota_exhausted` now matches more text than before.** It delegates to the classifier, which includes `auth` and `burst` signatures the old three-phrase check did not. Task 3's back-compat test pins the original Agy phrases; before merging, run `grep -rn "_log_is_provider_quota_exhausted" synlynk/ tests/` and check nothing else keys off that boolean expecting the narrow behaviour.
-- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`, which puts the node into a `blocked` state the DAG has no exit from today. The exit is Step 5's `recheck_quota_blocked_nodes`, called from `get_ready_nodes`: **Steps 4 and 5 must ship together**, since Step 4 alone converts a retry storm into a permanent block. `tests/test_quota_park_retry_budget.py` must confirm both halves — the node blocks with a clear error instead of looping, *and* it becomes dispatchable again with an unchanged retry count once the park clears (there is no separate launch_dag suite).
+- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`, which puts the node into a `blocked` state the DAG has no exit from today. The exit is Step 5's `reconcile_quota_parks`, called from `get_ready_nodes`: **Steps 4, 5 and 6 must ship in the same commit**, since Step 4 alone converts a retry storm into a permanent block. `tests/test_quota_park_retry_budget.py` must confirm every half — the node blocks with a clear error instead of looping, it becomes dispatchable again with an unchanged retry count once *any* route in its failover set clears, and an admission-time re-park blocks it without spending a retry (there is no separate launch_dag suite).
+- **The DAG's node state is not durable, and this plan leans on that rather than fixing it.** `LaunchDAG` keeps nodes in memory and `cmd_run_dag` rebuilds them from `stories` each invocation, so the block is *derived from the ledger* on every readiness pass instead of stored (L1). Two consequences worth stating: a node's `retry_count` already resets across invocations today, for every failure reason and not just parks, so "the park preserved the budget" is only observable within one run; and the apply direction now runs on every readiness pass, which makes a node whose route is parked visibly `blocked` even if it never ran. Both are deliberate. Making DAG node state durable is a larger change than P0 and **this slice files no follow-up issue for it** — it is recorded in "Handover to P1" with the rest.
+- **The one readiness trigger is only as frequent as its caller.** `synlynk run --dag --unattended` makes one pass and returns; no daemon drives it. A park that expires between invocations therefore has no effect until something runs that command again. P0 accepts that: the ledger holds the truth, every surface shows the park and its next eligible time (Task 6), and the first pass after the reset revives the node. Adding a scheduler is out of scope and is not a hidden prerequisite — nothing in this plan assumes a tick that does not exist.
 - **Migration 67 lands while the drift warning already fires** for versions 44 and 52 (`name mismatch` on this workspace's `state.db`). That is pre-existing (see gh:#6365's repair path) and unrelated; do not try to fix it inside this slice, but do confirm migration 67 records as `harness_parks` with no new mismatch.
