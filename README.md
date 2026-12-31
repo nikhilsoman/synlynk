@@ -41,17 +41,19 @@ synlynk init --wizard
 synlynk scan
 
 # 3. Preview a dispatch (safe: no job or worktree is created)
-synlynk dispatch auto --as-agent dev \
+synlynk dispatch auto \
   --task "Add a health-check command and tests" --dry-run
 
 # 4. Run it, then inspect the result
-synlynk dispatch auto --as-agent dev \
+synlynk dispatch auto \
   --task "Add a health-check command and tests"
 synlynk jobs
 synlynk status
 ```
 
 The dispatch creates an isolated worktree, injects the relevant project context, records cost and lifecycle events, and leaves the final verification trail in the job log. Run `synlynk logs --job <job-id>` to follow a job in detail.
+
+Synlynk infers a role for each task, so the quickstart needs no setup beyond initialization. Workspace agents — persistent role identities with their own charter — are opt-in rather than created for you, and dispatching under one is a later step; see the [agent and harness glossary](docs/glossary-agent-vs-harness.md).
 
 ## Command reference
 
