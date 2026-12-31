@@ -43,17 +43,30 @@ synlynk init --wizard
 synlynk scan
 
 # 3. Preview a dispatch (safe: no job or worktree is created)
-synlynk dispatch auto --as-agent dev \
-  --task "Add a health-check command and tests" --dry-run
+TASK="Add a health-check command and tests"
+synlynk dispatch auto --task "$TASK" --dry-run
 
-# 4. Run it, then inspect the result
-synlynk dispatch auto --as-agent dev \
-  --task "Add a health-check command and tests"
+# 4. Put the task under governance: an executing dispatch must be linked to a
+#    story whose goal is placed on the roadmap
+GOAL_ID=$(synlynk goal create --outcome "$TASK" \
+  --criterion "the health-check command runs" | grep -o 'goal-[0-9a-f]*')
+synlynk roadmap add --version v0.1.0 --title "Quickstart arc"
+synlynk roadmap add --version v0.1.0 \
+  --phase-title "Quickstart phase" --goal-id "$GOAL_ID"
+STORY_ID=$(synlynk story create --title "$TASK" | grep -o 'story-[0-9a-f]*')
+synlynk goal link "$STORY_ID" --goal "$GOAL_ID"
+
+# 5. Run it, then inspect the result
+synlynk dispatch auto --task "$TASK" --story "$STORY_ID"
 synlynk jobs
 synlynk status
 ```
 
 The dispatch creates an isolated worktree, injects the relevant project context, records cost and lifecycle events, and leaves the final verification trail in the job log. Run `synlynk logs --job <job-id>` to follow a job in detail.
+
+Synlynk infers a role for each task, so no agent has to be named. Workspace agents — persistent role identities with their own charter — are opt-in rather than created for you, and dispatching under one is a later step; see the [agent and harness glossary](docs/glossary-agent-vs-harness.md).
+
+Step 4 exists because step 5 executes rather than previews, and an executing dispatch is governed: without a `--story` whose goal sits on the roadmap it is refused with "not linked to a GOVERNS story". The `--dry-run` preview in step 3 needs none of that setup.
 
 ## Command reference
 
