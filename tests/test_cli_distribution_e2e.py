@@ -185,7 +185,7 @@ def test_wheel_build_and_cli_endpoints_e2e(tmp_path):
     # 1. synlynk --version
     res_ver = subprocess.run([str(synlynk_exe), "--version"], capture_output=True, text=True)
     assert res_ver.returncode == 0
-    assert VERSION in res_ver.stdout
+    assert res_ver.stdout.strip() == f"synlynk {(workspace_root / 'VERSION').read_text().strip()}"
 
     # 2. synlynk --help
     res_help = subprocess.run([str(synlynk_exe), "--help"], capture_output=True, text=True)
