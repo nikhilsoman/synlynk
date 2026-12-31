@@ -2511,7 +2511,7 @@ write-capable open. `synlynk/__init__.py:_get_db` (line 530) takes
 `read_only: bool = False`, and the two branches of its inner `_connect` are
 materially different:
 
-| | `_get_db()` (write-capable, lines 632-694) | `_get_db(read_only=True)` (lines 594-631) |
+| | `_get_db()` (write-capable: the `else` path of `_connect`, lines 633-696) | `_get_db(read_only=True)` (the `if read_only:` branch of `_connect`, lines 598-632) |
 |---|---|---|
 | Write reservation | `conn.execute("BEGIN IMMEDIATE")` then `ROLLBACK` at line 664, **before** WAL setup or migrations, so every open contends for the writer | none — opened through SQLite's read-only URI (`mode=ro&immutable=1`, or a consistent in-memory `backup()` snapshot taken through `mode=ro` when a non-empty `-wal` sidecar exists) |
 | Directory / file creation | `os.makedirs` + `_check_write_capability` probe | skipped |
