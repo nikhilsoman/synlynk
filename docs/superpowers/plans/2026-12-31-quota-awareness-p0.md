@@ -152,13 +152,13 @@ assign the answer or withhold the node — none may test it and discard it.
 A node that no eligible route can carry is simply **absent from this pass's
 yielded list**. Its status is left exactly as the readiness walk found it; no
 `blocked` status is written, so no lift, revival or unblock edge exists or is
-needed. Recovery is re-evaluation against the ledger, and it has exactly two
-existing carriers, neither of them new state: within a running process, the next
-readiness pass on the same `LaunchDAG` (reached by the walk's existing lease
-reclaim, `launch_dag.py:217-221`, which is also the only reader of a deferred
-node's `failed_harnesses` — see Task 5, "Where the retry history lives"); across
-processes, the next invocation rebuilding the node from `stories` with a clean
-budget (R1). That is the *entire* recovery mechanism.
+needed. Recovery has exactly **one** carrier, and it is not new state: the
+current pass **ends** with the explicit `quota_parked: … next eligible <T>`
+cause, and the **next invocation** re-reads the ledger and builds a fresh node
+from `stories` with a clean budget (R1, R2). That is the *entire* recovery
+mechanism. The command makes one readiness pass and returns, so nothing
+continues a deferred node within the same process and no failed-route history
+outlives the pass that produced it.
 
 Selection is an optimisation that keeps a refused launch from being attempted at
 all. The authority is `provider_pool_preflight` (Task 4), which re-reads the
