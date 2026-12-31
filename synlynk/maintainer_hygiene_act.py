@@ -147,7 +147,7 @@ def run_hygiene_act(
         elif not evidence["ancestor"]:
             # The ancestry gate excludes every tip that would need an archive.
             audit(item, "not_ancestor")
-        elif not (exact or named):
+        elif not exact:
             audit(item, "no_merged_pr")
         elif len(candidates) >= MAX_DELETIONS:
             audit(item, "run_limit")
