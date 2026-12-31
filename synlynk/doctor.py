@@ -69,6 +69,48 @@ class FixPlan:
     message: str
 
 
+def _workspace_is_fresh() -> bool:
+    """Whether this workspace has no dispatch history yet.
+
+    Several checks report things that are simply *not set up yet* right after
+    `synlynk init` — no identity key, no role GitHub Apps, no `.agents/`
+    profiles, no harness fences. On a workspace that has actually been used,
+    the same findings are real gaps worth warning about, so freshness is
+    decided from recorded history (exec telemetry, dispatched jobs, or cost
+    rows) rather than from the absence of the thing being checked.
+    """
+    if not os.path.isdir(".synlynk"):
+        return False
+    if os.path.exists(os.path.join(".synlynk", "telemetry.json")):
+        return False
+    try:
+        conn = _pkg("_get_db")(read_only=True)
+    except Exception:
+        # No readable graph yet: nothing has been dispatched through it.
+        return True
+    try:
+        for table in ("daemon_jobs", "cost_entries"):
+            try:
+                row = conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+            except Exception:
+                continue
+            if row:
+                return False
+        return True
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def _fresh_workspace_status(status: str) -> str:
+    """Downgrade an expected-on-a-fresh-workspace warning to informational."""
+    if status == "warn" and _workspace_is_fresh():
+        return "info"
+    return status
+
+
 def _hc_python_version() -> HealthCheck:
     import sys
 
@@ -226,7 +268,8 @@ def _hc_identity_slug() -> HealthCheck:
     except (OSError, json.JSONDecodeError):
         return HealthCheck("identity_slug", "fail", f"Cannot read {path}")
     if not isinstance(data.get("identity_slug"), str) or not data["identity_slug"].strip():
-        return HealthCheck("identity_slug", "warn", "identity_slug is required for workspace add-repo; dispatch will use the repository fallback",
+        return HealthCheck("identity_slug", _fresh_workspace_status("warn"),
+                           "identity_slug is required for workspace add-repo; dispatch will use the repository fallback",
                            fix="Set identity_slug in .synlynk/workspace.json")
     return HealthCheck("identity_slug", "ok", f"product identity configured: {data['identity_slug']}")
 
@@ -784,7 +827,7 @@ def _hc_identity_key() -> HealthCheck:
         )
     return HealthCheck(
         "identity_key",
-        "warn",
+        _fresh_workspace_status("warn"),
         "No identity key — capability ratings will be unsigned",
         fix="Run: synlynk identity init",
     )
@@ -827,7 +870,7 @@ def _hc_identity_roles() -> HealthCheck:
         return HealthCheck("identity_roles", "ok", f"All declared roles provisioned ({', '.join(roles)})")
     return HealthCheck(
         "identity_roles",
-        "warn",
+        _fresh_workspace_status("warn"),
         f"Missing GitHub App identity for role(s): {', '.join(missing)}",
         fix=f"Run: synlynk identity init --role {missing[0]}" + (
             f" (and {len(missing) - 1} more)" if len(missing) > 1 else ""
@@ -883,7 +926,7 @@ def _hc_agent_profiles() -> HealthCheck:
         return HealthCheck("agent_profiles", "ok", f"Agent profiles present: {', '.join(sorted(slots))}")
     return HealthCheck(
         "agent_profiles",
-        "warn",
+        _fresh_workspace_status("warn"),
         f"Missing .agents/ profiles: {', '.join(missing)}",
         fix=f"Run: synlynk agent configure <name> — for: {', '.join(missing)}",
     )
@@ -1765,7 +1808,7 @@ def _hc_fleet_parity() -> HealthCheck:
         return HealthCheck("fleet_parity", "ok", res.get("message", "Full parity active"))
     return HealthCheck(
         "fleet_parity",
-        "warn",
+        _fresh_workspace_status("warn"),
         res.get("message", "Drift detected"),
         fix=res.get("remediation", "Run `synlynk heal --parity`"),
     )
@@ -2143,7 +2186,12 @@ HEALTH_CHECKS = [
 
 
 def _print_health_check_report(checks: _List) -> bool:
-    _STATUS_ICON = {"ok": f"{_GREEN}✓{_RESET}", "warn": f"{_YELLOW}⚠{_RESET}", "fail": f"\033[31m✗{_RESET}"}
+    _STATUS_ICON = {
+        "ok": f"{_GREEN}✓{_RESET}",
+        "info": f"{_DIM}ℹ{_RESET}",
+        "warn": f"{_YELLOW}⚠{_RESET}",
+        "fail": f"\033[31m✗{_RESET}",
+    }
 
     results = [fn() for fn in checks]
     failed = [r for r in results if r.status == "fail"]

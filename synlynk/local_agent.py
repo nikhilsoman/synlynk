@@ -630,13 +630,13 @@ def _sign_resume_authorization(authorization: dict) -> str:
 
 
 def _write_resumed_local_pilot_config(repo_root: str) -> None:
-    from synlynk import _write_json_atomic
+    from synlynk import _write_workspace_json
 
     workspace, settings = _load_workspace_local_pilot(repo_root)
     settings.update({"enabled": True, "share": _RESUME_SHARE, "max_concurrent": _RESUME_CONCURRENCY})
     settings.pop("pause_reason", None)
     workspace["local_pilot"] = settings
-    _write_json_atomic(os.path.join(repo_root, ".synlynk", "workspace.json"), workspace)
+    _write_workspace_json(os.path.join(repo_root, ".synlynk", "workspace.json"), workspace)
 
 
 def resume_local_pilot(
@@ -708,12 +708,12 @@ def resume_local_pilot(
 
 
 def _write_disabled_local_pilot_config(repo_root: str, reason: str) -> None:
-    from synlynk import _write_json_atomic
+    from synlynk import _write_workspace_json
 
     workspace, settings = _load_workspace_local_pilot(repo_root)
     settings.update({"enabled": False, "pause_reason": reason})
     workspace["local_pilot"] = settings
-    _write_json_atomic(os.path.join(repo_root, ".synlynk", "workspace.json"), workspace)
+    _write_workspace_json(os.path.join(repo_root, ".synlynk", "workspace.json"), workspace)
 
 
 def render_local_pilot_resume_preflight(preflight: dict) -> str:

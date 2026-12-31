@@ -8742,7 +8742,12 @@ def test_hc_identity_key_ok(tmp_path, monkeypatch):
 
 def test_hc_identity_key_warn_missing(monkeypatch):
     import synlynk
+    from synlynk import doctor
     import unittest.mock as _mock
+    # A missing identity key is a warning on a workspace that has history; on a
+    # never-dispatched one it is reported as informational instead (see
+    # tests/test_doctor_fresh_init.py).
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     with _mock.patch("synlynk.os.path.exists", return_value=False):
         result = synlynk._hc_identity_key()
     assert result.status == "warn"
@@ -8764,6 +8769,10 @@ def test_hc_agent_profiles_ok(tmp_path, monkeypatch):
 
 def test_hc_agent_profiles_warn_missing(tmp_path, monkeypatch):
     import synlynk, os, json
+    from synlynk import doctor
+    # Warning level applies to a workspace with history; a fresh one reports it
+    # as informational (see tests/test_doctor_fresh_init.py).
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     monkeypatch.chdir(tmp_path)
     os.makedirs(tmp_path / ".synlynk")
     os.makedirs(tmp_path / ".agents")

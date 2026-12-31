@@ -9,8 +9,12 @@ def test_hc_identity_roles_warns_on_missing_provisioning(tmp_path, monkeypatch):
     (tmp_path / ".synlynk").mkdir()
     (tmp_path / ".synlynk" / "roles.yaml").write_text("roles:\n  - dev\n  - qa\n")
 
+    from synlynk import doctor
     from synlynk.doctor import _hc_identity_roles
 
+    # Warning level applies to a workspace that has history; a never-dispatched
+    # one reports it as informational (see tests/test_doctor_fresh_init.py).
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     result = _hc_identity_roles()
     assert result.status == "warn"
     assert "dev" in result.message and "qa" in result.message
@@ -69,7 +73,9 @@ def test_hc_identity_roles_accepts_nested_app_material(tmp_path, monkeypatch):
     (app_dir / "dev.app.json").write_text("{}")
     _durable_agent(monkeypatch)
 
+    from synlynk import doctor
     from synlynk.doctor import _hc_identity_roles
 
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     result = _hc_identity_roles()
     assert result.status == "warn"
