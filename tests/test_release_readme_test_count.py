@@ -36,7 +36,7 @@ def _init_check_docs_repo(root, stored_count: int = 41):
 <!-- test-count:end -->
 
 ```bash
-pipx install synlynk
+curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh
 ```
 
 """

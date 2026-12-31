@@ -163,8 +163,9 @@ def test_multi_user_tmp_isolation(tmp_path, monkeypatch):
 
 
 @pytest.mark.e2e
-def test_wheel_build_and_cli_endpoints_e2e(tmp_path):
+def test_wheel_build_and_cli_endpoints_e2e(tmp_path, monkeypatch):
     """Builds a real wheel, installs it in a clean venv, and exercises primary CLI endpoints."""
+    monkeypatch.delenv("PYTHONPATH", raising=False)
     workspace_root = Path(__file__).resolve().parent.parent
     wheel_dir = tmp_path / "wheel_dist"
     wheel_dir.mkdir()
@@ -179,13 +180,13 @@ def test_wheel_build_and_cli_endpoints_e2e(tmp_path):
     synlynk_exe = venv_dir / "bin" / "synlynk"
 
     # Install the built wheel
-    subprocess.run([str(pip_exe), "install", str(wheel_path)], check=True)
+    subprocess.run([str(pip_exe), "install", str(wheel_path)], cwd=tmp_path, check=True)
     assert synlynk_exe.exists(), f"Entrypoint {synlynk_exe} was not created"
 
     # 1. synlynk --version
     res_ver = subprocess.run([str(synlynk_exe), "--version"], capture_output=True, text=True)
     assert res_ver.returncode == 0
-    assert VERSION in res_ver.stdout
+    assert res_ver.stdout.strip() == f"synlynk {(workspace_root / 'VERSION').read_text().strip()}"
 
     # 2. synlynk --help
     res_help = subprocess.run([str(synlynk_exe), "--help"], capture_output=True, text=True)

@@ -1,7 +1,6 @@
 #!/bin/sh
 set -e
 
-CANONICAL_SPEC=${SYNLYNK_INSTALL_SPEC:-"git+https://github.com/nikhilsoman/synlynk.git"}
 INSTALL_DIR=${SYNLYNK_HOME:-"$HOME/.synlynk"}
 BIN_DIR="$HOME/.local/bin"
 
@@ -46,6 +45,16 @@ if [ "$PY_MAJOR" -ne 3 ] || [ "$PY_MINOR" -lt 10 ]; then
     exit 1
 fi
 
+CANONICAL_SPEC=${SYNLYNK_INSTALL_SPEC:-}
+if [ -z "$CANONICAL_SPEC" ]; then
+    RELEASE_VERSION=$(curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/VERSION)
+    if ! printf '%s\n' "$RELEASE_VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+        echo "Error: expected a release version in VERSION." >&2
+        exit 1
+    fi
+    CANONICAL_SPEC="git+https://github.com/nikhilsoman/synlynk.git@v$RELEASE_VERSION"
+fi
+
 METHOD="unknown"
 
 # Tier 1: uv
@@ -76,13 +85,6 @@ else
 fi
 
 echo "  ✓ Installed synlynk via tier: $METHOD"
-
-# VERSION is the repository source of truth; report installed metadata without
-# carrying a second hand-edited version in this installer.
-INSTALLED_VERSION=$(python3 -c 'from importlib.metadata import version; print(version("synlynk"))' 2>/dev/null || true)
-if [ -n "$INSTALLED_VERSION" ]; then
-    echo "  ✓ Installed synlynk v$INSTALLED_VERSION"
-fi
 
 # Health check & PATH precedence audit.
 RESOLVED_BIN=$(command -v synlynk 2>/dev/null || true)
