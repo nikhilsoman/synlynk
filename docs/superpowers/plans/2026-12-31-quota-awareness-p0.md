@@ -201,8 +201,10 @@ Pinned, so the failure handler has one evaluation order:
      `quota_parked:` cause on `node.error`, charge **nothing further** (the one
      retry from step 2 stands, and no second increment happens), write **no**
      park-derived status (no `blocked`, no `failed` — R4), and return `False`.
-     The next invocation rebuilds the node and re-resolves against the ledger,
-     using the failure history from step 2.
+     The pass ends there. The next invocation rebuilds the node from `stories`
+     and re-resolves against the ledger as a **fresh start** with normal
+     routing — step 2's history does not cross that boundary in P0 (owner
+     decision, 2026-12-31; see R7's persisted-retry-history row).
 
 A real failure therefore charges **exactly one** retry and keeps its history in
 both branches of step 3; the all-parked branch differs only in that no follow-up
@@ -212,7 +214,7 @@ is dispatched this pass. The charge-nothing edge is the *preflight refusal*
 ### R7. Deferred to P1 (not built, not assumed, nothing here depends on them)
 
 The earlier draft of this plan grew a durable node lifecycle around the park.
-That lifecycle is removed; these four mechanics belong to a separate P1 story and
+That lifecycle is removed; these five mechanics belong to a separate P1 story and
 **no part of P0 assumes any of them exists**:
 
 | Mechanic | What it was | Why it is not P0 |
@@ -221,8 +223,9 @@ That lifecycle is removed; these four mechanics belong to a separate P1 story an
 | **Lease-token admission** | `admit_claimed_node` / `_defer_claimed_node` re-validating the exact route under a current lease token, as one guarded transition | With no deferral written at admission there is no transition to guard. `provider_pool_preflight` is the uncached authority (R4). |
 | **Per-route capacity arbitration** | a cap on concurrent launches targeting one `(harness, gateway, track)` route, and a `_select_and_admit` capacity owner to enforce it | P0 does not need a rate limit to stop a retry storm: nothing selects a parked route, and preflight refuses anything that reaches it. A route cap becomes useful once P1's pool model lands. |
 | **Recurring readiness trigger** | a daemon or cadence re-running the readiness pass so a reset takes effect without an operator re-running the command | P0's recovery unit is the invocation (R2). Adding a scheduler is strictly larger than "classify, back off, show the cause". |
+| **Persisted cross-invocation retry history** | `retry_count` and `failed_harnesses` durably stored per node, so a deferred attempt resumes on a later invocation with its budget and failed-route history intact — the mechanic that would require blocked-node revival, lease-token admission, per-route capacity arbitration and a recurring readiness trigger to be useful at all | Owner decision, 2026-12-31 (round 10): **dropped from P0.** There is no `dag_nodes` table and no accessor that writes one; `cmd_run_dag` builds a fresh `LaunchDAG` and `build_from_stories` constructs every node with `retry_count=0` and `failed_harnesses=[]`. P0 therefore does **not** carry retry count or failed-route history across invocations, and asserts nothing that depends on it. |
 
-File these four as one P1 story off #6400 when that phase opens; this slice files
+File these five as one P1 story off #6400 when that phase opens; this slice files
 no issue for them.
 
 ---
@@ -2666,22 +2669,18 @@ Four details the handlers must get right:
   `not in` guard already makes the append idempotent). The charge-nothing edge
   is the *preflight refusal* (R3/R4) — a launch that never happened — not this
   one.
-- **Keep the history and use it.** `failed_harnesses` now carries the harness
-  that just failed, so the next readiness pass's search starts from loop 1 with
-  that route already excluded, rather than re-offering it. The consumer is named
-  exactly in "Where the retry history lives, and who reads it on recovery" below;
-  round 8's looser phrase "the next invocation" is wrong for this field and is
-  corrected there.
+- **Record the history.** `failed_harnesses` now carries the harness that just
+  failed, exactly as today. Its lifetime is the `LaunchDAG` instance and P0
+  asserts nothing beyond that — see "Where the retry history lives, and how far
+  P0 carries it" below.
 - **Write no status, and leave the lease alone.** Do not call `advance_node`,
   `escalate_node` or any `blocked`/`failed` transition here (R4). The node keeps
   the status it already had — in particular it is **not** set to `ready`, since
   no follow-up route was assigned, and `lease_token`/`lease_expires` are **not**
-  cleared the way the failover path clears them. A node whose job just failed is
-  `running`; the readiness walk's existing lease reclaim
-  (`launch_dag.py:217-221`) promotes it back to `ready` when its lease expires,
-  and `cmd_run_dag` rebuilds it from `stories` on the next invocation regardless
-  (R1). That is the whole of the recovery path, and it is why no lift phase
-  exists.
+  cleared the way the failover path clears them — P0 writes nothing here, in
+  either direction. The pass simply ends with the cause recorded. Recovery is
+  `cmd_run_dag` rebuilding the node from `stories` on the next invocation (R1),
+  which is why no lift phase and no revival edge exist.
 - **`return False` is correct**: `handle_job_outcome`'s contract is "True if the
   node was failed over for re-dispatch", and this node is not being
   re-dispatched.
@@ -2690,38 +2689,35 @@ The cause text comes from `_quota_park_cause` over the cached records (above), s
 the handler reports the same reset time the search just used and performs no
 second ledger read.
 
-**Where the retry history lives, and who reads it on recovery.** Round 9's second
-finding is correct that round 8 named no consumer; the source read in
-`launch_dag.py` is this, and nothing else:
+**Where the retry history lives, and how far P0 carries it.** Owner decision,
+2026-12-31 (round 10): **cross-invocation retry parity is dropped from P0.** The
+P0 contract is exactly this, and nothing more:
 
-| | Source | Lifetime | Who reads it after a deferral |
-|---|---|---|---|
-| **Ordinary retry history** — `retry_count`, `failed_harnesses` | the live `DAGNode` dataclass fields (`launch_dag.py:125-127`), mutated in place by step 2 of this handler | **the `LaunchDAG` instance only.** `LaunchDAG.__init__` (line 134) holds just `self.nodes`; there is no `dag_nodes` table in `db_schema.py` or in any migration, and no accessor writes one | the **next readiness pass on that same `LaunchDAG`** — `get_ready_nodes()`, whose Step 5 failover search passes `node.failed_harnesses` straight into `_next_failover_harness`, which excludes them in loop 1 |
-| **Park state** | `harness_parks` (Task 2) | durable, pass-local on read (R2) | every pass, re-read — this is the only durable half, and it stays that way |
+- A real failure is recorded and charged **exactly once**, in the existing
+  attempt lifecycle (`handle_job_outcome`), whether or not a follow-up route is
+  eligible.
+- If every route is parked, the pass **ends** with the explicit
+  `quota_parked: … until T` cause on `node.error` and consumes **no extra
+  retry**.
+- When the park expires, the **next invocation** treats the node as a fresh
+  start with normal routing.
 
-So the recovery unit for a *deferred* failure is the **next readiness pass of the
-running process**, not the next OS invocation. The chain is already in the code
-and this task adds no state to it: the handler leaves the node `running` with its
-lease intact, the walk's existing reclaim (`launch_dag.py:217-221`) promotes it
-back to `ready` once `lease_expires` passes, and that pass's Step 5 resolve finds
-`node.harness` still parked, searches failover over the history step 2 just
-recorded, and assigns the first eligible route. **That is the existing ordered
-failover path** — the same `_failover_candidates` order, with the failed route
-excluded by loop 1 and any parked route skipped by `is_parked`. A pending retry
-takes no new path of its own.
+| | Source | Lifetime |
+|---|---|---|
+| **Ordinary retry history** — `retry_count`, `failed_harnesses` | the live `DAGNode` dataclass fields (`launch_dag.py:125-127`), mutated in place by step 2 of this handler | **the `LaunchDAG` instance only.** `LaunchDAG.__init__` (line 134) holds just `self.nodes`; there is no `dag_nodes` table in `db_schema.py` or in any migration, and no accessor writes one |
+| **Park state** | `harness_parks` (Task 2) | durable, pass-local on read (R2) — the only durable half, and it stays that way |
 
-Across a **process boundary** the history is gone by construction, and that is
-the correct answer rather than a gap: `cmd_run_dag` builds a fresh `LaunchDAG()`
-(line 466) and `build_from_stories` (line 137) constructs every `DAGNode` with
-`retry_count=0`, `failed_harnesses=[]` and a `harness` recomputed by
-`resolve_capable_dispatch_harness` (lines 141-152). Nothing durable claims
-otherwise, so a new invocation legitimately starts with a clean budget on the
-default route — the park ledger is the only thing that carries over, which is
-precisely R1. Matrix row 3 is the test of that rebuild path; matrix row 4's
-continuation is the test of the in-process pass path, because that is the only
-place the history exists to be read. Do **not** add persistence for
-`retry_count`/`failed_harnesses` to close this: a durable node lifecycle is R7's
-P1 deferral.
+**Retry count and failed-route history are not carried across invocations in
+P0.** `cmd_run_dag` builds a fresh `LaunchDAG()` (line 466) and
+`build_from_stories` (line 137) constructs every `DAGNode` with `retry_count=0`,
+`failed_harnesses=[]` and a `harness` recomputed by
+`resolve_capable_dispatch_harness` (lines 141-152). A new invocation therefore
+legitimately starts with a clean budget on the default route — the park ledger is
+the only thing that carries over, which is precisely R1. Matrix row 3 is the test
+of that rebuild path. Do **not** add persistence for
+`retry_count`/`failed_harnesses` to close this, and do **not** assert parity
+between an immediate and a later-invocation retry: persisted cross-invocation
+retry history is a named R7 P1 deferral.
 
 - [ ] **Step 5: One readiness result per pass — keep, re-point or withhold**
 
@@ -2847,8 +2843,8 @@ only where an owner decision in #6366 or #6400 is broken.
 |---|---|---|---|
 | 1 | Sibling eligible | `test_a_parked_route_fails_over_to_an_eligible_sibling` | `get_ready_nodes()` yields the node with `node.harness` **assigned** to the eligible sibling; the parked route is not in `failed_harnesses`; `retry_count == 0`. |
 | 2 | All parked, zero launches, cause reported by the command | `test_every_route_parked_defers_the_node_and_reports_the_cause` | Driving `cmd_run_dag(unattended=True)` with every route parked: `get_ready_nodes()` yields no node, the node appears in `dag.last_pass_deferred`, and the command's output carries `quota_parked:` with the **earliest** `next_eligible_at` across the candidate routes (and `reset required` when no candidate has a timed reset). `claim_node` is never called — asserted directly, since this runner only claims and simulates, so a "nothing spawned" assertion here would pass even on a parked selection. `retry_count == 0`, `failed_harnesses == []`, status unchanged (no `blocked`, no `failed`). |
-| 3 | Next-invocation recovery | `test_the_next_invocation_runs_the_node_once_the_park_expires` | After `_freeze` past `next_eligible_at` (or a `release_park`), a **second** `get_ready_nodes()` on a DAG rebuilt from `stories` yields the node on the now-eligible route, with the retry budget still intact. Nothing was written to make this happen. "Intact" here means **rebuilt to zero, not preserved**: `build_from_stories` constructs a fresh `DAGNode` (`retry_count == 0`, `failed_harnesses == []`, harness from `resolve_capable_dispatch_harness`), because no retry history crosses a process boundary — see "Where the retry history lives". Assert that explicitly, so this row cannot be read as evidence of persistence. The in-process pass path is row 4's continuation, not this row. |
-| 4 | A real failure is charged once, sibling eligible or not | `test_a_real_failure_charges_one_retry_whether_or_not_a_route_is_eligible` | The **same** genuine failure through `handle_job_outcome` is driven twice: once with an immediately eligible sibling, once with every route parked. Both charge exactly **one** retry and both append the tried harness to `failed_harnesses` — identical accounting and identical history, asserted before the pass ends. They differ only in the follow-up: eligible → route assigned, status `ready`, returns `True`; all parked → `quota_parked:` cause on `node.error`, status unchanged, returns `False`, and no second increment. Swapping a failure for a refusal on the fixture does **not** satisfy this row: the all-parked branch must be driven by a real failure. **Continuation — the deferred retry must reach the same route as the immediate one** (round-9 finding 2): the all-parked branch is then driven on to its next readiness pass *on the same `LaunchDAG`*, which is where the history it just recorded is read (see "Where the retry history lives"). `release_park` the sibling only, leave the node's own route parked, expire the lease (`node.lease_expires = time.time() - 1`) so the walk's existing reclaim at `launch_dag.py:217-221` promotes it to `ready`, then call `get_ready_nodes()`. Assert all three against the immediate-retry case: `retry_count == 1` (the readiness pass charges nothing, so the single step-2 charge still stands), `failed_harnesses == [<the failed harness>]` (unchanged — no second append), and `node.harness ==` **the same sibling the immediate case assigned**, since both resolve through the same `_failover_candidates` order with the failed route excluded by loop 1. A deferred retry that landed on a different route, charged twice, or lost its history fails this row. |
+| 3 | Next-invocation recovery | `test_the_next_invocation_runs_the_node_once_the_park_expires` | After `_freeze` past `next_eligible_at` (or a `release_park`), a **second** `get_ready_nodes()` on a DAG rebuilt from `stories` yields the node on the now-eligible route, with the retry budget still intact. Nothing was written to make this happen. "Intact" here means **rebuilt to zero, not preserved**: `build_from_stories` constructs a fresh `DAGNode` (`retry_count == 0`, `failed_harnesses == []`, harness from `resolve_capable_dispatch_harness`), because no retry history crosses a process boundary — see "Where the retry history lives, and how far P0 carries it". Assert that explicitly, so this row cannot be read as evidence of persistence. |
+| 4 | A real failure is charged once, sibling eligible or not | `test_a_real_failure_charges_one_retry_whether_or_not_a_route_is_eligible` | The **same** genuine failure through `handle_job_outcome` is driven twice, each in its own single pass: once with an immediately eligible sibling, once with every route parked. Both charge exactly **one** retry and both append the tried harness to `failed_harnesses` — identical accounting and identical history, asserted at the end of that pass. They differ only in the follow-up: eligible → route assigned, status `ready`, returns `True`; all parked → `quota_parked:` cause on `node.error`, status unchanged, returns `False`, no second increment, and no park-derived state written. Swapping a failure for a refusal on the fixture does **not** satisfy this row: the all-parked branch must be driven by a real failure. **This row ends there.** It asserts nothing about a later invocation: per the owner's 2026-12-31 decision, P0 carries no retry count or failed-route history across invocations, so there is no deferred-retry parity to test. Do not expire a lease and re-call `get_ready_nodes()` on the same object to manufacture a continuation. The charge-nothing counterpart is row 4b. |
 | 4b | A preflight refusal charges nothing | `test_a_preflight_refusal_charges_no_retry_and_appends_nothing` | A launch refused before it happened (`get_ready_nodes()` withholding, and `dispatch_agent` refusing at preflight) leaves `retry_count == 0` and `failed_harnesses == []`. This is the charge-nothing edge; row 4 is not. |
 | 5 | Re-parking after selection | `test_a_route_reparked_after_selection_is_refused_at_preflight_without_spending_a_retry` | A park recorded *after* `get_ready_nodes()` yielded the node is still honoured: `dispatch_agent(...)` returns `deferred` with a `quota_parked:` reason, nothing spawns, and `retry_count` is unchanged. Preflight, not selection, is the authority (R4). |
 | 6 | One readiness result across in-pass expiry | `test_one_readiness_result_and_one_reset_time_survive_in_pass_expiry` | With the ledger clock advanced past `next_eligible_at` *during* the pass (via `_freeze` after the first lookup), selection and the cause `cmd_run_dag` prints agree: the route stays parked for the whole pass and the reported time is the **original** `next_eligible_at`, not "reset required" and not a re-read. Pinned by counting `active_park` calls — **exactly one per route** for the pass — so a cause formatter that re-read the ledger fails this row. The route becomes eligible only on the next invocation. |
@@ -3530,7 +3526,7 @@ The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these four i
 
 1. **Show-cause completion.** P0 shipped the cause on `synlynk jobs` and `synlynk status` (plus the new `synlynk quota parks`). Decision 7 also names `synlynk quota`'s own output, `synlynk doctor` and the daily summary, and the `synlynk logs --job` fallback to the main workspace log directory — the last of which is *why* the 2026-12-30 cause was invisible after the worktree was pruned, so it is the highest-value item of the four.
 2. **`sentinel.py`'s independent handling.** Its own `_force_exhaust_quota` call site (line ~1262) still zeroes the 5h window on its separate QUOTA_EXHAUSTED detection rather than classifying and parking. Worth routing through `quota_classifier` for consistency.
-3. **The durable node lifecycle, as one story.** P0 is stateless by decision (R1-R4, R7): it writes no park-derived node state and recovers by the next invocation re-reading the ledger. The four mechanics removed from the P0 draft belong together in one P1 story — blocked-node revival (a durable `blocked` status plus a lift phase on the readiness pass), lease-token admission (exact-route revalidation under a current lease, as one guarded transition), per-route capacity arbitration, and a recurring readiness trigger so a reset takes effect without an operator re-running the command. Persisting node state would also make `retry_count` meaningful across runs — it resets today for every failure reason, not just parks. None of this is assumed by P0.
+3. **The durable node lifecycle, as one story.** P0 is stateless by decision (R1-R4, R7): it writes no park-derived node state and recovers by the next invocation re-reading the ledger. The five mechanics removed from the P0 draft belong together in one P1 story — blocked-node revival (a durable `blocked` status plus a lift phase on the readiness pass), lease-token admission (exact-route revalidation under a current lease, as one guarded transition), per-route capacity arbitration, and a recurring readiness trigger so a reset takes effect without an operator re-running the command. The owner's 2026-12-31 decision adds a fifth to the same story: **persisted cross-invocation retry history** — `retry_count` and `failed_harnesses` surviving a process boundary, so a deferred attempt resumes with its budget and failed-route history intact. It resets today for every failure reason, not just parks. None of this is assumed by P0.
 4. **Park management beyond `unpark`, and reset canaries.** P0 ships `quota parks` and `quota unpark` only; richer park-management commands are P1, and dispatching a canary probe at reset is P2 (#6400's own phasing).
 
 ---
