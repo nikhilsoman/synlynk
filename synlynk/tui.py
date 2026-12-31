@@ -2,6 +2,7 @@
 Jobs/Costs/Review navigation. Each panel is a pure render function taking a
 uxcore read result plus a curses window, testable headlessly via curses.newpad()."""
 import curses
+import sys
 
 from synlynk import uxcore
 
@@ -158,8 +159,13 @@ def _main(stdscr) -> None:
                     status_message = "Kill cancelled"
 
 
-def main() -> None:
+def main() -> int:
+    """Run the curses UI. Refuse a non-terminal with a non-zero status."""
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("synlynk tui needs a terminal.", file=sys.stderr)
+        return 1
     curses.wrapper(_main)
+    return 0
 
 
 if __name__ == "__main__":

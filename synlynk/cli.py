@@ -5247,6 +5247,10 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "spec":
         from synlynk.spec_lint import cmd_spec_lint
         sys.exit(cmd_spec_lint(args))
+    elif args.command == "tui":
+        from synlynk.tui import main as tui_main
+        code = tui_main()
+        return code if isinstance(code, int) else 0
     else:
         parser.print_help()
 

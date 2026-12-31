@@ -289,11 +289,17 @@ def cmd_launch_ftue(
         return True
 
     while True:
-        chosen = _launch_screen_tasks(tasks, scan)
+        try:
+            chosen = _launch_screen_tasks(tasks, scan)
+        except EOFError:
+            return True
         if chosen is None:
             return True
 
-        confirmed, prompt = _launch_screen_preview(chosen, scan)
+        try:
+            confirmed, prompt = _launch_screen_preview(chosen, scan)
+        except EOFError:
+            return True
         if not confirmed:
             continue
 
@@ -333,6 +339,19 @@ def _wiz_read_key() -> str:
     if not sys.stdin.isatty():
         line = sys.stdin.readline()
         return line[0] if line else "\r"
+
+
+def _read_launch_key() -> str:
+    """Key for the launch picker. EOF stops the picker instead of repeating Enter."""
+    reader = _pkg("_wiz_read_key")
+    if reader is not _wiz_read_key:
+        return reader()
+    if not sys.stdin.isatty():
+        line = sys.stdin.readline()
+        if not line:
+            raise EOFError("stdin closed")
+        return line[0]
+    return reader()
     try:
         import tty as _tty
         import termios as _termios
@@ -1039,7 +1058,7 @@ def _launch_screen_cycles() -> None:
     print(f"\n  {_DIM}Tasks in synlynk launch are tagged to the cycle they open.")
     print(f"  Any cycle can dispatch any agent.{_RESET}\n")
     print(f"  {_DIM}[any key] back to tasks{_RESET}\n")
-    _pkg("_wiz_read_key")()
+    _read_launch_key()
 
 def _launch_screen_preview(task: dict, scan: dict) -> tuple:
     """Screen 2 — dispatch preview.
@@ -1099,7 +1118,7 @@ def _launch_screen_preview(task: dict, scan: dict) -> tuple:
         print(f"  └{'─' * 58}┘\n")
         print(f"  {_DIM}[enter] dispatch now   [e] edit prompt   [esc] back to tasks{_RESET}\n")
 
-        key = _pkg("_wiz_read_key")()
+        key = _read_launch_key()
 
         if key in ("\r", "\n", " "):
             return True, prompt
@@ -1179,7 +1198,7 @@ def _launch_screen_tasks(tasks: list, scan: dict):
         valid_keys = "".join(str(i) for i in range(1, len(tasks) + 1))
         print(f"  {_DIM}[{valid_keys}] pick   [?] cycles   [s] skip{_RESET}\n")
 
-        key = _pkg("_wiz_read_key")()
+        key = _read_launch_key()
 
         if key in ("s", "q", "\x03"):
             return None
