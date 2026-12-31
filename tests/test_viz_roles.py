@@ -256,3 +256,25 @@ def test_charter_editor_round_trip_preserves_full_mandate(monkeypatch):
     assert result["ok"]
     assert mandate in saved[0]
     assert saved[0].endswith(next_section)
+
+
+def test_legacy_roles_wizard_redirect_preserves_workspace():
+    from unittest.mock import Mock
+    from urllib.parse import urljoin
+
+    for suffix in ("", "/"):
+        handler = VizorHandler.__new__(VizorHandler)
+        handler.path = f"/onboarding/roles{suffix}?success=sample"
+        handler.headers = {}
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.wfile = Mock()
+        handler.server = Mock(server_port=8721)
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(302)
+        header, location = handler.send_header.call_args.args
+        assert header == "Location"
+        assert urljoin("/w/sample" + handler.path, location) == "/w/sample/roles.html?success=sample#provision"
+        assert urljoin(handler.path, location) == "/roles.html?success=sample#provision"
+        handler.wfile.write.assert_not_called()
