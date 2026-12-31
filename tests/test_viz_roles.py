@@ -200,3 +200,24 @@ def test_handle_charter_update_attaches_capability_id_and_handles_seeded_empty_c
 
 
 
+
+
+def test_workspace_agent_frontmatter(tmp_path, monkeypatch):
+    from synlynk import agent_store
+    from synlynk.viz import generate_viz_data
+
+    charter = (
+        "---\nrole: sample\ndurability: durable\n"
+        "target_harnesses: [sample-runner]\nautonomous_authorities: [sample-action]\n"
+        "---\n\n## Instructions\n\nSample mandate.\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_store, "list_agents", lambda: [
+        {"agent_id": "sample", "aliases": [{"kind": "role_slug", "value": "sample"}]}
+    ])
+    monkeypatch.setattr(agent_store, "read_charter", lambda _: (charter, 1))
+    agent, = generate_viz_data()["workspace_agents"]
+    assert agent["target_harnesses"] == ["sample-runner"]
+    assert agent["durability"] == "durable"
+    assert [item["name"] for item in agent["autonomous_authorities"]] == ["sample-action"]
+    assert "Sample mandate." in agent["charter_excerpt"]

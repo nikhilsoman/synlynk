@@ -682,12 +682,8 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                     charter = agent_cli.SEED_CHARTERS.get(role, "")
                 except Exception:
                     charter = ""
-            metadata = {}
-            body = charter
-            if charter.startswith("---\n"):
-                _, metadata_text, body = charter.partition("---\n")
-                metadata_text, _, body = metadata_text.partition("---\n")
-                metadata = charter_schema.parse_frontmatter(metadata_text)
+            metadata_text, body = charter_schema.split_frontmatter(charter)
+            metadata = charter_schema.parse_frontmatter(metadata_text or "")
             harnesses = metadata.get("harnesses") or metadata.get("target_harnesses") or []
             if isinstance(harnesses, str):
                 harnesses = [item.strip() for item in harnesses.strip("[]").split(",") if item.strip()]
