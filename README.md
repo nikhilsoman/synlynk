@@ -55,7 +55,9 @@ synlynk status
 
 The dispatch creates an isolated worktree, injects the relevant project context, records cost and lifecycle events, and leaves the final verification trail in the job log. Run `synlynk logs --job <job-id>` to follow a job in detail.
 
-Synlynk infers a role for each task, so the quickstart needs no setup beyond initialization. Workspace agents — persistent role identities with their own charter — are opt-in rather than created for you, and dispatching under one is a later step; see the [agent and harness glossary](docs/glossary-agent-vs-harness.md).
+Synlynk infers a role for each task, so steps 1–3 need no setup beyond initialization. Workspace agents — persistent role identities with their own charter — are opt-in rather than created for you, and dispatching under one is a later step; see the [agent and harness glossary](docs/glossary-agent-vs-harness.md).
+
+Step 4 executes rather than previews, so it is governed: the task must be linked to a story that belongs to a goal placed on the roadmap (`synlynk goal create` → `synlynk roadmap add` → `synlynk story create` → `synlynk goal link`), and the dispatch then carries `--story <story-id>`. Without that linkage the dispatch is refused with "not linked to a GOVERNS story". The `--dry-run` preview in step 3 needs no linkage.
 
 ## Command reference
 
