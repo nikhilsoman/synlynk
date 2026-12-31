@@ -16,10 +16,21 @@ def _roles_data():
 
 
 def test_generate_roles_html_renders_active_agents():
-    rendered = generate_roles_html(_roles_data(), 8721)
+    data = _roles_data()
+    data["workspace_agents"].extend([
+        {"agent_id": "sample", "role": "sample", "durability": "dispatch-only"},
+        {"agent_id": "synlynk-bot", "role": "synlynk-bot"},
+    ])
+    rendered = generate_roles_html(data, 8721)
     assert "<!DOCTYPE html>" in rendered
-    assert "Workspace Agent Roles" in rendered
-    assert "Living Charters" in rendered
+    assert "<h1>Agent Studio</h1>" in rendered
+    assert "<h2>Roles</h2>" in rendered
+    assert "<h2>Add a role</h2>" in rendered
+    assert "Always on" in rendered
+    assert "On demand" in rendered
+    assert "Runs on" in rendered
+    assert "2 active" in rendered
+    assert "@synlynk-bot" not in rendered
     assert "@pm" in rendered
 
 

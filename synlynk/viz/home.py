@@ -573,9 +573,10 @@ def generate_index_html(data: dict, port: int) -> str:
                 <span class="nav-icon">◉</span>
                 <span class="nav-label">Observatory</span>
               </a>
-              <a class="nav-link" href="roles.html" data-view="roles" data-cat="TELEMETRY" data-label="Agent Roles">
+              <div class="nav-category-header">AGENTS</div>
+              <a class="nav-link" href="roles.html" data-view="roles" data-cat="AGENTS" data-label="Agent Studio">
                 <span class="nav-icon">🤖</span>
-                <span class="nav-label">Agent Roles</span>
+                <span class="nav-label">Agent Studio</span>
               </a>
             </div>
           </details>
