@@ -1,6 +1,11 @@
 """Workspace role canvas."""
 import html
+import re
+
+from synlynk.charter_schema import split_frontmatter
 from synlynk.viz.chrome import _live_js
+
+
 def generate_roles_html(data: dict, port: int) -> str:
     """Render the offline-first Workspace Agent Roles & Onboarding Studio."""
     workspace = data.get("workspace") or {}
@@ -23,6 +28,9 @@ def generate_roles_html(data: dict, port: int) -> str:
         from synlynk.viz.role_ops_panel import generate_role_ops_panel_html
         ops_data = agent.get("ops_data")
         ops_panel_html = generate_role_ops_panel_html(slug, ops_data) if ops_data else ""
+        _, charter_body = split_frontmatter(agent.get("charter") or "")
+        instructions = re.search(r"^## Instructions[ \t]*\r?\n(.*?)(?=^## |\Z)", charter_body, re.M | re.S)
+        mandate = instructions[1].strip() if instructions else ""
         cards.append(f"""
         <article class="role-card">
           <div class="card-top"><span class="role-tag">@{html.escape(role)}</span>
@@ -36,7 +44,7 @@ def generate_roles_html(data: dict, port: int) -> str:
                   data-revision="{int(agent.get('charter_revision') or 0)}"
                   onsubmit="return window.__submitCharterEdit(event)">
               <label>Mandate (Instructions section)
-                <textarea name="mandate" rows="4">{html.escape(str(agent.get('charter_excerpt') or ''))}</textarea>
+                <textarea name="mandate" rows="4">{html.escape(mandate)}</textarea>
               </label>
               <label>Attach existing capability
                 <select name="capability_id">

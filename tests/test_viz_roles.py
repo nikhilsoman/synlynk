@@ -221,3 +221,27 @@ def test_workspace_agent_frontmatter(tmp_path, monkeypatch):
     assert agent["durability"] == "durable"
     assert [item["name"] for item in agent["autonomous_authorities"]] == ["sample-action"]
     assert "Sample mandate." in agent["charter_excerpt"]
+
+
+def test_charter_editor_round_trip_preserves_full_mandate(monkeypatch):
+    import html
+    import re
+
+    from synlynk import agent_store
+
+    mandate = "Sample instruction with <markup> & punctuation. " * 8 + "Final instruction."
+    next_section = "## Authority & Escalation\n\nSample authority.\n"
+    charter = f"---\nrole: sample\n---\n\n## Instructions\n\n{mandate}\n\n{next_section}"
+    data = _roles_data()
+    data["workspace_agents"][0].update(charter=charter, charter_excerpt=mandate[:220])
+    rendered = generate_roles_html(data, 8721)
+    textarea = re.search(r'<textarea name="mandate" rows="4">(.*?)</textarea>', rendered, re.S)
+    saved = []
+    monkeypatch.setattr(agent_store, "read_charter", lambda _: (charter, 1))
+    monkeypatch.setattr(agent_store, "propose_charter_revision", lambda _, content, **kw: saved.append(content) or 2)
+    result = VizorHandler.__new__(VizorHandler)._handle_charter_update({
+        "agent_id": "sample", "parent_revision": 1, "mandate": html.unescape(textarea[1]),
+    })
+    assert result["ok"]
+    assert mandate in saved[0]
+    assert saved[0].endswith(next_section)
