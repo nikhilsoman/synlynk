@@ -2942,9 +2942,9 @@ Do not reorder 1 and 2 to "check the park first": that is the variant that produ
                         node_id,
                         "blocked",
                         error=(
-                            f"{_QUOTA_PARK_ERROR_PREFIX} no unparked failover "
+                            f"{_QUOTA_PARK_ERROR_PREFIX} no eligible failover "
                             f"route for {node.harness} after {status}; "
-                            f"awaiting unpark or owner override"
+                            f"awaiting reset or synlynk quota unpark"
                         ),
                     )
                     return False
