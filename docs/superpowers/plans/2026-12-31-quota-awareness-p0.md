@@ -49,7 +49,7 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `tests/test_quota_park_on_rejection.py` (create) | A rejected job writes a park on the right route and kind; a healthy sibling route stays eligible; the summary names it. | 3 |
 | `synlynk/quota.py` (modify) | `provider_pool_preflight` consults the park ledger first. | 4 |
 | `synlynk/cli.py` (modify) | `--override-quota-park <approval-ref>` on dispatch; `quota parks` / `quota unpark` subparsers. | 4, 7 |
-| `synlynk/taxonomy.py` (modify) | `dispatch --override-quota-park` entry (Task 4); `quota parks` / `quota unpark` entries (Task 7). | 4, 7 |
+| `synlynk/taxonomy.py` (modify) | `dispatch --override-quota-park` entry (Task 4); `quota parks`, `quota unpark` and `quota unpark --approval-ref` entries (Task 7). | 4, 7 |
 | `docs/reference/commands.md`, `README.md` (modify) | Regenerated after each taxonomy change — never hand-edited. | 4, 7 |
 | `tests/test_quota_park_preflight.py` (create) | Parked route blocks preflight, survives `--force-harness`, yields only to an approved override. | 4 |
 | `synlynk/scheduler.py`, `synlynk/launch_dag.py` (modify) | The two retry/failover paths that do not already route through preflight. | 5 |
@@ -553,10 +553,10 @@ def test_a_park_is_scoped_to_one_track_not_the_whole_provider(db_conn):
     record_park(
         db_conn, harness="agy", kind="balance", reason="balance:credits",
         matched_signature="credits balance is too low", next_eligible_at=None,
-        track="gemini", now=NOW,
+        track="track-a", now=NOW,
     )
-    assert active_park(db_conn, "agy", track="gemini", now=NOW) is not None
-    assert active_park(db_conn, "agy", track="claude_proxy", now=NOW) is None
+    assert active_park(db_conn, "agy", track="track-a", now=NOW) is not None
+    assert active_park(db_conn, "agy", track="track-b", now=NOW) is None
 
 
 def test_a_park_is_scoped_to_one_gateway(db_conn):
@@ -1145,6 +1145,13 @@ CLAUDE_MONTHLY = (
     '"message":"You have reached your monthly spend limit."}}'
 )
 
+# Synthetic fixture model labels. These tests are about route *scoping*, not
+# about any one vendor's model naming, so they never name a real model id;
+# the autouse fixture below maps each label onto the track under test.
+MODEL_A = "model-a"  # mapped to the first track
+MODEL_B = "model-b"  # mapped to the sibling track
+_FIXTURE_TRACKS = {MODEL_A: "track-a", MODEL_B: "track-b"}
+
 
 @pytest.fixture
 def db_conn(tmp_path):
@@ -1160,6 +1167,21 @@ def patched_db(db_conn, monkeypatch):
     monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
     monkeypatch.setattr(db_conn, "close", lambda: None)
     return db_conn
+
+
+@pytest.fixture(autouse=True)
+def synthetic_model_tracks(monkeypatch):
+    """Map the synthetic labels onto two distinct tracks for each test.
+
+    `resolve_harness_track` keys on vendor substrings inside a real model id,
+    so the fixtures stub it instead of hard-coding a shipped model name. The
+    stub keeps two sibling tracks (`track-a`/`track-b`) reachable, which is
+    the only property these tests depend on.
+    """
+    monkeypatch.setattr(
+        "synlynk.quota.resolve_harness_track",
+        lambda harness, model=None: _FIXTURE_TRACKS.get(model, "default"),
+    )
 
 
 def test_a_402_rejection_parks_the_harness_as_balance(project_dir, patched_db):
@@ -1190,12 +1212,12 @@ def test_the_park_lands_on_the_model_track_that_was_rejected(project_dir, patche
         "agy",
         log_text=AGY_CREDITS,
         job_id="job-cccccccc",
-        model="claude-sonnet-4-6",
+        model=MODEL_A,
     )
 
-    assert active_park(patched_db, "agy", track="claude_proxy") is not None
+    assert active_park(patched_db, "agy", track="track-a") is not None
     # The sibling track on the same harness was never refused.
-    assert active_park(patched_db, "agy", track="gemini") is None
+    assert active_park(patched_db, "agy", track="track-b") is None
 
 
 def test_the_route_is_recovered_from_cost_entries_when_the_model_is_absent(
@@ -1206,16 +1228,16 @@ def test_the_route_is_recovered_from_cost_entries_when_the_model_is_absent(
     patched_db.execute(
         "INSERT INTO cost_entries (session_date, harness, model, gateway, job_id, "
         "cost_source) VALUES (?,?,?,?,?,?)",
-        ("2026-12-30", "agy", "claude-sonnet-4-6", "openrouter", "job-dddddddd",
+        ("2026-12-30", "agy", MODEL_A, "openrouter", "job-dddddddd",
          "dispatch"),
     )
     patched_db.commit()
 
     _record_provider_quota_exhaustion("agy", log_text=AGY_CREDITS, job_id="job-dddddddd")
 
-    park = active_park(patched_db, "agy", gateway="openrouter", track="claude_proxy")
+    park = active_park(patched_db, "agy", gateway="openrouter", track="track-a")
     assert park is not None
-    assert active_park(patched_db, "agy", gateway="native", track="claude_proxy") is None
+    assert active_park(patched_db, "agy", gateway="native", track="track-a") is None
 
 
 def test_an_ordinary_failure_parks_nothing(project_dir, patched_db):
@@ -1453,6 +1475,13 @@ from synlynk.quota_parks import record_park
 
 NOW = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
 
+# Synthetic fixture model labels — see the same convention in
+# tests/test_quota_park_on_rejection.py. No real model id appears in these
+# tests; only the existence of two sibling tracks matters.
+MODEL_A = "model-a"  # mapped to the first track
+MODEL_B = "model-b"  # mapped to the sibling track
+_FIXTURE_TRACKS = {MODEL_A: "track-a", MODEL_B: "track-b"}
+
 
 @pytest.fixture
 def db_conn(tmp_path):
@@ -1461,6 +1490,20 @@ def db_conn(tmp_path):
         yield conn
     finally:
         conn.close()
+
+
+@pytest.fixture(autouse=True)
+def synthetic_model_tracks(monkeypatch):
+    """Map the synthetic labels onto two distinct tracks for each test.
+
+    `provider_pool_preflight` resolves a route's track from the dispatched
+    model via `resolve_harness_track`, which keys on vendor substrings; the
+    stub keeps that resolution deterministic without naming a shipped model.
+    """
+    monkeypatch.setattr(
+        "synlynk.quota.resolve_harness_track",
+        lambda harness, model=None: _FIXTURE_TRACKS.get(model, "default"),
+    )
 
 
 def _healthy_window(conn, harness, track="default"):
@@ -1488,19 +1531,19 @@ def test_a_parked_harness_is_exhausted_even_with_full_headroom(db_conn):
 
 def test_a_parked_route_does_not_block_a_healthy_sibling_route(db_conn):
     # #6366 Decision 3 / oh-my-pi's sibling-blocking warning.
-    _healthy_window(db_conn, "agy", track="claude_proxy")
-    _healthy_window(db_conn, "agy", track="gemini")
+    _healthy_window(db_conn, "agy", track="track-a")
+    _healthy_window(db_conn, "agy", track="track-b")
     record_park(
         db_conn, harness="agy", kind="balance", reason="balance:credits",
         matched_signature="credits balance is too low", next_eligible_at=None,
-        track="claude_proxy", now=NOW,
+        track="track-a", now=NOW,
     )
 
     blocked = provider_pool_preflight(
-        db_conn, "agy", "claude-sonnet-4-6", estimated_tokens=1_000
+        db_conn, "agy", MODEL_A, estimated_tokens=1_000
     )
     healthy = provider_pool_preflight(
-        db_conn, "agy", "gemini-3-pro", estimated_tokens=1_000
+        db_conn, "agy", MODEL_B, estimated_tokens=1_000
     )
 
     assert blocked["status"] == "exhausted"
@@ -2159,11 +2202,11 @@ def test_status_names_the_route_not_just_the_harness(project_dir, db_conn):
     record_park(
         db_conn, harness="agy", kind="balance", reason="balance:credits",
         matched_signature="credits balance is too low", next_eligible_at=None,
-        track="claude_proxy", now=NOW,
+        track="track-a", now=NOW,
     )
     from synlynk.status import _format_park_lines
 
-    assert any("claude_proxy" in line for line in _format_park_lines(db_conn))
+    assert any("track-a" in line for line in _format_park_lines(db_conn))
 
 
 def test_status_says_nothing_when_no_route_is_parked(project_dir, db_conn):
@@ -2318,7 +2361,7 @@ Once dispatch hard-blocks on a park, an operator needs a way to see every park a
 **Files:**
 - Modify: `synlynk/quota.py` (add `cmd_quota_parks`, `cmd_quota_unpark`)
 - Modify: `synlynk/cli.py:2296` (two subparsers, after `federated_parser`) and `:4405-4450` (the `quota` command branch)
-- Modify: `synlynk/taxonomy.py:742-753` (two entries after `quota federated`)
+- Modify: `synlynk/taxonomy.py:742-753` (three entries after `quota federated`: `quota parks`, `quota unpark`, `quota unpark --approval-ref`)
 - Modify: `docs/reference/commands.md`, `README.md` (regenerated, not hand-edited)
 - Test: `tests/test_quota_parks_cli.py`
 
@@ -2457,6 +2500,7 @@ def test_every_new_flag_is_registered_too():
 
     commands = {entry["command"] for entry in COMMAND_TAXONOMY}
     assert "dispatch --override-quota-park" in commands
+    assert "quota unpark --approval-ref" in commands
 
     parser = build_parser()
     args = parser.parse_args(["quota", "unpark", "grok", "--approval-ref", "u"])
@@ -2621,7 +2665,7 @@ If the surrounding dispatcher does not return exit codes from its arms, assign t
 
 - [ ] **Step 6: Add the taxonomy entries**
 
-In `synlynk/taxonomy.py`, immediately after the `quota federated` entry (line ~753), add:
+In `synlynk/taxonomy.py`, immediately after the `quota federated` entry (line ~753), add **three** entries — the two subcommands plus the flag-bearing entry for `--approval-ref`, which Step 2's `test_every_new_flag_is_registered_too` asserts (same precedent as `run --trio` and the `dispatch --override-quota-park` entry added in Task 4):
 
 ```python
     {"command": "quota parks", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
@@ -2630,13 +2674,17 @@ In `synlynk/taxonomy.py`, immediately after the `quota federated` entry (line ~7
     {"command": "quota unpark", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["unpark a harness", "release a quota park", "clear a wrong quota park"], "hook_event": None},
+    {"command": "quota unpark --approval-ref", "governs_stage": "sustain", "maturity_tier": 2,
+     "prominence": "secondary", "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["unpark with an owner approval", "clear a quota park with an approval ref",
+                         "owner-approved unpark"], "hook_event": None},
 ```
 
 - [ ] **Step 7: Regenerate the command docs and verify the diff**
 
 Run: `python3 scripts/generate_command_docs.py`
 
-Expected: `docs/reference/commands.md` and the `<!-- commands:start -->` block in `README.md` now list `quota parks` and `quota unpark`. Verify with `git diff --stat docs/reference/commands.md README.md` — both files changed — and read `git diff docs/reference/commands.md README.md` to confirm it contains **only** those two additions. `dispatch --override-quota-park` must already be present from Task 4; if it is missing, Task 4's regeneration step was skipped and must be completed before this commit.
+Expected: `docs/reference/commands.md` and the `<!-- commands:start -->` block in `README.md` now list `quota parks`, `quota unpark`, and `quota unpark --approval-ref` — three additions, one per Step 6 entry. Verify with `git diff --stat docs/reference/commands.md README.md` — both files changed — and read `git diff docs/reference/commands.md README.md` to confirm it contains **only** those three additions. `dispatch --override-quota-park` must already be present from Task 4; if it is missing, Task 4's regeneration step was skipped and must be completed before this commit.
 
 No new documentation *files* are added by this slice, so `docs/INDEX.md` needs no regeneration — confirm with `synlynk docs index` leaving the file unchanged (`git diff --stat docs/INDEX.md` empty), so the docs-index freshness check stays green.
 
@@ -2648,7 +2696,7 @@ Expected: all pass. `test_taxonomy.py` and `test_selftest.py` both read `COMMAND
 - [ ] **Step 9: Check the README release validator**
 
 Run: `synlynk release --check-docs`
-Expected: no unwaived errors. The `commands` check reads every `` `synlynk <cmd>` `` mention in inline or fenced code, so the `synlynk quota parks` hint added to `synlynk jobs` in Task 6 and the `--override-quota-park` mentions resolve against the taxonomy entries added in Tasks 4 and 7. If the `test_count` check now fails because the suite grew, update the README's `tests-N collected` badge to the number `pytest -q --collect-only tests/ | tail -1` reports, then re-run.
+Expected: no unwaived errors. The `commands` check reads every `` `synlynk <cmd>` `` mention in inline or fenced code, so the `synlynk quota parks` hint added to `synlynk jobs` in Task 6 and the `--override-quota-park` and `quota unpark --approval-ref` mentions resolve against the taxonomy entries added in Tasks 4 and 7. If the `test_count` check now fails because the suite grew, update the README's `tests-N collected` badge to the number `pytest -q --collect-only tests/ | tail -1` reports, then re-run.
 
 - [ ] **Step 10: Run the full suite**
 
