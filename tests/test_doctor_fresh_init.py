@@ -10,21 +10,32 @@ These tests pin the greenfield and brownfield fresh-init contract, and pin that
 findings which are merely *expected to be absent* on a never-dispatched workspace
 are informational there while still warning on an established one.
 
-`test_fresh_init_doctor_command_exits_zero` is the exit-code regression: it runs
-the real `cmd_doctor` entry point over the complete `HEALTH_CHECKS` registry and
-asserts the integer exit code, after configuring the one host-scoped prerequisite
-(Claude capture-hook registration) through doctor's own supported `--fix` path.
+`test_fresh_init_doctor_health_check_registry_exits_zero` is the exit-code
+regression for the health-check registry: it runs the real `cmd_doctor` entry
+point over the complete `HEALTH_CHECKS` registry and asserts the integer exit
+code, after configuring the host-scoped prerequisites through the same paths the
+supported setup uses. See that test's own docstring for exactly which branch of
+`cmd_doctor` it pins.
 
-Known gap, tracked as gh:#6416: a full `synlynk doctor` CLI run also probes every
-harness in `HARNESS_CAPABILITY_BASELINES` unconditionally — including `local`,
-which needs a model server on 127.0.0.1:8000, and `openrouter`, which has no CLI
-to install — so the CLI's own exit code stays 1 regardless of `init`. That is a
-pre-existing probe-loop defect, not a fresh-init defect, and is out of scope here.
+Known gap, tracked as gh:#6416: a full `synlynk doctor` CLI run (one with no
+explicit `checks=`) does not stop at the health-check report — it discards that
+report's return value and derives its exit code from the hard checks and the
+per-harness TC probes that follow, over every harness in
+`HARNESS_CAPABILITY_BASELINES`. `local`'s TC-3 wants a model server on
+127.0.0.1:8000 and so can fail the run; `openrouter` has no CLI to install, but
+its TC-9 is diagnostic only, because only Grok's TC-9 is folded into
+`hard_tcs_passed`. So the CLI's own exit code can stay 1 regardless of `init`.
+That is a pre-existing probe-loop defect, not a fresh-init defect, and is out of
+scope here.
 """
 
 import json
 import os
+import shutil
+import stat
 import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -87,7 +98,88 @@ def _fresh_init(tmp_path, monkeypatch, *, brownfield: bool = False):
     return repo
 
 
-def _configure_host_prerequisites(tmp_path, monkeypatch):
+_REPO_ROOT = Path(synlynk.__file__).resolve().parent.parent
+
+
+def _install_cli_entrypoint(tmp_path, monkeypatch) -> Path:
+    """Install this source tree's `synlynk` CLI into the fixture's isolated HOME.
+
+    `cli_entrypoint_health` resolves `synlynk` on PATH and requires it to be
+    executable, to run `--version` cleanly, to be owned by the current user, to
+    be user-local rather than shadowed by a shared path, and to report the
+    package's own VERSION. The supported setup satisfies all five by installing
+    the package so its console script lands in `$HOME/.local/bin` (see
+    `install.sh`: `BIN_DIR="$HOME/.local/bin"`).
+
+    This does the same thing hermetically: it writes that console script into the
+    isolated HOME's `.local/bin` and points it at this checkout's real
+    `bin/synlynk.py` with the running interpreter, then prepends that directory to
+    PATH. No check is weakened or stubbed — the binary doctor finds is this
+    repository's actual CLI, and every assertion above is evaluated for real.
+    """
+    bin_dir = tmp_path / "home" / ".local" / "bin"
+    bin_dir.mkdir(parents=True, exist_ok=True)
+    launcher = bin_dir / "synlynk"
+    launcher.write_text(
+        "#!/bin/sh\n"
+        f'exec "{sys.executable}" "{_REPO_ROOT / "bin" / "synlynk.py"}" "$@"\n'
+    )
+    launcher.chmod(launcher.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return launcher
+
+
+@pytest.fixture(scope="session")
+def graphify_prerequisite(tmp_path_factory):
+    """Make the real `graphify` binary resolvable, via the supported install path.
+
+    `graphify_dependency` shells out to `graphify --version`; the supported way to
+    provide it is `synlynk doctor --fix graphify`, which pip-installs the
+    `graphifyy` package. This fixture reuses an already-installed `graphify` when
+    the host has one, and otherwise pip-installs it once per session into an
+    isolated venv — install.sh's own zero-pollution fallback tier — so the cost is
+    paid at most once, the console script stays self-contained, and nothing leaks
+    into the developer's own environment. (A `pip install --user` into a scratch
+    `PYTHONUSERBASE` is not usable here: the console script it writes cannot
+    import its package unless every later caller re-exports that variable, and
+    doctor shells out with the ambient environment.)
+
+    The version installed is the one this repo already pins for the real
+    extractor, `SUPPORTED_GRAPHIFY_VERSIONS` — the same pin
+    `.github/workflows/graph-fidelity.yml` installs — and it supports every Python
+    version the CI matrix runs, so no leg is left without the real binary.
+
+    Nothing is stubbed: doctor runs the genuine `graphify --version`. The tests
+    skip only if the package cannot be obtained at all (offline, no installer).
+    """
+    from synlynk._constants import SUPPORTED_GRAPHIFY_VERSIONS
+
+    existing = shutil.which("graphify")
+    if existing:
+        return str(Path(existing).parent)
+
+    venv = tmp_path_factory.mktemp("graphify-install") / "venv"
+    subprocess.run(
+        [sys.executable, "-m", "venv", str(venv)], capture_output=True, text=True
+    )
+    venv_pip = venv / "bin" / "pip"
+    if venv_pip.exists():
+        subprocess.run(
+            [str(venv_pip), "install", f"graphifyy=={SUPPORTED_GRAPHIFY_VERSIONS[0]}"],
+            capture_output=True,
+            text=True,
+        )
+        venv_graphify = venv / "bin" / "graphify"
+        if venv_graphify.exists():
+            return str(venv_graphify.parent)
+
+    pytest.skip(
+        "graphify prerequisite unavailable: installing the graphifyy package "
+        "produced no graphify binary (offline, or no usable installer)"
+    )
+
+
+def _configure_host_prerequisites(tmp_path, monkeypatch, graphify_bin_dir):
     """Satisfy the host-scoped prerequisite `native_capture` checks, the supported way.
 
     `native_capture` requires Claude's Stop/SessionEnd hooks to be registered in
@@ -105,6 +197,12 @@ def _configure_host_prerequisites(tmp_path, monkeypatch):
     `daemon_service` and `daemon_liveness` resolve `$HOME` and the repo at call
     time, so with no launchd/systemd unit and no pidfile both report `warn`,
     which is not a failure.
+
+    The two PATH-scoped prerequisites — the `synlynk` CLI entry point and
+    `graphify` — are provisioned the same way the supported setup provides them
+    (`_install_cli_entrypoint` and the `graphify_prerequisite` fixture), and both
+    of their checks are asserted here so a provisioning regression cannot
+    silently turn into a weakened check.
     """
     from synlynk import doctor, session_hooks
 
@@ -124,6 +222,19 @@ def _configure_host_prerequisites(tmp_path, monkeypatch):
     assert rc == 0, "synlynk doctor --fix native_capture failed in the fixture"
     assert doctor._hc_native_capture().status == "ok"
     assert doctor._hc_daemon_liveness().status == "warn"
+
+    # graphify's directory goes on PATH first, so that installing the CLI entry
+    # point last keeps it the *first* synlynk on PATH. On a developer machine
+    # graphify often lives in the real `~/.local/bin`, which also holds their own
+    # synlynk; putting it ahead of the fixture's bin would make doctor resolve
+    # that one and legitimately report PATH shadowing.
+    monkeypatch.setenv("PATH", f"{graphify_bin_dir}{os.pathsep}{os.environ['PATH']}")
+    _install_cli_entrypoint(tmp_path, monkeypatch)
+
+    cli = doctor._hc_cli_entrypoint_health()
+    assert cli.status == "ok", cli.message
+    graphify = doctor._hc_graphify_dependency()
+    assert graphify.status == "ok", graphify.message
 
 
 # ── init writes schema-valid config ────────────────────────────────────────
@@ -183,15 +294,22 @@ def test_default_policy_does_not_declare_a_gh_write_route(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("brownfield", [False, True])
-def test_fresh_init_doctor_command_exits_zero(tmp_path, monkeypatch, capsys, brownfield):
-    """init → doctor exits 0 on a clean greenfield and brownfield fixture.
+def test_fresh_init_doctor_health_check_registry_exits_zero(
+    tmp_path, monkeypatch, capsys, brownfield, graphify_prerequisite
+):
+    """init → `cmd_doctor(checks=HEALTH_CHECKS)` exits 0, greenfield and brownfield.
 
-    This asserts the integer exit code returned by the real `cmd_doctor` entry
-    point over the complete `HEALTH_CHECKS` registry — not a boolean over a
-    hand-picked subset, which could pass while the command exited 1.
+    The boundary this pins, precisely: `cmd_doctor` with an explicit `checks=`
+    argument runs every registered health check and returns the integer exit code
+    of that health-check-only branch — `return 1 if _print_health_check_report(...)
+    else 0` — which returns *before* the per-harness TC probe loop. So this is a
+    real exit code over the complete registry, not a boolean over a hand-picked
+    subset, but it is not the exit code of a bare `synlynk doctor` CLI run: that
+    path discards the health report's return value and derives its exit from the
+    hard checks and harness probes that follow (gh:#6416, see module docstring).
     """
     _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
-    _configure_host_prerequisites(tmp_path, monkeypatch)
+    _configure_host_prerequisites(tmp_path, monkeypatch, graphify_prerequisite)
     capsys.readouterr()
 
     from synlynk import doctor
@@ -201,23 +319,33 @@ def test_fresh_init_doctor_command_exits_zero(tmp_path, monkeypatch, capsys, bro
 
 
 @pytest.mark.parametrize("brownfield", [False, True])
-def test_fresh_init_doctor_runs_the_whole_registry(tmp_path, monkeypatch, capsys, brownfield):
+def test_fresh_init_doctor_runs_the_whole_registry(
+    tmp_path, monkeypatch, capsys, brownfield, graphify_prerequisite
+):
     """The exit-0 run above must cover every registered check, host-scoped included."""
     _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
-    _configure_host_prerequisites(tmp_path, monkeypatch)
+    _configure_host_prerequisites(tmp_path, monkeypatch, graphify_prerequisite)
     capsys.readouterr()
 
     from synlynk import doctor
 
     for check in _workspace_scoped_checks():
         assert check in doctor.HEALTH_CHECKS
-    for name in ("_hc_native_capture", "_hc_daemon_liveness", "_hc_daemon_service"):
+    for name in (
+        "_hc_native_capture",
+        "_hc_daemon_liveness",
+        "_hc_daemon_service",
+        "_hc_cli_entrypoint_health",
+        "_hc_graphify_dependency",
+    ):
         assert getattr(doctor, name) in doctor.HEALTH_CHECKS, f"{name} left HEALTH_CHECKS"
 
     doctor.cmd_doctor(checks=doctor.HEALTH_CHECKS)
     out = capsys.readouterr().out
     assert "native_capture" in out
     assert "daemon_liveness" in out
+    assert "cli_entrypoint_health" in out
+    assert "graphify_dependency" in out
     assert "check(s) failed" not in out
 
 
