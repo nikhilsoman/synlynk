@@ -7,7 +7,11 @@ def test_doctor_identity_slug_warns_when_missing(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     (tmp_path / ".synlynk").mkdir()
     (tmp_path / ".synlynk" / "config.json").write_text(json.dumps({}))
+    from synlynk import doctor
     from synlynk.doctor import _hc_identity_slug
+    # Warning level applies to a workspace that has history; a never-dispatched
+    # one reports it as informational (see tests/test_doctor_fresh_init.py).
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     result = _hc_identity_slug()
     assert result.status == "warn"
 
