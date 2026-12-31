@@ -1265,6 +1265,32 @@ _WORKSPACE_KEYS = [
 _BILLING_KEYS = ["budget", "harness_billing", "payment_models", "capability_sweep"]
 _POLICY_MIGRATED_KEYS = ["qa_gate_mode", "roles", "story_classification", "sentinel"]
 
+# Workspace keys the config schema types as `str`. Their in-memory "unset"
+# representation is None, which is not a valid value for a typed string field —
+# writing it out makes `synlynk doctor`'s config_schema check fail on a
+# workspace that has simply not been linked to an org/repo yet. They are dropped
+# on write and restored as None by _apply_workspace_defaults() on read, so
+# callers still see the same dict either way.
+_WORKSPACE_OPTIONAL_STR_KEYS = (
+    "workspace_id", "identity_slug", "org", "owner", "repo",
+    "project_id", "project_docs_dir", "repo_id", "dr_sync_path",
+)
+
+
+def workspace_payload_for_write(config: dict) -> dict:
+    """Return a copy of a workspace config with unset optional strings omitted."""
+    if not isinstance(config, dict):
+        return {}
+    return {
+        key: value for key, value in config.items()
+        if not (value is None and key in _WORKSPACE_OPTIONAL_STR_KEYS)
+    }
+
+
+def _write_workspace_json(path: str, config: dict) -> None:
+    """Write workspace.json so it validates against WORKSPACE_SCHEMA."""
+    _write_json_atomic(path, workspace_payload_for_write(config))
+
 
 def _apply_workspace_defaults(config: dict) -> dict:
     """Fill in schema-v1 defaults for a workspace config dict, in place and returned."""
@@ -1430,6 +1456,25 @@ def load_billing() -> dict:
         }
 
 
+def default_policy_payload(repo_id: str) -> dict:
+    """Return the seed .synlynk/policy.json written by `synlynk init`.
+
+    Deliberately sparse. `policy.load_policy()` merges `overrides` onto
+    DEFAULT_WORKSPACE_POLICY, so an empty `overrides` is behaviour-neutral: the
+    seed file makes doctor's policy_schema check meaningful without silently
+    pinning routing. In particular it declares no `gh_write` route, because
+    `readiness._policy_requires_gh_write()` treats any `gh_write` key anywhere
+    in this file as a commitment that durable-role GitHub App material must
+    already be provisioned — which a brand-new workspace cannot satisfy.
+    """
+    return {
+        "schema_version": 1,
+        "repo_id": repo_id,
+        "capability_policy": {"mode": "empirical", "min_sample_size": 5},
+        "overrides": {},
+    }
+
+
 def _read_raw_policy() -> dict:
     """Read .synlynk/policy.json without defaults, or return {} if absent/corrupt."""
     try:
@@ -1521,7 +1566,7 @@ def migrate_legacy_config_if_needed() -> bool:
 
     workspace_payload, billing_payload, policy_payload = _split_legacy_config(legacy, existing_policy)
 
-    _write_json_atomic(workspace_path, workspace_payload)
+    _write_workspace_json(workspace_path, workspace_payload)
     _write_json_atomic(billing_path, billing_payload)
     _write_json_atomic(policy_path, policy_payload)
     os.replace(legacy_path, legacy_path + ".bak")
@@ -2348,7 +2393,7 @@ def _run_daily_housekeeping() -> None:
     if os.path.exists(workspace_path):
         workspace_data = load_workspace()
         workspace_data["last_housekeeping_date"] = today
-        _write_json_atomic(workspace_path, workspace_data)
+        _write_workspace_json(workspace_path, workspace_data)
     else:
         _write_json_atomic(legacy_path, config)
 
@@ -2595,7 +2640,7 @@ def persist_issue_tracking(value: str = None, *, force: bool = False) -> str:
         resolved = resolve_issue_tracking(value)
     workspace = load_workspace()
     workspace["issue_tracking"] = resolved
-    _write_json_atomic(workspace_path, workspace)
+    _write_workspace_json(workspace_path, workspace)
     return resolved
 
 
@@ -2618,7 +2663,7 @@ def _update_config(updates: dict) -> None:
     if workspace_updates:
         workspace_data = load_workspace()
         workspace_data.update(workspace_updates)
-        _write_json_atomic(".synlynk/workspace.json", workspace_data)
+        _write_workspace_json(".synlynk/workspace.json", workspace_data)
 
     if billing_updates:
         billing_data = load_billing()
@@ -3712,11 +3757,15 @@ def init(force: bool = False, agents: list = None,
 
     config_path = os.path.join(".synlynk", "config.json")
     rates_path = os.path.join(".synlynk", "model_rates.json")
+    billing_path = os.path.join(".synlynk", "billing.json")
+    policy_path = os.path.join(".synlynk", "policy.json")
     with rollback_checkpoint("init", untracked_paths=[
         os.path.join(".git", "hooks", "pre-commit"),
         config_path,
         os.path.join(".synlynk", "instructions.json"),
         rates_path,
+        billing_path,
+        policy_path,
         "project-docs",
         "roadmap.md",
         "memory.md",
@@ -3822,6 +3871,17 @@ def init(force: bool = False, agents: list = None,
                     config_json_content = json.dumps(config_payload, indent=2) + "\n"
                 with open(config_path, "w") as f:
                     f.write(config_json_content)
+        # Seed the split billing/policy files so `synlynk doctor` validates a
+        # fresh workspace instead of falling back to legacy config.json (which
+        # carries no harness_billing) or skipping policy_schema entirely.
+        if not os.path.exists(billing_path) or force:
+            _write_json_atomic(billing_path, _apply_billing_defaults({}))
+        if not os.path.exists(policy_path) or force:
+            _write_json_atomic(
+                policy_path,
+                default_policy_payload(repo or scan["project_name"]),
+            )
+
         if not os.path.exists(rates_path):
             rates_seed = {"schema": 1, "unit": "usd_per_mtok", "models": {}}
             rates_seed["rates_updated_at"] = time.strftime("%Y-%m-%d")

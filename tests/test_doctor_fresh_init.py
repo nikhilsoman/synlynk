@@ -1,0 +1,217 @@
+"""`synlynk init` must leave a workspace that `synlynk doctor` reports clean.
+
+A fresh init used to produce a `.synlynk/workspace.json` that failed doctor's own
+`config_schema` check (unset optional string fields written as explicit nulls, and
+no `billing.json`, so the billing half of the check fell back to legacy
+`config.json` and reported `harness_billing` missing). No default `policy.json`
+was written either, so `policy_schema` was permanently skipped.
+
+These tests pin the greenfield and brownfield fresh-init contract, and pin that
+findings which are merely *expected to be absent* on a never-dispatched workspace
+are informational there while still warning on an established one.
+"""
+
+import json
+import os
+import subprocess
+
+import pytest
+
+import synlynk
+
+
+# The doctor checks that read only repo-local `.synlynk/` state. Host-scoped
+# checks (Claude hook registration, daemon liveness, network version probe) are
+# deliberately excluded: they describe the machine, not the workspace, and a
+# fresh init cannot satisfy them.
+WORKSPACE_SCOPED_CHECK_NAMES = (
+    "_hc_project_init",
+    "_hc_identity_slug",
+    "_hc_config_schema",
+    "_hc_policy_schema",
+    "_hc_agent_profiles",
+    "_hc_instruction_files",
+    "_hc_fleet_parity",
+)
+
+
+def _workspace_scoped_checks():
+    from synlynk import doctor
+
+    checks = [getattr(doctor, name) for name in WORKSPACE_SCOPED_CHECK_NAMES]
+    for check in checks:
+        assert check in doctor.HEALTH_CHECKS, f"{check.__name__} left HEALTH_CHECKS"
+    return checks
+
+
+def _git_init(path) -> None:
+    subprocess.run(["git", "init"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@example.invalid"], cwd=path, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=path, check=True, capture_output=True)
+
+
+def _fresh_init(tmp_path, monkeypatch, *, brownfield: bool = False):
+    """Run `synlynk init` in an isolated repo with an isolated HOME."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    if brownfield:
+        # Pre-existing source tree and docs: init takes its skip-existing path.
+        (repo / "src").mkdir()
+        (repo / "src" / "app.py").write_text("def main():\n    return 0\n")
+        (repo / "README.md").write_text("# existing project\n")
+        (repo / "CLAUDE.md").write_text("# existing agent instructions\n")
+    _git_init(repo)
+    subprocess.run(["git", "add", "-A"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-m", "initial", "--allow-empty"], cwd=repo, check=True, capture_output=True)
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **_: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **k: False)
+    monkeypatch.setattr(synlynk, "probe_all_configured_harnesses", lambda agents: {})
+    synlynk.init(non_interactive=True)
+    return repo
+
+
+# ── init writes schema-valid config ────────────────────────────────────────
+
+
+@pytest.mark.parametrize("brownfield", [False, True])
+def test_fresh_init_passes_config_schema_check(tmp_path, monkeypatch, brownfield):
+    _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
+
+    from synlynk.doctor import _hc_config_schema
+
+    result = _hc_config_schema()
+    assert result.status == "ok", result.message
+
+
+@pytest.mark.parametrize("brownfield", [False, True])
+def test_fresh_init_passes_policy_schema_check(tmp_path, monkeypatch, brownfield):
+    repo = _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
+
+    from synlynk.doctor import _hc_policy_schema
+
+    assert (repo / ".synlynk" / "policy.json").exists()
+    result = _hc_policy_schema()
+    assert result.status == "ok", result.message
+
+
+def test_fresh_init_writes_billing_file_with_harness_billing(tmp_path, monkeypatch):
+    repo = _fresh_init(tmp_path, monkeypatch)
+
+    billing = json.loads((repo / ".synlynk" / "billing.json").read_text())
+    assert billing["schema_version"] == 1
+    assert isinstance(billing["harness_billing"], dict)
+    assert billing["budget"]["limit_usd"] > 0
+
+
+def test_fresh_init_workspace_json_omits_unset_optional_strings(tmp_path, monkeypatch):
+    repo = _fresh_init(tmp_path, monkeypatch)
+
+    workspace = json.loads((repo / ".synlynk" / "workspace.json").read_text())
+    for key in ("org", "owner", "repo", "project_id", "identity_slug", "repo_id", "dr_sync_path"):
+        assert workspace.get(key, "unset") is not None, f"{key} written as an explicit null"
+
+
+def test_default_policy_does_not_declare_a_gh_write_route(tmp_path, monkeypatch):
+    """A default policy must not imply durable-role GitHub App material is required.
+
+    `readiness._policy_requires_gh_write` treats any `gh_write` key anywhere in
+    policy.json as a declared GitHub-write route, which escalates the
+    `identity_roles` check from a warning to a hard failure. A fresh init must
+    not trip that.
+    """
+    from synlynk.readiness import _policy_requires_gh_write
+
+    repo = _fresh_init(tmp_path, monkeypatch)
+
+    assert _policy_requires_gh_write(str(repo)) is False
+
+
+@pytest.mark.parametrize("brownfield", [False, True])
+def test_fresh_init_reports_no_workspace_scoped_failure(tmp_path, monkeypatch, capsys, brownfield):
+    """The exit-code path itself: no workspace-scoped check may fail after init."""
+    _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
+    capsys.readouterr()
+
+    from synlynk.doctor import _print_health_check_report
+
+    any_failed = _print_health_check_report(_workspace_scoped_checks())
+    assert any_failed is False, capsys.readouterr().out
+
+
+# ── pruning does not change the read-side API ─────────────────────────────
+
+
+def test_load_workspace_still_exposes_unset_fields_as_none(tmp_path, monkeypatch):
+    """Omitting null keys on write must not change what readers see."""
+    _fresh_init(tmp_path, monkeypatch)
+
+    workspace = synlynk.load_workspace()
+    for key in ("org", "owner", "repo", "project_id", "identity_slug", "repo_id", "dr_sync_path"):
+        assert key in workspace
+        assert workspace[key] is None
+
+
+def test_workspace_write_keeps_set_optional_strings(tmp_path, monkeypatch):
+    """Only unset (None) optional strings are dropped — real values survive."""
+    monkeypatch.chdir(tmp_path)
+    os.makedirs(".synlynk")
+    synlynk._update_config({"identity_slug": "demo", "org": None})
+
+    workspace = json.loads(open(".synlynk/workspace.json").read())
+    assert workspace["identity_slug"] == "demo"
+    assert "org" not in workspace
+
+
+# ── expected-absent findings are informational only while fresh ───────────
+
+
+EXPECTED_ABSENT_CHECK_NAMES = (
+    "_hc_identity_slug",
+    "_hc_identity_key",
+    "_hc_identity_roles",
+    "_hc_agent_profiles",
+    "_hc_fleet_parity",
+)
+
+
+def test_expected_absent_findings_are_informational_on_a_fresh_workspace(tmp_path, monkeypatch):
+    from synlynk import doctor
+
+    _fresh_init(tmp_path, monkeypatch)
+
+    for name in EXPECTED_ABSENT_CHECK_NAMES:
+        result = getattr(doctor, name)()
+        assert result.status in ("ok", "info"), f"{name}: {result.status} — {result.message}"
+
+
+def test_expected_absent_findings_still_warn_on_an_established_workspace(tmp_path, monkeypatch):
+    """The same findings must remain warnings once the workspace has history."""
+    from synlynk import doctor
+
+    repo = _fresh_init(tmp_path, monkeypatch)
+    # Dispatch telemetry is the marker that this workspace is no longer fresh.
+    (repo / ".synlynk" / "telemetry.json").write_text(json.dumps([{"cmd": "dispatch"}]))
+
+    assert doctor._workspace_is_fresh() is False
+    statuses = {name: getattr(doctor, name)().status for name in EXPECTED_ABSENT_CHECK_NAMES}
+    assert "warn" in statuses.values(), statuses
+    assert "info" not in statuses.values(), statuses
+
+
+def test_informational_status_does_not_count_as_a_warning_or_failure(capsys):
+    from synlynk.doctor import HealthCheck, _print_health_check_report
+
+    def _info():
+        return HealthCheck("expected_absent", "info", "not configured yet")
+
+    assert _print_health_check_report([_info]) is False
+    out = capsys.readouterr().out
+    assert "expected_absent" in out
+    assert "ℹ" in out, "informational findings need their own marker, not the unknown-status '?'"
+    assert "?  expected_absent" not in out
+    assert "advisory warning" not in out
+    assert "check(s) failed" not in out
