@@ -43,7 +43,7 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `synlynk/migrations/m0067_harness_parks.py` (create) | Migration 67: `harness_parks` table, keyed on `(harness, gateway, track)`, + indexes. | 2 |
 | `synlynk/migrations/runner.py` (modify) | Register M0067. | 2 |
 | `synlynk/db_schema.py` (modify) | Fresh-DB `harness_parks` DDL alongside `harness_reservations`. | 2 |
-| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park`, `park_attempt_count`, `resolve_rejected_route`, `consume_park_override_approval`. | 2, 4 |
+| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park`, `is_route_parked`, `park_attempt_count`, `resolve_rejected_route`, `consume_park_override_approval`. | 2, 4 |
 | `tests/test_quota_parks.py` (create) | Ledger semantics: one active park per route, expiry on read, release, route isolation. | 2 |
 | `synlynk/dispatch.py` (modify) | `_record_provider_quota_exhaustion` classifies and parks the rejected route; `_format_job_summary` names the kind. | 3 |
 | `tests/test_quota_park_on_rejection.py` (create) | A rejected job writes a park on the right route and kind; a healthy sibling route stays eligible; the summary names it. | 3 |
@@ -497,6 +497,7 @@ import pytest
 import synlynk as sl
 from synlynk.quota_parks import (
     active_park,
+    is_route_parked,
     list_active_parks,
     park_attempt_count,
     record_park,
@@ -569,6 +570,24 @@ def test_a_park_is_scoped_to_one_gateway(db_conn):
     )
     assert active_park(db_conn, "grok", gateway="native", now=NOW) is not None
     assert active_park(db_conn, "grok", gateway="openrouter", now=NOW) is None
+
+
+def test_is_route_parked_leaves_a_healthy_sibling_route_eligible(db_conn):
+    # This is the predicate the routing filters in Task 5 call, so it must
+    # answer per route. A park on one track of a harness must not report that
+    # harness's sibling track as parked — collapsing the route dimension into
+    # a harness-level set is exactly the sibling-blocking #6366 Decision 3
+    # forbids.
+    record_park(
+        db_conn, harness="agy", kind="balance", reason="balance:credits",
+        matched_signature="credits balance is too low", next_eligible_at=None,
+        track="route-a", now=NOW,
+    )
+    assert is_route_parked(db_conn, "agy", track="route-a", now=NOW) is True
+    assert is_route_parked(db_conn, "agy", track="route-b", now=NOW) is False
+    assert is_route_parked(
+        db_conn, "agy", gateway="gateway-b", track="route-a", now=NOW
+    ) is False
 
 
 def test_a_park_expires_on_read_once_its_reset_has_passed(db_conn):
@@ -1032,9 +1051,39 @@ def list_active_parks(conn, *, now: Optional[datetime] = None) -> list:
     return parks
 
 
-def parked_harnesses(conn, *, now: Optional[datetime] = None) -> set:
-    """Harness names with at least one active park, for routing filters."""
-    return {park["harness"] for park in list_active_parks(conn, now=now)}
+def is_route_parked(
+    conn,
+    harness: str,
+    *,
+    model: Optional[str] = None,
+    gateway: Optional[str] = None,
+    track: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> bool:
+    """True when *this candidate's own route* is parked.
+
+    The routing filters (Task 5) call this one, not a harness-level set. A
+    `parked_harnesses()`-style set — "any active park anywhere on this
+    harness" — would collapse the route dimension the ledger is keyed on and
+    suppress a healthy sibling account/model track, which is the
+    sibling-blocking #6366 Decision 3 exists to prevent. Every caller must ask
+    about the route it is about to dispatch on.
+
+    `track` is resolved from `model` when not passed explicitly, so a caller
+    that knows only which model it is about to use still asks the right
+    question; a caller with neither asks about the harness's default route.
+    """
+    from synlynk.quota import resolve_harness_track
+
+    resolved_track = track if track is not None else resolve_harness_track(harness, model)
+    park = active_park(
+        conn,
+        harness,
+        gateway=gateway or DEFAULT_GATEWAY,
+        track=resolved_track,
+        now=now,
+    )
+    return park is not None
 
 
 def park_attempt_count(
@@ -1933,8 +1982,17 @@ Audit of the four retry/failover entry points:
 |---|---|---|
 | `synlynk/jobs.py:_retry_internal_timeout_job` (line 1962) | Yes — it calls `dispatch()` | No code change. Add a test that it stops, because this is the nested-retry path that the budget must visibly cut off. |
 | `synlynk/review_fallback.py:_eligible` (line 136) | Yes — it already filters on `provider_pool_preflight(...)["status"] != "exhausted"` | No code change. Add a test that a parked harness drops out of the eligible set and `next_attempt` escalates when every candidate is parked. |
-| `synlynk/scheduler.py:_compute_schedule_plan` (line ~90) | **No** — it reads `_quota_status_for_agent` directly, bypassing the park check | Change: exclude parked harnesses from the per-story candidate gate. |
-| `synlynk/launch_dag.py:_next_failover_harness` / `LaunchDAG.handle_job_outcome` (lines 90-405) | **No** — no quota awareness at all | Change: do not fail over *into* a parked harness. |
+| `synlynk/scheduler.py:_compute_schedule_plan` (line ~90) | **No** — it reads `_quota_status_for_agent` directly, bypassing the park check | Change: exclude a candidate whose **own route** is parked from the per-story gate. |
+| `synlynk/launch_dag.py:_next_failover_harness` / `LaunchDAG.handle_job_outcome` (lines 90-405) | **No** — no quota awareness at all | Change: do not fail over *into* a parked **route**. |
+
+Both changes ask `is_route_parked(conn, harness, …)` about the candidate's own
+route — never "does this harness have a park anywhere". The ledger is keyed on
+`(harness, gateway, track)` precisely so a refusal on one account/model track
+leaves the sibling tracks eligible (Task 2, #6366 Decision 3); a harness-level
+exclusion here would undo Tasks 3-4 and break acceptance step 9. The scheduler
+knows the candidate's `model` and so resolves its track from it; launch_dag
+nodes carry no model, so a candidate's route there is that harness's default
+track — when a node gains a model field, pass it through as `model=`.
 
 **Files:**
 - Modify: `synlynk/scheduler.py:_compute_schedule_plan`
@@ -1956,7 +2014,7 @@ from datetime import datetime, timezone
 import pytest
 
 import synlynk as sl
-from synlynk.quota_parks import park_attempt_count, record_park
+from synlynk.quota_parks import is_route_parked, park_attempt_count, record_park
 
 NOW = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
 
@@ -1970,10 +2028,12 @@ def db_conn(tmp_path):
         conn.close()
 
 
-def _park(conn, harness="grok", kind="balance"):
+def _park(conn, harness="grok", kind="balance", track=None):
     record_park(
         conn, harness=harness, kind=kind, reason=f"{kind}:402",
-        matched_signature="402", next_eligible_at=None, now=NOW,
+        matched_signature="402", next_eligible_at=None,
+        **({"track": track} if track is not None else {}),
+        now=NOW,
     )
 
 
@@ -2042,11 +2102,62 @@ def test_the_scheduler_does_not_route_a_story_to_a_parked_harness(
     assert all(entry.get("agent") != "grok" for entry in out["plan"])
 
 
-def test_failover_does_not_pick_a_parked_harness(db_conn):
+def test_a_park_on_one_route_leaves_the_sibling_route_eligible(
+    project_dir, db_conn, monkeypatch
+):
+    # The regression this task must not introduce: one refused track parking
+    # the whole harness, so a healthy sibling track stops being scheduled.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    monkeypatch.setattr(
+        "synlynk.quota.resolve_harness_track",
+        lambda harness, model=None: "route-a" if model == "model-a" else "route-b",
+    )
+    _park(db_conn, harness="grok", track="route-a")
+
+    # The predicate itself answers per route, not per harness.
+    assert is_route_parked(db_conn, "grok", model="model-a", now=NOW) is True
+    assert is_route_parked(db_conn, "grok", model="model-b", now=NOW) is False
+
+    # And the scheduler gate follows it: the story whose candidate resolves to
+    # the parked route is blocked, the sibling-route story is still planned.
+    monkeypatch.setattr(
+        sl,
+        "_capability_candidates_for_story",
+        lambda conn, engg, org, industry, phase: (
+            [("grok", 10, "model-a")] if engg == "domain-a" else [("grok", 10, "model-b")]
+        ),
+    )
+    _seed_story(db_conn, "story-parked-route", engg="domain-a")
+    _seed_story(db_conn, "story-healthy-route", engg="domain-b")
+    db_conn.commit()
+
+    from synlynk.scheduler import _compute_schedule_plan
+
+    out = _compute_schedule_plan()
+    planned = {entry["story_id"] for entry in out["plan"]}
+    blocked = {entry["story_id"]: entry["reason"] for entry in out["blocked"]}
+    assert "story-healthy-route" in planned
+    assert blocked.get("story-parked-route") == "quota_parked"
+
+
+def test_failover_does_not_pick_a_parked_route(db_conn):
     from synlynk.launch_dag import _next_failover_harness
 
-    chosen = _next_failover_harness("codex", [], None, parked={"grok"})
+    chosen = _next_failover_harness("codex", [], None, is_parked=lambda h: h == "grok")
     assert chosen != "grok"
+
+
+def test_failover_keeps_a_harness_whose_route_is_not_parked(db_conn):
+    # `is_parked` is asked per candidate route, so a harness the ledger has
+    # no active park for on this route stays a valid failover target even as
+    # the last resort in the relaxed loop.
+    from synlynk.launch_dag import _next_failover_harness
+
+    chosen = _next_failover_harness(
+        "codex", ["agy", "claude"], None, is_parked=lambda h: False
+    )
+    assert chosen == "grok"
 
 
 def test_review_fallback_drops_a_parked_harness_from_the_eligible_set(
@@ -2060,75 +2171,123 @@ def test_review_fallback_drops_a_parked_harness_from_the_eligible_set(
 
     eligible = _eligible(db_conn, 1, "review PR #1")
     assert "grok" not in eligible
+
+
+def test_review_fallback_escalates_when_every_candidate_is_parked(
+    project_dir, db_conn, monkeypatch
+):
+    # The other half of the review-fallback row in the audit table: when the
+    # park empties the eligible set, the sweep must hand the PR to a human
+    # rather than loop on an empty candidate list.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+
+    from synlynk.review_fallback import _eligible, next_attempt
+
+    for harness in _eligible(db_conn, 1, "review PR #1"):
+        _park(db_conn, harness=harness)
+
+    eligible = _eligible(db_conn, 1, "review PR #1")
+    assert eligible == {}
+    action, reason = next_attempt(
+        {}, eligible=eligible, author_harness="codex", head_oid="deadbeef",
+    )
+    assert (action, reason) == ("escalate", "no_eligible")
 ```
 
-Adjust the `_compute_schedule_plan` and `_eligible` fixtures to whatever minimal story/PR seeding those functions already require in the existing suites (`tests/test_fleet_scheduler.py`, the review-fallback suite) rather than inventing new scaffolding — find them with `ls tests/ | grep -E "scheduler|review_fallback|launch_dag"`.
+Adjust the `_compute_schedule_plan` and `_eligible` fixtures to whatever minimal story/PR seeding those functions already require in the existing suites rather than inventing new scaffolding: `_seed_story` / `_seed_capability` live in `tests/test_fleet_scheduler.py:136-159` (reuse them — import them or lift them into a shared fixture; the snippet above calls `_seed_story`), and the review-fallback seeding lives in `tests/test_review_fallback.py`.
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `pytest -q tests/test_quota_park_retry_budget.py`
-Expected: FAIL — `_next_failover_harness() got an unexpected keyword argument 'parked'`, and the scheduler test routes a story to the parked harness.
+Expected: FAIL — `_next_failover_harness() got an unexpected keyword argument 'is_parked'`, and the scheduler tests route both the parked-route story and the sibling-route story to `grok`.
 
-- [ ] **Step 3: Exclude parked harnesses in the scheduler**
+- [ ] **Step 3: Exclude a candidate whose own route is parked, in the scheduler**
 
-In `synlynk/scheduler.py`'s `_compute_schedule_plan`, read the parked set once per run (it is one query, not one per story) and skip parked candidates in the per-story gate, recording the reason so the block is visible:
+In `synlynk/scheduler.py`'s `_compute_schedule_plan`, ask the ledger about each candidate's own `(harness, track)` route — the loop already has the candidate's `model`, which is what resolves the track. Memoize per run so repeated candidates cost one lookup each, not one per story:
 
 ```python
-        from synlynk.quota_parks import parked_harnesses
+        from synlynk.quota import resolve_harness_track
+        from synlynk.quota_parks import is_route_parked
 
-        parked = parked_harnesses(conn)
+        park_cache: dict = {}
 ```
 
 then inside the `for agent, score, model in usable:` loop, before the headroom read:
 
 ```python
-                if agent in parked:
+                route = (agent, resolve_harness_track(agent, model))
+                if route not in park_cache:
+                    park_cache[route] = is_route_parked(conn, agent, track=route[1])
+                if park_cache[route]:
                     continue
 ```
 
-and when every candidate is parked, append `{"story_id": story_id, "reason": "quota_parked"}` to `blocked` instead of falling through to a routed plan entry — matching how `no_capability_candidates` and `retry_cap_exceeded` already report.
+Do **not** reduce this to a set of parked harness names: the same harness on a healthy sibling track must stay eligible, which is what Tasks 3-4 and acceptance step 9 depend on.
 
-- [ ] **Step 4: Stop failing over into a parked harness**
+When every candidate's route is parked, append `{"story_id": story_id, "reason": "quota_parked"}` to `blocked` instead of falling through to a routed plan entry — matching how `no_capability_candidates` and `retry_cap_exceeded` already report. Distinguish it from the existing `quota_exhausted` block: a story reaches the headroom gate only if at least one candidate route was unparked, so set `quota_parked` when `usable` was non-empty and the park filter emptied it, and leave `quota_exhausted` for the headroom path.
 
-In `synlynk/launch_dag.py`, give the pure helper an explicit parked set rather than a database handle:
+- [ ] **Step 4: Stop failing over into a parked route**
+
+In `synlynk/launch_dag.py`, give the pure helper a route-aware predicate rather than a database handle or a harness set:
 
 ```python
 def _next_failover_harness(
     current: str,
     failed_list: List[str],
     required_capabilities: Optional[Set[str]] = None,
-    parked: Optional[Set[str]] = None,
+    is_parked: Optional[Callable[[str], bool]] = None,
 ) -> str:
 ```
 
-and skip `h in (parked or set())` in both candidate loops, including the second (relaxed) loop — a parked harness is not a valid last resort, since the provider has already refused it. In `LaunchDAG.handle_job_outcome`, compute the set once at the top of the method and pass it to all three `_next_failover_harness` call sites:
+and skip `is_parked and is_parked(h)` in both candidate loops, including the second (relaxed) loop — a candidate whose own route the provider has already refused is not a valid last resort. In `LaunchDAG.handle_job_outcome`, build the predicate once at the top of the method and pass it to all three `_next_failover_harness` call sites:
 
 ```python
-        parked = set()
-        try:
-            from synlynk import _get_db
-            from synlynk.quota_parks import parked_harnesses
+        _park_cache: Dict[str, bool] = {}
 
-            conn = _get_db()
-            try:
-                parked = parked_harnesses(conn)
-            finally:
-                conn.close()
-        except Exception:
-            parked = set()
+        def _is_parked(harness: str) -> bool:
+            """Is *this candidate's* route parked?
+
+            launch_dag nodes carry no model, so the candidate's route is that
+            harness's default track; a park on one of its sibling tracks must
+            leave it in the chain. Pass `model=` here once DAGNode carries one.
+            """
+            if harness not in _park_cache:
+                try:
+                    from synlynk import _get_db
+                    from synlynk.quota_parks import is_route_parked
+
+                    conn = _get_db()
+                    try:
+                        _park_cache[harness] = is_route_parked(conn, harness)
+                    finally:
+                        conn.close()
+                except Exception:
+                    _park_cache[harness] = False
+            return _park_cache[harness]
 ```
 
-The `except Exception` is deliberate and matches the ledger's own degraded-read contract: an unavailable ledger must not stop failover entirely.
+The `except Exception` is deliberate and matches the ledger's own degraded-read contract: an unavailable ledger must not stop failover entirely. Add `Callable` to the module's `typing` import if it is not already there.
 
 - [ ] **Step 5: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_park_retry_budget.py`
-Expected: `6 passed`.
+Expected: `9 passed`.
 
 - [ ] **Step 6: Run the retry/routing suites**
 
-Run: `pytest -q tests/test_quota_park_retry_budget.py tests/test_fleet_scheduler.py tests/test_quota_park_preflight.py`
-Expected: all pass, plus every launch_dag/review-fallback suite the `ls` in Step 1 turned up. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
+Run, with no discovery step — these are the exact suites that cover the two entry points this task changes plus the two it pins by test:
+
+```bash
+pytest -q tests/test_quota_park_retry_budget.py \
+         tests/test_quota_park_preflight.py \
+         tests/test_fleet_scheduler.py \
+         tests/test_scheduler.py \
+         tests/test_review_fallback.py \
+         tests/test_dispatch_fallback_logging.py
+```
+
+Expected: all pass, with no new failures against the pre-change baseline. `tests/` has no dedicated `launch_dag` suite — `_next_failover_harness` is covered only by the new `tests/test_quota_park_retry_budget.py` cases above, so if you add any further launch_dag coverage, add it there rather than creating a second file. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
 
 - [ ] **Step 7: Commit**
 
@@ -2137,7 +2296,8 @@ git add synlynk/scheduler.py synlynk/launch_dag.py tests/test_quota_park_retry_b
 git commit -m "fix(quota): share one retry budget across the retry entry points
 
 P0 Task 5 of gh:#6400 (spec gh:#6366), Decision 3A. The scheduler's fleet
-gate and launch_dag's failover chain now skip parked harnesses; the
+gate and launch_dag's failover chain now skip a candidate whose own
+(harness, gateway, track) route is parked, leaving sibling routes eligible; the
 dispatch-level and review-fallback paths already route through preflight and
 are pinned by test. One rejection no longer buys each nested layer its own
 attempts.
@@ -2754,5 +2914,5 @@ This is a manual acceptance walk-through, not an automated test — the automate
 - **The approval path adds a human round-trip to a blocked dispatch.** That is the intended cost: #6366 Decision 4 and the Invariants policy both put spend-bearing exceptions through the owner. The refusal is immediate and files the ticket itself, so the operator is never left guessing what to approve.
 - **Park scope could still be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, gateway, track)` and the route is resolved from the dispatched model (or the job's own `cost_entries` row), so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts behind one gateway on one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
 - **`_log_is_provider_quota_exhausted` now matches more text than before.** It delegates to the classifier, which includes `auth` and `burst` signatures the old three-phrase check did not. Task 3's back-compat test pins the original Agy phrases; before merging, run `grep -rn "_log_is_provider_quota_exhausted" synlynk/ tests/` and check nothing else keys off that boolean expecting the narrow behaviour.
-- **Task 5 touches the failover chain.** Excluding parked harnesses from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it changes a previously total function into one that can return `current`; the launch_dag suite must confirm the node then fails with a clear error rather than looping.
+- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it changes a previously total function into one that can return `current`; `tests/test_quota_park_retry_budget.py` must confirm the node then fails with a clear error rather than looping (there is no separate launch_dag suite).
 - **Migration 67 lands while the drift warning already fires** for versions 44 and 52 (`name mismatch` on this workspace's `state.db`). That is pre-existing (see gh:#6365's repair path) and unrelated; do not try to fix it inside this slice, but do confirm migration 67 records as `harness_parks` with no new mismatch.
