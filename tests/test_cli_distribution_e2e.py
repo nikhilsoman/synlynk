@@ -179,7 +179,7 @@ def test_wheel_build_and_cli_endpoints_e2e(tmp_path):
     synlynk_exe = venv_dir / "bin" / "synlynk"
 
     # Install the built wheel
-    subprocess.run([str(pip_exe), "install", str(wheel_path)], check=True)
+    subprocess.run([str(pip_exe), "install", str(wheel_path)], cwd=tmp_path, check=True)
     assert synlynk_exe.exists(), f"Entrypoint {synlynk_exe} was not created"
 
     # 1. synlynk --version
