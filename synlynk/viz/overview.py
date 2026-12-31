@@ -931,7 +931,12 @@ def generate_overview_html(data: dict, port: int) -> str:
             <a href="effort.html" class="cat-link" data-viz-view="effort" data-viz-cat="TELEMETRY" data-viz-label="Effort & Cost"><span class="link-icon">💰</span> Effort & Cost</a>
             <a href="efficiency.html" class="cat-link" data-viz-view="efficiency" data-viz-cat="TELEMETRY" data-viz-label="Efficiency"><span class="link-icon">📊</span> Efficiency</a>
             <a href="observatory.html" class="cat-link" data-viz-view="observatory" data-viz-cat="TELEMETRY" data-viz-label="Observatory"><span class="link-icon">◉</span> Observatory</a>
-            <a href="roles.html" class="cat-link" data-viz-view="roles" data-viz-cat="TELEMETRY" data-viz-label="Agent Roles"><span class="link-icon">🤖</span> Agent Roles</a>
+          </div>
+        </div>
+        <div class="cat-card">
+          <div class="cat-card-header">AGENTS</div>
+          <div class="cat-card-links">
+            <a href="roles.html" class="cat-link" data-viz-view="roles" data-viz-cat="AGENTS" data-viz-label="Agent Studio"><span class="link-icon">🤖</span> Agent Studio</a>
           </div>
         </div>
       </div>

@@ -1,17 +1,26 @@
 """Workspace role canvas."""
 import html
+import re
+
+from synlynk.charter_schema import split_frontmatter
 from synlynk.viz.chrome import _live_js
+
+
 def generate_roles_html(data: dict, port: int) -> str:
-    """Render the offline-first Workspace Agent Roles & Onboarding Studio."""
+    """Render the offline-first Agent Studio."""
     workspace = data.get("workspace") or {}
     goals = data.get("goals") or []
-    agents = [agent for agent in (data.get("workspace_agents") or data.get("agents") or []) if not agent.get("disabled")]
+    agents = [
+        agent for agent in (data.get("workspace_agents") if "workspace_agents" in data else data.get("agents")) or []
+        if not agent.get("disabled")
+        and "synlynk-bot" not in (agent.get("agent_id"), agent.get("role"), agent.get("slug"))
+    ]
     cards = []
     for agent in agents:
         role = str(agent.get("role") or agent.get("slug") or "unknown")
         slug = str(agent.get("slug") or agent.get("role") or "unknown")
         durability = str(agent.get("durability") or "dispatch-only")
-        badge = "Durable" if durability == "durable" else "Dispatch-only"
+        badge = "Always on" if durability == "durable" else "On demand"
         harnesses = agent.get("target_harnesses") or ([agent["harness"]] if agent.get("harness") else ["Unassigned"])
         authorities = agent.get("autonomous_authorities") or []
         authority_html = "".join(
@@ -23,12 +32,15 @@ def generate_roles_html(data: dict, port: int) -> str:
         from synlynk.viz.role_ops_panel import generate_role_ops_panel_html
         ops_data = agent.get("ops_data")
         ops_panel_html = generate_role_ops_panel_html(slug, ops_data) if ops_data else ""
+        _, charter_body = split_frontmatter(agent.get("charter") or "")
+        instructions = re.search(r"^## Instructions[ \t]*\r?\n(.*?)(?=^## |\Z)", charter_body, re.M | re.S)
+        mandate = instructions[1].strip() if instructions else ""
         cards.append(f"""
         <article class="role-card">
           <div class="card-top"><span class="role-tag">@{html.escape(role)}</span>
             <span class="durability">{badge}</span></div>
           <h2>{html.escape(role.replace('-', ' ').title())}</h2>
-          <div class="meta"><span>Target Harnesses</span><strong>{html.escape(', '.join(map(str, harnesses)))}</strong></div>
+          <div class="meta"><span>Runs on</span><strong>{html.escape(', '.join(map(str, harnesses)))}</strong></div>
           <p class="excerpt">{html.escape(str(agent.get('charter_excerpt') or 'No charter excerpt available.'))}</p>
           <details class="edit-charter">
             <summary>Edit Charter</summary>
@@ -36,7 +48,7 @@ def generate_roles_html(data: dict, port: int) -> str:
                   data-revision="{int(agent.get('charter_revision') or 0)}"
                   onsubmit="return window.__submitCharterEdit(event)">
               <label>Mandate (Instructions section)
-                <textarea name="mandate" rows="4">{html.escape(str(agent.get('charter_excerpt') or ''))}</textarea>
+                <textarea name="mandate" rows="4">{html.escape(mandate)}</textarea>
               </label>
               <label>Attach existing capability
                 <select name="capability_id">
@@ -60,7 +72,7 @@ def generate_roles_html(data: dict, port: int) -> str:
     live = _live_js(port)
     return f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>synlynk Vizor — Workspace Agent Roles</title>
+<title>synlynk Vizor — Agent Studio</title>
 <style>
 :root{{--bg:#f6f8fa;--panel:#fff;--ink:#1f2328;--muted:#667085;--line:#d8dee4;--accent:#0d9e87;--accent-bg:#e6f7f4}}
 *{{box-sizing:border-box}}body{{margin:0;background:var(--bg);color:var(--ink);font:14px -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif}}
@@ -97,11 +109,11 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
 .ops-proposal{{font-size:12px;padding-top:6px;border-top:1px dashed var(--line);display:flex;justify-content:space-between;gap:8px}}
 .ops-proposal-provenance{{color:var(--muted);font-size:11px}}
 </style></head><body><main>
-<div class="eyebrow">Vizor / Living Workspace</div><h1>Workspace Agent Roles</h1>
-<p class="subtitle">Living Charters for <strong>{workspace_name}</strong> — durable identities with visible ownership.</p>
+<div class="eyebrow">Vizor / Agent Studio</div><h1>Agent Studio</h1>
+<p class="subtitle">Workspace <strong>{workspace_name}</strong> — durable identities with visible ownership.</p>
 <section class="summary"><div><strong>Workspace Persona &amp; Goals</strong><span>{len(agents)} active role(s) · governed by living charters</span></div><div class="goals"><strong>Active goals</strong><span>{goal_summary}</span></div></section>
-<section><div class="section-head"><h2>Living Charters</h2><span>{len(agents)} active</span></div><div class="grid">{cards_html}</div></section>
-<section class="drawer" id="provision"><h2>Onboard Workspace Role</h2>
+<section><div class="section-head"><h2>Roles</h2><span>{len(agents)} active</span></div><div class="grid">{cards_html}</div></section>
+<section class="drawer" id="provision"><h2>Add a role</h2>
 <div class="wizard" id="ftue-wizard">
   <ol class="steps">
     <li data-step="1" class="active">1. Function family</li>
@@ -187,7 +199,7 @@ window.__submitFtue = function(ev) {{
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     status.textContent = result.ok
-      ? "activated as " + result.agent_id + " — reload to see it in Living Charters"
+      ? "activated as " + result.agent_id + " — reload to see it in Roles"
       : "error: " + result.error;
   }}).catch(() => {{ status.textContent = "network error"; }});
   return false;

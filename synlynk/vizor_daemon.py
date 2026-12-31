@@ -525,7 +525,7 @@ def _workspace_index_html() -> str:
                 <div class="view-links">
                   <a href="/w/{s}/index.html" class="view-chip primary">Overview</a>
                   <a href="/w/{s}/effort.html" class="view-chip">Effort & Cost</a>
-                  <a href="/w/{s}/roles.html" class="view-chip">Roles</a>
+                  <a href="/w/{s}/roles.html" class="view-chip">Agent Studio</a>
                   <a href="/w/{s}/tube.html" class="view-chip">Architect</a>{graphify_chip}
                   <a href="/w/{s}/efficiency.html" class="view-chip">Efficiency</a>
                   <a href="/w/{s}/observatory.html" class="view-chip">Observatory</a>
@@ -783,7 +783,7 @@ def _workspace_index_html() -> str:
     </a>
     <div class="header-meta">
       <span class="status-dot">● Daemon Live</span>
-      <a href="/onboarding/roles" class="nav-btn">Agent Roles</a>
+      <a href="#workspaces-grid" class="nav-btn">Agent Studio</a>
     </div>
   </header>
   <main>
