@@ -1,5 +1,7 @@
 import os
 import subprocess
+import sys
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -12,6 +14,25 @@ from synlynk.coldstart import (
     _run_existing_project_flow,
 )
 from synlynk.coldstart import cmd_start
+
+
+def test_start_outside_git_prints_one_line_remedy(tmp_path, monkeypatch):
+    monkeypatch.setenv("PYTHONPATH", str(Path(__file__).resolve().parents[1]))
+    monkeypatch.setenv("SYNLYNK_CLI_ENTRYPOINT", "1")
+    monkeypatch.delenv("GIT_DIR", raising=False)
+    monkeypatch.delenv("GIT_WORK_TREE", raising=False)
+    result = subprocess.run(
+        [sys.executable, "-c", "from synlynk import main; main()", "start"],
+        cwd=tmp_path,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    lines = (result.stdout + result.stderr).strip().splitlines()
+    assert len(lines) == 1, lines
+    assert "git init" in lines[0]
+    assert not (tmp_path / ".git").exists()
 
 
 def _git_init(root, commits=0, files=None):
