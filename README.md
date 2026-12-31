@@ -21,13 +21,15 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 
 ## Install
 
-The fastest install is one command:
+Install the release named in the repository's `VERSION` file. You'll need Python 3.10+, Git, and curl.
 
 ```bash
-pipx install synlynk
+curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh
 ```
 
-Prefer a virtual environment? Use `python -m pip install synlynk`. Synlynk requires Python 3.10+ and has no required runtime dependencies.
+The installer uses uv or pipx when available and can fall back to a standalone virtual environment. Run `synlynk --version` to verify the installed version.
+
+For a manual install, pass the tagged Git URL (`git+https://github.com/nikhilsoman/synlynk.git@v<VERSION>`) to `pipx install` or to `python -m pip install` inside a virtual environment. For development, run a downloaded copy of `install.sh` with `SYNLYNK_INSTALL_SPEC` set to a checkout path or a Git URL with the desired ref. PyPI provides previously published versions.
 
 ## 60-second quickstart
 

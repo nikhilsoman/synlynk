@@ -27,7 +27,7 @@ def _init_pr_repo(root, *, readme_touched):
 **v0.25.5:** Release integrity stabilization with PR-aware documentation checks.
 
 ```bash
-pipx install synlynk
+curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh
 ```
 
 """

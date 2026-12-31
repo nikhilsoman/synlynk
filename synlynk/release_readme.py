@@ -412,12 +412,14 @@ def validate_readme_for_release(
                 ReadmeFinding("hero", "README hero/release summary is empty or too short")
             )
 
-    install_ok = "pipx install" in text
-    if not install_ok:
+    install_command = (
+        "curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh"
+    )
+    if install_command not in text.splitlines():
         findings.append(
             ReadmeFinding(
                 "install",
-                "README is missing current pipx install instructions",
+                "README is missing the canonical install.sh command",
             )
         )
 

@@ -89,7 +89,7 @@ def _write_synced_readme(root, version):
 ## Install
 
 ```bash
-pipx install git+https://github.com/nikhilsoman/synlynk
+curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh
 python3 bin/synlynk.py --help
 ```
 
@@ -100,7 +100,7 @@ python3 bin/synlynk.py --help
     )
 
 
-def test_release_install_check_requires_pipx(tmp_path):
+def test_release_install_check_requires_canonical_command(tmp_path):
     (tmp_path / "README.md").write_text(
         """<p align="center">
   <a href="https://github.com/nikhilsoman/synlynk"><img src="https://img.shields.io/badge/version-0.14.0-blue" alt="Version"></a>
@@ -120,7 +120,7 @@ python3 bin/synlynk.py --help
 
     install_findings = [item for item in findings if item.check == "install"]
     assert install_findings
-    assert "pipx" in install_findings[0].message
+    assert "install.sh" in install_findings[0].message
 
 
 def test_release_docs_check_rejects_stale_generated_command_reference(tmp_path):
