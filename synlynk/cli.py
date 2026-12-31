@@ -4595,6 +4595,21 @@ def _dispatch_command(argv=None) -> None:
         else:
             help_parsers.get("ops", parser).print_help()
     elif args.command in {"quickstart", "start"}:
+        if args.command == "start":
+            try:
+                git_check = subprocess.run(
+                    ["git", "rev-parse", "--is-inside-work-tree"],
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                in_worktree = git_check.returncode == 0 and git_check.stdout.strip() == "true"
+            except FileNotFoundError:
+                print("Install Git, then retry `synlynk start` in a Git worktree.", file=sys.stderr)
+                return
+            if not in_worktree:
+                print("Run `git init` here or switch to a Git worktree, then retry `synlynk start`.", file=sys.stderr)
+                return
         from synlynk.coldstart import cmd_quickstart
         cmd_quickstart()
     elif args.command == "join":
