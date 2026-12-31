@@ -1138,7 +1138,7 @@ def test_add_synlynk_release_command_to_synlynk__(tmp_path, monkeypatch):
         "</p>\n\n"
         "**v0.10.1:** Named release summary for tests covering the README gate.\n\n"
         "## Install\n\n"
-        "pipx install git+https://github.com/nikhilsoman/synlynk\n"
+        "curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh\n"
         "python3 bin/synlynk.py --help\n\n"
         "## Commands\n\n"
         f"{render_readme_section()}\n"

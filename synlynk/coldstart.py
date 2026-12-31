@@ -260,9 +260,9 @@ def cmd_quickstart() -> dict:
         print("No installed harnesses detected. Install Claude, Codex, Agy, or Grok, then run `synlynk quickstart` again.")
         return {"status": "blocked", "reason": "no installed harnesses", "harnesses": []}
 
-    # init() owns generation and tracking of CLAUDE.md, GEMINI.md, AGENTS.md,
-    # GROK.md, and any detected extended instruction targets.
-    init(agents=names, non_interactive=True, quiet=True)
+    # Reuse initialized workspaces without entering init's rollback checkpoint.
+    if not (os.path.exists(".synlynk/workspace.json") or os.path.exists(".synlynk/config.json")):
+        init(agents=names, non_interactive=True, quiet=True)
     task = input("What should your first dispatch work on? ").strip()
     task = task or "Inspect this repository and suggest the smallest useful first change."
 

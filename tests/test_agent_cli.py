@@ -2976,7 +2976,7 @@ def _docs_keep_readme_synchronized_readme(
 ## Install
 
 ```bash
-pipx install git+https://github.com/nikhilsoman/synlynk
+curl -fsSL https://raw.githubusercontent.com/nikhilsoman/synlynk/main/install.sh | sh
 python3 bin/synlynk.py --help
 ```
 
