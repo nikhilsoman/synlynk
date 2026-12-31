@@ -2470,22 +2470,23 @@ There is one lookup, returning the record:
         launch_dag nodes carry no model, so the candidate's route is that
         harness's default track; a park on a sibling track must leave it in
         the chain. Pass `model=` here once DAGNode carries one.
+
+        The ledger is opened **read-only**: readiness is a query, and it may
+        not contend for the writer. An open that fails is not an answer, so
+        it is never cached as "eligible" — it propagates.
         """
         cache: Dict[str, Optional[dict]] = {}
 
         def _park_for(harness: str) -> Optional[dict]:
             if harness not in cache:
-                try:
-                    from synlynk import _get_db
-                    from synlynk.quota_parks import active_park
+                from synlynk import _get_db
+                from synlynk.quota_parks import active_park
 
-                    conn = _get_db()
-                    try:
-                        cache[harness] = active_park(conn, harness)
-                    finally:
-                        conn.close()
-                except Exception:
-                    cache[harness] = None
+                conn = _get_db(read_only=True)
+                try:
+                    cache[harness] = active_park(conn, harness)
+                finally:
+                    conn.close()
             return cache[harness]
 
         return _park_for
@@ -2499,11 +2500,51 @@ cache, never from a fresh read:
         _is_parked = lambda h: _park_for(h) is not None
 ```
 
-The `except Exception` is deliberate and matches the ledger's own degraded-read
-contract. Note which way it fails: an unreadable ledger reports *no park*, so
-failover and Step 5's pass behave exactly as they do today rather than stranding
-nodes. Add `Callable` to the module's `typing` import if it is not already
-there.
+**Which open, exactly, and why there is no `except Exception` around it.**
+Round 8's version called the plain `_get_db()`; round 9 is right that this is a
+write-capable open. `synlynk/__init__.py:_get_db` (line 530) takes
+`read_only: bool = False`, and the two branches of its inner `_connect` are
+materially different:
+
+| | `_get_db()` (write-capable, lines 632-694) | `_get_db(read_only=True)` (lines 594-631) |
+|---|---|---|
+| Write reservation | `conn.execute("BEGIN IMMEDIATE")` then `ROLLBACK` at line 664, **before** WAL setup or migrations, so every open contends for the writer | none — opened through SQLite's read-only URI (`mode=ro&immutable=1`, or a consistent in-memory `backup()` snapshot taken through `mode=ro` when a non-empty `-wal` sidecar exists) |
+| Directory / file creation | `os.makedirs` + `_check_write_capability` probe | skipped |
+| WAL pragmas | `ensure_wal_pragmas` under `_database_bootstrap_lock` | skipped |
+| Migrations | `_migrate_db_with_schema_retry` + session-registry init | skipped |
+| Unavailable canonical ledger | may fall back to a sandbox ledger when `SYNLYNK_ALLOW_STATE_DB_FALLBACK=1` | never falls back — raises, by the docstring's own "read-only inspection must fail on an unavailable/corrupt canonical ledger" contract |
+
+The edit is therefore exactly `_get_db(read_only=True)`, from `synlynk` (not
+`synlynk.db._get_db`, which `cmd_run_dag`'s own `stories` read uses and which has
+no read-only mode). A readiness query must not take a write reservation to
+answer "is this route parked", and with the read-only open a writer holding
+`BEGIN IMMEDIATE` on another connection cannot block or be blocked by it —
+matrix row 10 pins that directly.
+
+**No `try`/`except` wraps the open, and that is the fix, not an omission.** The
+two failure classes are already distinct and must stay distinct:
+
+- **Table absent** (migration 67 has not run on this ledger): handled *inside*
+  `active_park`, which returns `None` via its `_table_exists(conn)` guard before
+  it queries. This is not a swallowed error — a ledger with no `harness_parks`
+  table provably holds no park, so "eligible" is the true answer. The read-only
+  open skipping migrations is consistent with this: a park can only exist on a
+  ledger some writer already migrated.
+- **Open failure** (ledger missing, `PRAGMA quick_check` failure, corruption,
+  permission denial, the canonical-ledger `RuntimeError`): **no answer at all.**
+  It must never be rendered as "eligible". The exception propagates out of
+  `_park_for`, and so out of `get_ready_nodes` / `handle_job_outcome`, and the
+  operator sees the ledger failure instead of a silently all-eligible fleet
+  quietly re-dispatching into refused routes. This replaces round 8's
+  "an unreadable ledger reports *no park*" note, which round 9 correctly
+  identifies as caching `eligible` over a committed park.
+
+`active_park`'s own `except sqlite3.Error: return None` (Task 2) stays as it is
+and is **not** duplicated here: that is the degraded-read contract for a query on
+an *already-open* connection, a strictly narrower case than having no connection.
+The lookup adds no second swallow on top of it.
+
+Add `Callable` to the module's `typing` import if it is not already there.
 
 Add a module-level constant next to `_HARNESS_FAILOVER_CHAIN`, plus one cause
 formatter, so the handler, the readiness pass and `cmd_run_dag` cannot drift
