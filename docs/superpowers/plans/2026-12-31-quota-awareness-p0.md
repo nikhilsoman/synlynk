@@ -2217,7 +2217,7 @@ no model, so a candidate's route there is that harness's default track — pass
 - Modify: **`synlynk/launch_dag.py`** — three seams only:
   - `_failover_candidates` (new pure helper) + `_next_failover_harness` + the three `handle_job_outcome` handlers (route-aware predicate over one cached park record per route; `None` when nothing is eligible; the failure still charged once per R6) — Step 4
   - `LaunchDAG.get_ready_nodes` (one park record per route for the whole pass; keep the current route when eligible, re-point when parked, withhold when nothing is) — Step 5
-  - `cmd_run_dag` (lines 473-476, the `if not ready_nodes:` empty-result return) — print the pass's deferred causes from `dag.last_pass_deferred` *before* returning, so the command reports the cause instead of a bare "No ready nodes" — Step 5
+  - `cmd_run_dag` (the `if not ready_nodes:` empty-result return, lines 475-477, fed by the `get_ready_nodes()` call on line 474) — print the pass's deferred causes from `dag.last_pass_deferred` *before* returning, so the command reports the cause instead of a bare "No ready nodes" — Step 5
 - Test: `tests/test_quota_park_retry_budget.py` — the only focused tests for all three seams; `tests/` has no `launch_dag` suite, so do not create a second file.
 
 **Interfaces this task pins** (no other new public surface in `launch_dag.py`):
@@ -2412,9 +2412,18 @@ def _failover_candidates(
 
     Loop 1 (unfailed) then loop 2 (relaxed) then the `current` fallback —
     the same order `_next_failover_harness` had before this task, with
-    duplicates dropped and order preserved.
+    duplicates dropped and order preserved. Both loops exclude `current`
+    and apply `required_capabilities`; the trailing `current` entry is
+    appended **unfiltered**, exactly as today's `return current` was, so
+    this refactor changes no answer for any unparked input.
     """
 ```
+
+Pin it with a parity check rather than trusting the reading: for every
+`(current, failed_list, capabilities)` triple the existing routing tests already
+exercise, `_next_failover_harness(..., is_parked=None)` must return what today's
+implementation returns. `tests/test_agy_dispatch_fix.py` (Step 7) is the
+existing coverage of that chain.
 
 Then give the search a route-aware predicate rather than a database handle or a
 harness set, and let it report "no eligible route" explicitly instead of handing
@@ -2575,7 +2584,9 @@ charged, and the next invocation re-tries a route that already failed.
 noop/verification one (line ~351), the circuit-breaker one (line ~374) and the
 other-failures one (line ~396) — currently read `next_harness`, assign it to
 `node.harness` and mark the node `ready`. Each keeps its step-2 accounting and
-then short-circuits in place of the assignment:
+then short-circuits in place of the assignment. The snippet below is the
+noop/verification site; the other-failures site sits one indent level shallower
+(it has no `if is_noop_status(...)` wrapper), and is otherwise identical:
 
 ```python
                 if node.harness not in node.failed_harnesses:
@@ -2612,12 +2623,16 @@ Four details the handlers must get right:
 - **Keep the history and use it.** `failed_harnesses` now carries the harness
   that just failed, so the next invocation's search starts from loop 1 with that
   route already excluded, rather than re-offering it.
-- **Write no status.** Do not call `advance_node`, `escalate_node` or any
-  `blocked`/`failed` transition here (R4). The node keeps the status it already
-  had — in particular it is **not** set to `ready`, since no follow-up route was
-  assigned; the next invocation rebuilds it from `stories` and re-evaluates it
-  against the ledger. This is the whole of the recovery path, and it is why no
-  lift phase exists.
+- **Write no status, and leave the lease alone.** Do not call `advance_node`,
+  `escalate_node` or any `blocked`/`failed` transition here (R4). The node keeps
+  the status it already had — in particular it is **not** set to `ready`, since
+  no follow-up route was assigned, and `lease_token`/`lease_expires` are **not**
+  cleared the way the failover path clears them. A node whose job just failed is
+  `running`; the readiness walk's existing lease reclaim
+  (`launch_dag.py:217-221`) promotes it back to `ready` when its lease expires,
+  and `cmd_run_dag` rebuilds it from `stories` on the next invocation regardless
+  (R1). That is the whole of the recovery path, and it is why no lift phase
+  exists.
 - **`return False` is correct**: `handle_job_outcome`'s contract is "True if the
   node was failed over for re-dispatch", and this node is not being
   re-dispatched.
@@ -2629,7 +2644,7 @@ second ledger read.
 - [ ] **Step 5: One readiness result per pass — keep, re-point or withhold**
 
 `get_ready_nodes` is the only place the DAG decides what may run next
-(`cmd_run_dag` line 473). Restructure it minimally:
+(`cmd_run_dag` line 474). Restructure it minimally:
 
 1. **Build the park lookup once**, at the top of the method, before the
    readiness walk: `_park_for = self._route_park_lookup()` and
@@ -2692,7 +2707,7 @@ consume one answer; a park that expires midway through a pass changes nothing
 until the next pass.
 
 4. **Report the cause in `cmd_run_dag`.** Its empty-result return
-   (`launch_dag.py:473-476`) currently prints "No ready nodes to execute in
+   (`launch_dag.py:475-477`) currently prints "No ready nodes to execute in
    milestone DAG." and returns, which hides a fully parked fleet behind a
    message indistinguishable from "nothing to do". Print the deferred causes
    before returning, and in the non-empty case too, so a partially parked pass
