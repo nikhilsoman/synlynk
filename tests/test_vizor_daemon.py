@@ -219,6 +219,7 @@ def test_workspace_index_lists_registered_slugs(monkeypatch):
     monkeypatch.setattr(vizor_daemon, "_known_slugs", lambda: {"acme", "beta"})
     html = vizor_daemon._workspace_index_html()
     assert "acme" in html and "beta" in html
+    assert 'href="#workspaces-grid" class="nav-btn">Agent Studio</a>' in html
 
 
 def test_workspace_index_empty(monkeypatch):

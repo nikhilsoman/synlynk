@@ -783,7 +783,7 @@ def _workspace_index_html() -> str:
     </a>
     <div class="header-meta">
       <span class="status-dot">● Daemon Live</span>
-      <a href="/roles.html" class="nav-btn">Agent Studio</a>
+      <a href="#workspaces-grid" class="nav-btn">Agent Studio</a>
     </div>
   </header>
   <main>
