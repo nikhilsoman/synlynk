@@ -339,7 +339,7 @@ _TOP_LEVEL_COMMANDS = (
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
     "backup", "state", "ops", "selftest", "config", "sentinel", "dispatch", "jobs", "relay",
     "logs", "shell", "open", "launch", "run", "story", "pm", "tpm", "score", "charter", "charters", "cost",
-    "roadmap", "proposal", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
+    "roadmap", "features", "proposal", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
     "backfill-capability-ratings",
     "shadow-review",
@@ -2034,6 +2034,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     )
     epic_rollup_parser.add_argument("name")
 
+    features_parser = subparsers.add_parser("features", help="Print a read-only Markdown feature checklist")
+    features_parser.add_argument("--out", metavar="FILE", help="Write the checklist to a file")
     roadmap_parser = subparsers.add_parser("roadmap", help="Manage the roadmap")
     roadmap_sub = roadmap_parser.add_subparsers(dest="roadmap_action")
     roadmap_drop_parser = roadmap_sub.add_parser("drop", help="Drop a roadmap arc")
@@ -3674,6 +3676,12 @@ def _dispatch_command(argv=None) -> None:
                         "--task is empty or whitespace-only; refusing to dispatch (see #720)"
                     )
                 from synlynk.dispatch import _render_dispatch_preview
+                from synlynk.story_provisioning import validate_explicit_story_id
+
+                if args.story_id is not None and (
+                    not args.create_story or args.story_id.startswith("gh:#")
+                ):
+                    validate_explicit_story_id(args.story_id)
 
                 context_mode = getattr(args, "context_mode", "task")
                 preview = _render_dispatch_preview(
@@ -5279,6 +5287,11 @@ def run_with_recorder(argv=None) -> int:
     """Run the CLI and best-effort record its outcome without changing it."""
     cli_tokens = list(argv) if argv is not None else sys.argv[1:]
     selected_command = _command_from_argv(cli_tokens)
+    if selected_command == "features":
+        from synlynk.features import cmd_features
+
+        args = build_parser(selected_command).parse_args(cli_tokens)
+        return cmd_features(args.out)
     if selected_command == "report":
         result = _dispatch_command(cli_tokens)
         return result if isinstance(result, int) else 0

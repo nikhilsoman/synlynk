@@ -101,34 +101,56 @@ def classify_story(issue_number, task_text: str, method: str = "heuristic") -> d
 
 
 def validate_explicit_story_id(story_id: str, db_conn=None) -> bool:
-    """Accept a known ID, reject confirmed absence, or allow legacy fallback."""
+    """Accept a known story or issue alias, and fail closed otherwise."""
     from synlynk.board import _open_product_db
 
+    def lookup(conn):
+        ids = {row[0] for row in conn.execute("SELECT story_id FROM stories")}
+        if story_id in ids:
+            return True, ids
+        alias = re.fullmatch(r"gh:#(\d+)", story_id)
+        if not alias:
+            return False, ids
+        number = str(int(alias[1]))
+        if f"story-issue-{number}" in ids:
+            return True, ids
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(stories)")}
+        reference_columns = [column for column in ("gh_issue", "source_ref") if column in columns]
+        if not reference_columns:
+            return False, ids
+        references = (number, f"#{number}", f"gh:#{number}")
+        url = f"https://github.com/%/issues/{number}"
+        conditions = " OR ".join(
+            f"({column} IN (?, ?, ?) OR {column} LIKE ?)" for column in reference_columns
+        )
+        match = conn.execute(
+            f"SELECT 1 FROM stories WHERE {conditions} LIMIT 1",
+            (*references, url) * len(reference_columns),
+        ).fetchone()
+        return bool(match), ids
+
+    central_ids = local_ids = set()
     try:
         central, _ = _open_product_db(read_only=True)
         with closing(central):
-            if central.execute(
-                "SELECT 1 FROM stories WHERE story_id=?", (story_id,)
-            ).fetchone():
+            found, central_ids = lookup(central)
+            if found:
                 return True
-            central_ids = {row[0] for row in central.execute("SELECT story_id FROM stories")}
     except Exception as exc:
         print(f"warning: central story lookup failed for {story_id!r}: {exc}", file=sys.stderr)
-        return False
 
     try:
         if db_conn is None:
             with closing(_pkg("_get_db")()) as local:
-                local_ids = {row[0] for row in local.execute("SELECT story_id FROM stories")}
+                found, local_ids = lookup(local)
         else:
-            local_ids = {row[0] for row in db_conn.execute("SELECT story_id FROM stories")}
+            found, local_ids = lookup(db_conn)
+        if found:
+            return True
     except Exception as exc:
         print(f"warning: local story lookup failed for {story_id!r}: {exc}", file=sys.stderr)
-        return False
 
-    if story_id in local_ids:
-        return True
-    matches = get_close_matches(story_id, sorted(central_ids | local_ids), n=3)
+    matches = get_close_matches(story_id, sorted(central_ids | local_ids), n=3, cutoff=0)
     suggestions = f" Nearest story IDs: {', '.join(matches)}." if matches else ""
     raise ValueError(
         f"Unknown story ID {story_id!r}.{suggestions} Use --create-story to create it."
@@ -138,7 +160,8 @@ def validate_explicit_story_id(story_id: str, db_conn=None) -> bool:
 def resolve_or_create_story_id(task_text: str, issue=None, timestamp: float = None,
                                story_id: str = None, *, create_story: bool = False) -> str:
     """Return an existing or newly-created story_id for a dispatch."""
-    if story_id and not create_story and validate_explicit_story_id(story_id):
+    if story_id and not create_story:
+        validate_explicit_story_id(story_id)
         return story_id
     issue_number = None if story_id else _detect_issue_number(task_text, issue=issue)
     if not story_id:

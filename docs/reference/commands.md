@@ -100,6 +100,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `backlog ingest` (secondary) — open
 - `backlog triage` (primary) — open
 - `backlog auto-promote` (secondary) — open
+- `features` (secondary) — visualize
 - `roadmap add` (secondary) — sustain
 - `roadmap update` (secondary) — sustain
 - `roadmap reassign` (secondary) — sustain
@@ -157,6 +158,8 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `ibpd tiers` (secondary) — sustain
 - `ibpd quote` (secondary) — sustain
 - `dispatch` (primary) — execute
+  - `--story <id>`. Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.
+  - `--create-story`. Allow dispatch to create the explicit story ID supplied with `--story`.
 - `backfill-capability-ratings` (secondary) — execute
 - `charters adapt` (secondary) — sustain
 - `charter migrate` (secondary) — sustain

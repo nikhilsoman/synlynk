@@ -11,7 +11,7 @@ import uuid
 import http.server
 from pathlib import Path
 from synlynk.viz.constants import DEFAULT_PORT
-from synlynk.viz.onboarding import generate_onboarding_html, generate_roles_onboarding_html, handle_github_app_conversion
+from synlynk.viz.onboarding import generate_onboarding_html, handle_github_app_conversion
 from synlynk.viz.source import _get_source_slice
 def _pkg():
     """Package namespace tests and the Vizor daemon rebind."""
@@ -225,12 +225,13 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if path in ("/onboarding/roles", "/onboarding/roles/"):
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
+            # Resolve against the browser URL, including any workspace prefix
+            # removed by the daemon before dispatching the request here.
+            parent = "../../" if path.endswith("/") else "../"
+            query = f"?{parsed.query}" if parsed.query else ""
+            self.send_response(302)
+            self.send_header("Location", f"{parent}roles.html{query}#provision")
             self.end_headers()
-            port = getattr(self.server, "server_port", 27472)
-            html = generate_roles_onboarding_html(port=port)
-            self.wfile.write(html.encode("utf-8"))
             return
 
         if path == "/auth/callback":

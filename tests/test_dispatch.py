@@ -12,6 +12,11 @@ import synlynk as sl
 from synlynk.dispatch import _ensure_daemon_job_columns, _format_job_summary
 
 
+def _seed_dispatch_stories(*story_ids):
+    with closing(sl._get_db()) as conn, conn:
+        conn.executemany("INSERT INTO stories (story_id) VALUES (?)", [(sid,) for sid in story_ids])
+
+
 @pytest.mark.parametrize("alert_fails", [False, True])
 @pytest.mark.parametrize("existing_reservation", [False, True])
 def test_dispatch_rejects_oversized_assembled_prompt_before_spawn(project_dir, isolated_db, monkeypatch, alert_fails, existing_reservation):
@@ -1561,6 +1566,7 @@ def test_dispatch_agent_create_story_provisions_missing_story(project_dir, monke
 
 
 def test_dispatch_agent_requires_gh_write_false_is_noop(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -1836,6 +1842,7 @@ def test_review_dispatch_strips_explicit_write_grants(project_dir, monkeypatch):
 
 
 def test_review_codex_gh_write_keeps_repository_read_only(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-937")
     import synlynk.dispatch as dispatch_mod
 
     captured = {}
@@ -2504,6 +2511,7 @@ def test_dispatch_env_quiets_pytest_v_without_task_verbosity(tmp_path, monkeypat
 
 
 def test_dispatch_agent_requires_gh_write_true_capable_agent_unchanged(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -2761,6 +2769,7 @@ def test_dispatch_agent_persists_agent_id_on_daemon_jobs(project_dir, monkeypatc
 
 
 def test_dispatch_agent_requires_gh_write_allows_grok_after_live_retest(project_dir, monkeypatch, capsys):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -2783,6 +2792,7 @@ def test_dispatch_agent_requires_gh_write_allows_grok_after_live_retest(project_
 
 
 def test_dispatch_agent_requires_gh_write_force_agent_allows_grok(project_dir, monkeypatch, capsys):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
     class FakeProc:
@@ -2803,6 +2813,7 @@ def test_dispatch_agent_requires_gh_write_force_agent_allows_grok(project_dir, m
 
 
 def test_dispatch_agent_requires_gh_write_allows_codex_without_reroute(project_dir, monkeypatch, capsys):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -2866,6 +2877,7 @@ def test_dispatch_agent_requires_gh_write_allows_agy_when_tc7_passes(project_dir
 
 
 def test_dispatch_agent_requires_gh_write_raises_when_no_capable_agent(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-manual-1")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
 
@@ -3535,6 +3547,7 @@ def test_local_dispatch_forwards_one_live_selected_model_through_adapter(project
 
 
 def test_local_pilot_dispatch_uses_isolated_runner_and_records_cohort_receipt(project_dir, monkeypatch):
+    _seed_dispatch_stories("test-2")
     import synlynk.dispatch as dispatch_mod
     from synlynk.harness_adapters.local import LocalAdapter
 
@@ -3804,6 +3817,7 @@ def test_matching_signed_resume_authorization_auto_routes_local(project_dir, mon
 
 def test_final_local_slot_claim_refuses_agent_concurrency_drift(project_dir, monkeypatch):
     """The operative capacity source cannot widen the signed one-job lane."""
+    _seed_dispatch_stories("test-2")
     import synlynk.dispatch as dispatch_mod
     from synlynk.harness_adapters.local import LocalAdapter
 
@@ -3857,6 +3871,7 @@ def test_final_local_slot_claim_refuses_agent_concurrency_drift(project_dir, mon
 
 def test_local_frontier_fallback_preserves_pr_context(project_dir, monkeypatch):
     """The fallback must retain PR-scoped policy and worktree context."""
+    _seed_dispatch_stories("story-77")
     import synlynk.dispatch as dispatch_mod
 
     monkeypatch.setattr(dispatch_mod, "_read_local_fallback", lambda _path=None: "codex")
@@ -3892,6 +3907,7 @@ def test_local_frontier_fallback_preserves_pr_context(project_dir, monkeypatch):
 
 
 def test_local_pilot_rejects_forged_and_cross_story_replayed_receipts(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-8", "story-9")
     import synlynk.dispatch as dispatch_mod
 
     forged = {"route_local": True, "pilot_class": "test_summary"}
@@ -4605,6 +4621,7 @@ def test_harness_for_org_role_ignores_non_core_fleet_baselines(monkeypatch):
 
 
 def test_dispatch_agent_id_takes_precedence_over_story_id_for_gh_token_role(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-with-different-role")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
     from synlynk import agent_cli
@@ -4634,6 +4651,7 @@ def test_dispatch_agent_id_takes_precedence_over_story_id_for_gh_token_role(proj
 
 
 def test_dispatch_agent_story_id_wins_over_agent_id_role_for_harness_selection(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-with-capability-match")
     import synlynk as sl
     import synlynk.dispatch as dispatch_mod
     from synlynk import agent_cli, agent_store
@@ -4984,6 +5002,7 @@ def test_append_grok_dispatch_rules_does_not_duplicate_custom_rules(tmp_path):
 
 
 def test_observe_review_launch_records_running_attempt(project_dir, monkeypatch):
+    _seed_dispatch_stories("story-937")
     import synlynk.dispatch as dispatch_mod
     from synlynk import review_fallback
 

@@ -396,6 +396,9 @@ COMMAND_TAXONOMY = [
     {"command": "backlog auto-promote", "governs_stage": "open", "maturity_tier": 1, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["auto-promote backlog items", "promote triaged stories to ready"], "hook_event": None},
+    {"command": "features", "governs_stage": "visualize", "maturity_tier": 1, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["show feature checklist"], "hook_event": None},
     {"command": "roadmap add", "governs_stage": "sustain", "maturity_tier": 1, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["add a roadmap arc", "add a roadmap phase"], "hook_event": None},
@@ -480,6 +483,10 @@ COMMAND_TAXONOMY = [
     # --- Tier 2: Execute ---
     {"command": "dispatch", "governs_stage": "execute", "maturity_tier": 2, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
+     "options": {
+         "--story <id>": "Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.",
+         "--create-story": "Allow dispatch to create the explicit story ID supplied with `--story`.",
+     },
      "trigger_phrases": ["let's build X", "can you implement...", "hand this to codex"], "hook_event": None},
     {"command": "backfill-capability-ratings", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",

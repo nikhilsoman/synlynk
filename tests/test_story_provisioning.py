@@ -63,7 +63,7 @@ def test_story_lookup_falls_back_to_local(story_ledgers):
 
 
 @pytest.mark.parametrize("failure", ["open", "query"])
-def test_story_lookup_error_keeps_legacy_creation(story_ledgers, monkeypatch, capsys, failure):
+def test_story_lookup_error_blocks_creation(story_ledgers, monkeypatch, failure):
     from synlynk import board
 
     def unavailable_central(**kwargs):
@@ -72,12 +72,34 @@ def test_story_lookup_error_keeps_legacy_creation(story_ledgers, monkeypatch, ca
         return sqlite3.connect(":memory:"), "test"
 
     monkeypatch.setattr(board, "_open_product_db", unavailable_central)
-    assert story_ledgers.resolve_or_create_story_id(
-        "work", story_id="story-new"
-    ) == "story-new"
-    assert "warning:" in capsys.readouterr().err.lower()
     with story_ledgers._get_db() as conn:
-        assert conn.execute("SELECT story_id FROM stories").fetchone()[0] == "story-new"
+        conn.execute("INSERT INTO stories (story_id) VALUES ('story-news')")
+    with pytest.raises(ValueError, match="story-new.*story-news"):
+        story_ledgers.resolve_or_create_story_id("work", story_id="story-new")
+    with story_ledgers._get_db() as conn:
+        assert [row[0] for row in conn.execute("SELECT story_id FROM stories")] == ["story-news"]
+
+
+def test_unknown_issue_like_story_stops_dispatch(story_ledgers):
+    with pytest.raises(ValueError, match="Unknown story ID 'gh:#123'") as error:
+        story_ledgers.dispatch_agent("codex", "work", story_id="gh:#123")
+    assert "Nearest story IDs:" in str(error.value)
+    assert {"story-release", "story-releases", "story-release-plan"} <= set(
+        str(error.value).split("Nearest story IDs: ")[1].split(".")[0].split(", ")
+    )
+
+
+def test_dry_run_rejects_unknown_story(story_ledgers, monkeypatch, capsys):
+    from synlynk.cli import main
+
+    monkeypatch.setattr("sys.argv", [
+        "synlynk", "dispatch", "claude", "--task", "work",
+        "--story", "story-relese", "--dry-run",
+    ])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 1
+    assert "Unknown story ID 'story-relese'. Nearest story IDs:" in capsys.readouterr().out
 
 
 def test_detect_issue_number_prefers_explicit_issue_arg():

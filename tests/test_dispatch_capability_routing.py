@@ -292,6 +292,8 @@ def test_non_forced_startup_failure_still_fails_over(monkeypatch, tmp_path):
         calls.append(agent)
         if len(calls) > 1:
             assert kwargs.get("model") is None
+            assert kwargs["story_id"] is None
+            assert kwargs["create_story"] is False
             return {"job_id": "job-failover", "agent": agent}
         return real_dispatch(agent, *args, **kwargs)
 
