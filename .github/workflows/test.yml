@@ -138,6 +138,12 @@ jobs:
           import sys
 
           test_paths = json.loads(os.environ["TEST_PATHS"] or '["tests/"]')
+          # Keep live orchestration coverage on the existing file scheduler.
+          file_isolated = [
+              "tests/test_agent_quota_tracking.py",
+              "tests/test_fleet_scheduler.py",
+              "tests/test_selftest.py",
+          ]
           slow_tests = [
               "tests/test_zero_risk_packaging.py::test_hermetic_wheel_build_and_sandbox_run",
               "tests/test_standalone_venv.py::test_standalone_release_creation_and_atomic_swap",
@@ -154,14 +160,24 @@ jobs:
               if not test_paths:
                   sys.exit(0)
               deselect = []
+              batches = [("loadfile", test_paths)]
           else:
               deselect = [f"--deselect={nodeid}" for nodeid in slow_tests]
-          subprocess.run([
-              sys.executable, "-m", "pytest", "-q", *test_paths, *deselect,
-              "-m", "not local_hardware and not performance and not soak",
-              "-n", "4", "--dist", "loadfile", "--durations=25",
-              "--timeout=300", "--timeout-method=thread",
-          ], check=True)
+              if "tests/" in test_paths:
+                  regular = [*test_paths, *(f"--ignore={path}" for path in file_isolated)]
+                  isolated = file_isolated
+              else:
+                  regular = [path for path in test_paths if path not in file_isolated]
+                  isolated = [path for path in test_paths if path in file_isolated]
+              batches = [("load", regular), ("loadfile", isolated)]
+          for distribution, paths in batches:
+              if paths:
+                  subprocess.run([
+                      sys.executable, "-m", "pytest", "-q", *paths, *deselect,
+                      "-m", "not local_hardware and not performance and not soak",
+                      "-n", "4", "--dist", distribution, "--durations=25",
+                      "--timeout=300", "--timeout-method=thread",
+                  ], check=True)
           PY
 
       # Dry fleet matrix (no model spend). Only on one Python version — gate is

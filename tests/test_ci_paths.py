@@ -1,6 +1,9 @@
 """Tests for synlynk.ci_paths public functions."""
 
+import json
+import subprocess
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -10,6 +13,28 @@ from synlynk.ci_paths import (
     select_test_paths,
     spec_plan_test_paths,
 )
+
+
+@pytest.mark.parametrize("test_paths", [["tests/"], ["tests/test_selftest.py", "tests/test_ci_paths.py"]])
+def test_ci_schedules_state_sensitive_files_together(monkeypatch, test_paths):
+    workflow = Path(__file__).resolve().parents[1] / ".github/workflows/test.yml"
+    run_tests = workflow.read_text().split("- &run-tests", 1)[1]
+    script = dedent(run_tests.split("python - <<'PY'\n", 1)[1].split("\n          PY", 1)[0])
+    calls = []
+    monkeypatch.setenv("TEST_PATHS", json.dumps(test_paths))
+    monkeypatch.delenv("CI_TEST_SUITE", raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda args, *, check: calls.append(args))
+
+    exec(compile(script, str(workflow), "exec"), {})
+
+    by_distribution = {args[args.index("--dist") + 1]: args for args in calls}
+    sensitive = "tests/test_selftest.py"
+    assert sensitive in by_distribution["loadfile"]
+    if test_paths == ["tests/"]:
+        assert f"--ignore={sensitive}" in by_distribution["load"]
+    else:
+        assert "tests/test_ci_paths.py" in by_distribution["load"]
+        assert sensitive not in by_distribution["load"]
 
 
 # --- is_bookkeeping_path: exact exempt set ---
