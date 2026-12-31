@@ -55,8 +55,8 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 | `docs/reference/commands.md`, `README.md` (modify) | Regenerated after each taxonomy change — never hand-edited. | 4, 7 |
 | `tests/test_quota_park_preflight.py` (create) | Parked route blocks preflight, survives `--force-harness`, yields only to an approved override. | 4 |
 | `synlynk/scheduler.py` (modify) | `_compute_schedule_plan` excludes a candidate whose own route is parked. | 5 |
-| `synlynk/launch_dag.py` (modify) | **The runner integration file.** Two seams only: the failover chain (`_next_failover_harness`, `handle_job_outcome`) and the one readiness pass (`get_ready_nodes` — one eligibility result per pass, then re-point or withhold). No node status, lease or capacity mechanics are added. See "Route selection model" below. | 5 |
-| `tests/test_quota_park_retry_budget.py` (create) | The only focused tests for the runner integration — `tests/` has no `launch_dag` suite. Covers the Task 5 acceptance matrix (sibling eligible; every route parked launches nothing; next-invocation recovery; retry parity; re-parking after selection; one readiness result per pass; forced dispatch respects parks; an override leaves the park intact) plus the retry-storm shape itself: one rejection does not produce repeated dispatches, nested retries stop, and the attempt counter is shared rather than per layer. | 5 |
+| `synlynk/launch_dag.py` (modify) | **The runner integration file.** Three seams only: the failover chain (`_failover_candidates`, `_next_failover_harness`, `handle_job_outcome`), the one readiness pass (`get_ready_nodes` — one park record per route, then keep / re-point / withhold), and `cmd_run_dag`'s empty-result return, which reports the pass's deferred causes. No node status, lease or capacity mechanics are added. See "Route selection model" below. | 5 |
+| `tests/test_quota_park_retry_budget.py` (create) | The only focused tests for the runner integration — `tests/` has no `launch_dag` suite. Covers the Task 5 acceptance matrix (sibling eligible; every route parked defers and reports the cause; next-invocation recovery; a real failure charged once whether or not a route is eligible, and a preflight refusal charged nothing; re-parking after selection; one readiness result and one reset time per pass; forced dispatch respects parks; an override leaves the park intact; an eligible node keeps its own route) plus the retry-storm shape itself: one rejection does not produce repeated dispatches, nested retries stop, and the attempt counter is shared rather than per layer. | 5 |
 | `synlynk/jobs.py`, `synlynk/status.py` (modify) | Render the cause on `synlynk jobs` and `synlynk status`. | 6 |
 | `tests/test_quota_show_cause.py` (create) | Both surfaces print kind + next eligible. | 6 |
 | `tests/test_quota_parks_cli.py` (create) | `quota parks` / `quota unpark`, the unpark authority gate, and its scoping: omitted `--gateway`/`--track` leave sibling parks intact, and a failed or empty release does not spend the approval. | 7 |
@@ -106,28 +106,40 @@ ledger: a pass that answered "parked" for a route must report that same route as
 parked, even if the park expires microseconds later. Consistency within the pass
 is the contract; freshness is the next pass's job.
 
-### R3. Route decisions re-evaluate the same failover set, and assign what they pick
+### R3. The current route wins when eligible; failover is only searched when it is not
 
-Every route decision in this slice calls **the same helper with the same
-arguments**:
+The failover search is **not** run unconditionally. `_next_failover_harness`
+checks the alternate harnesses *first* and returns `current` only as a trailing
+fallback, so calling it on every ready node would reroute nodes whose own route
+is perfectly eligible — a routing change this slice must not make. Two distinct
+decisions, therefore:
+
+1. **Initial readiness.** Ask the ledger about the node's **own** route only.
+   Not parked → **keep `node.harness` unchanged** and yield the node. That is
+   today's behaviour, unchanged, for every unparked node, and it is what the
+   ready-node regression (matrix row 9) pins.
+2. **Failover.** Only when the node's own route is parked, or a real failure has
+   already called for failover, run the ordered search:
 
 ```python
 _next_failover_harness(node.harness, node.failed_harnesses, node.required_capabilities, is_parked=...)
 ```
 
-- Returns a harness → **assign it to `node.harness`** and yield the node. The
-  node runs on the route that is actually eligible, not on the one it was
-  rebuilt onto.
+- Returns a harness → **assign it to `node.harness`**. The node runs on the
+  route that is actually eligible, not on the one it was rebuilt onto.
 - Returns `None` → no route in the failover set is eligible → the node is **not
-  yielded this pass**, and the pass reports it with an explicit
-  `quota_parked: <kind>, next eligible <T>` cause.
-- `retry_count` and `failed_harnesses` are **never** read for mutation or
-  written on a park edge. A refused route was never tried, so it is not appended
-  to `failed_harnesses` and it spends nothing.
+  yielded this pass** (readiness) or **not re-dispatched this pass** (failure
+  handler), and the pass reports it with an explicit
+  `quota_parked: … next eligible <T>` cause derived from the *same cached park
+  records* the selection used (R2).
 
-`_next_failover_harness` returns `current` unchanged when `current` is unparked,
-so the common case keeps today's behaviour and the assignment is a no-op rather
-than a branch each caller has to special-case.
+Two refusals that must not be conflated:
+
+- A **preflight refusal** — a launch that never happened because no route could
+  carry it — charges nothing. `retry_count` and `failed_harnesses` are untouched
+  on that edge, because a refused route was never tried.
+- A **completed failed attempt** is a different event and is charged in full
+  under R6, whether or not a follow-up route happens to be available.
 
 **Resolving a route without assigning it is the subtle failure mode.** A caller
 that treats the helper's answer as a yes/no eligibility test rather than as *the
@@ -170,16 +182,27 @@ Pinned, so the failure handler has one evaluation order:
 1. **`retry_count >= max_retries` is checked first.** The node goes `failed`
    (terminal) and the ledger is never read for it. A node with no budget left
    has no attempt to defer.
-2. **Otherwise** the route-aware failover set is resolved (R3). `None` → the node
-   is not failed over, `retry_count` and `failed_harnesses` are untouched, and
-   the cause is reported.
-3. **Otherwise** today's behaviour: append the current harness to
-   `failed_harnesses`, increment `retry_count`, assign the chosen route, set
-   `ready`.
+2. **Otherwise the failure is recorded and charged, once, unconditionally.**
+   Append the current harness to `failed_harnesses` and increment `retry_count`
+   — exactly as today, and *before* the route is resolved. A job that ran and
+   failed is a completed failed attempt; whether a follow-up route happens to be
+   eligible is a separate question that must not erase it. This ordering is also
+   why the append is safe: `_next_failover_harness` excludes `current` in both
+   of its loops regardless, so appending first changes neither loop's ordering.
+3. **Then** the route-aware failover set is resolved (R3), over the history
+   step 2 just recorded.
+   - A harness → assign it, set `ready`, return `True`. Today's behaviour.
+   - `None` → the **follow-up** is withheld for this pass: record the
+     `quota_parked:` cause on `node.error`, charge **nothing further** (the one
+     retry from step 2 stands, and no second increment happens), write **no**
+     park-derived status (no `blocked`, no `failed` — R4), and return `False`.
+     The next invocation rebuilds the node and re-resolves against the ledger,
+     using the failure history from step 2.
 
-A **real** failure still charges its retry exactly once, in step 3, and keeps its
-failure history — step 2 is the only edge that charges nothing, and it is reached
-only when no route could have carried the attempt.
+A real failure therefore charges **exactly one** retry and keeps its history in
+both branches of step 3; the all-parked branch differs only in that no follow-up
+is dispatched this pass. The charge-nothing edge is the *preflight refusal*
+(R3) — a launch that never happened — not a failure that did.
 
 ### R7. Deferred to P1 (not built, not assumed, nothing here depends on them)
 
@@ -2191,16 +2214,46 @@ no model, so a candidate's route there is that harness's default track — pass
 
 **Files:**
 - Modify: `synlynk/scheduler.py:_compute_schedule_plan` — Step 3
-- Modify: **`synlynk/launch_dag.py`** — two seams only:
-  - `_next_failover_harness` + the three `handle_job_outcome` handlers (route-aware predicate, `None` when nothing is eligible, no retry spent on that edge) — Step 4
-  - `LaunchDAG.get_ready_nodes` (one eligibility result per pass; re-point or withhold) — Step 5
-- Test: `tests/test_quota_park_retry_budget.py` — the only focused tests for both seams; `tests/` has no `launch_dag` suite, so do not create a second file.
+- Modify: **`synlynk/launch_dag.py`** — three seams only:
+  - `_failover_candidates` (new pure helper) + `_next_failover_harness` + the three `handle_job_outcome` handlers (route-aware predicate over one cached park record per route; `None` when nothing is eligible; the failure still charged once per R6) — Step 4
+  - `LaunchDAG.get_ready_nodes` (one park record per route for the whole pass; keep the current route when eligible, re-point when parked, withhold when nothing is) — Step 5
+  - `cmd_run_dag` (lines 473-476, the `if not ready_nodes:` empty-result return) — print the pass's deferred causes from `dag.last_pass_deferred` *before* returning, so the command reports the cause instead of a bare "No ready nodes" — Step 5
+- Test: `tests/test_quota_park_retry_budget.py` — the only focused tests for all three seams; `tests/` has no `launch_dag` suite, so do not create a second file.
+
+**Interfaces this task pins** (no other new public surface in `launch_dag.py`):
+
+```python
+def _failover_candidates(
+    current: str,
+    failed_list: List[str],
+    required_capabilities: Optional[Set[str]] = None,
+) -> List[str]: ...                      # ordered routes the search may return, `current` last
+
+def _next_failover_harness(
+    current: str,
+    failed_list: List[str],
+    required_capabilities: Optional[Set[str]] = None,
+    is_parked: Optional[Callable[[str], bool]] = None,
+) -> Optional[str]: ...                  # first unparked candidate, or None
+
+def _quota_park_cause(
+    current: str,
+    candidates: List[str],
+    park_for: Callable[[str], Optional[dict]],
+) -> str: ...                            # cause text from the cached park records only
+
+class LaunchDAG:
+    def _route_park_lookup(self) -> Callable[[str], Optional[dict]]: ...
+    last_pass_deferred: List[DAGNode]    # set by get_ready_nodes, read by cmd_run_dag
+```
 
 **Read "Route selection model" (R1-R7) before Step 4.** This task implements it;
 it does not restate it. In particular: R2 (one readiness result per pass, shared
-by selection and reporting), R3 (assign the route you resolve), R4 (withholding
-is not a state; preflight is the authority) and R6 (an exhausted budget outranks
-a deferral, and a real failure still charges exactly one retry).
+by selection and reporting), R3 (keep the current route when it is eligible;
+search failover only when it is not, and assign what you resolve), R4
+(withholding is not a state; preflight is the authority) and R6 (an exhausted
+budget outranks a deferral, and a real failure is recorded and charged exactly
+once whether or not a follow-up route is eligible).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -2212,10 +2265,12 @@ Create `tests/test_quota_park_retry_budget.py`. Fixtures and helpers:
 Decision 3A: "One shared retry budget per harness across nested layers."
 
 These tests pin the plan's stateless route-selection model (R1-R7): one
-readiness result per pass, every route decision *assigning* the route it
-resolves, a withheld node leaving no DAG state behind, recovery by the next
-invocation re-reading the ledger, and retry parity between a real failure
-(one retry) and a refused launch (none).
+readiness result per pass (one ledger read per route, cause included), an
+eligible node keeping its own route, a re-pointed node *assigning* the route
+it resolves, a withheld node leaving no DAG state behind, recovery by the
+next invocation re-reading the ledger, and the two different charges — a
+real failure costs exactly one retry whether or not a follow-up route is
+eligible, while a launch refused before it happened costs none.
 
 Harness names are the repo's own failover chain; model labels are synthetic
 (`model-a` / `route-a`), as in tests/test_quota_park_preflight.py.
@@ -2279,9 +2334,18 @@ retry-storm shape itself:
   needs no change but must be shown to inherit the behaviour.
 
 **Tests drive the real entry points.** Every selection case goes through
-`get_ready_nodes()`; every launch case goes through `dispatch_agent()` or
-`_compute_schedule_plan()`. No test may call a private phase helper to prove a
-re-point or a withhold, or the wiring is not under test.
+`get_ready_nodes()` (or `cmd_run_dag` where the *reported cause* is the subject);
+every launch case goes through `dispatch_agent()` or `_compute_schedule_plan()`.
+No test may call a private phase helper to prove a re-point or a withhold, or the
+wiring is not under test.
+
+**Mind what `cmd_run_dag` actually does.** It claims nodes and simulates
+execution — it does not spawn. A "nothing was spawned" assertion against that
+runner alone therefore passes even when selection handed it a parked node, which
+is no evidence at all. Split the two assertions: against the runner assert
+**zero `claim_node` calls** (and the printed `quota_parked:` cause), and assert
+**zero spawns** only where a real preflight runs, i.e. through `dispatch_agent`
+with `_spawn_with_pty_fallback` patched (rows 5 and 7).
 
 - [ ] **Step 2: Run the tests to verify they fail**
 
@@ -2332,9 +2396,29 @@ path.
 
 - [ ] **Step 4: Stop failing over into a parked route**
 
-In `synlynk/launch_dag.py`, give the pure helper a route-aware predicate rather
-than a database handle or a harness set, and let it report "no eligible route"
-explicitly instead of handing back the route that was just refused:
+In `synlynk/launch_dag.py`, first factor the candidate set out of the existing
+helper so the search and the cause formatter cannot disagree about *which*
+routes were considered. The order is exactly today's two loops — unfailed
+capability-allowed candidates, then the relaxed pass, then `current` last — so
+this is a pure refactor with no behaviour change:
+
+```python
+def _failover_candidates(
+    current: str,
+    failed_list: List[str],
+    required_capabilities: Optional[Set[str]] = None,
+) -> List[str]:
+    """The ordered routes the failover search may return, `current` last.
+
+    Loop 1 (unfailed) then loop 2 (relaxed) then the `current` fallback —
+    the same order `_next_failover_harness` had before this task, with
+    duplicates dropped and order preserved.
+    """
+```
+
+Then give the search a route-aware predicate rather than a database handle or a
+harness set, and let it report "no eligible route" explicitly instead of handing
+back the route that was just refused:
 
 ```python
 def _next_failover_harness(
@@ -2343,94 +2427,160 @@ def _next_failover_harness(
     required_capabilities: Optional[Set[str]] = None,
     is_parked: Optional[Callable[[str], bool]] = None,
 ) -> Optional[str]:
+    for h in _failover_candidates(current, failed_list, required_capabilities):
+        if is_parked and is_parked(h):
+            continue
+        return h
+    return None
 ```
 
-Skip `is_parked and is_parked(h)` in both candidate loops, including the second
-(relaxed) one — a candidate whose own route the provider has already refused is
-not a valid last resort. Then replace the helper's trailing `return current`
-with:
+The parked skip therefore applies in both loops *and* to the trailing `current`
+fallback — a candidate whose own route the provider has already refused is not a
+valid last resort. `None` is the **no-eligible-route outcome**. A bare
+`return current` would mark the node ready on the parked route and spend a DAG
+retry on a route the provider has already refused, which is exactly the spend
+this task exists to stop. With no park anywhere (`is_parked` absent or always
+false) the function returns precisely what it returns today, including `current`
+for a chain of one.
+
+**Cache the park record, not a boolean.** Step 5 and the cause text both need
+the reset time, and a second `active_park` call for the cause would be a second
+ledger read whose answer may have changed — the exact defect round 8 cites.
+There is one lookup, returning the record:
 
 ```python
-    if is_parked and is_parked(current):
-        return None
-    return current
-```
+    def _route_park_lookup(self) -> Callable[[str], Optional[dict]]:
+        """A memoized "the active park *record* for this candidate's route".
 
-`None` is the **no-eligible-route outcome**. A bare `return current` would mark
-the node ready on the parked route and spend a DAG retry on a route the provider
-has already refused, which is exactly the spend this task exists to stop.
-Returning `current` unchanged when it is *not* parked preserves today's
-behaviour for every unparked case.
-
-Add the predicate as a `LaunchDAG` method, since Step 5 needs the same one:
-
-```python
-    def _route_park_predicate(self) -> Callable[[str], bool]:
-        """A memoized "is *this candidate's* route parked?" predicate.
+        One `active_park` read per route for the lifetime of this lookup —
+        i.e. one pass or one outcome (R2); no answer may cross a pass
+        boundary. The record carries `kind` and `next_eligible_at`, so
+        selection and reporting are both derived from it and a park that
+        expires mid-pass cannot change either (R2).
 
         launch_dag nodes carry no model, so the candidate's route is that
         harness's default track; a park on a sibling track must leave it in
-        the chain. Pass `model=` here once DAGNode carries one. The cache
-        lives for exactly one predicate, i.e. one pass or one outcome (R2) —
-        no eligibility answer may cross a pass boundary.
+        the chain. Pass `model=` here once DAGNode carries one.
         """
-        cache: Dict[str, bool] = {}
+        cache: Dict[str, Optional[dict]] = {}
 
-        def _is_parked(harness: str) -> bool:
+        def _park_for(harness: str) -> Optional[dict]:
             if harness not in cache:
                 try:
                     from synlynk import _get_db
-                    from synlynk.quota_parks import is_route_parked
+                    from synlynk.quota_parks import active_park
 
                     conn = _get_db()
                     try:
-                        cache[harness] = is_route_parked(conn, harness)
+                        cache[harness] = active_park(conn, harness)
                     finally:
                         conn.close()
                 except Exception:
-                    cache[harness] = False
+                    cache[harness] = None
             return cache[harness]
 
-        return _is_parked
+        return _park_for
+```
+
+The boolean predicate `_next_failover_harness` wants is *derived* from that one
+cache, never from a fresh read:
+
+```python
+        _park_for = self._route_park_lookup()
+        _is_parked = lambda h: _park_for(h) is not None
 ```
 
 The `except Exception` is deliberate and matches the ledger's own degraded-read
-contract. Note which way it fails: an unreadable ledger reports *not parked*, so
+contract. Note which way it fails: an unreadable ledger reports *no park*, so
 failover and Step 5's pass behave exactly as they do today rather than stranding
 nodes. Add `Callable` to the module's `typing` import if it is not already
 there.
 
-Add a module-level constant next to `_HARNESS_FAILOVER_CHAIN` so the handler and
-the readiness pass cannot drift apart in how they phrase the cause:
+Add a module-level constant next to `_HARNESS_FAILOVER_CHAIN`, plus one cause
+formatter, so the handler, the readiness pass and `cmd_run_dag` cannot drift
+apart in how they phrase the cause — and so the reported reset time is the one
+the selection actually used:
 
 ```python
 _QUOTA_PARK_CAUSE_PREFIX = "quota_parked:"
+
+
+def _quota_park_cause(
+    current: str,
+    candidates: List[str],
+    park_for: Callable[[str], Optional[dict]],
+) -> str:
+    """Cause text for an all-parked result, from the cached records only.
+
+    `next eligible <T>` is the **earliest** `next_eligible_at` across the
+    candidate routes — the first moment any of them could carry the node.
+    When no candidate has a timed reset (every park is `auth` or `balance`,
+    Task 1) there is nothing to wait for, so the cause says so explicitly
+    rather than inventing a time.
+    """
+    resets = []
+    for h in candidates:
+        park = park_for(h)
+        if park and park.get("next_eligible_at"):
+            resets.append(park["next_eligible_at"])
+    if resets:
+        when = min(resets).isoformat()
+        return (
+            f"{_QUOTA_PARK_CAUSE_PREFIX} no eligible route for {current}; "
+            f"next eligible {when} (or synlynk quota unpark)"
+        )
+    return (
+        f"{_QUOTA_PARK_CAUSE_PREFIX} no eligible route for {current}; "
+        f"reset required — run synlynk quota unpark"
+    )
 ```
 
+`park_for` here is the same memoized lookup the selection used, so formatting the
+cause performs **zero** additional ledger reads. There is no `_next_eligible_at`
+method: that was the second read.
+
 **Evaluation order inside each handler is R6's**, and it is the thing to get
-right. Build the predicate once at the top of `handle_job_outcome`
-(`_is_parked = self._route_park_predicate()`) and pass it to all three
-`_next_failover_harness` call sites. At each site:
+right. `handle_job_outcome` is reached because a job **ran and failed** — a
+completed failed attempt, not a refusal — so the accounting for that attempt is
+owed whether or not a follow-up route exists. Build one lookup at the top of
+`handle_job_outcome` and derive the predicate from it:
+
+```python
+        _park_for = self._route_park_lookup()
+        _is_parked = lambda h: _park_for(h) is not None
+```
+
+then pass `is_parked=_is_parked` to all three `_next_failover_harness` call
+sites. At each site:
 
 1. **First**, the existing `retry_count >= max_retries` terminal check,
    unchanged and unconditional — the node goes `failed` and the ledger is never
    read for it.
-2. **Then** the `_next_failover_harness` call, *before* any mutation.
-3. **Then** today's `failed_harnesses.append(...)` / `retry_count += 1` /
-   assign / `ready`, reached only when a route is eligible. **A real failure
-   still charges exactly one retry here and keeps its failure history** — that
-   is unchanged behaviour and Step 1's parity test pins it.
+2. **Then today's accounting, unconditionally**: `failed_harnesses.append(...)`
+   and `retry_count += 1`. The attempt happened; record it before anything can
+   short-circuit. This also leaves both of the search's loops ordered exactly as
+   they are today, because `_failover_candidates` excludes `current` regardless
+   of whether it is in `failed_list`.
+3. **Then** the `_next_failover_harness` call, over the history step 2 just
+   recorded, and either assign + `ready` + `return True`, or take the `None`
+   branch below.
 
 Do not reorder 1 and 2 to "check the park first": that variant strands a node
-whose budget is already gone.
+whose budget is already gone. Do not move 2 after 3 either: that is the
+round-8 defect — it silently drops a real failure whenever every retry route
+happens to be parked, so the attempt is never recorded, the retry is never
+charged, and the next invocation re-tries a route that already failed.
 
 **What each of the three callers does with `None`.** All three handlers — the
 noop/verification one (line ~351), the circuit-breaker one (line ~374) and the
 other-failures one (line ~396) — currently read `next_harness`, assign it to
-`node.harness` and mark the node `ready`. Each must short-circuit before the
-mutations:
+`node.harness` and mark the node `ready`. Each keeps its step-2 accounting and
+then short-circuits in place of the assignment:
 
 ```python
+                if node.harness not in node.failed_harnesses:
+                    node.failed_harnesses.append(node.harness)   # step 2: the
+                node.retry_count += 1                            # attempt that failed
                 next_harness = _next_failover_harness(
                     node.harness,
                     node.failed_harnesses,
@@ -2438,48 +2588,65 @@ mutations:
                     is_parked=_is_parked,
                 )
                 if next_harness is None:
-                    node.error = (
-                        f"{_QUOTA_PARK_CAUSE_PREFIX} no eligible route for "
-                        f"{node.harness}; next eligible "
-                        f"{self._next_eligible_at(node.harness) or 'on reset'} "
-                        f"(or synlynk quota unpark)"
+                    node.error = _quota_park_cause(
+                        node.harness,
+                        _failover_candidates(
+                            node.harness,
+                            node.failed_harnesses,
+                            node.required_capabilities,
+                        ),
+                        _park_for,
                     )
+                    node.updated_at = time.strftime("%Y-%m-%dT%H:%M:%S")
                     return False
 ```
 
-Three details the handlers must get right:
+Four details the handlers must get right:
 
-- **Charge nothing.** `retry_count` and `failed_harnesses` are untouched on this
-  edge. Move the `_next_failover_harness` call ahead of both mutations so the
-  `None` branch cannot spend. A refused route was never tried.
+- **Charge exactly once, and not again on this edge.** The single
+  `retry_count += 1` of step 2 is the whole charge for this failure. The `None`
+  branch adds no second increment and no second `failed_harnesses` entry (the
+  `not in` guard already makes the append idempotent). The charge-nothing edge
+  is the *preflight refusal* (R3/R4) — a launch that never happened — not this
+  one.
+- **Keep the history and use it.** `failed_harnesses` now carries the harness
+  that just failed, so the next invocation's search starts from loop 1 with that
+  route already excluded, rather than re-offering it.
 - **Write no status.** Do not call `advance_node`, `escalate_node` or any
   `blocked`/`failed` transition here (R4). The node keeps the status it already
-  had; the next invocation rebuilds it from `stories` and re-evaluates it
+  had — in particular it is **not** set to `ready`, since no follow-up route was
+  assigned; the next invocation rebuilds it from `stories` and re-evaluates it
   against the ledger. This is the whole of the recovery path, and it is why no
   lift phase exists.
 - **`return False` is correct**: `handle_job_outcome`'s contract is "True if the
   node was failed over for re-dispatch", and this node is not being
   re-dispatched.
 
-`_next_eligible_at(harness)` is a thin read over `active_park(...)` used only to
-phrase the cause; when the park has no timed reset (`auth`, `balance` — Task 1)
-it returns `None` and the text reads "on reset".
+The cause text comes from `_quota_park_cause` over the cached records (above), so
+the handler reports the same reset time the search just used and performs no
+second ledger read.
 
-- [ ] **Step 5: One readiness result per pass — re-point or withhold**
+- [ ] **Step 5: One readiness result per pass — keep, re-point or withhold**
 
 `get_ready_nodes` is the only place the DAG decides what may run next
-(`cmd_run_dag` line 474). Restructure it minimally:
+(`cmd_run_dag` line 473). Restructure it minimally:
 
-1. **Build the eligibility result once**, at the top of the method, before the
-   readiness walk: `_is_parked = self._route_park_predicate()`. One ledger read
-   per route, for the whole pass (R2).
+1. **Build the park lookup once**, at the top of the method, before the
+   readiness walk: `_park_for = self._route_park_lookup()` and
+   `_is_parked = lambda h: _park_for(h) is not None`. One `active_park` read per
+   route, for the whole pass (R2).
 2. **Leave the readiness walk exactly as it is** — `deps_done`, `pending` →
    `ready`, and the existing reclaim of a `running` node whose lease has expired
    (`launch_dag.py:217-221`) are untouched. P0 adds nothing to the walk.
 3. **Resolve routes over the walk's own output**, i.e. over the candidate list
-   it produced, not over `self.nodes`. For each candidate:
+   it produced, not over `self.nodes`. The node's **own** route is asked about
+   first, and an eligible one is kept (R3) — the failover search runs only when
+   the node's own route is parked:
 
 ```python
+            if _park_for(node.harness) is None:
+                ready.append(node)         # R3: current route eligible, routing unchanged
+                continue
             route = _next_failover_harness(
                 node.harness,
                 node.failed_harnesses,
@@ -2487,16 +2654,28 @@ it returns `None` and the text reads "on reset".
                 is_parked=_is_parked,
             )
             if route is None:
-                node.error = (
-                    f"{_QUOTA_PARK_CAUSE_PREFIX} no eligible route for "
-                    f"{node.harness}; next eligible "
-                    f"{self._next_eligible_at(node.harness) or 'on reset'}"
+                node.error = _quota_park_cause(
+                    node.harness,
+                    _failover_candidates(
+                        node.harness,
+                        node.failed_harnesses,
+                        node.required_capabilities,
+                    ),
+                    _park_for,
                 )
                 deferred.append(node)      # reported, not yielded
                 continue
             node.harness = route           # R3: assign, never merely consult
             ready.append(node)
 ```
+
+**Do not call `_next_failover_harness` unconditionally here.** It checks the
+alternate harnesses before falling back to `current`, so an unconditional call
+would move an eligible node off its own route whenever any sibling is also
+eligible — a routing change outside this slice's scope. The `_park_for(...) is
+None` guard is what keeps normal routing byte-identical, and matrix row 9 pins
+it. Neither branch charges a retry or touches `failed_harnesses`: nothing here
+is a completed attempt (R3).
 
 Why the resolve runs *after* the walk and not before it: readiness is not a
 property of the status field alone — the walk promotes `pending` nodes whose
@@ -2505,11 +2684,33 @@ resolve that ran first would judge the wrong set in both directions. There is no
 "before the walk" phase at all in P0, because there is no `blocked` state to
 lift (R4).
 
-`deferred` is returned alongside `ready` (or exposed as
-`dag.last_pass_deferred`, whichever fits the existing signature with the least
-churn) so `cmd_run_dag` can report the cause **from the same result** rather than
-re-reading the ledger (R2). Selection and reporting consume one answer; a park
-that expires midway through a pass changes nothing until the next pass.
+`deferred` is exposed as `self.last_pass_deferred` (initialised to `[]` in
+`__init__`, reassigned at the top of every pass) so the return type of
+`get_ready_nodes` is unchanged and `cmd_run_dag` can report the cause **from the
+same result** rather than re-reading the ledger (R2). Selection and reporting
+consume one answer; a park that expires midway through a pass changes nothing
+until the next pass.
+
+4. **Report the cause in `cmd_run_dag`.** Its empty-result return
+   (`launch_dag.py:473-476`) currently prints "No ready nodes to execute in
+   milestone DAG." and returns, which hides a fully parked fleet behind a
+   message indistinguishable from "nothing to do". Print the deferred causes
+   before returning, and in the non-empty case too, so a partially parked pass
+   is also legible:
+
+```python
+    ready_nodes = dag.get_ready_nodes()
+    for node in dag.last_pass_deferred:
+        print(f"  {_YELLOW}⏸{_RESET} {node.node_id} deferred — {node.error}")
+    if not ready_nodes:
+        print("  No ready nodes to execute in milestone DAG.")
+        return
+```
+
+This is the only edit to `cmd_run_dag`: no second ledger read, no reordering of
+the build/report/claim sequence, and no change to the `dag_view or not
+unattended` early return above it. `_YELLOW` is already defined at
+`launch_dag.py:26`; add no new colour constant.
 
 Nothing else in `launch_dag.py` changes. No `admit_claimed_node`, no
 `_defer_claimed_node`, no `_select_and_admit`, no lease-token validation, no
@@ -2548,13 +2749,15 @@ only where an owner decision in #6366 or #6400 is broken.
 | # | Case | Named test | Expected outcome |
 |---|---|---|---|
 | 1 | Sibling eligible | `test_a_parked_route_fails_over_to_an_eligible_sibling` | `get_ready_nodes()` yields the node with `node.harness` **assigned** to the eligible sibling; the parked route is not in `failed_harnesses`; `retry_count == 0`. |
-| 2 | All parked, zero launches | `test_every_route_parked_yields_nothing_and_launches_nothing` | `get_ready_nodes()` yields no node; the pass reports `quota_parked:` with the next-eligible time; no dispatch is spawned; `retry_count == 0` and `failed_harnesses == []`; the node's status is unchanged (no `blocked`, no `failed`). |
+| 2 | All parked, zero launches, cause reported by the command | `test_every_route_parked_defers_the_node_and_reports_the_cause` | Driving `cmd_run_dag(unattended=True)` with every route parked: `get_ready_nodes()` yields no node, the node appears in `dag.last_pass_deferred`, and the command's output carries `quota_parked:` with the **earliest** `next_eligible_at` across the candidate routes (and `reset required` when no candidate has a timed reset). `claim_node` is never called — asserted directly, since this runner only claims and simulates, so a "nothing spawned" assertion here would pass even on a parked selection. `retry_count == 0`, `failed_harnesses == []`, status unchanged (no `blocked`, no `failed`). |
 | 3 | Next-invocation recovery | `test_the_next_invocation_runs_the_node_once_the_park_expires` | After `_freeze` past `next_eligible_at` (or a `release_park`), a **second** `get_ready_nodes()` on a DAG rebuilt from `stories` yields the node on the now-eligible route, with the retry budget still intact. Nothing was written to make this happen. |
-| 4 | Retry parity, immediate vs delayed | `test_retry_parity_a_real_failure_charges_one_retry_a_refusal_charges_none` | A genuine failure through `handle_job_outcome` charges exactly **one** retry and appends the tried harness to `failed_harnesses`; a park refusal on the same node charges **zero** and appends nothing — asserted on the same node in both orders, so an immediate refusal and one that follows a real failure agree. |
+| 4 | A real failure is charged once, sibling eligible or not | `test_a_real_failure_charges_one_retry_whether_or_not_a_route_is_eligible` | The **same** genuine failure through `handle_job_outcome` is driven twice: once with an immediately eligible sibling, once with every route parked. Both charge exactly **one** retry and both append the tried harness to `failed_harnesses` — identical accounting and identical history, asserted before the pass ends. They differ only in the follow-up: eligible → route assigned, status `ready`, returns `True`; all parked → `quota_parked:` cause on `node.error`, status unchanged, returns `False`, and no second increment. Swapping a failure for a refusal on the fixture does **not** satisfy this row: the all-parked branch must be driven by a real failure. |
+| 4b | A preflight refusal charges nothing | `test_a_preflight_refusal_charges_no_retry_and_appends_nothing` | A launch refused before it happened (`get_ready_nodes()` withholding, and `dispatch_agent` refusing at preflight) leaves `retry_count == 0` and `failed_harnesses == []`. This is the charge-nothing edge; row 4 is not. |
 | 5 | Re-parking after selection | `test_a_route_reparked_after_selection_is_refused_at_preflight_without_spending_a_retry` | A park recorded *after* `get_ready_nodes()` yielded the node is still honoured: `dispatch_agent(...)` returns `deferred` with a `quota_parked:` reason, nothing spawns, and `retry_count` is unchanged. Preflight, not selection, is the authority (R4). |
-| 6 | One readiness result across in-pass expiry | `test_one_readiness_result_is_used_for_the_whole_pass` | With the ledger clock advanced past `next_eligible_at` *during* the pass, the pass's selection and its reported cause agree — the route is treated as parked for the whole pass and becomes eligible only on the next one. Exactly one ledger read per route is performed. |
+| 6 | One readiness result across in-pass expiry | `test_one_readiness_result_and_one_reset_time_survive_in_pass_expiry` | With the ledger clock advanced past `next_eligible_at` *during* the pass (via `_freeze` after the first lookup), selection and the cause `cmd_run_dag` prints agree: the route stays parked for the whole pass and the reported time is the **original** `next_eligible_at`, not "reset required" and not a re-read. Pinned by counting `active_park` calls — **exactly one per route** for the pass — so a cause formatter that re-read the ledger fails this row. The route becomes eligible only on the next invocation. |
 | 7 | Forced dispatch respects parks | `test_force_harness_does_not_bypass_a_park` | `dispatch_agent(..., force_agent=True)` on a parked route returns `deferred` with a `quota_parked:` reason and spawns nothing. `--force-harness` overrides capability routing, never a park. |
 | 8 | Override leaves the park intact | `test_an_approved_override_runs_one_job_and_leaves_the_park_active` | With a resolved owner approval, `--override-quota-park <ref>` admits exactly one dispatch and consumes the approval; afterwards `is_route_parked(...)` is still `True`, a second dispatch is refused, and `synlynk quota parks` still lists the park (R5). |
+| 9 | Ready node keeps its own route | `test_an_eligible_node_keeps_its_current_route_when_a_sibling_is_also_eligible` | With **no** park on the node's own route and a sibling route also eligible, `get_ready_nodes()` yields the node on `node.harness` **unchanged** — the failover search must not reroute an already-eligible node. `failed_harnesses == []`, `retry_count == 0`, `last_pass_deferred == []`. Also asserted with a non-empty `failed_harnesses` (a prior failure) to show the current route is still kept when it is eligible. |
 
 ### Task 6: Show the cause on `synlynk jobs` and `synlynk status`
 
@@ -3262,8 +3465,8 @@ This is a manual acceptance walk-through, not an automated test — the automate
 - **The approval path adds a human round-trip to a blocked dispatch.** That is the intended cost: #6366 Decision 4 and the Invariants policy both put spend-bearing exceptions through the owner. The refusal is immediate and files the ticket itself, so the operator is never left guessing what to approve.
 - **Park scope could still be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, gateway, track)` and the route is resolved from the dispatched model (or the job's own `cost_entries` row), so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts behind one gateway on one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
 - **`_log_is_provider_quota_exhausted` now matches more text than before.** It delegates to the classifier, which includes `auth` and `burst` signatures the old three-phrase check did not. Task 3's back-compat test pins the original Agy phrases; before merging, run `grep -rn "_log_is_provider_quota_exhausted" synlynk/ tests/` and check nothing else keys off that boolean expecting the narrow behaviour.
-- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`. P0 handles `None` by **withholding the node from the pass with an explicit cause and writing no state** (R4), so there is no block to exit from and no lift phase to add: **Steps 4 and 5 must ship in the same commit**, since Step 4 alone would leave the failure handler reporting a cause the readiness pass does not yet honour. `tests/test_quota_park_retry_budget.py` must confirm every row of the Task 5 acceptance matrix (there is no separate launch_dag suite).
-- **Resolving a route without assigning it is the subtlest failure mode in this task, and it does not look like a bug.** Both seams ask `_next_failover_harness` the same question, and a caller that treats the answer as a yes/no eligibility test rather than as *the route to use* produces a node that is `ready`, budget intact and completely stuck: yielded on a refused route, bounced by preflight, rebuilt onto the same route next invocation, forever. Nothing about it reads as an error — no exception, no `failed` node, no retry spend — which is why R3 states the assignment rule as an invariant and the matrix's row 1 asserts the *assigned* harness rather than merely that the node was yielded.
+- **Task 5 touches the failover chain.** Excluding parked routes from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it turns a previously total function into one that can return `None`. P0 handles `None` by **withholding the follow-up with an explicit cause and writing no park-derived state** (R4) — in the failure handler the retry for the attempt that actually failed is still charged first (R6), so no real failure is lost on that edge. There is no block to exit from and no lift phase to add: **Steps 4 and 5 must ship in the same commit**, since Step 4 alone would leave the failure handler reporting a cause the readiness pass does not yet honour, and Step 5's `cmd_run_dag` edit is what makes that cause visible at all. `tests/test_quota_park_retry_budget.py` must confirm every row of the Task 5 acceptance matrix (there is no separate launch_dag suite).
+- **Resolving a route without assigning it is the subtlest failure mode in this task, and it does not look like a bug.** Both seams run the same ordered search once the node's own route is parked (readiness keeps an eligible own route untouched, R3), and a caller that treats the search's answer as a yes/no eligibility test rather than as *the route to use* produces a node that is `ready`, budget intact and completely stuck: yielded on a refused route, bounced by preflight, rebuilt onto the same route next invocation, forever. Nothing about it reads as an error — no exception, no `failed` node, no retry spend — which is why R3 states the assignment rule as an invariant and the matrix's row 1 asserts the *assigned* harness rather than merely that the node was yielded.
 - **The DAG's node state is not durable, and this plan leans on that rather than fixing it.** `LaunchDAG` keeps nodes in memory and `cmd_run_dag` rebuilds them from `stories` each invocation (R1), which is exactly why P0 can be stateless: the next invocation re-derives everything from the ledger. One consequence worth stating: a node's `retry_count` already resets across invocations today, for every failure reason and not just parks, so "the park preserved the budget" is only observable within one run. Making DAG node state durable is a larger change than P0 and **this slice files no follow-up issue for it** — it is recorded in "Handover to P1" with the rest (R7).
 - **The readiness pass is only as frequent as its caller.** `synlynk run --dag --unattended` makes one pass and returns; no daemon drives it. A park that expires between invocations therefore has no effect until something runs that command again. P0 accepts that: the ledger holds the truth, every surface shows the park and its next eligible time (Task 6), and the first pass after the reset runs the node. A recurring trigger is deferred to P1 (R7) and is not a hidden prerequisite — nothing in this plan assumes a tick that does not exist.
 - **Migration 67 lands while the drift warning already fires** for versions 44 and 52 (`name mismatch` on this workspace's `state.db`). That is pre-existing (see gh:#6365's repair path) and unrelated; do not try to fix it inside this slice, but do confirm migration 67 records as `harness_parks` with no new mismatch.
