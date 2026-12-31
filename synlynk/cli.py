@@ -521,7 +521,13 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "start", help="Cold-start entry point: detect new vs existing project and guide setup"
     )
     subparsers.add_parser(
-        "quickstart", help="Detect harnesses, initialize the workspace, and dispatch a first task"
+        "quickstart",
+        help="Detect harnesses, initialize the workspace, and dispatch a first task",
+        description=(
+            "Detect installed harnesses and set up Synlynk if the workspace is new. "
+            "Quickstart reuses an existing workspace, asks what your first task "
+            "should do, and reports whether the dispatch was verified."
+        ),
     )
     home_parser = subparsers.add_parser("home", help="Display or switch the active home harness")
     home_parser.add_argument("harness", nargs="?", choices=["claude", "agy", "codex", "grok", "local", "muse"], help="Harness to set as home")
