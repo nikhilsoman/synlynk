@@ -116,3 +116,9 @@ def test_home_workspace_nav_only_shows_active_products_with_live_paths(tmp_path,
     assert "/w/inactive/index.html" not in html
     assert "/w/dead-repo/index.html" not in html
     assert "/w/dead-canonical/index.html" not in html
+
+
+def test_agent_studio_has_agents_category():
+    from synlynk.viz.nav import VIEW_CATALOG
+
+    assert VIEW_CATALOG["roles"] == ("roles.html", "AGENTS", "Agent Studio")

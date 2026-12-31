@@ -16,10 +16,21 @@ def _roles_data():
 
 
 def test_generate_roles_html_renders_active_agents():
-    rendered = generate_roles_html(_roles_data(), 8721)
+    data = _roles_data()
+    data["workspace_agents"].extend([
+        {"agent_id": "sample", "role": "sample", "durability": "dispatch-only"},
+        {"agent_id": "synlynk-bot", "role": "synlynk-bot"},
+    ])
+    rendered = generate_roles_html(data, 8721)
     assert "<!DOCTYPE html>" in rendered
-    assert "Workspace Agent Roles" in rendered
-    assert "Living Charters" in rendered
+    assert "<h1>Agent Studio</h1>" in rendered
+    assert "<h2>Roles</h2>" in rendered
+    assert "<h2>Add a role</h2>" in rendered
+    assert "Always on" in rendered
+    assert "On demand" in rendered
+    assert "Runs on" in rendered
+    assert "2 active" in rendered
+    assert "@synlynk-bot" not in rendered
     assert "@pm" in rendered
 
 
@@ -200,3 +211,70 @@ def test_handle_charter_update_attaches_capability_id_and_handles_seeded_empty_c
 
 
 
+
+
+def test_workspace_agent_frontmatter(tmp_path, monkeypatch):
+    from synlynk import agent_store
+    from synlynk.viz import generate_viz_data
+
+    charter = (
+        "---\nrole: sample\ndurability: durable\n"
+        "target_harnesses: [sample-runner]\nautonomous_authorities: [sample-action]\n"
+        "---\n\n## Instructions\n\nSample mandate.\n"
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(agent_store, "list_agents", lambda: [
+        {"agent_id": "sample", "aliases": [{"kind": "role_slug", "value": "sample"}]}
+    ])
+    monkeypatch.setattr(agent_store, "read_charter", lambda _: (charter, 1))
+    agent, = generate_viz_data()["workspace_agents"]
+    assert agent["target_harnesses"] == ["sample-runner"]
+    assert agent["durability"] == "durable"
+    assert [item["name"] for item in agent["autonomous_authorities"]] == ["sample-action"]
+    assert "Sample mandate." in agent["charter_excerpt"]
+
+
+def test_charter_editor_round_trip_preserves_full_mandate(monkeypatch):
+    import html
+    import re
+
+    from synlynk import agent_store
+
+    mandate = "Sample instruction with <markup> & punctuation. " * 8 + "Final instruction."
+    next_section = "## Authority & Escalation\n\nSample authority.\n"
+    charter = f"---\nrole: sample\n---\n\n## Instructions\n\n{mandate}\n\n{next_section}"
+    data = _roles_data()
+    data["workspace_agents"][0].update(charter=charter, charter_excerpt=mandate[:220])
+    rendered = generate_roles_html(data, 8721)
+    textarea = re.search(r'<textarea name="mandate" rows="4">(.*?)</textarea>', rendered, re.S)
+    saved = []
+    monkeypatch.setattr(agent_store, "read_charter", lambda _: (charter, 1))
+    monkeypatch.setattr(agent_store, "propose_charter_revision", lambda _, content, **kw: saved.append(content) or 2)
+    result = VizorHandler.__new__(VizorHandler)._handle_charter_update({
+        "agent_id": "sample", "parent_revision": 1, "mandate": html.unescape(textarea[1]),
+    })
+    assert result["ok"]
+    assert mandate in saved[0]
+    assert saved[0].endswith(next_section)
+
+
+def test_legacy_roles_wizard_redirect_preserves_workspace():
+    from unittest.mock import Mock
+    from urllib.parse import urljoin
+
+    for suffix in ("", "/"):
+        handler = VizorHandler.__new__(VizorHandler)
+        handler.path = f"/onboarding/roles{suffix}?success=sample"
+        handler.headers = {}
+        handler.send_response = Mock()
+        handler.send_header = Mock()
+        handler.end_headers = Mock()
+        handler.wfile = Mock()
+        handler.server = Mock(server_port=8721)
+        handler.do_GET()
+        handler.send_response.assert_called_once_with(302)
+        header, location = handler.send_header.call_args.args
+        assert header == "Location"
+        assert urljoin("/w/sample" + handler.path, location) == "/w/sample/roles.html?success=sample#provision"
+        assert urljoin(handler.path, location) == "/roles.html?success=sample#provision"
+        handler.wfile.write.assert_not_called()

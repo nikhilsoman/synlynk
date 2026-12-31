@@ -76,3 +76,20 @@ def test_goal_collection_does_not_depend_on_daemon_cwd(tmp_path, monkeypatch):
         assert collect_data(db_path=str(db_path))["goals"][0]["goal_id"] == "goal-a"
     finally:
         os.chdir(old_cwd)
+
+
+def test_roles_show_active_goals_without_roadmap_tables(tmp_path, monkeypatch):
+    from synlynk.viz import generate_roles_html, generate_viz_data
+
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "state.db"
+    _seed_goal(db_path, "sample-product", "goal-active", "Sample active outcome")
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("DROP VIEW roadmap_arcs")
+        conn.execute(
+            "INSERT INTO goals (goal_id, outcome, criterion, product_id, status) "
+            "VALUES ('goal-closed', 'Sample closed outcome', 'Criterion', 'sample-product', 'shipped')"
+        )
+    rendered = generate_roles_html(generate_viz_data(db_path=str(db_path)), 8721)
+    assert "Sample active outcome" in rendered
+    assert "Sample closed outcome" not in rendered
