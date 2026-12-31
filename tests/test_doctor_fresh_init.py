@@ -9,11 +9,23 @@ was written either, so `policy_schema` was permanently skipped.
 These tests pin the greenfield and brownfield fresh-init contract, and pin that
 findings which are merely *expected to be absent* on a never-dispatched workspace
 are informational there while still warning on an established one.
+
+`test_fresh_init_doctor_command_exits_zero` is the exit-code regression: it runs
+the real `cmd_doctor` entry point over the complete `HEALTH_CHECKS` registry and
+asserts the integer exit code, after configuring the one host-scoped prerequisite
+(Claude capture-hook registration) through doctor's own supported `--fix` path.
+
+Known gap, tracked as gh:#6416: a full `synlynk doctor` CLI run also probes every
+harness in `HARNESS_CAPABILITY_BASELINES` unconditionally — including `local`,
+which needs a model server on 127.0.0.1:8000, and `openrouter`, which has no CLI
+to install — so the CLI's own exit code stays 1 regardless of `init`. That is a
+pre-existing probe-loop defect, not a fresh-init defect, and is out of scope here.
 """
 
 import json
 import os
 import subprocess
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,8 +34,9 @@ import synlynk
 
 # The doctor checks that read only repo-local `.synlynk/` state. Host-scoped
 # checks (Claude hook registration, daemon liveness, network version probe) are
-# deliberately excluded: they describe the machine, not the workspace, and a
-# fresh init cannot satisfy them.
+# deliberately excluded from *this* tuple: they describe the machine, not the
+# workspace. They are not excluded from the exit-code regression below, which
+# runs the whole registry.
 WORKSPACE_SCOPED_CHECK_NAMES = (
     "_hc_project_init",
     "_hc_identity_slug",
@@ -72,6 +85,45 @@ def _fresh_init(tmp_path, monkeypatch, *, brownfield: bool = False):
     monkeypatch.setattr(synlynk, "probe_all_configured_harnesses", lambda agents: {})
     synlynk.init(non_interactive=True)
     return repo
+
+
+def _configure_host_prerequisites(tmp_path, monkeypatch):
+    """Satisfy the host-scoped prerequisite `native_capture` checks, the supported way.
+
+    `native_capture` requires Claude's Stop/SessionEnd hooks to be registered in
+    `~/.claude/settings.json`. The documented way to register them is
+    `synlynk doctor --fix native_capture`, which is exactly what this calls — no
+    check is weakened, skipped or special-cased; its own remedy is simply run.
+
+    doctor binds the Claude paths at import time from `$HOME`, so the fixture
+    redirects the module attributes rather than relying on the env var alone.
+    `session_hooks.ERROR_LOG` is bound the same way and would otherwise let a real
+    error log on the developer's machine turn the check into a warning.
+
+    The other two host-scoped checks need no setup on a clean fixture and are
+    asserted here so a fixture regression cannot silently hide them:
+    `daemon_service` and `daemon_liveness` resolve `$HOME` and the repo at call
+    time, so with no launchd/systemd unit and no pidfile both report `warn`,
+    which is not a failure.
+    """
+    from synlynk import doctor, session_hooks
+
+    home = tmp_path / "home"
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(doctor, "_CLAUDE_SETTINGS_PATH", claude_dir / "settings.json")
+    monkeypatch.setattr(doctor, "_CLAUDE_PROJECTS_DIR", claude_dir / "projects")
+    monkeypatch.setattr(
+        session_hooks, "ERROR_LOG", home / ".synlynk" / "native_capture_errors.log"
+    )
+
+    assert doctor._hc_native_capture().status == "fail", (
+        "fixture precondition: capture hooks must start unregistered"
+    )
+    rc = doctor.cmd_doctor(args=SimpleNamespace(fix="native_capture", yes=True))
+    assert rc == 0, "synlynk doctor --fix native_capture failed in the fixture"
+    assert doctor._hc_native_capture().status == "ok"
+    assert doctor._hc_daemon_liveness().status == "warn"
 
 
 # ── init writes schema-valid config ────────────────────────────────────────
@@ -131,15 +183,42 @@ def test_default_policy_does_not_declare_a_gh_write_route(tmp_path, monkeypatch)
 
 
 @pytest.mark.parametrize("brownfield", [False, True])
-def test_fresh_init_reports_no_workspace_scoped_failure(tmp_path, monkeypatch, capsys, brownfield):
-    """The exit-code path itself: no workspace-scoped check may fail after init."""
+def test_fresh_init_doctor_command_exits_zero(tmp_path, monkeypatch, capsys, brownfield):
+    """init → doctor exits 0 on a clean greenfield and brownfield fixture.
+
+    This asserts the integer exit code returned by the real `cmd_doctor` entry
+    point over the complete `HEALTH_CHECKS` registry — not a boolean over a
+    hand-picked subset, which could pass while the command exited 1.
+    """
     _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
+    _configure_host_prerequisites(tmp_path, monkeypatch)
     capsys.readouterr()
 
-    from synlynk.doctor import _print_health_check_report
+    from synlynk import doctor
 
-    any_failed = _print_health_check_report(_workspace_scoped_checks())
-    assert any_failed is False, capsys.readouterr().out
+    exit_code = doctor.cmd_doctor(checks=doctor.HEALTH_CHECKS)
+    assert exit_code == 0, capsys.readouterr().out
+
+
+@pytest.mark.parametrize("brownfield", [False, True])
+def test_fresh_init_doctor_runs_the_whole_registry(tmp_path, monkeypatch, capsys, brownfield):
+    """The exit-0 run above must cover every registered check, host-scoped included."""
+    _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
+    _configure_host_prerequisites(tmp_path, monkeypatch)
+    capsys.readouterr()
+
+    from synlynk import doctor
+
+    for check in _workspace_scoped_checks():
+        assert check in doctor.HEALTH_CHECKS
+    for name in ("_hc_native_capture", "_hc_daemon_liveness", "_hc_daemon_service"):
+        assert getattr(doctor, name) in doctor.HEALTH_CHECKS, f"{name} left HEALTH_CHECKS"
+
+    doctor.cmd_doctor(checks=doctor.HEALTH_CHECKS)
+    out = capsys.readouterr().out
+    assert "native_capture" in out
+    assert "daemon_liveness" in out
+    assert "check(s) failed" not in out
 
 
 # ── pruning does not change the read-side API ─────────────────────────────
