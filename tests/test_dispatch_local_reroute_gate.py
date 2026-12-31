@@ -29,12 +29,14 @@ def test_local_reroute_with_allow_reroute_proceeds(monkeypatch):
 
     monkeypatch.setattr("synlynk.dispatch_pipeline.resolve", lambda request: _FakeRequest())
     monkeypatch.setattr("synlynk.dispatch_pipeline.authorize", lambda request: None)
-    # Should not raise for the reroute-gate reason (may still fail later for
-    # unrelated environment reasons in a unit-test sandbox — only assert the
-    # specific RuntimeError from the gate is absent).
-    try:
-        dispatch_agent("local", "test task", allow_reroute=True, skip_preflight=True)
-    except RuntimeError as exc:
-        assert "allow-reroute" not in str(exc).lower()
-    except Exception:
+
+    class AdapterReached(Exception):
         pass
+
+    def stop_at_adapter(agent):
+        assert agent == "agy"
+        raise AdapterReached
+
+    monkeypatch.setattr("synlynk.harness_adapters.registry.get_adapter", stop_at_adapter)
+    with pytest.raises(AdapterReached):
+        dispatch_agent("local", "test task", allow_reroute=True, skip_preflight=True)

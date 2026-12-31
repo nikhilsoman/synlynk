@@ -41,6 +41,7 @@ def test_check_grok_sandbox_write_capability_disk_probe(tmp_path):
 
 
 def test_grok_write_guard_failover_when_denied(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("SYNLYNK_GROK_DENY_WRITE", "1")
     
     with patch("synlynk.dispatch.subprocess.Popen") as mock_popen, \

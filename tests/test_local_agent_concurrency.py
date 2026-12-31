@@ -94,6 +94,8 @@ class TestSchedulerLocalConcurrency(unittest.TestCase):
 
     def test_concurrent_direct_dispatch_claims_one_local_slot(self):
         db_file = tempfile.NamedTemporaryFile()
+        ledger_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(ledger_dir.cleanup)
         previous_db_path = os.environ.get("SYNLYNK_STATE_DB_PATH")
         os.environ["SYNLYNK_STATE_DB_PATH"] = db_file.name
         if previous_db_path is None:
@@ -191,6 +193,7 @@ class TestSchedulerLocalConcurrency(unittest.TestCase):
                  "base_sha": "deadbeef",
              }), \
              patch.object(dispatch_module.subprocess, "Popen", side_effect=fake_popen), \
+             patch.object(synlynk, "JOBS_FILE", os.path.join(ledger_dir.name, "jobs.json")), \
              patch.object(synlynk, "load_config", return_value={}):
             for thread in threads:
                 thread.start()
