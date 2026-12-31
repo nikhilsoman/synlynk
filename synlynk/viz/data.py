@@ -550,7 +550,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
                 "repos": repos,
             },
             "workspace_views": workspace_views,
-            "goals": [],
+            "goals": collect_data(db_path=db_path).get("goals", []),
             "spec_verifications": _load_spec_verifications(),
             "dreams": [],
             "costs": {"total_usd": 0.0, "total_usd_estimated": 0.0, "by_agent": {}, "by_stage": {}},
@@ -1010,8 +1010,6 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
         for dream in dreams_typed
     ]
     data["dreams"] = data["releases"]
-
-    data["goals"] = collect_data(db_path=db_path).get("goals", [])
 
     ecosystem = {}
     try:
