@@ -94,6 +94,7 @@ def test_muse_dispatch_flags_skip_permissions_never_adds_invalid_flags():
 def test_muse_dispatch_flags_and_command_construction(tmp_path, monkeypatch):
     """Verify dispatch constructs correct muse invocation flags and worktree options."""
     import synlynk.dispatch as dispatch_mod
+    monkeypatch.chdir(tmp_path)
 
     worktree_dir = str(tmp_path / "mock_worktree")
 
@@ -164,6 +165,7 @@ def test_muse_dispatch_flags_and_command_construction(tmp_path, monkeypatch):
 def test_muse_dispatch_flags_include_trust_workspace_once(tmp_path, monkeypatch):
     """Muse dispatch must trust its own job worktree so AGENTS.md/skills actually load."""
     import synlynk.dispatch as dispatch_mod
+    monkeypatch.chdir(tmp_path)
 
     worktree_dir = str(tmp_path / "mock_worktree_trust")
     captured_cmds = []
@@ -235,6 +237,7 @@ def test_trust_workspace_flag_is_muse_only():
 def test_muse_dispatch_with_skip_permissions(tmp_path, monkeypatch):
     """Verify dispatch with skip_permissions constructs valid muse command without invalid flags."""
     import synlynk.dispatch as dispatch_mod
+    monkeypatch.chdir(tmp_path)
 
     worktree_dir = str(tmp_path / "mock_worktree_skip")
     captured_cmds = []

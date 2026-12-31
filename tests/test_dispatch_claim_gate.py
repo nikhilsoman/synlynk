@@ -7,7 +7,8 @@ from synlynk.dispatch import dispatch_agent
 
 
 @pytest.fixture
-def db_conn(tmp_path, monkeypatch):
+def db_conn(project_dir, tmp_path, monkeypatch):
+    # Dispatch writes a flat-file ledger as well as the SQLite state.
     db_path = str(tmp_path / "test_dispatch_claims.db")
     monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", db_path)
     claims_file = str(tmp_path / "active_claims.json")

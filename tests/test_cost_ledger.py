@@ -263,7 +263,7 @@ def test_exec_command_passes_agent_to_extract_tokens(
     assert captured["agent"] == "echo"
 
 
-def test_jobs_stall_path_passes_agent_to_extract_tokens(monkeypatch):
+def test_jobs_stall_path_passes_agent_to_extract_tokens(project_dir, monkeypatch):
     from synlynk import jobs as jobs_mod
     import synlynk
 
