@@ -138,11 +138,12 @@ jobs:
           import sys
 
           test_paths = json.loads(os.environ["TEST_PATHS"] or '["tests/"]')
-          # Keep live orchestration coverage on the existing file scheduler.
+          # Keep files with shared orchestration or Vizor registry state together.
           file_isolated = [
               "tests/test_agent_quota_tracking.py",
               "tests/test_fleet_scheduler.py",
               "tests/test_selftest.py",
+              "tests/test_viz_roles.py",
           ]
           slow_tests = [
               "tests/test_zero_risk_packaging.py::test_hermetic_wheel_build_and_sandbox_run",

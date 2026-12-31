@@ -91,7 +91,7 @@ def _load_workflow():
     return doc, trigger
 
 
-def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
+def test_workflow_yaml_parses_and_scopes_the_pr_matrix(monkeypatch):
     text = WORKFLOW.read_text(encoding="utf-8")
     doc, trigger = _load_workflow()
 
@@ -149,8 +149,19 @@ def test_workflow_yaml_parses_and_scopes_the_pr_matrix():
     assert "select_test_paths(changed)" in next(s["run"] for s in steps if s.get("id") == "diff")
     run_tests = next(s for s in steps if s.get("name") == "Run tests")
     assert run_tests["env"]["TEST_PATHS"] == "${{ steps.diff.outputs.test_paths }}"
-    assert 'json.loads(os.environ["TEST_PATHS"]' in run_tests["run"]
-    assert '"pytest", "-q", *test_paths' in run_tests["run"]
+    calls = []
+    monkeypatch.setenv("TEST_PATHS", '["tests/test_ci_workflow_paths.py", "tests/test_viz_roles.py"]')
+    monkeypatch.delenv("CI_TEST_SUITE", raising=False)
+    monkeypatch.setattr(subprocess, "run", lambda args, *, check: calls.append(args))
+    script = run_tests["run"].splitlines()
+    exec("\n".join(script[1:-1]), {})
+    assert [
+        (args[1:5], args[args.index("--dist") + 1])
+        for args in calls
+    ] == [
+        (["-m", "pytest", "-q", "tests/test_ci_workflow_paths.py"], "load"),
+        (["-m", "pytest", "-q", "tests/test_viz_roles.py"], "loadfile"),
+    ]
     assert "grep -qvE '^(docs/|project-docs/|.*\\.md$)'" not in text
 
 
