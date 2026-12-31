@@ -2,30 +2,33 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Status:** Plan (architect/dev, 2026-12-31). Approved spec: [gh:#6366](https://github.com/nikhilsoman/synlynk/issues/6366) (owner decisions 2026-12-30), umbrella [gh:#6400](https://github.com/nikhilsoman/synlynk/issues/6400). Owner approved the P0 slice.
+**Status:** Plan (architect/dev, 2026-12-31). Approved spec: gh:#6366 (owner decisions 2026-12-30), umbrella gh:#6400. Owner approved the P0 slice.
 
-**Goal:** When a harness rejects a job for quota or billing, synlynk classifies the rejection by kind, parks that harness until that kind's reset instead of retrying into the wall, and shows the cause and the next eligible time on the surfaces an operator already looks at.
+**Goal:** When a harness rejects a job for quota or billing, synlynk classifies the rejection by kind, parks *that route* until that kind's reset instead of retrying into the wall, and shows the cause and the next eligible time on the surfaces an operator already looks at.
 
-**Architecture:** Three layers, built bottom-up. (1) A pure classifier (`synlynk/quota_classifier.py`) turns harness log text plus optional HTTP metadata into a `kind` and a `next_eligible_at`, driven by a per-harness signature table held as module data. (2) A park ledger (`harness_parks`, migration 67, accessors in `synlynk/quota_parks.py`) records an active park per harness+track and is consulted by `provider_pool_preflight` before any headroom arithmetic. (3) The existing read surfaces (`synlynk jobs`, `synlynk status`, `synlynk quota`, `synlynk logs`) render the park's kind, reason and next eligible time, and two new read/clear commands (`synlynk quota parks`, `synlynk quota unpark`) let an operator inspect and correct a park.
+**Architecture:** Three layers, built bottom-up. (1) A pure classifier (`synlynk/quota_classifier.py`) turns harness log text plus optional HTTP metadata into a `kind` and a `next_eligible_at`, driven by a per-harness signature table held as module data. (2) A park ledger (`harness_parks`, migration 67, accessors in `synlynk/quota_parks.py`) records an active park per **(harness, gateway, track)** — the account/model-track route, not the whole provider — and is consulted by `provider_pool_preflight` before any headroom arithmetic. (3) The two read surfaces #6400's P0 line names (`synlynk jobs`, `synlynk status`) render the park's kind, reason and next eligible time, and two new read/clear commands (`synlynk quota parks`, `synlynk quota unpark`) let an operator inspect and correct a park. Every layer that can re-dispatch a job shares one park-scoped retry budget so nested retry loops cannot each spend their own attempts into the same wall.
 
-**Tech Stack:** Python 3 stdlib only (`re`, `sqlite3`, `datetime`, `email.utils`), pytest, the existing `synlynk/migrations` runner, `synlynk/taxonomy.py` + `synlynk/generate_command_docs.py` for the command surface.
+**Tech Stack:** Python 3 stdlib only (`re`, `sqlite3`, `datetime`, `email.utils`), pytest, the existing `synlynk/migrations` runner, `synlynk/taxonomy.py` + `synlynk/generate_command_docs.py` for the command surface, the existing `approval_tickets` owner-approval path (`synlynk/db.py`, `synlynk/approval_gate.py`) for the override.
 
 ---
 
 ## Scope boundaries (read before starting)
 
-P0 is exactly the first phase of #6400: **classification, backoff until reset, visible cause.** Explicitly **not** in this plan:
+P0 is exactly the first phase of #6400: **classification, backoff until reset, visible cause on `synlynk jobs` and `synlynk status`.** Explicitly **not** in this plan:
 
 | Deferred to | Item | Why it is not here |
 |---|---|---|
 | P1 | `pool` column (`subscription` / `extra_credits` / `api_payg` / `gateway_budget`) on quota state | Decision 2 is phase P1 in #6400. Migration 67 below deliberately leaves room for it: a later migration can `ALTER TABLE harness_parks ADD COLUMN pool` without rewriting rows, and no code in this plan assumes more than one pool exists (owner addition to Decision 2: the design must work for a user with exactly one pool). |
 | P1 | Reconciling the poller against an observed rejection | #6400 phase P1. |
+| P1 | **Show-cause completion: `synlynk quota`'s own park rendering, `synlynk doctor`, the daily summary, and the `synlynk logs --job` workspace-log fallback** | #6400's P0 line names `synlynk jobs` and status, and nothing else. Decision 7's "show the cause everywhere" names five surfaces; the remaining ones (including the main-repo log fallback that hid the 2026-12-30 cause after the worktree was pruned, and `cmd_quota`'s park line) are the P1 show-cause completion. The P1 phase kickoff on #6400 files its own tracking issue — **this slice files no follow-up issue**; see "Handover to P1" below for the exact text to carry over. |
+| P1 | A finer account scope than `gateway` | The park key is `(harness, gateway, track)`, which is every account/route dimension `harness_quotas` has today. A user running two accounts behind one gateway on one track still has both parked together. Narrowing that needs the pool/key model from Decision 2. |
 | P2 | Dispatching a canary probe at reset | #6400 phase P2. P0 only has to behave safely when the reset is unknown — it parks with a conservative interval and lets the next ordinary dispatch be the probe. |
 | P2 | Chaos fixtures replaying every recorded failure through dispatch | #6400 phase P2. P0 ships unit fixtures of the real error text against the classifier only (Task 1), not an end-to-end replay harness. |
 | P3 | Terminal capture for Muse and Grok, gateway budgets, local capacity | #6400 phase P3. |
 | P4 | Opt-in credits with a cap and owner approval | #6400 phase P4. `provider_pool_preflight`'s existing `credit_pool_exhausted` behaviour is left exactly as it is. |
-| Follow-up ticket | Show-cause in `synlynk doctor` and the daily summary | Decision 7's "show the cause everywhere" names five surfaces; #6400's P0 line names `synlynk jobs` and status. This plan covers jobs, status, `synlynk quota` and the `synlynk logs` main-repo fallback (the four that the 2026-12-30 incident actually hid the cause behind) and leaves doctor and the daily summary to the P1 show-cause completion. Task 6 files that follow-up. |
-| Out of scope entirely | `sentinel.py`'s own `_force_exhaust_quota` call site (line ~1262) | #6366 scopes the dispatch path. Changing the sentinel's independent QUOTA_EXHAUSTED handling is a separate behaviour change; Task 3 leaves it untouched and Task 6 notes it. |
+| Out of scope entirely | `sentinel.py`'s own `_force_exhaust_quota` call site (line ~1262) | #6366 scopes the dispatch path. Changing the sentinel's independent QUOTA_EXHAUSTED handling is a separate behaviour change; Task 3 leaves it untouched and the P1 handover note records it. |
+
+**In scope deliberately, despite touching `synlynk quota`:** the two *new* subcommands `synlynk quota parks` and `synlynk quota unpark` (Task 7). They are not "show the cause on an existing surface" — once dispatch hard-blocks on a park (Task 4), an operator has no way to see or correct a park without them, so they are part of the backoff mechanism itself. `cmd_quota`'s own output is left untouched in P0.
 
 **Assumption stated explicitly (not owner-decided):** Decision 7's "signature registry as data" was *not* in the owner's included D7 list. Classification nonetheless needs a per-harness signature list to exist somewhere. This plan holds signatures as an ordered module-level tuple in `synlynk/quota_classifier.py` with a `source` field per entry — data, versioned with the code, tested against recorded real error text. It does **not** build the separate versioned registry file or the output-format drift warning from that D7 item. If the owner wants those, they are a P1 addition.
 
@@ -37,23 +40,27 @@ P0 is exactly the first phase of #6400: **classification, backoff until reset, v
 |---|---|---|
 | `synlynk/quota_classifier.py` (create) | Pure functions: kind vocabulary, signature table, `classify_quota_failure()`, `_parse_retry_after()`. No DB, no I/O. | 1 |
 | `tests/test_quota_classifier.py` (create) | Recorded real error text per harness → expected kind and reset. | 1 |
-| `synlynk/migrations/m0067_harness_parks.py` (create) | Migration 67: `harness_parks` table + indexes. | 2 |
+| `synlynk/migrations/m0067_harness_parks.py` (create) | Migration 67: `harness_parks` table, keyed on `(harness, gateway, track)`, + indexes. | 2 |
 | `synlynk/migrations/runner.py` (modify) | Register M0067. | 2 |
 | `synlynk/db_schema.py` (modify) | Fresh-DB `harness_parks` DDL alongside `harness_reservations`. | 2 |
-| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park`, `park_attempt_count`. | 2 |
-| `tests/test_quota_parks.py` (create) | Ledger semantics: one active park per harness+track, expiry on read, release. | 2 |
-| `synlynk/dispatch.py` (modify) | `_record_provider_quota_exhaustion` classifies and parks; `_format_job_summary` names the kind. | 3 |
-| `tests/test_quota_park_on_rejection.py` (create) | A rejected job writes a park of the right kind; the summary names it. | 3 |
+| `synlynk/quota_parks.py` (create) | Park ledger accessors: `record_park`, `active_park`, `list_active_parks`, `release_park`, `park_attempt_count`, `resolve_rejected_route`, `consume_park_override_approval`. | 2, 4 |
+| `tests/test_quota_parks.py` (create) | Ledger semantics: one active park per route, expiry on read, release, route isolation. | 2 |
+| `synlynk/dispatch.py` (modify) | `_record_provider_quota_exhaustion` classifies and parks the rejected route; `_format_job_summary` names the kind. | 3 |
+| `tests/test_quota_park_on_rejection.py` (create) | A rejected job writes a park on the right route and kind; a healthy sibling route stays eligible; the summary names it. | 3 |
 | `synlynk/quota.py` (modify) | `provider_pool_preflight` consults the park ledger first. | 4 |
-| `synlynk/cli.py` (modify) | `--override-quota-park` on dispatch; `quota parks` / `quota unpark` subparsers. | 4, 6 |
-| `tests/test_quota_park_preflight.py` (create) | Parked harness blocks preflight, survives `--force-harness`, yields to the override. | 4 |
-| `synlynk/jobs.py`, `synlynk/status.py`, `synlynk/logs.py` (modify) | Render the cause; `cmd_logs` main-repo log fallback. | 5 |
-| `tests/test_quota_show_cause.py` (create) | Each surface prints kind + next eligible; `cmd_logs` finds a durable log by convention. | 5 |
-| `synlynk/taxonomy.py`, `docs/reference/commands.md`, `README.md` (modify) | Two new commands in the taxonomy and the regenerated docs. | 6 |
+| `synlynk/cli.py` (modify) | `--override-quota-park <approval-ref>` on dispatch; `quota parks` / `quota unpark` subparsers. | 4, 7 |
+| `synlynk/taxonomy.py` (modify) | `dispatch --override-quota-park` entry (Task 4); `quota parks` / `quota unpark` entries (Task 7). | 4, 7 |
+| `docs/reference/commands.md`, `README.md` (modify) | Regenerated after each taxonomy change — never hand-edited. | 4, 7 |
+| `tests/test_quota_park_preflight.py` (create) | Parked route blocks preflight, survives `--force-harness`, yields only to an approved override. | 4 |
+| `synlynk/scheduler.py`, `synlynk/launch_dag.py` (modify) | The two retry/failover paths that do not already route through preflight. | 5 |
+| `tests/test_quota_park_retry_budget.py` (create) | One rejection does not produce repeated dispatches; nested retries stop. | 5 |
+| `synlynk/jobs.py`, `synlynk/status.py` (modify) | Render the cause on `synlynk jobs` and `synlynk status`. | 6 |
+| `tests/test_quota_show_cause.py` (create) | Both surfaces print kind + next eligible. | 6 |
+| `tests/test_quota_parks_cli.py` (create) | `quota parks` / `quota unpark`, including the unpark authority gate. | 7 |
 
-Six tasks, one commit each, each sized for one dispatched job. Order is load-bearing: 1 → 2 → 3 → 4 → 5 → 6.
+Seven tasks, one commit each, each sized for one dispatched job. Order is load-bearing: 1 → 2 → 3 → 4 → 5 → 6 → 7.
 
-**Before any task:** dispatch worktrees are sparse-checked-out and omit `docs/`. Run `git sparse-checkout disable` once in the worktree before Task 6, or the regenerated `docs/reference/commands.md` will be written into a tree that does not contain the rest of `docs/` (gh:#6100).
+**Before Task 4 and Task 7:** dispatch worktrees are sparse-checked-out and omit `docs/`. Run `git sparse-checkout disable` once in the worktree before either task regenerates command docs, or the regenerated `docs/reference/commands.md` will be written into a tree that does not contain the rest of `docs/` (gh:#6100).
 
 ---
 
@@ -464,6 +471,8 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 ### Task 2: Park ledger — migration 67 and accessors
 
+The ledger is keyed on the **route**, not the harness: `(harness, gateway, track)`. `gateway` and `track` are the two account/model-track dimensions `harness_quotas` already carries, so a park binds exactly the route that was refused and leaves a healthy sibling route eligible (#6366 Decision 3, and oh-my-pi's sibling-blocking warning cited there).
+
 **Files:**
 - Create: `synlynk/migrations/m0067_harness_parks.py`
 - Modify: `synlynk/migrations/runner.py:16-66` (import block and `MIGRATIONS` list)
@@ -476,9 +485,9 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 Create `tests/test_quota_parks.py`:
 
 ```python
-"""Park ledger: one active park per harness+track, released at its reset.
+"""Park ledger: one active park per route, released at its reset.
 
-P0 Task 2 of gh:#6400 (spec gh:#6366).
+P0 Task 2 of gh:#6400 (spec gh:#6366). A route is (harness, gateway, track).
 """
 
 from datetime import datetime, timedelta, timezone
@@ -513,6 +522,11 @@ def test_migration_creates_the_parks_table(db_conn):
     assert row is not None
 
 
+def test_the_table_carries_the_gateway_dimension(db_conn):
+    cols = {row[1] for row in db_conn.execute("PRAGMA table_info(harness_parks)")}
+    assert {"harness", "gateway", "track"} <= cols
+
+
 def test_record_park_then_read_it_back(db_conn):
     record_park(
         db_conn,
@@ -527,6 +541,7 @@ def test_record_park_then_read_it_back(db_conn):
     park = active_park(db_conn, "grok", now=NOW)
     assert park is not None
     assert park["kind"] == "balance"
+    assert park["gateway"] == "native"
     assert park["next_eligible_at"] is None
     assert park["evidence_job_id"] == "job-aaaaaaaa"
     assert park["attempts"] == 1
@@ -542,6 +557,18 @@ def test_a_park_is_scoped_to_one_track_not_the_whole_provider(db_conn):
     )
     assert active_park(db_conn, "agy", track="gemini", now=NOW) is not None
     assert active_park(db_conn, "agy", track="claude_proxy", now=NOW) is None
+
+
+def test_a_park_is_scoped_to_one_gateway(db_conn):
+    # The same harness reached through a different gateway is a different
+    # account/route and must stay eligible.
+    record_park(
+        db_conn, harness="grok", kind="balance", reason="balance:402",
+        matched_signature="402", next_eligible_at=None,
+        gateway="native", now=NOW,
+    )
+    assert active_park(db_conn, "grok", gateway="native", now=NOW) is not None
+    assert active_park(db_conn, "grok", gateway="openrouter", now=NOW) is None
 
 
 def test_a_park_expires_on_read_once_its_reset_has_passed(db_conn):
@@ -607,7 +634,7 @@ def test_release_park_clears_it_and_records_who(db_conn):
     assert row[1] == "operator"
 
 
-def test_list_active_parks_returns_every_parked_harness(db_conn):
+def test_list_active_parks_returns_every_parked_route(db_conn):
     record_park(
         db_conn, harness="grok", kind="balance", reason="balance:402",
         matched_signature="402", next_eligible_at=None, now=NOW,
@@ -641,10 +668,14 @@ Create `synlynk/migrations/m0067_harness_parks.py`:
 ```python
 """Migration 67: harness_parks — backoff-until-reset ledger (gh:#6366 P0).
 
-One active row per (harness, track) records why a harness is parked, which
-signature classified it, and when it next becomes eligible. A NULL
-`next_eligible_at` means "no reset on a timer" (a balance or an auth
+One active row per (harness, gateway, track) records why that route is
+parked, which signature classified it, and when it next becomes eligible. A
+NULL `next_eligible_at` means "no reset on a timer" (a balance or an auth
 failure) and is never released automatically.
+
+`gateway` and `track` mirror harness_quotas' own account/model-track columns
+so a park binds the route the provider actually refused, leaving a healthy
+sibling route (another gateway, another model track) eligible.
 
 Deliberately has no `pool` column: Decision 2's pool separation is phase P1
 of gh:#6400 and will be added by a later migration as a nullable column, so
@@ -659,6 +690,7 @@ _DDL = """
 CREATE TABLE IF NOT EXISTS harness_parks (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     harness           TEXT NOT NULL,
+    gateway           TEXT NOT NULL DEFAULT 'native',
     track             TEXT NOT NULL DEFAULT 'default',
     kind              TEXT NOT NULL,
     status            TEXT NOT NULL DEFAULT 'active',
@@ -678,17 +710,17 @@ def _up(conn: sqlite3.Connection) -> None:
     conn.execute(_DDL)
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_harness_parks_active "
-        "ON harness_parks(harness, track, status)"
+        "ON harness_parks(harness, gateway, track, status)"
     )
     conn.execute(
         "CREATE INDEX IF NOT EXISTS idx_harness_parks_next_eligible "
         "ON harness_parks(next_eligible_at)"
     )
-    # Partial unique index: at most one active park per harness+track, so a
-    # repeat rejection updates the existing park instead of stacking rows.
+    # Partial unique index: at most one active park per route, so a repeat
+    # rejection updates the existing park instead of stacking rows.
     conn.execute(
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_harness_parks_one_active "
-        "ON harness_parks(harness, track) WHERE status = 'active'"
+        "ON harness_parks(harness, gateway, track) WHERE status = 'active'"
     )
 
 
@@ -720,12 +752,13 @@ and append `M0067` to the `MIGRATIONS` list, on its own line after `M0066,`:
 In `synlynk/db_schema.py`, immediately after the `idx_harness_reservations_harness` index line (currently line 638), insert:
 
 ```sql
--- Backoff ledger (gh:#6366 P0): one active row per (harness, track) records
--- why a harness is parked and when it is next eligible. NULL
+-- Backoff ledger (gh:#6366 P0): one active row per (harness, gateway, track)
+-- records why that route is parked and when it is next eligible. NULL
 -- next_eligible_at means "no reset on a timer" (balance, auth).
 CREATE TABLE IF NOT EXISTS harness_parks (
     id                INTEGER PRIMARY KEY AUTOINCREMENT,
     harness           TEXT NOT NULL,
+    gateway           TEXT NOT NULL DEFAULT 'native',
     track             TEXT NOT NULL DEFAULT 'default',
     kind              TEXT NOT NULL,
     status            TEXT NOT NULL DEFAULT 'active',
@@ -738,10 +771,10 @@ CREATE TABLE IF NOT EXISTS harness_parks (
     released_at       TIMESTAMP,
     released_by       TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_harness_parks_active ON harness_parks(harness, track, status);
+CREATE INDEX IF NOT EXISTS idx_harness_parks_active ON harness_parks(harness, gateway, track, status);
 CREATE INDEX IF NOT EXISTS idx_harness_parks_next_eligible ON harness_parks(next_eligible_at);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_harness_parks_one_active
-    ON harness_parks(harness, track) WHERE status = 'active';
+    ON harness_parks(harness, gateway, track) WHERE status = 'active';
 ```
 
 - [ ] **Step 6: Write the accessors**
@@ -749,11 +782,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_harness_parks_one_active
 Create `synlynk/quota_parks.py`:
 
 ```python
-"""Park ledger accessors: record, read, and release a harness park.
+"""Park ledger accessors: record, read, and release a route park.
 
 P0 of gh:#6366 / umbrella gh:#6400. Kept out of synlynk/quota.py, which is
 already long and owns headroom arithmetic; this module owns only the
 backoff-until-reset ledger (`harness_parks`, migration 67).
+
+A park is keyed on the route — (harness, gateway, track) — not on the
+harness, so a refused account/model track does not block a healthy sibling.
 
 Every read is defensive: an older state.db without the table must degrade to
 "not parked" rather than hard-block dispatch, exactly as the quota gate's own
@@ -776,6 +812,9 @@ _KIND_SEVERITY = {
     "auth": 6,
     "balance": 7,
 }
+
+DEFAULT_GATEWAY = "native"
+DEFAULT_TRACK = "default"
 
 
 def _now(now: Optional[datetime]) -> datetime:
@@ -818,21 +857,65 @@ def _row_to_park(row) -> dict:
     return {
         "id": row[0],
         "harness": row[1],
-        "track": row[2],
-        "kind": row[3],
-        "reason": row[4],
-        "matched_signature": row[5],
-        "evidence_job_id": row[6],
-        "attempts": int(row[7] or 0),
-        "parked_at": row[8],
-        "next_eligible_at": _from_text(row[9]),
+        "gateway": row[2],
+        "track": row[3],
+        "kind": row[4],
+        "reason": row[5],
+        "matched_signature": row[6],
+        "evidence_job_id": row[7],
+        "attempts": int(row[8] or 0),
+        "parked_at": row[9],
+        "next_eligible_at": _from_text(row[10]),
     }
 
 
 _SELECT = (
-    "SELECT id, harness, track, kind, reason, matched_signature, evidence_job_id, "
-    "attempts, parked_at, next_eligible_at FROM harness_parks"
+    "SELECT id, harness, gateway, track, kind, reason, matched_signature, "
+    "evidence_job_id, attempts, parked_at, next_eligible_at FROM harness_parks"
 )
+
+
+def resolve_rejected_route(
+    conn,
+    harness: str,
+    *,
+    model: Optional[str] = None,
+    gateway: Optional[str] = None,
+    job_id: Optional[str] = None,
+) -> tuple:
+    """Resolve the (gateway, track) of the route that was actually refused.
+
+    The rejection is observed in the job-completion path, which does not
+    always carry the dispatched model. Resolution order, most reliable first:
+
+      1. the caller's explicit `model`/`gateway` (the dispatch's own values),
+      2. the `cost_entries` row for `job_id`, which records both per job,
+      3. the harness defaults.
+
+    Falling back to `resolve_harness_track(harness, None)` without trying
+    `cost_entries` would park Agy's `gemini` track for a `claude_proxy`
+    rejection, which is exactly the mis-scoping #6366 Decision 3 forbids.
+    """
+    from synlynk.quota import resolve_harness_track
+
+    resolved_gateway = gateway
+    resolved_model = model
+    if (resolved_model is None or resolved_gateway is None) and job_id:
+        try:
+            row = conn.execute(
+                "SELECT model, gateway FROM cost_entries WHERE job_id=? "
+                "ORDER BY id DESC LIMIT 1",
+                (job_id,),
+            ).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row:
+            resolved_model = resolved_model or row[0]
+            resolved_gateway = resolved_gateway or row[1]
+    return (
+        resolved_gateway or DEFAULT_GATEWAY,
+        resolve_harness_track(harness, resolved_model),
+    )
 
 
 def record_park(
@@ -843,15 +926,16 @@ def record_park(
     matched_signature: Optional[str],
     next_eligible_at: Optional[datetime],
     *,
-    track: str = "default",
+    gateway: str = DEFAULT_GATEWAY,
+    track: str = DEFAULT_TRACK,
     evidence_job_id: Optional[str] = None,
     now: Optional[datetime] = None,
 ) -> Optional[int]:
-    """Park `harness` on `track` until `next_eligible_at` (None = no timer).
+    """Park one route until `next_eligible_at` (None = no timer).
 
-    An existing active park for the same harness+track is updated, not
-    duplicated: `attempts` increments (the shared retry budget), and the kind
-    is upgraded only when the new one is at least as severe.
+    An existing active park for the same route is updated, not duplicated:
+    `attempts` increments (the shared retry budget), and the kind is upgraded
+    only when the new one is at least as severe.
 
     Returns the park row id, or None when the ledger is unavailable.
     """
@@ -859,8 +943,8 @@ def record_park(
         return None
     moment = _now(now)
     existing = conn.execute(
-        _SELECT + " WHERE harness=? AND track=? AND status='active'",
-        (harness, track),
+        _SELECT + " WHERE harness=? AND gateway=? AND track=? AND status='active'",
+        (harness, gateway, track),
     ).fetchone()
     if existing:
         park = _row_to_park(existing)
@@ -883,11 +967,11 @@ def record_park(
         conn.commit()
         return park["id"]
     cursor = conn.execute(
-        "INSERT INTO harness_parks (harness, track, kind, status, reason, "
+        "INSERT INTO harness_parks (harness, gateway, track, kind, status, reason, "
         "matched_signature, evidence_job_id, attempts, parked_at, next_eligible_at) "
-        "VALUES (?, ?, ?, 'active', ?, ?, ?, 1, ?, ?)",
+        "VALUES (?, ?, ?, ?, 'active', ?, ?, ?, 1, ?, ?)",
         (
-            harness, track, kind, reason, matched_signature, evidence_job_id,
+            harness, gateway, track, kind, reason, matched_signature, evidence_job_id,
             _to_text(moment), _to_text(next_eligible_at),
         ),
     )
@@ -896,9 +980,14 @@ def record_park(
 
 
 def active_park(
-    conn, harness: str, *, track: str = "default", now: Optional[datetime] = None
+    conn,
+    harness: str,
+    *,
+    gateway: str = DEFAULT_GATEWAY,
+    track: str = DEFAULT_TRACK,
+    now: Optional[datetime] = None,
 ) -> Optional[dict]:
-    """The active park for `harness` on `track`, or None.
+    """The active park for this route, or None.
 
     Expiry is lazy, matching `_open_reservations_sum`: a park whose
     `next_eligible_at` has passed reads as absent without a write, so an
@@ -908,8 +997,8 @@ def active_park(
         return None
     try:
         row = conn.execute(
-            _SELECT + " WHERE harness=? AND track=? AND status='active'",
-            (harness, track),
+            _SELECT + " WHERE harness=? AND gateway=? AND track=? AND status='active'",
+            (harness, gateway, track),
         ).fetchone()
     except sqlite3.Error:
         return None
@@ -928,7 +1017,7 @@ def list_active_parks(conn, *, now: Optional[datetime] = None) -> list:
         return []
     try:
         rows = conn.execute(
-            _SELECT + " WHERE status='active' ORDER BY harness, track"
+            _SELECT + " WHERE status='active' ORDER BY harness, gateway, track"
         ).fetchall()
     except sqlite3.Error:
         return []
@@ -943,11 +1032,21 @@ def list_active_parks(conn, *, now: Optional[datetime] = None) -> list:
     return parks
 
 
+def parked_harnesses(conn, *, now: Optional[datetime] = None) -> set:
+    """Harness names with at least one active park, for routing filters."""
+    return {park["harness"] for park in list_active_parks(conn, now=now)}
+
+
 def park_attempt_count(
-    conn, harness: str, *, track: str = "default", now: Optional[datetime] = None
+    conn,
+    harness: str,
+    *,
+    gateway: str = DEFAULT_GATEWAY,
+    track: str = DEFAULT_TRACK,
+    now: Optional[datetime] = None,
 ) -> int:
     """The shared retry budget: rejections observed against the active park."""
-    park = active_park(conn, harness, track=track, now=now)
+    park = active_park(conn, harness, gateway=gateway, track=track, now=now)
     return park["attempts"] if park else 0
 
 
@@ -955,6 +1054,7 @@ def release_park(
     conn,
     harness: str,
     *,
+    gateway: Optional[str] = None,
     track: Optional[str] = None,
     kind: Optional[str] = None,
     released_by: str = "auto",
@@ -962,13 +1062,16 @@ def release_park(
 ) -> int:
     """Release active parks for `harness`; returns how many were released.
 
-    `track=None` releases every track for the harness — the operator's
-    "this park is wrong, clear it" path.
+    `gateway=None` / `track=None` release every route for the harness — the
+    operator's "this park is wrong, clear it" path.
     """
     if not harness or not _table_exists(conn):
         return 0
     clauses = ["harness=?", "status='active'"]
     params: list = [harness]
+    if gateway is not None:
+        clauses.append("gateway=?")
+        params.append(gateway)
     if track is not None:
         clauses.append("track=?")
         params.append(track)
@@ -987,7 +1090,7 @@ def release_park(
 - [ ] **Step 7: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_parks.py`
-Expected: `11 passed`.
+Expected: `13 passed`.
 
 - [ ] **Step 8: Verify the migration applies to an existing database**
 
@@ -1001,20 +1104,23 @@ git add synlynk/migrations/m0067_harness_parks.py synlynk/migrations/runner.py \
         synlynk/db_schema.py synlynk/quota_parks.py tests/test_quota_parks.py
 git commit -m "feat(quota): add the harness park ledger (migration 67)
 
-P0 Task 2 of gh:#6400 (spec gh:#6366). One active park per harness+track,
-lazy expiry on read, NULL next_eligible_at for kinds with no timer, and a
-shared per-harness attempt budget. No pool column: Decision 2 is P1.
+P0 Task 2 of gh:#6400 (spec gh:#6366). One active park per
+(harness, gateway, track) route, lazy expiry on read, NULL next_eligible_at
+for kinds with no timer, and a shared per-route attempt budget. No pool
+column: Decision 2 is P1.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
 
 ---
 
-### Task 3: Park on an observed rejection, and name the kind in the job summary
+### Task 3: Park the rejected route, and name the kind in the job summary
 
 **Files:**
 - Modify: `synlynk/dispatch.py:3003-3038` (`_log_is_provider_quota_exhausted`, `_record_provider_quota_exhaustion`)
 - Modify: `synlynk/dispatch.py:3090-3125` (`_format_job_summary`'s `provider_rejected` block)
+- Modify: `synlynk/dispatch.py:3222-3246` (`_write_job_summary`: accept and forward the route)
+- Modify: `synlynk/dispatch_pipeline.py:123-146` (`finalize`: pass `request.model`)
 - Test: `tests/test_quota_park_on_rejection.py`
 
 - [ ] **Step 1: Write the failing test**
@@ -1022,7 +1128,7 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 Create `tests/test_quota_park_on_rejection.py`:
 
 ```python
-"""An observed provider rejection parks the harness by kind (gh:#6366 P0 T3)."""
+"""An observed provider rejection parks the rejected route (gh:#6366 P0 T3)."""
 
 from datetime import datetime, timedelta, timezone
 
@@ -1033,6 +1139,7 @@ from synlynk.dispatch import _format_job_summary, _record_provider_quota_exhaust
 from synlynk.quota_parks import active_park
 
 GROK_402 = "error: 402 Payment Required: Grok Build usage balance exhausted"
+AGY_CREDITS = "RESOURCE_EXHAUSTED: your AI credits balance is too low to run this model"
 CLAUDE_MONTHLY = (
     '{"type":"error","error":{"type":"usage_limit_reached",'
     '"message":"You have reached your monthly spend limit."}}'
@@ -1048,39 +1155,75 @@ def db_conn(tmp_path):
         conn.close()
 
 
-def test_a_402_rejection_parks_the_harness_as_balance(project_dir, db_conn, monkeypatch):
+@pytest.fixture
+def patched_db(db_conn, monkeypatch):
     monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
     monkeypatch.setattr(db_conn, "close", lambda: None)
+    return db_conn
 
+
+def test_a_402_rejection_parks_the_harness_as_balance(project_dir, patched_db):
     _record_provider_quota_exhaustion("grok", log_text=GROK_402, job_id="job-aaaaaaaa")
 
-    park = active_park(db_conn, "grok")
+    park = active_park(patched_db, "grok")
     assert park is not None
     assert park["kind"] == "balance"
     assert park["next_eligible_at"] is None
     assert park["evidence_job_id"] == "job-aaaaaaaa"
 
 
-def test_a_monthly_cap_does_not_zero_only_the_5h_window(project_dir, db_conn, monkeypatch):
+def test_a_monthly_cap_does_not_zero_only_the_5h_window(project_dir, patched_db):
     # The 2026-12-30 bug: a monthly cap was recorded by zeroing the 5h window,
     # so the queue was released five hours later into the same wall.
-    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
-    monkeypatch.setattr(db_conn, "close", lambda: None)
+    _record_provider_quota_exhaustion(
+        "claude", log_text=CLAUDE_MONTHLY, job_id="job-bbbbbbbb"
+    )
 
-    _record_provider_quota_exhaustion("claude", log_text=CLAUDE_MONTHLY, job_id="job-bbbbbbbb")
-
-    park = active_park(db_conn, "claude")
+    park = active_park(patched_db, "claude")
     assert park["kind"] == "monthly"
     assert park["next_eligible_at"] > datetime.now(timezone.utc) + timedelta(days=20)
 
 
-def test_an_ordinary_failure_parks_nothing(project_dir, db_conn, monkeypatch):
-    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
-    monkeypatch.setattr(db_conn, "close", lambda: None)
+def test_the_park_lands_on_the_model_track_that_was_rejected(project_dir, patched_db):
+    # #6366 Decision 3: scope the exclusion to the account and model track.
+    _record_provider_quota_exhaustion(
+        "agy",
+        log_text=AGY_CREDITS,
+        job_id="job-cccccccc",
+        model="claude-sonnet-4-6",
+    )
 
-    _record_provider_quota_exhaustion("claude", log_text="AssertionError: nope", job_id="job-cc")
+    assert active_park(patched_db, "agy", track="claude_proxy") is not None
+    # The sibling track on the same harness was never refused.
+    assert active_park(patched_db, "agy", track="gemini") is None
 
-    assert active_park(db_conn, "claude") is None
+
+def test_the_route_is_recovered_from_cost_entries_when_the_model_is_absent(
+    project_dir, patched_db
+):
+    # The completion path does not always carry the dispatched model; the
+    # job's own cost_entries row does, for both model and gateway.
+    patched_db.execute(
+        "INSERT INTO cost_entries (session_date, harness, model, gateway, job_id, "
+        "cost_source) VALUES (?,?,?,?,?,?)",
+        ("2026-12-30", "agy", "claude-sonnet-4-6", "openrouter", "job-dddddddd",
+         "dispatch"),
+    )
+    patched_db.commit()
+
+    _record_provider_quota_exhaustion("agy", log_text=AGY_CREDITS, job_id="job-dddddddd")
+
+    park = active_park(patched_db, "agy", gateway="openrouter", track="claude_proxy")
+    assert park is not None
+    assert active_park(patched_db, "agy", gateway="native", track="claude_proxy") is None
+
+
+def test_an_ordinary_failure_parks_nothing(project_dir, patched_db):
+    _record_provider_quota_exhaustion(
+        "claude", log_text="AssertionError: nope", job_id="job-cc"
+    )
+
+    assert active_park(patched_db, "claude") is None
 
 
 def test_the_job_summary_names_the_kind_and_the_next_eligible_time():
@@ -1117,7 +1260,7 @@ def test_log_is_provider_quota_exhausted_still_matches_the_agy_phrases():
 Run: `pytest -q tests/test_quota_park_on_rejection.py`
 Expected: FAIL — `_record_provider_quota_exhaustion() got an unexpected keyword argument 'log_text'`, and the summary assertions fail because the label carries no kind.
 
-- [ ] **Step 3: Widen the detector and park on classification**
+- [ ] **Step 3: Widen the detector and park the rejected route**
 
 In `synlynk/dispatch.py`, replace `_log_is_provider_quota_exhausted` and `_record_provider_quota_exhaustion` (lines 3003-3038) with:
 
@@ -1143,14 +1286,23 @@ def _quota_rejection_kind(agent: str, log_text: Optional[str]) -> Optional[dict]
 
 
 def _record_provider_quota_exhaustion(
-    agent: str, log_text: Optional[str] = None, job_id: Optional[str] = None
+    agent: str,
+    log_text: Optional[str] = None,
+    job_id: Optional[str] = None,
+    model: Optional[str] = None,
+    gateway: Optional[str] = None,
 ) -> None:
-    """Park the harness by the kind the rejection actually was.
+    """Park the rejected route by the kind the rejection actually was.
 
     Replaces the previous blunt "zero the 5h window" response, which told the
     scheduler a monthly cap would clear in five hours (gh:#6366). The 5h
     window is still zeroed for a `window_5h` kind, where that was the correct
-    reading. A ledger failure must never hide the job summary.
+    reading.
+
+    The park binds the route that was refused — (harness, gateway, track),
+    resolved from the dispatched model when the caller has it and from the
+    job's own `cost_entries` row otherwise. A ledger failure must never hide
+    the job summary.
     """
     if not agent:
         return
@@ -1161,11 +1313,13 @@ def _record_provider_quota_exhaustion(
         get_db = _pkg("_get_db")
         if not get_db:
             return
-        from synlynk.quota import resolve_harness_track
-        from synlynk.quota_parks import record_park
+        from synlynk.quota_parks import record_park, resolve_rejected_route
 
         conn = get_db()
         try:
+            resolved_gateway, resolved_track = resolve_rejected_route(
+                conn, agent, model=model, gateway=gateway, job_id=job_id
+            )
             record_park(
                 conn,
                 harness=agent,
@@ -1173,7 +1327,8 @@ def _record_provider_quota_exhaustion(
                 reason=classification["reason"],
                 matched_signature=classification["matched_signature"],
                 next_eligible_at=classification["next_eligible_at"],
-                track=resolve_harness_track(agent, None),
+                gateway=resolved_gateway,
+                track=resolved_track,
                 evidence_job_id=job_id,
             )
             if classification["kind"] == "window_5h":
@@ -1186,15 +1341,17 @@ def _record_provider_quota_exhaustion(
         return
 ```
 
-- [ ] **Step 4: Pass the job id at the call sites**
+- [ ] **Step 4: Pass the job id and the route at the call sites**
 
-`_record_provider_quota_exhaustion` is called from `synlynk/dispatch.py` in the completion path (near the `_log_is_provider_quota_exhausted` checks around lines 3106 and 3245). At each call site, replace the bare call with the classified form, keeping the surrounding condition unchanged:
+`_record_provider_quota_exhaustion` is called from the completion path in `synlynk/dispatch.py` (near the `_log_is_provider_quota_exhausted` checks around lines 3106 and 3245). Add `model: Optional[str] = None` and `gateway: Optional[str] = None` parameters to `_write_job_summary` and `_format_job_summary`, and at each call site use:
 
 ```python
-_record_provider_quota_exhaustion(agent, log_text=log_text, job_id=job_id)
+_record_provider_quota_exhaustion(
+    agent, log_text=log_text, job_id=job_id, model=model, gateway=gateway
+)
 ```
 
-If a call site has no `job_id` in scope, pass `job_id=None` rather than inventing one. Confirm you found them all with `grep -n "_record_provider_quota_exhaustion" synlynk/*.py`.
+In `synlynk/dispatch_pipeline.py`'s `finalize`, pass `model=request.model` into `_write_job_summary` (`DispatchRequest` already carries `model`). Where a call site genuinely has no model or gateway in scope, pass nothing and let `resolve_rejected_route` recover them from `cost_entries` — do not invent a value. Confirm you found every call site with `grep -n "_record_provider_quota_exhaustion\|_write_job_summary(" synlynk/*.py`.
 
 - [ ] **Step 5: Name the kind in the summary label**
 
@@ -1232,7 +1389,7 @@ Leave the `provider_rejected` computation itself (which calls `_log_is_provider_
 - [ ] **Step 6: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_park_on_rejection.py`
-Expected: `6 passed`.
+Expected: `8 passed`.
 
 - [ ] **Step 7: Run the dispatch and quota suites for regressions**
 
@@ -1242,32 +1399,46 @@ Expected: all pass. If the output exceeds 4000 characters, write it to `.synlynk
 - [ ] **Step 8: Commit**
 
 ```bash
-git add synlynk/dispatch.py tests/test_quota_park_on_rejection.py
-git commit -m "feat(quota): park a harness by rejection kind instead of zeroing 5h
+git add synlynk/dispatch.py synlynk/dispatch_pipeline.py \
+        tests/test_quota_park_on_rejection.py
+git commit -m "feat(quota): park the rejected route by kind instead of zeroing 5h
 
 P0 Task 3 of gh:#6400 (spec gh:#6366). An observed rejection is classified
-and recorded as a park; only a window_5h kind still zeroes the 5h window.
-The job summary names the kind and the next eligible time.
+and recorded as a park on the (harness, gateway, track) route it actually
+came from; only a window_5h kind still zeroes the 5h window. A healthy
+sibling track stays eligible. The job summary names the kind and the next
+eligible time.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
 
 ---
 
-### Task 4: Enforce the park at preflight, including under `--force-harness`
+### Task 4: Enforce the park at preflight, with an owner-approved override
+
+`--force-harness` must not bypass a park (Decision 3A). The only way past one is an override that carries a **resolved owner approval** through the repo's existing `approval_tickets` path — the same mechanism `tpm_sweep` uses for every action whose authority `requires_approval`: find a resolved ticket, consume it (single use), otherwise refuse and open the ticket. A bare `store_true` flag would let any session self-grant the bypass, which is exactly what the Invariants policy forbids.
 
 **Files:**
+- Modify: `synlynk/quota_parks.py` (add `consume_park_override_approval`)
 - Modify: `synlynk/quota.py:1121-1168` (`provider_pool_preflight`)
 - Modify: `synlynk/dispatch.py:5903-5978` (the preflight call and the exhausted branch)
-- Modify: `synlynk/cli.py:1474-1487` (new `--override-quota-park` flag on `dispatch`)
+- Modify: `synlynk/cli.py:1474-1487` (new `--override-quota-park` option on `dispatch`)
+- Modify: `synlynk/taxonomy.py` (entry for `dispatch --override-quota-park`)
+- Modify: `docs/reference/commands.md`, `README.md` (regenerated)
 - Test: `tests/test_quota_park_preflight.py`
 
-- [ ] **Step 1: Write the failing test**
+- [ ] **Step 1: Disable sparse checkout**
+
+Run: `git sparse-checkout disable`
+Expected: `ls docs/reference/commands.md` succeeds. This task regenerates the command docs (Step 7); dispatch worktrees omit `docs/` and a regeneration inside a sparse tree writes an incomplete file (gh:#6100).
+
+- [ ] **Step 2: Write the failing test**
 
 Create `tests/test_quota_park_preflight.py`:
 
 ```python
-"""A park blocks preflight, survives --force-harness, yields to the override.
+"""A park blocks preflight, survives --force-harness, yields only to an
+approved override.
 
 P0 Task 4 of gh:#6400 (spec gh:#6366), Decision 3A.
 """
@@ -1292,10 +1463,10 @@ def db_conn(tmp_path):
         conn.close()
 
 
-def _healthy_window(conn, harness):
+def _healthy_window(conn, harness, track="default"):
     sl._upsert_agent_quota(
         harness, "5h", limit_tokens=500_000, used_tokens=0,
-        track="default", model="unknown", unit="tokens", conn=conn,
+        track=track, model="unknown", unit="tokens", conn=conn,
     )
 
 
@@ -1313,6 +1484,29 @@ def test_a_parked_harness_is_exhausted_even_with_full_headroom(db_conn):
     assert status["degraded"] is False
     assert status["park"]["kind"] == "balance"
     assert status["park"]["next_eligible_at"] is None
+
+
+def test_a_parked_route_does_not_block_a_healthy_sibling_route(db_conn):
+    # #6366 Decision 3 / oh-my-pi's sibling-blocking warning.
+    _healthy_window(db_conn, "agy", track="claude_proxy")
+    _healthy_window(db_conn, "agy", track="gemini")
+    record_park(
+        db_conn, harness="agy", kind="balance", reason="balance:credits",
+        matched_signature="credits balance is too low", next_eligible_at=None,
+        track="claude_proxy", now=NOW,
+    )
+
+    blocked = provider_pool_preflight(
+        db_conn, "agy", "claude-sonnet-4-6", estimated_tokens=1_000
+    )
+    healthy = provider_pool_preflight(
+        db_conn, "agy", "gemini-3-pro", estimated_tokens=1_000
+    )
+
+    assert blocked["status"] == "exhausted"
+    assert blocked["reason"] == "quota_parked:balance"
+    assert healthy["status"] == "ok"
+    assert "park" not in healthy
 
 
 def test_the_park_reason_carries_the_next_eligible_time(db_conn):
@@ -1349,7 +1543,7 @@ def test_an_unparked_harness_is_unaffected(db_conn):
     assert "park" not in status
 
 
-def test_the_override_flag_lets_an_owner_past_a_park(db_conn):
+def test_an_approved_override_lets_an_owner_past_a_park(db_conn):
     _healthy_window(db_conn, "grok")
     record_park(
         db_conn, harness="grok", kind="balance", reason="balance:402",
@@ -1364,30 +1558,142 @@ def test_the_override_flag_lets_an_owner_past_a_park(db_conn):
     assert status["park_overridden"] is True
 
 
-def test_dispatch_exposes_the_override_as_an_explicit_flag():
+def test_the_override_is_refused_without_a_resolved_owner_approval(
+    project_dir, db_conn, monkeypatch
+):
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    record_park(
+        db_conn, harness="grok", kind="balance", reason="balance:402",
+        matched_signature="402", next_eligible_at=None, now=NOW,
+    )
+    from synlynk.quota_parks import consume_park_override_approval
+
+    allowed, reason = consume_park_override_approval(
+        db_conn, "grok", gateway="native", track="default", approval_ref=""
+    )
+    assert allowed is False
+    assert "approval" in reason.lower()
+
+
+def test_a_resolved_approval_is_accepted_once_and_then_consumed(
+    project_dir, db_conn, monkeypatch
+):
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    scope = "quota-park:grok:native:default"
+    db_conn.execute(
+        "INSERT INTO approval_tickets (story_id, action, issue_url, status) "
+        "VALUES (?, 'quota_park_override', ?, 'resolved')",
+        (scope, "https://github.com/example/repo/issues/1"),
+    )
+    db_conn.commit()
+    from synlynk.quota_parks import consume_park_override_approval
+
+    allowed, _ = consume_park_override_approval(
+        db_conn, "grok", gateway="native", track="default",
+        approval_ref="https://github.com/example/repo/issues/1",
+    )
+    assert allowed is True
+    # Single use: the same approval cannot authorise a second override.
+    allowed_again, reason = consume_park_override_approval(
+        db_conn, "grok", gateway="native", track="default",
+        approval_ref="https://github.com/example/repo/issues/1",
+    )
+    assert allowed_again is False
+    assert "approval" in reason.lower()
+
+
+def test_dispatch_exposes_the_override_as_an_approval_bearing_option():
     # --force-harness must NOT bypass a park (Decision 3A); only an explicit,
-    # owner-approved override may.
+    # owner-approved override may, and it must carry the approval reference.
     from synlynk.cli import build_parser
 
     parser = build_parser()
     args = parser.parse_args(
-        ["dispatch", "grok", "--task", "t", "--force-harness", "--override-quota-park"]
+        ["dispatch", "grok", "--task", "t", "--force-harness",
+         "--override-quota-park", "https://github.com/example/repo/issues/1"]
     )
     assert args.force_agent is True
-    assert args.override_quota_park is True
+    assert args.override_quota_park == "https://github.com/example/repo/issues/1"
 
     args = parser.parse_args(["dispatch", "grok", "--task", "t", "--force-harness"])
-    assert args.override_quota_park is False
+    assert args.override_quota_park is None
+
+
+def test_the_override_flag_is_registered_in_the_command_taxonomy():
+    from synlynk.taxonomy import COMMAND_TAXONOMY
+
+    commands = {entry["command"] for entry in COMMAND_TAXONOMY}
+    assert "dispatch --override-quota-park" in commands
 ```
 
 If `synlynk.cli` exposes its parser under a different name than `build_parser`, import whatever the module already uses (find it with `grep -n "def .*parser" synlynk/cli.py | head`) and keep the assertions unchanged.
 
-- [ ] **Step 2: Run the test to verify it fails**
+- [ ] **Step 3: Run the test to verify it fails**
 
 Run: `pytest -q tests/test_quota_park_preflight.py`
-Expected: FAIL — `provider_pool_preflight() got an unexpected keyword argument 'override_park'`, and the parked-harness tests report `status == "ok"`.
+Expected: FAIL — `provider_pool_preflight() got an unexpected keyword argument 'override_park'`, `cannot import name 'consume_park_override_approval'`, and the parked-harness tests report `status == "ok"`.
 
-- [ ] **Step 3: Consult the park ledger in preflight**
+- [ ] **Step 4: Add the owner-approval gate**
+
+Append to `synlynk/quota_parks.py`:
+
+```python
+PARK_OVERRIDE_ACTION = "quota_park_override"
+
+
+def park_override_scope(harness: str, gateway: str, track: str) -> str:
+    """The approval_tickets scope key for one route's override."""
+    return f"quota-park:{harness}:{gateway}:{track}"
+
+
+def consume_park_override_approval(
+    conn,
+    harness: str,
+    *,
+    gateway: str = DEFAULT_GATEWAY,
+    track: str = DEFAULT_TRACK,
+    approval_ref: Optional[str] = None,
+) -> tuple:
+    """Authorise one park override against a resolved owner approval.
+
+    Reuses the repo's existing owner-approval path rather than inventing a
+    second one: `approval_tickets` rows, resolved by the owner on GitHub and
+    swept to `resolved` by `events._scan_approval_tickets`, found with
+    `db._find_ticket` and consumed with `db._mark_ticket_consumed` — exactly
+    how `tpm_sweep` gates every action whose authority `requires_approval`.
+
+    Single use by construction: consuming marks the ticket `consumed`, so a
+    second dispatch needs a second approval. Returns `(allowed, reason)`.
+    """
+    from synlynk.db import _find_ticket, _mark_ticket_consumed
+
+    scope = park_override_scope(harness, gateway, track)
+    if not (approval_ref or "").strip():
+        return False, (
+            "quota park override refused: pass the resolved owner-approval "
+            f"reference for {scope} (see synlynk quota parks)"
+        )
+    ticket = _find_ticket(scope, PARK_OVERRIDE_ACTION, "resolved")
+    if not ticket:
+        return False, (
+            f"quota park override refused: no resolved owner approval for {scope}; "
+            f"ask the owner to approve the override ticket for action "
+            f"{PARK_OVERRIDE_ACTION!r}"
+        )
+    if approval_ref.strip() not in (ticket.get("issue_url") or ""):
+        return False, (
+            "quota park override refused: the approval reference does not match "
+            f"the resolved ticket for {scope}"
+        )
+    _mark_ticket_consumed(ticket["id"])
+    return True, f"owner approval {ticket['issue_url']} consumed for {scope}"
+```
+
+When no ticket exists at all, the caller (Step 6) files one through the existing `approval_gate.raise_approval_ticket` + `db._insert_ticket` pair, with `story_id=scope` and `action=PARK_OVERRIDE_ACTION`, and then refuses — the same refuse-then-open sequence `tpm_sweep` uses, so the owner gets an actionable issue instead of a dead end.
+
+- [ ] **Step 5: Consult the park ledger in preflight**
 
 In `synlynk/quota.py`, change `provider_pool_preflight`'s signature and insert the park check as its first action:
 
@@ -1398,15 +1704,18 @@ def provider_pool_preflight(
     model: Optional[str],
     estimated_tokens: Optional[int],
     estimated_requests: int = 1,
+    gateway: str = "native",
     override_park: bool = False,
 ) -> dict:
     """Check the park ledger, the resolved model track, reservations, credits.
 
-    A park (gh:#6366 P0) is checked first and is decisive: a harness the
+    A park (gh:#6366 P0) is checked first and is decisive: a route the
     provider has refused must not be admitted on stale headroom, however much
-    the window claims to have. `override_park=True` is the owner's explicit,
-    per-invocation escape hatch (`--override-quota-park`); `--force-harness`
-    deliberately does *not* set it.
+    the window claims to have. The check is keyed on (harness, gateway,
+    track), so a sibling account/model track stays eligible.
+    `override_park=True` means an owner approval has already been verified and
+    consumed by the caller (`quota_parks.consume_park_override_approval`);
+    `--force-harness` deliberately does *not* set it.
 
     Subscription headroom is read for the harness track of ``model``
     (gh:#5012). An empty or expired credit pool blocks even when the token
@@ -1416,7 +1725,7 @@ def provider_pool_preflight(
     track = resolve_harness_track(harness, model)
     from synlynk.quota_parks import active_park
 
-    park = active_park(conn, harness, track=track)
+    park = active_park(conn, harness, gateway=gateway, track=track)
     if park is not None and not override_park:
         return {
             "status": "exhausted",
@@ -1426,6 +1735,7 @@ def provider_pool_preflight(
             "degraded": False,
             "reason": f"quota_parked:{park['kind']}",
             "track": track,
+            "gateway": gateway,
             "park": park,
         }
     status_fn = _pkg("_quota_status_for_agent") or _quota_status_for_agent
@@ -1439,16 +1749,46 @@ Then, immediately before the existing final `return status`, add:
         status["park"] = park
 ```
 
-and leave the rest of the body unchanged. The override path simply falls through to the ordinary headroom read, so `test_the_override_flag_lets_an_owner_past_a_park` gets `status == "ok"` from the healthy 5h window the test seeds.
+and leave the rest of the body unchanged. The override path simply falls through to the ordinary headroom read, so `test_an_approved_override_lets_an_owner_past_a_park` gets `status == "ok"` from the healthy 5h window the test seeds.
 
-- [ ] **Step 4: Thread the flag through dispatch**
+- [ ] **Step 6: Thread the option through dispatch**
 
-In `synlynk/dispatch.py`, add `override_quota_park: bool = False` to `dispatch_agent`'s signature next to `force_agent`, pass it through the intermediate wrappers that already forward `force_agent` (around lines 2546/2576, 5199, 5365, 5575, 6150, 7030 — confirm with `grep -n "force_agent=" synlynk/dispatch.py`), and change the preflight call (line ~5907) to:
+In `synlynk/dispatch.py`, add `override_quota_park: Optional[str] = None` to `dispatch_agent`'s signature next to `force_agent`, pass it through the intermediate wrappers that already forward `force_agent` (around lines 2546/2576, 5199, 5365, 5575, 6150, 7030 — confirm with `grep -n "force_agent=" synlynk/dispatch.py`), and before the preflight call resolve the authorisation:
+
+```python
+            _park_override_ok = False
+            if override_quota_park is not None:
+                from synlynk.quota_parks import (
+                    PARK_OVERRIDE_ACTION,
+                    consume_park_override_approval,
+                    park_override_scope,
+                    resolve_rejected_route,
+                )
+
+                _ovr_gateway, _ovr_track = resolve_rejected_route(
+                    dconn, agent, model=model
+                )
+                _park_override_ok, _park_override_reason = (
+                    consume_park_override_approval(
+                        dconn, agent, gateway=_ovr_gateway, track=_ovr_track,
+                        approval_ref=override_quota_park,
+                    )
+                )
+                if not _park_override_ok:
+                    _open_park_override_ticket(
+                        dconn, agent, _ovr_gateway, _ovr_track, story_id
+                    )
+                    raise RuntimeError(_park_override_reason)
+```
+
+`_open_park_override_ticket` is a small helper next to the other dispatch gate helpers: if `db._find_ticket(scope, PARK_OVERRIDE_ACTION, "open")` is absent, call `approval_gate.raise_approval_ticket(story_id=scope, action=PARK_OVERRIDE_ACTION, …)` and record it with `db._insert_ticket`. It must never raise — a failed `gh` call still leaves the refusal in place.
+
+Then change the preflight call (line ~5907) to:
 
 ```python
             qstatus = provider_pool_preflight(
                 dconn, agent, model, _weighted_est_tokens,
-                override_park=override_quota_park,
+                override_park=_park_override_ok,
             )
 ```
 
@@ -1479,54 +1819,298 @@ In the exhausted branch, prefer the park's own next-eligible time over a quota r
 
 Leave everything after `blocked_reason` in that branch unchanged — the review-fallback path, the queued-job insert, and the `{"deferred": True, ...}` return all already read `blocked_reason` and `reset_at`.
 
-- [ ] **Step 5: Add the CLI flag**
+- [ ] **Step 7: Add the CLI option, its taxonomy entry, and the regenerated docs**
 
 In `synlynk/cli.py`, directly after the `--force-harness` argument (line ~1474), add:
 
 ```python
     dispatch_parser.add_argument(
-        "--override-quota-park", action="store_true", dest="override_quota_park",
-        help="Owner-approved override: dispatch to a harness that is parked for "
-             "quota or billing exhaustion anyway (gh:#6366). --force-harness "
+        "--override-quota-park", metavar="APPROVAL_REF", default=None,
+        dest="override_quota_park",
+        help="Owner-approved override: dispatch to a route that is parked for "
+             "quota or billing exhaustion anyway (gh:#6366). Takes the resolved "
+             "owner-approval reference; refused without one. --force-harness "
              "deliberately does NOT bypass a park.",
     )
 ```
 
-and pass `override_quota_park=getattr(args, "override_quota_park", False)` wherever the `dispatch` command branch already passes `force_agent=args.force_agent` into `dispatch_agent`.
+and pass `override_quota_park=getattr(args, "override_quota_park", None)` wherever the `dispatch` command branch already passes `force_agent=args.force_agent` into `dispatch_agent`.
 
-- [ ] **Step 6: Run the test to verify it passes**
+In `synlynk/taxonomy.py`, add the flag as its own entry (the `run --trio` entry is the precedent for a flag-bearing command), next to the `dispatch` entry:
+
+```python
+    {"command": "dispatch --override-quota-park", "governs_stage": "execute", "maturity_tier": 2,
+     "prominence": "secondary", "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["override a quota park", "dispatch anyway despite the park",
+                         "owner-approved quota override"], "hook_event": None},
+```
+
+Then regenerate the docs — never hand-edit them:
+
+Run: `python3 scripts/generate_command_docs.py`
+Expected: `docs/reference/commands.md` and the `<!-- commands:start -->` block in `README.md` gain `dispatch --override-quota-park`. Verify with `git diff --stat docs/reference/commands.md README.md` (both changed) and `git diff docs/reference/commands.md README.md` (only that one entry added).
+
+- [ ] **Step 8: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_park_preflight.py`
-Expected: `6 passed`.
+Expected: `10 passed`.
 
-- [ ] **Step 7: Run the dispatch, quota and CLI suites**
+- [ ] **Step 9: Run the dispatch, quota, CLI and taxonomy suites**
 
-Run: `pytest -q tests/test_provider_pool_preflight.py tests/test_agent_quota_tracking.py tests/test_agent_cli.py tests/test_quota_parks.py tests/test_quota_park_on_rejection.py`
+Run: `pytest -q tests/test_provider_pool_preflight.py tests/test_agent_quota_tracking.py tests/test_agent_cli.py tests/test_taxonomy.py tests/test_quota_parks.py tests/test_quota_park_on_rejection.py`
 Expected: all pass. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
 
-- [ ] **Step 8: Commit**
+- [ ] **Step 10: Commit**
 
 ```bash
-git add synlynk/quota.py synlynk/dispatch.py synlynk/cli.py tests/test_quota_park_preflight.py
-git commit -m "feat(quota): block dispatch to a parked harness until its reset
+git add synlynk/quota.py synlynk/quota_parks.py synlynk/dispatch.py synlynk/cli.py \
+        synlynk/taxonomy.py docs/reference/commands.md README.md \
+        tests/test_quota_park_preflight.py
+git commit -m "feat(quota): block dispatch to a parked route until its reset
 
 P0 Task 4 of gh:#6400 (spec gh:#6366), Decision 3A. The park ledger is
-consulted before any headroom arithmetic; --force-harness no longer gets a
-job past it, and a new --override-quota-park is the explicit owner escape
-hatch. blocked_reason now carries quota_parked:<kind>.
+consulted before any headroom arithmetic, keyed on (harness, gateway,
+track) so a sibling route stays eligible. --force-harness no longer gets a
+job past it; --override-quota-park requires a resolved owner approval from
+the existing approval_tickets path and consumes it once. blocked_reason now
+carries quota_parked:<kind>.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
 
 ---
 
-### Task 5: Show the cause on jobs, status, quota and logs
+### Task 5: Wire the shared retry budget into the retry decisions
+
+A park at preflight only helps the layers that *go through* preflight. #6366's retry-storm guidance is explicit that one retry budget must be shared across nested layers; without this task, a rejection parks the route and three independent loops each keep choosing it.
+
+Audit of the four retry/failover entry points:
+
+| Entry point | Goes through `provider_pool_preflight`? | Action |
+|---|---|---|
+| `synlynk/jobs.py:_retry_internal_timeout_job` (line 1962) | Yes — it calls `dispatch()` | No code change. Add a test that it stops, because this is the nested-retry path that the budget must visibly cut off. |
+| `synlynk/review_fallback.py:_eligible` (line 136) | Yes — it already filters on `provider_pool_preflight(...)["status"] != "exhausted"` | No code change. Add a test that a parked harness drops out of the eligible set and `next_attempt` escalates when every candidate is parked. |
+| `synlynk/scheduler.py:_compute_schedule_plan` (line ~90) | **No** — it reads `_quota_status_for_agent` directly, bypassing the park check | Change: exclude parked harnesses from the per-story candidate gate. |
+| `synlynk/launch_dag.py:_next_failover_harness` / `LaunchDAG.handle_job_outcome` (lines 90-405) | **No** — no quota awareness at all | Change: do not fail over *into* a parked harness. |
+
+**Files:**
+- Modify: `synlynk/scheduler.py:_compute_schedule_plan`
+- Modify: `synlynk/launch_dag.py:_next_failover_harness`, `LaunchDAG.handle_job_outcome`
+- Test: `tests/test_quota_park_retry_budget.py`
+
+- [ ] **Step 1: Write the failing test**
+
+Create `tests/test_quota_park_retry_budget.py`:
+
+```python
+"""One rejection, one park, one shared retry budget (gh:#6366 P0 T5).
+
+Decision 3A: "One shared retry budget per harness across nested layers."
+"""
+
+from datetime import datetime, timezone
+
+import pytest
+
+import synlynk as sl
+from synlynk.quota_parks import park_attempt_count, record_park
+
+NOW = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def db_conn(tmp_path):
+    conn = sl._get_db(str(tmp_path / "state.db"))
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _park(conn, harness="grok", kind="balance"):
+    record_park(
+        conn, harness=harness, kind=kind, reason=f"{kind}:402",
+        matched_signature="402", next_eligible_at=None, now=NOW,
+    )
+
+
+def test_one_rejection_does_not_trigger_repeated_dispatches(
+    project_dir, db_conn, monkeypatch
+):
+    # The 2026-12-30 shape: six Grok runs for one exhausted balance. After the
+    # first rejection is parked, further dispatch attempts must defer, not run.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    _park(db_conn)
+
+    spawned = []
+    monkeypatch.setattr(
+        "synlynk.dispatch._spawn_with_pty_fallback",
+        lambda *a, **k: spawned.append(a) or pytest.fail("a parked route was spawned"),
+    )
+
+    from synlynk.dispatch import dispatch_agent
+
+    for _ in range(3):
+        result = dispatch_agent("grok", task="t", force_agent=True)
+        assert result.get("deferred") is True
+        assert result.get("reason", "").startswith("quota_parked:")
+    assert spawned == []
+
+
+def test_a_nested_retry_stops_instead_of_re_dispatching(
+    project_dir, db_conn, monkeypatch
+):
+    # jobs._retry_internal_timeout_job re-dispatches through dispatch(), so a
+    # park must cut the nested retry off rather than spend its own attempts.
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    _park(db_conn)
+
+    from synlynk.jobs import _retry_internal_timeout_job
+
+    job = {"id": "job-aaaaaaaa", "agent": "grok", "task": "t", "retry_count": 0}
+    jobs: list = []
+    assert _retry_internal_timeout_job(job, jobs, None) is False
+    assert jobs == []
+
+
+def test_the_attempt_counter_is_shared_not_per_layer(db_conn):
+    # Three layers observing the *same* rejection must not each open a park.
+    for _ in range(3):
+        _park(db_conn)
+    assert park_attempt_count(db_conn, "grok", now=NOW) == 3
+    rows = db_conn.execute(
+        "SELECT COUNT(*) FROM harness_parks WHERE status='active'"
+    ).fetchone()
+    assert rows[0] == 1
+
+
+def test_the_scheduler_does_not_route_a_story_to_a_parked_harness(
+    project_dir, db_conn, monkeypatch
+):
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    _park(db_conn)
+
+    from synlynk.scheduler import _compute_schedule_plan
+
+    out = _compute_schedule_plan()
+    assert all(entry.get("agent") != "grok" for entry in out["plan"])
+
+
+def test_failover_does_not_pick_a_parked_harness(db_conn):
+    from synlynk.launch_dag import _next_failover_harness
+
+    chosen = _next_failover_harness("codex", [], None, parked={"grok"})
+    assert chosen != "grok"
+
+
+def test_review_fallback_drops_a_parked_harness_from_the_eligible_set(
+    project_dir, db_conn, monkeypatch
+):
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    _park(db_conn)
+
+    from synlynk.review_fallback import _eligible
+
+    eligible = _eligible(db_conn, 1, "review PR #1")
+    assert "grok" not in eligible
+```
+
+Adjust the `_compute_schedule_plan` and `_eligible` fixtures to whatever minimal story/PR seeding those functions already require in the existing suites (`tests/test_fleet_scheduler.py`, the review-fallback suite) rather than inventing new scaffolding — find them with `ls tests/ | grep -E "scheduler|review_fallback|launch_dag"`.
+
+- [ ] **Step 2: Run the test to verify it fails**
+
+Run: `pytest -q tests/test_quota_park_retry_budget.py`
+Expected: FAIL — `_next_failover_harness() got an unexpected keyword argument 'parked'`, and the scheduler test routes a story to the parked harness.
+
+- [ ] **Step 3: Exclude parked harnesses in the scheduler**
+
+In `synlynk/scheduler.py`'s `_compute_schedule_plan`, read the parked set once per run (it is one query, not one per story) and skip parked candidates in the per-story gate, recording the reason so the block is visible:
+
+```python
+        from synlynk.quota_parks import parked_harnesses
+
+        parked = parked_harnesses(conn)
+```
+
+then inside the `for agent, score, model in usable:` loop, before the headroom read:
+
+```python
+                if agent in parked:
+                    continue
+```
+
+and when every candidate is parked, append `{"story_id": story_id, "reason": "quota_parked"}` to `blocked` instead of falling through to a routed plan entry — matching how `no_capability_candidates` and `retry_cap_exceeded` already report.
+
+- [ ] **Step 4: Stop failing over into a parked harness**
+
+In `synlynk/launch_dag.py`, give the pure helper an explicit parked set rather than a database handle:
+
+```python
+def _next_failover_harness(
+    current: str,
+    failed_list: List[str],
+    required_capabilities: Optional[Set[str]] = None,
+    parked: Optional[Set[str]] = None,
+) -> str:
+```
+
+and skip `h in (parked or set())` in both candidate loops, including the second (relaxed) loop — a parked harness is not a valid last resort, since the provider has already refused it. In `LaunchDAG.handle_job_outcome`, compute the set once at the top of the method and pass it to all three `_next_failover_harness` call sites:
+
+```python
+        parked = set()
+        try:
+            from synlynk import _get_db
+            from synlynk.quota_parks import parked_harnesses
+
+            conn = _get_db()
+            try:
+                parked = parked_harnesses(conn)
+            finally:
+                conn.close()
+        except Exception:
+            parked = set()
+```
+
+The `except Exception` is deliberate and matches the ledger's own degraded-read contract: an unavailable ledger must not stop failover entirely.
+
+- [ ] **Step 5: Run the test to verify it passes**
+
+Run: `pytest -q tests/test_quota_park_retry_budget.py`
+Expected: `6 passed`.
+
+- [ ] **Step 6: Run the retry/routing suites**
+
+Run: `pytest -q tests/test_quota_park_retry_budget.py tests/test_fleet_scheduler.py tests/test_quota_park_preflight.py`
+Expected: all pass, plus every launch_dag/review-fallback suite the `ls` in Step 1 turned up. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
+
+- [ ] **Step 7: Commit**
+
+```bash
+git add synlynk/scheduler.py synlynk/launch_dag.py tests/test_quota_park_retry_budget.py
+git commit -m "fix(quota): share one retry budget across the retry entry points
+
+P0 Task 5 of gh:#6400 (spec gh:#6366), Decision 3A. The scheduler's fleet
+gate and launch_dag's failover chain now skip parked harnesses; the
+dispatch-level and review-fallback paths already route through preflight and
+are pinned by test. One rejection no longer buys each nested layer its own
+attempts.
+
+Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
+```
+
+---
+
+### Task 6: Show the cause on `synlynk jobs` and `synlynk status`
+
+P0's visibility scope is exactly the two surfaces #6400's P0 line names. `synlynk quota`'s own park line, `synlynk doctor`, the daily summary and the `synlynk logs --job` workspace fallback are the P1 show-cause completion (see Scope boundaries and "Handover to P1").
 
 **Files:**
 - Modify: `synlynk/jobs.py:7169-7176` (the `blocked_by_job` query) and `:7287-7289` (the cause line)
 - Modify: `synlynk/status.py:576-584` (after the quota-calibration warning)
-- Modify: `synlynk/quota.py:314-406` (`cmd_quota`)
-- Modify: `synlynk/logs.py:87-99` (`cmd_logs`'s log-file resolution)
 - Test: `tests/test_quota_show_cause.py`
 
 - [ ] **Step 1: Write the failing test**
@@ -1534,13 +2118,13 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 Create `tests/test_quota_show_cause.py`:
 
 ```python
-"""The cause of a park is visible on jobs, status, quota and logs.
+"""The cause of a park is visible on jobs and status.
 
-P0 Task 5 of gh:#6400 (spec gh:#6366), Decision 7 "show the cause".
+P0 Task 6 of gh:#6400 (spec gh:#6366), Decision 7 "show the cause", scoped to
+#6400's P0 surfaces.
 """
 
-import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pytest
 
@@ -1559,57 +2143,7 @@ def db_conn(tmp_path):
         conn.close()
 
 
-def test_cmd_quota_prints_the_park_kind_and_next_eligible(project_dir, db_conn, monkeypatch, capsys):
-    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
-    monkeypatch.setattr(db_conn, "close", lambda: None)
-    monkeypatch.setattr(
-        "synlynk.quota.refresh_agent_quotas_from_telemetry", lambda *a, **k: None
-    )
-    sl._upsert_agent_quota(
-        "grok", "5h", limit_tokens=500_000, used_tokens=0,
-        track="default", model="unknown", unit="tokens", conn=db_conn,
-    )
-    record_park(
-        db_conn, harness="grok", kind="balance", reason="balance:402 payment required",
-        matched_signature="402", next_eligible_at=None, now=NOW,
-    )
-
-    from synlynk.quota import cmd_quota
-
-    cmd_quota()
-    out = capsys.readouterr().out
-
-    assert "PARKED" in out
-    assert "balance" in out
-    assert "no reset until topped up" in out
-
-
-def test_cmd_quota_json_includes_the_park(project_dir, db_conn, monkeypatch, capsys):
-    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
-    monkeypatch.setattr(db_conn, "close", lambda: None)
-    monkeypatch.setattr(
-        "synlynk.quota.refresh_agent_quotas_from_telemetry", lambda *a, **k: None
-    )
-    sl._upsert_agent_quota(
-        "claude", "5h", limit_tokens=500_000, used_tokens=0,
-        track="default", model="unknown", unit="tokens", conn=db_conn,
-    )
-    record_park(
-        db_conn, harness="claude", kind="monthly", reason="monthly:spend limit",
-        matched_signature="monthly spend limit",
-        next_eligible_at=NOW + timedelta(days=30), now=NOW,
-    )
-
-    from synlynk.quota import cmd_quota
-
-    cmd_quota(json_output=True)
-    payload = json.loads(capsys.readouterr().out)
-    claude = next(a for a in payload["agents"] if a["agent"] == "claude")
-    assert claude["park"]["kind"] == "monthly"
-    assert claude["park"]["next_eligible_at"].startswith("2027-01-29")
-
-
-def test_status_lists_every_parked_harness(project_dir, db_conn):
+def test_status_lists_every_parked_route(project_dir, db_conn):
     record_park(
         db_conn, harness="grok", kind="balance", reason="balance:402",
         matched_signature="402", next_eligible_at=None, now=NOW,
@@ -1618,9 +2152,21 @@ def test_status_lists_every_parked_harness(project_dir, db_conn):
 
     lines = _format_park_lines(db_conn)
     assert any("grok" in line and "balance" in line for line in lines)
+    assert any("no reset until topped up" in line for line in lines)
 
 
-def test_status_says_nothing_when_no_harness_is_parked(project_dir, db_conn):
+def test_status_names_the_route_not_just_the_harness(project_dir, db_conn):
+    record_park(
+        db_conn, harness="agy", kind="balance", reason="balance:credits",
+        matched_signature="credits balance is too low", next_eligible_at=None,
+        track="claude_proxy", now=NOW,
+    )
+    from synlynk.status import _format_park_lines
+
+    assert any("claude_proxy" in line for line in _format_park_lines(db_conn))
+
+
+def test_status_says_nothing_when_no_route_is_parked(project_dir, db_conn):
     from synlynk.status import _format_park_lines
 
     assert _format_park_lines(db_conn) == []
@@ -1644,129 +2190,42 @@ def test_jobs_renders_a_quota_parked_blocked_reason(project_dir, db_conn, monkey
     cmd_jobs(all_jobs=True)
     out = capsys.readouterr().out
     assert "quota_parked:balance" in out
+    assert "synlynk quota parks" in out
 
 
-def test_cmd_logs_falls_back_to_the_workspace_log_directory(project_dir, monkeypatch, capsys):
-    # gh:#6366: after the worktree was removed, the only surviving copy of the
-    # cause lived in the main repo's .synlynk/logs and `synlynk logs` could
-    # not find it.
-    logs_dir = project_dir / ".synlynk" / "logs"
-    logs_dir.mkdir(parents=True, exist_ok=True)
-    (logs_dir / "job-aaaaaaaa.log").write_text("402 Payment Required: usage balance exhausted\n")
-
-    monkeypatch.setattr(
-        sl, "_load_jobs",
-        lambda *a, **k: [{
-            "id": "job-aaaaaaaa", "agent": "grok",
-            "log_file": "/nonexistent/worktree/.synlynk/logs/job-aaaaaaaa.log",
-            "log_file_durable": "",
-        }],
+def test_jobs_still_renders_the_pre_existing_blocked_reasons(
+    project_dir, db_conn, monkeypatch, capsys
+):
+    db_conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, status, priority, depends_on, "
+        "enqueued_at, blocked_reason) VALUES (?,?,?,?,?,?,?,?)",
+        ("job-bbbbbbbb", "claude", "t", "queued", 5, "[]",
+         "2026-12-30T12:00:00", "credit_pool_exhausted"),
     )
+    db_conn.commit()
+    monkeypatch.setattr(sl, "_get_db", lambda *a, **k: db_conn)
+    monkeypatch.setattr(db_conn, "close", lambda: None)
+    monkeypatch.setattr("synlynk.jobs._reconcile_typed_purpose", lambda *a, **k: None)
+    monkeypatch.setattr(sl, "_reconcile_daemon_jobs", lambda *a, **k: None)
 
-    from synlynk.logs import cmd_logs
+    from synlynk.jobs import cmd_jobs
 
-    cmd_logs("job-aaaaaaaa")
-    out = capsys.readouterr().out
-    assert "usage balance exhausted" in out
-    assert "Log file not found" not in out
-
-
-def test_cmd_logs_rejects_an_unsafe_job_id_in_the_fallback(project_dir, monkeypatch, capsys):
-    monkeypatch.setattr(
-        sl, "_load_jobs",
-        lambda *a, **k: [{
-            "id": "../../etc/passwd", "agent": "grok",
-            "log_file": "", "log_file_durable": "",
-        }],
-    )
-
-    from synlynk.logs import cmd_logs
-
-    cmd_logs("../../etc/passwd")
-    assert "Log file not found" in capsys.readouterr().out
+    cmd_jobs(all_jobs=True)
+    assert "credit_pool_exhausted" in capsys.readouterr().out
 ```
 
 - [ ] **Step 2: Run the test to verify it fails**
 
 Run: `pytest -q tests/test_quota_show_cause.py`
-Expected: FAIL — `ImportError: cannot import name '_format_park_lines' from 'synlynk.status'`, plus a missing `PARKED` line and the log fallback not finding the file.
+Expected: FAIL — `ImportError: cannot import name '_format_park_lines' from 'synlynk.status'`, and the jobs test does not find the queued park reason.
 
-- [ ] **Step 3: Show the park in `synlynk quota`**
-
-In `synlynk/quota.py`'s `cmd_quota`, inside the `for name in agents:` loop, after `status = _quota_status_for_agent(conn, name)`, add:
-
-```python
-            from synlynk.quota_parks import active_park
-
-            park = active_park(conn, name, track=resolve_harness_track(name, None))
-```
-
-and add a `"park"` key to the appended report dict:
-
-```python
-                "park": None if park is None else {
-                    "kind": park["kind"],
-                    "reason": park["reason"],
-                    "attempts": park["attempts"],
-                    "next_eligible_at": (
-                        None if park["next_eligible_at"] is None
-                        else park["next_eligible_at"].isoformat()
-                    ),
-                },
-```
-
-In the text renderer, replace the `if not windows:` early-continue:
-
-```python
-        if not windows:
-            print(f"  {name:10s}  (no rows — degraded/unknown for stage-2 gate)")
-            continue
-```
-
-with a version that still shows a park when there are no quota rows:
-
-```python
-        park = entry.get("park")
-        park_line = None
-        if park:
-            when = park["next_eligible_at"] or "no reset until topped up"
-            park_line = (
-                f"    PARKED [{park['kind']}]  {park['reason']}  "
-                f"next eligible: {when}  (rejections: {park['attempts']})"
-            )
-        if not windows:
-            print(f"  {name:10s}  (no rows — degraded/unknown for stage-2 gate)")
-            if park_line:
-                print(park_line)
-            continue
-```
-
-and immediately after the existing `print(f"  {name:10s}  status={st}{deg}  min_headroom={mh_s}")` line, add:
-
-```python
-        if park_line:
-            print(park_line)
-```
-
-Finally, relax the early return so a park is never silently swallowed — change
-
-```python
-    if not report or all(not a["windows"] for a in report):
-```
-
-to
-
-```python
-    if not report or all(not a["windows"] and not a.get("park") for a in report):
-```
-
-- [ ] **Step 4: Show parked harnesses in `synlynk status`**
+- [ ] **Step 3: Show parked routes in `synlynk status`**
 
 In `synlynk/status.py`, add this module-level helper above `cmd_status`:
 
 ```python
 def _format_park_lines(db_conn) -> list:
-    """Operator-readable lines for every harness parked for quota (gh:#6366)."""
+    """Operator-readable lines for every route parked for quota (gh:#6366)."""
     if db_conn is None:
         return []
     from synlynk.quota_parks import list_active_parks
@@ -1779,8 +2238,8 @@ def _format_park_lines(db_conn) -> list:
             else "no reset until topped up"
         )
         lines.append(
-            f"  ⛔ {park['harness']} ({park['track']}) parked [{park['kind']}] — "
-            f"{park['reason']} — next eligible: {when} "
+            f"  ⛔ {park['harness']} ({park['gateway']}/{park['track']}) "
+            f"parked [{park['kind']}] — {park['reason']} — next eligible: {when} "
             f"(rejections: {park['attempts']})"
         )
     if lines:
@@ -1794,7 +2253,7 @@ and in the text branch of `cmd_status`, directly after the quota-calibration war
         extra_lines.extend(_format_park_lines(db_conn))
 ```
 
-- [ ] **Step 5: Show the park cause on `synlynk jobs`**
+- [ ] **Step 4: Show the park cause on `synlynk jobs`**
 
 In `synlynk/jobs.py`, widen the `blocked_by_job` query (line ~7170) so queued park-blocked jobs are included, not only `failed` `PREFLIGHT_BLOCKED` ones:
 
@@ -1809,7 +2268,7 @@ In `synlynk/jobs.py`, widen the `blocked_by_job` query (line ~7170) so queued pa
                 ))
 ```
 
-and extend the render line (currently `print(f"    {blocked_by_job[job_id]}")`, line ~7288) to point at the new command:
+and extend the render line (currently `print(f"    {blocked_by_job[job_id]}")`, line ~7288) to point at the inspect command:
 
 ```python
             if job_id in blocked_by_job:
@@ -1819,90 +2278,42 @@ and extend the render line (currently `print(f"    {blocked_by_job[job_id]}")`, 
                 print(f"    {detail}")
 ```
 
-- [ ] **Step 6: Make `cmd_logs` fall back to the workspace log directory**
+`synlynk quota parks` ships in Task 7; the hint text and the command land in the same slice, so no release carries a pointer to a command that does not exist.
 
-In `synlynk/logs.py`, replace the log-file resolution block inside `cmd_logs` with:
-
-```python
-    log_file = job.get("log_file", "")
-    if not log_file or not os.path.exists(log_file):
-        log_file = _resolve_durable_log(job, job_id)
-        if not log_file:
-            print(f"Log file not found for job {job_id}.")
-            return
-```
-
-and add this helper above `cmd_logs`:
-
-```python
-_SAFE_JOB_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-
-
-def _resolve_durable_log(job: dict, job_id: str) -> str:
-    """Find a job's log outside its (possibly removed) worktree.
-
-    gh:#6366: after a worktree was pruned, the only surviving copy of the
-    rejection text was in the main workspace's `.synlynk/logs/`, and
-    `synlynk logs --job` reported "log file not found" — which is why the
-    2026-12-30 cause was invisible. Checks the recorded durable pointer
-    first, then the two conventional workspace log directories.
-
-    `job_id` is caller-supplied and only trusted as one safe path component
-    (same rule as jobs._preserve_job_log, gh:#6170).
-    """
-    durable = job.get("log_file_durable", "")
-    if durable and os.path.exists(durable):
-        return durable
-    if not job_id or not _SAFE_JOB_ID_RE.match(job_id):
-        return ""
-    candidates = [os.path.join(os.getcwd(), ".synlynk", "logs", f"{job_id}.log")]
-    try:
-        from synlynk.daemon import _daemon_state_path
-
-        candidates.append(os.path.join(_daemon_state_path("logs"), f"{job_id}.log"))
-    except Exception:
-        pass
-    for candidate in candidates:
-        if os.path.isfile(candidate):
-            return candidate
-    return ""
-```
-
-- [ ] **Step 7: Run the test to verify it passes**
+- [ ] **Step 5: Run the test to verify it passes**
 
 Run: `pytest -q tests/test_quota_show_cause.py`
-Expected: `7 passed`.
+Expected: `5 passed`.
 
-- [ ] **Step 8: Run the affected suites**
+- [ ] **Step 6: Run the affected suites**
 
 First find the existing suites for these modules:
 
-Run: `ls tests/ | grep -E "jobs|status|logs"`
+Run: `ls tests/ | grep -E "jobs|status"`
 
 Then run the new file plus whatever that lists, for example:
 
 Run: `pytest -q tests/test_quota_show_cause.py tests/test_quota_park_preflight.py tests/test_agent_quota_tracking.py`
-Expected: all pass, plus every jobs/status/logs suite the `ls` turned up. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
+Expected: all pass, plus every jobs/status suite the `ls` turned up. If the output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep the exit code and last 30 lines.
 
-- [ ] **Step 9: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add synlynk/quota.py synlynk/status.py synlynk/jobs.py synlynk/logs.py \
-        tests/test_quota_show_cause.py
-git commit -m "feat(quota): show the park cause on jobs, status, quota and logs
+git add synlynk/status.py synlynk/jobs.py tests/test_quota_show_cause.py
+git commit -m "feat(quota): show the park cause on jobs and status
 
-P0 Task 5 of gh:#6400 (spec gh:#6366), Decision 7 'show the cause'. Each
-surface now names the kind, the reason and the next eligible time, and
-synlynk logs --job finds a log left behind by a removed worktree.
+P0 Task 6 of gh:#6400 (spec gh:#6366), Decision 7 'show the cause', scoped to
+#6400's P0 surfaces. Both surfaces now name the route, the kind, the reason
+and the next eligible time. quota/doctor/daily-summary/logs are P1.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
 
 ---
 
-### Task 6: `synlynk quota parks` / `synlynk quota unpark`, taxonomy and regenerated docs
+### Task 7: `synlynk quota parks` / `synlynk quota unpark`, taxonomy and regenerated docs
 
-Once dispatch hard-blocks on a park, an operator needs a way to see every park and to clear a wrong one. This task adds the two read/clear commands, their taxonomy entries, and the regenerated command docs.
+Once dispatch hard-blocks on a park, an operator needs a way to see every park and to clear a wrong one. `unpark` carries the **same owner authority as the dispatch override** (Task 4): clearing a park and overriding one are the same act — admitting work the provider refused — so both consume a resolved `quota_park_override` approval.
 
 **Files:**
 - Modify: `synlynk/quota.py` (add `cmd_quota_parks`, `cmd_quota_unpark`)
@@ -1921,7 +2332,7 @@ Expected: `docs/` is fully present — `ls docs/reference/commands.md` succeeds.
 Create `tests/test_quota_parks_cli.py`:
 
 ```python
-"""`synlynk quota parks` and `synlynk quota unpark` (gh:#6366 P0 T6)."""
+"""`synlynk quota parks` and `synlynk quota unpark` (gh:#6366 P0 T7)."""
 
 import json
 from datetime import datetime, timedelta, timezone
@@ -1929,9 +2340,10 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 import synlynk as sl
-from synlynk.quota_parks import active_park, record_park
+from synlynk.quota_parks import PARK_OVERRIDE_ACTION, active_park, record_park
 
 NOW = datetime(2026, 12, 30, 12, 0, 0, tzinfo=timezone.utc)
+APPROVAL_URL = "https://github.com/example/repo/issues/1"
 
 
 @pytest.fixture
@@ -1944,6 +2356,15 @@ def patched_db(tmp_path, monkeypatch):
     finally:
         sqlite_close = type(conn).close
         sqlite_close(conn)
+
+
+def _approve(conn, scope):
+    conn.execute(
+        "INSERT INTO approval_tickets (story_id, action, issue_url, status) "
+        "VALUES (?, ?, ?, 'resolved')",
+        (scope, PARK_OVERRIDE_ACTION, APPROVAL_URL),
+    )
+    conn.commit()
 
 
 def test_parks_lists_an_active_park(project_dir, patched_db, capsys):
@@ -1962,7 +2383,7 @@ def test_parks_says_so_when_nothing_is_parked(project_dir, patched_db, capsys):
     from synlynk.quota import cmd_quota_parks
 
     cmd_quota_parks()
-    assert "No harness is parked" in capsys.readouterr().out
+    assert "No route is parked" in capsys.readouterr().out
 
 
 def test_parks_json_is_machine_readable(project_dir, patched_db, capsys):
@@ -1977,9 +2398,10 @@ def test_parks_json_is_machine_readable(project_dir, patched_db, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["parks"][0]["harness"] == "claude"
     assert payload["parks"][0]["kind"] == "monthly"
+    assert payload["parks"][0]["gateway"] == "native"
 
 
-def test_unpark_releases_the_park(project_dir, patched_db, capsys):
+def test_unpark_is_refused_without_an_owner_approval(project_dir, patched_db, capsys):
     record_park(
         patched_db, harness="grok", kind="balance", reason="balance:402",
         matched_signature="402", next_eligible_at=None, now=NOW,
@@ -1987,15 +2409,34 @@ def test_unpark_releases_the_park(project_dir, patched_db, capsys):
     from synlynk.quota import cmd_quota_unpark
 
     rc = cmd_quota_unpark("grok")
+    assert rc != 0
+    assert active_park(patched_db, "grok") is not None
+    assert "approval" in capsys.readouterr().out.lower()
+
+
+def test_unpark_releases_the_park_with_an_approval(project_dir, patched_db, capsys):
+    record_park(
+        patched_db, harness="grok", kind="balance", reason="balance:402",
+        matched_signature="402", next_eligible_at=None, now=NOW,
+    )
+    _approve(patched_db, "quota-park:grok:native:default")
+    from synlynk.quota import cmd_quota_unpark
+
+    rc = cmd_quota_unpark(
+        "grok", gateway="native", track="default", approval_ref=APPROVAL_URL
+    )
     assert rc == 0
     assert active_park(patched_db, "grok") is None
     assert "released 1" in capsys.readouterr().out
 
 
 def test_unpark_is_a_no_op_when_nothing_is_parked(project_dir, patched_db, capsys):
+    _approve(patched_db, "quota-park:grok:native:default")
     from synlynk.quota import cmd_quota_unpark
 
-    rc = cmd_quota_unpark("grok")
+    rc = cmd_quota_unpark(
+        "grok", gateway="native", track="default", approval_ref=APPROVAL_URL
+    )
     assert rc == 1
     assert "not parked" in capsys.readouterr().out
 
@@ -2006,6 +2447,20 @@ def test_both_commands_are_in_the_taxonomy():
     commands = {entry["command"] for entry in COMMAND_TAXONOMY}
     assert "quota parks" in commands
     assert "quota unpark" in commands
+
+
+def test_every_new_flag_is_registered_too():
+    # Flags are verified alongside commands: a flag-bearing entry is how the
+    # taxonomy and the regenerated docs carry an option (precedent: run --trio).
+    from synlynk.cli import build_parser
+    from synlynk.taxonomy import COMMAND_TAXONOMY
+
+    commands = {entry["command"] for entry in COMMAND_TAXONOMY}
+    assert "dispatch --override-quota-park" in commands
+
+    parser = build_parser()
+    args = parser.parse_args(["quota", "unpark", "grok", "--approval-ref", "u"])
+    assert args.approval_ref == "u"
 ```
 
 - [ ] **Step 3: Run the test to verify it fails**
@@ -2019,7 +2474,7 @@ Append to `synlynk/quota.py`:
 
 ```python
 def cmd_quota_parks(json_output: bool = False) -> int:
-    """List every harness parked for quota or billing exhaustion (gh:#6366)."""
+    """List every route parked for quota or billing exhaustion (gh:#6366)."""
     from synlynk.quota_parks import list_active_parks
 
     conn = _pkg("_get_db")()
@@ -2031,6 +2486,7 @@ def cmd_quota_parks(json_output: bool = False) -> int:
     payload = [
         {
             "harness": park["harness"],
+            "gateway": park["gateway"],
             "track": park["track"],
             "kind": park["kind"],
             "reason": park["reason"],
@@ -2048,37 +2504,59 @@ def cmd_quota_parks(json_output: bool = False) -> int:
         print(json.dumps({"parks": payload}, indent=2))
         return 0
     if not payload:
-        print("  No harness is parked.")
+        print("  No route is parked.")
         return 0
-    print("  Parked harnesses  (backoff until reset — gh:#6366)")
+    print("  Parked routes  (backoff until reset — gh:#6366)")
     print("  " + "─" * 72)
     for park in payload:
         when = park["next_eligible_at"] or "no reset until topped up"
+        route = f"{park['gateway']}/{park['track']}"
         print(
-            f"  {park['harness']:10s} {park['track']:14s} [{park['kind']}]  "
+            f"  {park['harness']:10s} {route:22s} [{park['kind']}]  "
             f"next eligible: {when}  (rejections: {park['attempts']})"
         )
-        print(f"    reason: {park['reason']}")
+        print(f"    reason: {park['reason']}  evidence: {park['evidence_job_id'] or '-'}")
     print()
-    print("  Clear a park you believe is wrong: synlynk quota unpark <harness>")
+    print("  Clear a park you believe is wrong (needs owner approval):")
+    print("    synlynk quota unpark <harness> --approval-ref <resolved-approval>")
     return 0
 
 
 def cmd_quota_unpark(
-    harness: str, track: Optional[str] = None, kind: Optional[str] = None
+    harness: str,
+    gateway: Optional[str] = None,
+    track: Optional[str] = None,
+    kind: Optional[str] = None,
+    approval_ref: Optional[str] = None,
 ) -> int:
-    """Release a harness park. Returns 0 when something was released."""
-    from synlynk.quota_parks import release_park
+    """Release a route park. Returns 0 when something was released.
+
+    Clearing a park admits work the provider refused, so it carries the same
+    owner authority as `dispatch --override-quota-park`: a resolved
+    `quota_park_override` approval ticket, consumed once (gh:#6366).
+    """
+    from synlynk.quota_parks import consume_park_override_approval, release_park
 
     conn = _pkg("_get_db")()
     try:
+        allowed, reason = consume_park_override_approval(
+            conn,
+            harness,
+            gateway=gateway or "native",
+            track=track or "default",
+            approval_ref=approval_ref,
+        )
+        if not allowed:
+            print(f"  ✗ {reason}")
+            return 2
         released = release_park(
-            conn, harness, track=track, kind=kind, released_by="operator"
+            conn, harness, gateway=gateway, track=track, kind=kind,
+            released_by="operator",
         )
     finally:
         conn.close()
     if released:
-        print(f"  ✓ {harness}: released {released} park(s)")
+        print(f"  ✓ {harness}: released {released} park(s)  [{reason}]")
         return 0
     print(f"  {harness} is not parked (nothing to release)")
     return 1
@@ -2091,7 +2569,7 @@ In `synlynk/cli.py`, after the `federated_parser` block (line ~2296), add:
 ```python
     parks_parser = quota_sub.add_parser(
         "parks",
-        help="List harnesses parked for quota or billing exhaustion, with cause and next eligible time",
+        help="List routes parked for quota or billing exhaustion, with cause and next eligible time",
     )
     parks_parser.add_argument(
         "--json", action="store_true", dest="json_output",
@@ -2099,10 +2577,14 @@ In `synlynk/cli.py`, after the `federated_parser` block (line ~2296), add:
     )
     unpark_parser = quota_sub.add_parser(
         "unpark",
-        help="Release a quota park you believe is wrong (records the operator as releaser)",
+        help="Release a quota park you believe is wrong (requires a resolved owner approval)",
     )
     unpark_parser.add_argument(
         "harness", help="Harness name (claude, agy, codex, grok, muse, local)"
+    )
+    unpark_parser.add_argument(
+        "--gateway", default=None, dest="gateway",
+        help="Limit to one gateway (default: every gateway for the harness)",
     )
     unpark_parser.add_argument(
         "--track", default=None, dest="track",
@@ -2111,6 +2593,10 @@ In `synlynk/cli.py`, after the `federated_parser` block (line ~2296), add:
     unpark_parser.add_argument(
         "--kind", default=None, dest="kind",
         help="Limit to one park kind (burst, window_5h, weekly, monthly, balance, auth, unknown)",
+    )
+    unpark_parser.add_argument(
+        "--approval-ref", default=None, dest="approval_ref",
+        help="Resolved owner-approval reference authorising this unpark (gh:#6366)",
     )
 ```
 
@@ -2124,8 +2610,10 @@ and in the `elif args.command == "quota":` branch, before the `elif getattr(args
             from synlynk.quota import cmd_quota_unpark
             return cmd_quota_unpark(
                 args.harness,
+                gateway=getattr(args, "gateway", None),
                 track=getattr(args, "track", None),
                 kind=getattr(args, "kind", None),
+                approval_ref=getattr(args, "approval_ref", None),
             )
 ```
 
@@ -2144,10 +2632,13 @@ In `synlynk/taxonomy.py`, immediately after the `quota federated` entry (line ~7
      "trigger_phrases": ["unpark a harness", "release a quota park", "clear a wrong quota park"], "hook_event": None},
 ```
 
-- [ ] **Step 7: Regenerate the command docs**
+- [ ] **Step 7: Regenerate the command docs and verify the diff**
 
 Run: `python3 scripts/generate_command_docs.py`
-Expected: `docs/reference/commands.md` and the `<!-- commands:start -->` block in `README.md` now list `quota parks` and `quota unpark`. Verify with `git diff --stat docs/reference/commands.md README.md` — both files changed, and `git diff docs/reference/commands.md README.md` contains only the two new commands.
+
+Expected: `docs/reference/commands.md` and the `<!-- commands:start -->` block in `README.md` now list `quota parks` and `quota unpark`. Verify with `git diff --stat docs/reference/commands.md README.md` — both files changed — and read `git diff docs/reference/commands.md README.md` to confirm it contains **only** those two additions. `dispatch --override-quota-park` must already be present from Task 4; if it is missing, Task 4's regeneration step was skipped and must be completed before this commit.
+
+No new documentation *files* are added by this slice, so `docs/INDEX.md` needs no regeneration — confirm with `synlynk docs index` leaving the file unchanged (`git diff --stat docs/INDEX.md` empty), so the docs-index freshness check stays green.
 
 - [ ] **Step 8: Run the test to verify it passes**
 
@@ -2157,42 +2648,36 @@ Expected: all pass. `test_taxonomy.py` and `test_selftest.py` both read `COMMAND
 - [ ] **Step 9: Check the README release validator**
 
 Run: `synlynk release --check-docs`
-Expected: no unwaived errors. If the `test_count` check now fails because the suite grew, update the README's `tests-N collected` badge to the number `pytest -q --collect-only tests/ | tail -1` reports, then re-run.
+Expected: no unwaived errors. The `commands` check reads every `` `synlynk <cmd>` `` mention in inline or fenced code, so the `synlynk quota parks` hint added to `synlynk jobs` in Task 6 and the `--override-quota-park` mentions resolve against the taxonomy entries added in Tasks 4 and 7. If the `test_count` check now fails because the suite grew, update the README's `tests-N collected` badge to the number `pytest -q --collect-only tests/ | tail -1` reports, then re-run.
 
 - [ ] **Step 10: Run the full suite**
 
 Run: `pytest -q`
 Expected: no new failures relative to `origin/main`. Capture the baseline count before the first task of this plan and compare; a pre-existing failure on `main` is not this slice's to fix, but must be named in the PR body. If the captured output exceeds 4000 characters, write it to `.synlynk/logs/<job-id>-verify-1.log` and keep only the exit code and the last 30 lines in the transcript.
 
-- [ ] **Step 11: File the deferred show-cause follow-up**
-
-Run:
-
-```bash
-synlynk gh --role dev -- issue create \
-  --title "Quota awareness: show the park cause in synlynk doctor and the daily summary" \
-  --body "Follow-up from the P0 slice of #6400 (spec #6366, Decision 7 'show the cause everywhere').
-
-P0 shipped the cause on \`synlynk jobs\`, \`synlynk status\`, \`synlynk quota\` (plus a new \`synlynk quota parks\`) and the \`synlynk logs --job\` workspace fallback. Decision 7 also names \`synlynk doctor\` and the daily summary; those two were deferred so P0 stayed inside #6400's stated P0 line (jobs and status).
-
-Also deferred, deliberately: \`sentinel.py\`'s own \`_force_exhaust_quota\` call site still zeroes the 5h window on its independent QUOTA_EXHAUSTED detection rather than classifying and parking. Worth routing through \`quota_classifier\` for consistency." \
-  --label pm-intake
-```
-
-Expected: exit status 0 and an issue URL. Report the number in the PR body.
-
-- [ ] **Step 12: Commit**
+- [ ] **Step 11: Commit**
 
 ```bash
 git add synlynk/quota.py synlynk/cli.py synlynk/taxonomy.py \
         docs/reference/commands.md README.md tests/test_quota_parks_cli.py
 git commit -m "feat(quota): add synlynk quota parks and quota unpark
 
-P0 Task 6 of gh:#6400 (spec gh:#6366). Read and clear surfaces for the park
-ledger, with taxonomy entries and regenerated command docs.
+P0 Task 7 of gh:#6400 (spec gh:#6366). Read and clear surfaces for the park
+ledger, with taxonomy entries and regenerated command docs. unpark carries
+the same owner authority as the dispatch override: a resolved
+quota_park_override approval, consumed once.
 
 Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 ```
+
+---
+
+## Handover to P1 (no issue filed by this slice)
+
+The P1 phase kickoff on #6400 owns filing its tracking issue. Carry these two items into it verbatim; do not file them from inside this slice:
+
+1. **Show-cause completion.** P0 shipped the cause on `synlynk jobs` and `synlynk status` (plus the new `synlynk quota parks`). Decision 7 also names `synlynk quota`'s own output, `synlynk doctor` and the daily summary, and the `synlynk logs --job` fallback to the main workspace log directory — the last of which is *why* the 2026-12-30 cause was invisible after the worktree was pruned, so it is the highest-value item of the four.
+2. **`sentinel.py`'s independent handling.** Its own `_force_exhaust_quota` call site (line ~1262) still zeroes the 5h window on its separate QUOTA_EXHAUSTED detection rather than classifying and parking. Worth routing through `quota_classifier` for consistency.
 
 ---
 
@@ -2200,21 +2685,26 @@ Co-Authored-By: Claude Opus 5 <noreply@anthropic.com>"
 
 #6366's own measure: **the 2026-12-30 failure replays without retries.**
 
-Concretely, after Task 6, this sequence must hold on a scratch workspace:
+Concretely, after Task 7, this sequence must hold on a scratch workspace:
 
 1. A Grok job ends with `402 Payment Required: ... usage balance exhausted`.
-2. `synlynk quota parks` shows `grok ... [balance] next eligible: no reset until topped up`.
-3. `synlynk dispatch grok --task ... --force-harness` does **not** start a job; it queues with `blocked_reason=quota_parked:balance`, and `synlynk jobs --all` prints that reason under the job.
-4. `synlynk dispatch grok --task ... --force-harness --override-quota-park` does start.
-5. `synlynk quota unpark grok` clears it and the next ordinary dispatch runs.
-6. A Claude job ending with a monthly spend limit parks for ~30 days, **not** 5 hours.
+2. `synlynk quota parks` shows `grok native/default [balance] next eligible: no reset until topped up`, with the evidence job id.
+3. `synlynk status` lists the same park under `Quota parks:`.
+4. `synlynk dispatch grok --task ... --force-harness` does **not** start a job; it queues with `blocked_reason=quota_parked:balance`, and `synlynk jobs --all` prints that reason plus the `synlynk quota parks` pointer under the job.
+5. Repeating step 4 twice more still queues and never spawns — one rejection does not buy three attempts, and the park's `rejections:` count is the single shared counter.
+6. `synlynk dispatch grok --task ... --override-quota-park <ref>` is **refused** with no resolved owner approval, and an approval ticket is opened. With a resolved approval it starts, and the approval is consumed — a second override needs a second approval.
+7. `synlynk quota unpark grok --approval-ref <resolved-approval>` clears it and the next ordinary dispatch runs; without `--approval-ref` it is refused.
+8. A Claude job ending with a monthly spend limit parks for ~30 days, **not** 5 hours.
+9. An Agy job rejected on the `claude_proxy` track parks only that route: an Agy dispatch on a Gemini model still runs.
 
 This is a manual acceptance walk-through, not an automated test — the automated equivalent (replaying every recorded failure end-to-end through dispatch) is the P2 chaos-fixtures item and is explicitly out of this plan.
 
 ## Risks
 
 - **A signature table is a maintenance surface.** Decision 3A names this cost openly. P0 contains it by making an unmatched rejection classify as `unknown` with a one-hour park rather than falling through as healthy: a drifted provider message degrades to a conservative park, not to a retry storm.
-- **A wrong park blocks real work.** Mitigated three ways: `synlynk quota parks` makes every park visible with its evidence job, `synlynk quota unpark` clears one, and `--override-quota-park` gets a single job past one. None of these is silent.
-- **Park scope could be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, track)` and `record_park` resolves the track from the dispatched model, so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts on one harness and one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
+- **A wrong park blocks real work.** Mitigated three ways: `synlynk quota parks` makes every park visible with its evidence job, `synlynk status` surfaces it unprompted, and both the `unpark` and the dispatch override clear one — each requiring a resolved owner approval that is consumed on use, so no agent can self-grant its way past a park and every exercise leaves an auditable ticket (the audit requirement gh:#1992 records for the host-auth fallback).
+- **The approval path adds a human round-trip to a blocked dispatch.** That is the intended cost: #6366 Decision 4 and the Invariants policy both put spend-bearing exceptions through the owner. The refusal is immediate and files the ticket itself, so the operator is never left guessing what to approve.
+- **Park scope could still be too wide.** oh-my-pi's warning (cited in #6366) is that a provider-wide cooldown blocks healthy sibling accounts. The ledger is keyed on `(harness, gateway, track)` and the route is resolved from the dispatched model (or the job's own `cost_entries` row), so a park binds one account/model track. It is still *coarser* than a per-key scope: a user running two accounts behind one gateway on one track will have both parked together. That is a known P0 limitation and belongs to the P1 pool work.
 - **`_log_is_provider_quota_exhausted` now matches more text than before.** It delegates to the classifier, which includes `auth` and `burst` signatures the old three-phrase check did not. Task 3's back-compat test pins the original Agy phrases; before merging, run `grep -rn "_log_is_provider_quota_exhausted" synlynk/ tests/` and check nothing else keys off that boolean expecting the narrow behaviour.
+- **Task 5 touches the failover chain.** Excluding parked harnesses from `_next_failover_harness`'s *second*, relaxed loop means a DAG node can run out of candidates where it previously always returned something. That is the correct behaviour (failing over into a refused provider is the bug), but it changes a previously total function into one that can return `current`; the launch_dag suite must confirm the node then fails with a clear error rather than looping.
 - **Migration 67 lands while the drift warning already fires** for versions 44 and 52 (`name mismatch` on this workspace's `state.db`). That is pre-existing (see gh:#6365's repair path) and unrelated; do not try to fix it inside this slice, but do confirm migration 67 records as `harness_parks` with no new mismatch.
