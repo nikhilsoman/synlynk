@@ -68,6 +68,23 @@ Synlynk infers a role for each task, so no agent has to be named. Workspace agen
 
 Step 4 exists because step 5 executes rather than previews, and an executing dispatch is governed: without a `--story` whose goal sits on the roadmap it is refused with "not linked to a GOVERNS story". The `--dry-run` preview in step 3 needs none of that setup.
 
+<!-- capabilities:start -->
+## Capabilities
+
+What each capability is, when to use it, and the first command:
+
+- Workspace setup: Initialize shared context and discover harnesses; use when setting up a repo — first: `synlynk init --wizard`
+- Repo scan: Map stack, files, and dependencies; use after init or major repo edits — first: `synlynk scan`
+- Task dispatch: Route tasks to harnesses in isolated worktrees; use when previewing or running coding work — first: `synlynk dispatch auto --task "..." --dry-run`
+- GOVERNS tracking: Link stories to roadmap goals; use before running a live dispatch — first: `synlynk goal create --outcome "..." --criterion "..."`
+- Jobs & status: Inspect job logs, fleet state, and burn rate; use after dispatching work — first: `synlynk jobs`
+- Diagnostics: Verify harnesses, config, and environment health; use after setup or on a blocked dispatch — first: `synlynk doctor`
+- Domain packs: Apply domain rules and role guidance; use when tailoring a repo to its domain — first: `synlynk domain list`
+- Cost & quota: Track token spend and harness headroom; use when checking budget or rate limits — first: `synlynk quota`
+- Roles & PR gates: Separate dev, qa, and pm identities and check PR readiness; use when collaborating or reviewing PRs — first: `synlynk roles`
+- Vizor dashboard: View status, jobs, and workspace graphs in a browser; use when inspecting workspaces visually — first: `synlynk viz`
+<!-- capabilities:end -->
+
 ## Command reference
 
 These are the commands most users need day to day. The complete generated catalog is in the [command reference](docs/reference/commands.md).

@@ -209,12 +209,14 @@ def test_zero_job_status_leads_with_onboarding(tmp_path, monkeypatch, planned):
     lead = output.split("HEADLESS EFFICIENCY")[0]
     assert "Goals" in lead
     assert "Stories" in lead
-    assert "Next action" in lead
-    assert "synlynk launch" not in lead
-    assert "synlynk init --wizard" in lead
-    assert "synlynk scan" in lead
-    assert 'synlynk dispatch auto --task "..." --dry-run' in lead
-    assert "synlynk quickstart" in lead
+    next_action = next(line for line in lead.splitlines() if line.startswith("Next action:"))
+    action, readme_sequence = next_action.split("README sequence:", 1)
+    assert action.startswith("Next action: `synlynk scan`")
+    assert "`synlynk init --wizard`" not in action
+    assert "`synlynk init --wizard`" in readme_sequence
+    assert "`synlynk scan`" in readme_sequence
+    assert 'synlynk dispatch auto --task "..." --dry-run' in readme_sequence
+    assert "synlynk quickstart" in action
     assert "Capabilities:" in lead
     for cap in CAPABILITY_INTRODUCTIONS:
         assert cap["name"] in lead

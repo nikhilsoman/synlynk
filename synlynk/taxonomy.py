@@ -1026,6 +1026,9 @@ def format_tiered_help(group: str = "core", *, include_all: bool = False) -> str
     lines.append("")
     lines.append("Use `synlynk help --all` for the complete command catalog.")
     lines.append("Use `synlynk help packs`, `synlynk help operational`, `synlynk help workflow`, `synlynk help advanced`, or `synlynk help admin` for a tier.")
+    lines.append("")
+    lines.append("Capabilities:")
+    lines.extend(format_capability_introductions())
     return "\n".join(lines)
 
 
@@ -1099,3 +1102,18 @@ def format_capability_introductions(indent: str = "  ") -> list[str]:
         f"{indent}- {cap['name']}: {cap['what']}; use {cap['when']} — first: `{cap['first_command']}`"
         for cap in CAPABILITY_INTRODUCTIONS
     ]
+
+
+def zero_job_next_action() -> str:
+    """Next step for an initialized workspace that has not dispatched yet.
+
+    The README sequence stays as context. The action itself starts at scan
+    because init has already happened.
+    """
+    return (
+        "Next action: `synlynk scan`, then "
+        '`synlynk dispatch auto --task "..." --dry-run` '
+        "(or `synlynk quickstart` for a guided first dispatch). "
+        "README sequence: `synlynk init --wizard`, `synlynk scan`, "
+        '`synlynk dispatch auto --task "..." --dry-run`.'
+    )

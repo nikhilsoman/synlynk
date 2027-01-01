@@ -257,16 +257,25 @@ def test_fast_cli_preserves_help_and_invalid_command_paths():
 
 
 def test_tiered_help_command_supports_core_and_all_views(capsys):
+    from synlynk.taxonomy import CAPABILITY_INTRODUCTIONS
+
     cli_mod.main(["help"])
     core = capsys.readouterr().out
-    assert "Core commands" in core
-    assert "dispatch" in core
-    assert "goal create" not in core
+    catalog, capabilities = core.split("Capabilities:", 1)
+    assert "Core commands" in catalog
+    assert "dispatch" in catalog
+    assert "goal create" not in catalog
+    for cap in CAPABILITY_INTRODUCTIONS:
+        assert cap["name"] in capabilities
+        assert cap["what"] in capabilities
+        assert cap["when"] in capabilities
+        assert cap["first_command"] in capabilities
 
     cli_mod.main(["help", "--all"])
     all_help = capsys.readouterr().out
     assert "All commands" in all_help
     assert "goal create" in all_help
+    assert "Capabilities:" in all_help
 
 
 def test_lazy_parser_registers_only_the_selected_top_level_command():
@@ -328,6 +337,26 @@ def test_quickstart_help_describes_flags_side_effects_and_capabilities():
     assert "Side effects:" in help_text
     assert ".synlynk/" in help_text
     assert "worktree" in help_text
+    assert "Capabilities:" in help_text
+    for cap in CAPABILITY_INTRODUCTIONS:
+        assert cap["name"] in help_text
+        assert cap["what"] in help_text
+        assert cap["when"] in help_text
+        assert cap["first_command"] in help_text
+
+
+def test_launch_help_introduces_capabilities():
+    from synlynk.taxonomy import CAPABILITY_INTRODUCTIONS
+
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk", "launch", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    help_text = result.stdout
     assert "Capabilities:" in help_text
     for cap in CAPABILITY_INTRODUCTIONS:
         assert cap["name"] in help_text

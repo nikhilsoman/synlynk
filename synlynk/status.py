@@ -473,7 +473,7 @@ def _load_label_eval_status(db_conn):
 
 
 def _first_run_summary(db_conn) -> str:
-    from synlynk.taxonomy import format_capability_introductions
+    from synlynk.taxonomy import format_capability_introductions, zero_job_next_action
 
     goals = db_conn.execute(
         "SELECT goal_id, outcome FROM goals WHERE status = 'active' ORDER BY id LIMIT 5"
@@ -488,8 +488,7 @@ def _first_run_summary(db_conn) -> str:
         *([f"  {goal_id}: {outcome}" for goal_id, outcome in goals] or ["  No active goals"]),
         "Stories:",
         *([f"  {story_id}: {title or '(untitled)'}" for story_id, title in stories] or ["  No open stories"]),
-        "Next action: Follow the first-run path — `synlynk init --wizard`, `synlynk scan`, "
-        "`synlynk dispatch auto --task \"...\" --dry-run` (or `synlynk quickstart` for a guided first dispatch).",
+        zero_job_next_action(),
         "Capabilities:",
         *format_capability_introductions(),
     ])

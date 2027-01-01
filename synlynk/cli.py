@@ -1935,6 +1935,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
             "Pick your first task and dispatch it (FTUE task picker); "
             "approved plans run unattended via `synlynk run --milestone`"
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="\n".join([
+            "Capabilities:",
+            *format_capability_introductions(),
+        ]),
     )
     launch_parser.add_argument("--dry-run", action="store_true", dest="dry_run",
         help="Print selected tasks without TUI or dispatching")
