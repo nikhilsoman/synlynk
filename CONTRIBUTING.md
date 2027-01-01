@@ -8,16 +8,21 @@ Use the GitHub issue tracker. Select the appropriate template (bug report or fea
 
 ## Development setup
 
+Use Python 3.10 or newer. Replace `python3.10` with your supported interpreter if needed.
+
 ```bash
 git clone https://github.com/nikhilsoman/synlynk.git
 cd synlynk
-# No dependencies — Python 3.8+ stdlib only
+python3.10 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[test]"
+python bin/check-dev.py
 ```
 
 Run tests:
 
 ```bash
-pytest tests/
+pytest -q
 ```
 
 Run the CLI directly:
@@ -49,7 +54,7 @@ chore: add GitHub Actions CI workflow
 ## Pull requests
 
 - One logical change per PR
-- All tests must pass (`pytest tests/`)
+- All tests must pass (`pytest -q`)
 - Update `CHANGELOG.md` under `[Unreleased]`
 - Fill out the PR template
 

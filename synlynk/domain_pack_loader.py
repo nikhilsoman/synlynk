@@ -11,6 +11,7 @@ from synlynk.domain_pack_schema import DomainPackV2, ValidationError, validate_p
 
 
 _BUILTIN_PACKS_DIR = Path(__file__).parent / "packs"
+_DOMAIN_PACKS_DIR = Path(__file__).parent / "domain_packs"
 
 
 def _read_pack(path: Path) -> Optional[DomainPackV2]:
@@ -26,7 +27,11 @@ def load_builtin_pack(domain_id: str) -> Optional[DomainPackV2]:
     """Load a validated pack shipped with Synlynk."""
     if domain_id in ("", ".", "..") or any(char in domain_id for char in ("/", "\\", "\0")):
         return None
-    return _read_pack(_BUILTIN_PACKS_DIR / f"{domain_id}.json")
+    for directory in (_BUILTIN_PACKS_DIR, _DOMAIN_PACKS_DIR):
+        pack = _read_pack(directory / f"{domain_id}.json")
+        if pack is not None:
+            return pack
+    return None
 
 
 def load_workspace_pack(

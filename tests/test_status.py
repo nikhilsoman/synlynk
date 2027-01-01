@@ -189,10 +189,43 @@ def test_status_does_not_open_reconciliation_lock(tmp_path, monkeypatch):
     assert called == [{"json_output": False, "platform": True}]
 
 
+@pytest.mark.parametrize("planned", [False, True])
+def test_zero_job_status_leads_with_onboarding(tmp_path, monkeypatch, planned):
+    monkeypatch.chdir(tmp_path)
+    with sqlite3.connect(":memory:") as conn:
+        _migrate_db(conn)
+        if planned:
+            conn.execute(
+                "INSERT INTO goals (goal_id, outcome, criterion) "
+                "VALUES ('goal-first', 'Ship a prototype', 'Demo runs')"
+            )
+            conn.execute(
+                "INSERT INTO stories (story_id, title) VALUES ('story-first', 'Build the demo')"
+            )
+        output = cmd_status(db_conn=conn)
+
+    lead = output.split("HEADLESS EFFICIENCY")[0]
+    assert "Goals" in lead
+    assert "Stories" in lead
+    assert "Next action" in lead
+    assert "synlynk launch" in lead
+    if planned:
+        assert "Ship a prototype" in lead
+        assert "Build the demo" in lead
+    assert "Sweep health:" not in output
+    assert "capability sweep overdue" not in output
+    assert "smoke test overdue" not in output
+    assert "quota calibration overdue" not in output
+
+
 def test_status_flags_overdue_smoke_test(tmp_path, capsys):
     db_path = tmp_path / "state.db"
     conn = sqlite3.connect(str(db_path))
     _migrate_db(conn)
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, enqueued_at) "
+        "VALUES ('job-first', 'codex', 'Test', datetime('now'))"
+    )
     old_ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 8 * 86400))
     conn.execute(
         "UPDATE capability_watch SET last_smoke_test_at = ? WHERE id = 1", (old_ts,)
@@ -203,6 +236,8 @@ def test_status_flags_overdue_smoke_test(tmp_path, capsys):
     printed = capsys.readouterr().out
     assert "smoke test overdue" in output.lower()
     assert "smoke test overdue" in printed.lower()
+    assert "Sweep health:" in output
+    assert "Next action" not in output
 
 
 def test_status_surfaces_recent_regression_incidents(tmp_path, capsys):
@@ -229,6 +264,11 @@ def test_status_warns_when_quota_calibration_overdue(tmp_path, monkeypatch, caps
 
     db_file = tmp_path / "state.db"
     conn = sl._get_db(str(db_file))
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, enqueued_at) "
+        "VALUES ('job-first', 'codex', 'Test', datetime('now'))"
+    )
+    conn.commit()
     conn.close()
     monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_file))
     monkeypatch.chdir(tmp_path)
