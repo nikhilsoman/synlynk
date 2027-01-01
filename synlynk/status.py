@@ -472,6 +472,24 @@ def _load_label_eval_status(db_conn):
     }
 
 
+def _first_run_summary(db_conn) -> str:
+    goals = db_conn.execute(
+        "SELECT goal_id, outcome FROM goals WHERE status = 'active' ORDER BY id LIMIT 5"
+    ).fetchall()
+    stories = db_conn.execute(
+        "SELECT story_id, title FROM stories WHERE archived_at IS NULL "
+        "AND status NOT IN ('done', 'superseded', 'absorbed') "
+        "ORDER BY priority, id LIMIT 5"
+    ).fetchall()
+    return "\n".join([
+        "Goals:",
+        *([f"  {goal_id}: {outcome}" for goal_id, outcome in goals] or ["  No active goals"]),
+        "Stories:",
+        *([f"  {story_id}: {title or '(untitled)'}" for story_id, title in stories] or ["  No open stories"]),
+        "Next action: Run `synlynk launch` to choose a starter workflow.",
+    ])
+
+
 def cmd_status(
     db_conn=None,
     json_output: bool = False,
@@ -495,7 +513,12 @@ def cmd_status(
     config = load_config()
     from synlynk.cycle_sla import format_sweep_health, sweep_health
 
-    sweeps = sweep_health(db_conn, config) if db_conn is not None else []
+    first_run = (
+        not json_output
+        and db_conn is not None
+        and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
+    )
+    sweeps = sweep_health(db_conn, config) if db_conn is not None and not first_run else []
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
     # Annotate fleet operability tier (Supported / Proven / Experimental / …)
@@ -516,7 +539,7 @@ def cmd_status(
     try:
         reassessment = (
             capability_sweep_status(db_conn)
-            if include_worktree_hint and db_conn is not None
+            if include_worktree_hint and db_conn is not None and not first_run
             else {"overdue": False, "last_sweep_at": None, "jobs_since_sweep": 0, "job_threshold": 25, "max_age_days": 30}
         )
     except Exception:
@@ -541,7 +564,11 @@ def cmd_status(
         payload["label_eval"] = label_eval
         output = json.dumps(payload, indent=2)
     else:
-        extra_lines = ["Sweep health:", *(format_sweep_health(row) for row in sweeps)]
+        extra_lines = []
+        if first_run:
+            output = _first_run_summary(db_conn) + "\n\n" + output
+        else:
+            extra_lines.extend(["Sweep health:", *(format_sweep_health(row) for row in sweeps)])
         if label_eval is None:
             extra_lines.append("Label eval: no run recorded")
         else:
@@ -569,14 +596,14 @@ def cmd_status(
                 "(gh:#2139) — jobs.json terminal records that could not be applied "
                 "to daemon_jobs"
             )
-        if include_worktree_hint and db_conn is not None and is_smoke_test_stale(db_conn, threshold_days=7):
+        if not first_run and include_worktree_hint and db_conn is not None and is_smoke_test_stale(db_conn, threshold_days=7):
             extra_lines.append(
                 "⚠ smoke test overdue - run `synlynk selftest --live` or enable `auto_smoke_test` in config"
             )
 
         from synlynk.quota import is_quota_calibration_stale
 
-        if db_conn is not None and is_quota_calibration_stale(db_conn, threshold_hours=24):
+        if not first_run and db_conn is not None and is_quota_calibration_stale(db_conn, threshold_hours=24):
             extra_lines.append(
                 "⚠ quota calibration overdue - run `synlynk quota calibrate` "
                 "or ensure the daemon is running (`synlynk daemon start`)"
