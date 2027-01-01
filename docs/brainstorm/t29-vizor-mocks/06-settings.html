@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>synlynk Settings</title>
+<title>synlynk Vizor — Environment Settings</title>
 <style>
 :root {
   --bg: #f6f8fa;
@@ -32,9 +32,7 @@
   --shadow: 0 2px 10px rgba(31, 35, 40, 0.05);
 }
 * { box-sizing: border-box; }
-html, body {
-  min-height: 100vh;
-}
+html, body { min-height: 100vh; }
 body {
   margin: 0;
   background: var(--bg);
@@ -48,17 +46,18 @@ code, .mono {
 .topbar {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  padding: 0 28px;
+  padding: 0 24px;
   height: 54px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px;
 }
 .brand-wrap {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 .logo {
   display: inline-flex;
@@ -84,26 +83,28 @@ code, .mono {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 99px;
-  padding: 3px 10px;
+  padding: 3px 9px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+  white-space: nowrap;
 }
 .tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
 }
 .tab {
   text-decoration: none;
   color: var(--muted);
   font-weight: 600;
-  font-size: 12.5px;
-  padding: 7px 12px;
-  border-radius: 8px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  white-space: nowrap;
 }
 .tab.active {
   background: var(--accent-bg);
@@ -111,9 +112,9 @@ code, .mono {
   border: 1px solid var(--accent-bd);
 }
 .tab-tag {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 99px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -129,6 +130,8 @@ code, .mono {
   border: 1px solid var(--line);
   background: var(--panel-2);
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .mode-pill.rw {
   background: var(--accent-bg);
@@ -143,24 +146,24 @@ code, .mono {
 main {
   max-width: 1360px;
   margin: 0 auto;
-  padding: 24px 28px 40px;
+  padding: 22px 28px 34px;
 }
 .page-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .eyebrow {
-  color: var(--accent-dark);
+  color: var(--purple);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   font-size: 11px;
 }
 h1 {
-  font-size: 26px;
+  font-size: 25px;
   margin: 4px 0;
   letter-spacing: -0.02em;
 }
@@ -169,17 +172,32 @@ h1 {
   margin: 0;
   font-size: 13px;
 }
+.banner {
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.banner-info {
+  background: var(--blue-bg);
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
 .kpi-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .kpi {
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 14px 16px;
+  padding: 13px 15px;
   box-shadow: var(--shadow);
 }
 .kpi-label {
@@ -190,7 +208,7 @@ h1 {
   color: var(--muted);
 }
 .kpi-val {
-  font-size: 22px;
+  font-size: 20px;
   font-weight: 800;
   margin: 4px 0 2px;
   letter-spacing: -0.02em;
@@ -198,6 +216,11 @@ h1 {
 .kpi-sub {
   font-size: 11.5px;
   color: var(--muted);
+}
+.split-2 {
+  display: grid;
+  grid-template-columns: 1.38fr 0.62fr;
+  gap: 16px;
 }
 .card {
   background: var(--panel);
@@ -223,28 +246,6 @@ h1 {
   font-size: 11.5px;
   color: var(--muted);
 }
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-}
-th {
-  text-align: left;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--muted);
-  font-weight: 700;
-  padding: 8px 10px;
-  border-bottom: 1px solid var(--line);
-  background: #fafbfc;
-}
-td {
-  padding: 10px 10px;
-  border-bottom: 1px solid var(--line-soft);
-  vertical-align: middle;
-}
-tr:last-child td { border-bottom: none; }
 .pill {
   display: inline-flex;
   align-items: center;
@@ -257,102 +258,93 @@ tr:last-child td { border-bottom: none; }
 }
 .pill-ok { background: var(--ok-bg); color: #15803d; }
 .pill-warn { background: var(--warn-bg); color: #b45309; }
-.pill-bad { background: var(--bad-bg); color: #b91c1c; }
 .pill-muted { background: var(--panel-2); color: var(--muted); }
 .pill-teal { background: var(--accent-bg); color: var(--accent-dark); }
-.pill-blue { background: var(--blue-bg); color: var(--blue); }
 .pill-purple { background: var(--purple-bg); color: var(--purple); }
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.dot-ok { background: var(--ok); }
-.dot-warn { background: var(--warn); }
-.dot-bad { background: var(--bad); }
-.dot-muted { background: var(--subtle); }
-.cycle-dot {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-}
-.c-full { background: var(--accent-bg); color: var(--accent-dark); }
-.c-part { background: var(--warn-bg); color: #b45309; }
-.c-none { background: var(--panel-2); color: var(--subtle); }
-.bar-wrap {
-  width: 100%;
-  height: 8px;
-  background: var(--line-soft);
-  border-radius: 99px;
-  overflow: hidden;
-}
-.bar-fill {
-  height: 100%;
-  border-radius: 99px;
-  background: var(--accent);
-}
-.bar-fill.warn { background: var(--warn); }
-.bar-fill.blue { background: var(--blue); }
-.split-2 {
-  display: grid;
-  grid-template-columns: 1.32fr 0.68fr;
-  gap: 16px;
-}
-.compact-table th,
-.compact-table td {
-  padding: 9px 7px;
-  font-size: 12px;
-}
-.eq-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.filter-bar {
+.setting-row {
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  padding: 12px 14px;
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
+  justify-content: space-between;
   align-items: center;
+  gap: 16px;
+  background: #fafbfc;
   margin-bottom: 12px;
 }
-.chip {
-  padding: 5px 10px;
-  border-radius: 99px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-.chip.active {
-  background: var(--accent-bg);
-  border-color: var(--accent-bd);
-  color: var(--accent-dark);
-}
-.banner {
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 12px;
+.setting-title {
+  font-weight: 700;
+  font-size: 13.5px;
   display: flex;
   align-items: center;
+  gap: 8px;
+  margin-bottom: 3px;
+}
+.setting-desc {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 620px;
+}
+.toggle-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+.switch {
+  width: 44px;
+  height: 24px;
+  border-radius: 99px;
+  background: #cbd5e1;
+  position: relative;
+  display: inline-block;
+}
+.switch::after {
+  content: "";
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #fff;
+  top: 3px;
+  left: 3px;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+}
+.switch.on {
+  background: var(--accent);
+}
+.switch.on::after {
+  left: 23px;
+}
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.mode-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+  background: var(--panel);
+}
+.mode-card.active {
+  border: 1.5px solid var(--accent);
+  background: #f4fcfa;
+}
+.mode-card-head {
+  display: flex;
   justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
+  align-items: center;
+  margin-bottom: 5px;
+  font-weight: 700;
+  font-size: 13px;
 }
-.banner-info {
-  background: var(--blue-bg);
-  border: 1px solid #bfdbfe;
-  color: #1e40af;
-}
-.banner-warn {
-  background: var(--warn-bg);
-  border: 1px solid #fde68a;
-  color: #92400e;
-}
-.banner-purple {
-  background: var(--purple-bg);
-  border: 1px solid #ddd6fe;
-  color: #5b21b6;
+.mode-card p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.4;
 }
 .btn {
   display: inline-flex;
@@ -371,13 +363,60 @@ tr:last-child td { border-bottom: none; }
   border-color: var(--accent);
   color: #fff;
 }
-.btn-dark {
-  background: #1f2328;
-  border-color: #1f2328;
-  color: #fff;
+.btn-disabled {
+  background: #1b4546;
+  border-color: #2b6463;
+  color: #8ab4ae;
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+th {
+  text-align: left;
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-weight: 700;
+  padding: 7px 8px;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+}
+td {
+  padding: 8px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+tr:last-child td { border-bottom: none; }
+.addon-metric-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin: 12px 0;
+}
+.addon-metric {
+  background: #0c2225;
+  border: 1px dashed #2b6463;
+  border-radius: 8px;
+  padding: 9px 10px;
+}
+.addon-metric-label {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: #8ab4ae;
+  font-weight: 700;
+}
+.addon-metric-val {
+  font-size: 14px;
+  font-weight: 700;
+  color: #d6f5ef;
+  margin-top: 2px;
 }
 .footer-note {
-  margin-top: 8px;
+  margin-top: 6px;
   font-size: 11px;
   color: var(--muted);
   display: flex;
@@ -385,4 +424,244 @@ tr:last-child td { border-bottom: none; }
 }
 </style>
 </head>
-<body><header class="topbar"><div class="logo"><span class="logo-mark">S</span> synlynk Vizor</div><nav class="tabs"><a class="tab" href="01-status.html">Status</a><a class="tab" href="02-jobs.html">Jobs</a><a class="tab" href="03-scorecard.html">Scorecard</a><a class="tab" href="04-agent-studio.html">Agent Studio</a><a class="tab" href="05-finops.html">FinOps</a><a class="tab active" href="06-settings.html">Settings</a><a class="tab" href="07-add-workspace.html">Add workspace</a><a class="tab" href="08-notices.html">Notices</a><a class="tab" href="09-ftue.html">Onboarding guide</a></nav></header><main><div class="page-head"><div><h1>Settings</h1><p class="subtitle">Environment preferences apply across workspaces.</p></div><span class="pill pill-teal">Fast follow · Read + write</span></div><section style="background:white;border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0"><h2 style="margin-top:0">Feature flags and opt-ins</h2><table><thead><tr><th>Preference</th><th>State</th><th>Effect</th></tr></thead><tbody><tr><td>GOVERNS</td><td>Off</td><td>Explicit opt-in required</td></tr><tr><td>Working mode</td><td>Solo</td><td>Choose Solo, Assisted, or Agentic</td></tr><tr><td>Save preferences</td><td>Review changes</td><td>Apply to future work across the environment</td></tr></tbody></table></section><section style="background:white;border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0"><h2 style="margin-top:0">Add-ons</h2><p>Hosted infrastructure · Coming later</p><p>Availability and cost per verified job will appear here.</p></section></main></body></html>
+<body>
+<header class="topbar">
+  <div class="brand-wrap">
+    <div class="logo"><span class="logo-mark">S</span> synlynk Vizor</div>
+    <span class="ws-pill">workspace: sample-app</span>
+  </div>
+  <nav class="tabs">
+    <a class="tab" href="01-status.html">Status <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="02-jobs.html">Jobs <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="03-scorecard.html">Scorecard <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="04-agent-studio.html">Agent Studio <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab" href="05-finops.html">FinOps <span class="tab-tag tag-ff">FF</span></a>
+    <a class="tab active" href="06-settings.html">Settings <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab" href="07-add-workspace.html">Add Workspace <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab" href="08-notices.html">Notices <span class="tab-tag tag-ff">FF</span></a>
+    <a class="tab" href="09-ftue.html">Onboarding <span class="tab-tag tag-ff">FF</span></a>
+  </nav>
+  <span class="mode-pill rw">Fast Follow · Read + Write</span>
+</header>
+
+<main>
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Minimal Vizor · Read + Write Fast Follow (Environment-Wide)</div>
+      <h1>Environment Settings, Feature Flags &amp; Add-Ons</h1>
+      <p class="subtitle">Persistent global preferences shared across all workspaces and restored across restarts. Changes govern future work without relaxing policy.</p>
+    </div>
+    <span class="mode-pill rw">Global Scope · Optimistic Lock rev 12</span>
+  </div>
+
+  <div class="banner banner-info">
+    <span><strong>Persistence &amp; safety contract:</strong> Saved to environment config across restarts and workspaces. Stale revision edits are rejected; settings cannot alter <code>merge_authority</code>, credentials, or permission boundaries.</span>
+    <span class="mono" style="white-space:nowrap">Applies to: future dispatches</span>
+  </div>
+
+  <div class="kpi-row">
+    <div class="kpi">
+      <div class="kpi-label">GOVERNS Opt-In</div>
+      <div class="kpi-val">OFF (Default)</div>
+      <div class="kpi-sub">Explicit operator opt-in required</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Working Mode</div>
+      <div class="kpi-val">Assisted</div>
+      <div class="kpi-sub">Previews routes &amp; asks before write</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Persisted Revision</div>
+      <div class="kpi-val">rev 12 · Clean</div>
+      <div class="kpi-sub">Restored across restarts &amp; workspaces</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Hosted Add-Ons</div>
+      <div class="kpi-val">Placeholder</div>
+      <div class="kpi-sub">Availability &amp; economics deferred</div>
+    </div>
+  </div>
+
+  <div class="split-2">
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Feature Flags &amp; Environment Opt-Ins</h2>
+          <span class="pill pill-teal">Authorized Operator Write</span>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">
+              GOVERNS Lifecycle Mode
+              <span class="pill pill-warn">Off by default · Opt-in</span>
+            </div>
+            <div class="setting-desc">Enables Goal → Open → Visualize → Execute → Release → Notify → Sustain cycle controls and goal/story linkage checks for future jobs.</div>
+          </div>
+          <div class="toggle-wrap">
+            <span class="mono card-note">OFF</span>
+            <span class="switch" aria-label="GOVERNS toggle off"></span>
+            <button class="btn">Preview Opt-In</button>
+          </div>
+        </div>
+
+        <div style="margin-bottom:10px">
+          <div class="setting-title" style="margin-bottom:6px">
+            Working Mode
+            <span class="card-note" style="font-weight:500">Controls confirmation &amp; autonomy envelope across workspaces</span>
+          </div>
+          <div class="mode-grid">
+            <div class="mode-card">
+              <div class="mode-card-head">
+                <span>Solo</span>
+                <span class="pill pill-muted">Manual</span>
+              </div>
+              <p>CLI-led direct execution. Vizor remains observational; no automated agent handoffs.</p>
+            </div>
+            <div class="mode-card active">
+              <div class="mode-card-head">
+                <span>Assisted</span>
+                <span class="pill pill-teal">Selected</span>
+              </div>
+              <p>Previews route, diff, and cost ceiling before dispatch; asks before acting.</p>
+            </div>
+            <div class="mode-card">
+              <div class="mode-card-head">
+                <span>Agentic</span>
+                <span class="pill pill-purple">Bounded</span>
+              </div>
+              <p>Executes continuously within approved scope, spend cap, and reserved stop gates.</p>
+            </div>
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div>
+            <div class="setting-title">Redacted Failure Report Prompt <span class="pill pill-ok">Default ON</span></div>
+            <div class="setting-desc">Offers <code>synlynk report --last</code> redacted preview when a setup or dispatch fails (never auto-submits).</div>
+          </div>
+          <div class="toggle-wrap">
+            <span class="mono" style="color:var(--accent-dark);font-weight:700">ON</span>
+            <span class="switch on"></span>
+          </div>
+        </div>
+
+        <div class="setting-row" style="margin-bottom:14px">
+          <div>
+            <div class="setting-title">AIQuotient Delegation Pilot <span class="pill pill-muted">Deferred post-GA</span></div>
+            <div class="setting-desc">Private workspace-local reliability score. Excluded from rankings, permissions, and routing.</div>
+          </div>
+          <div class="toggle-wrap">
+            <span class="mono card-note">OFF</span>
+            <span class="switch"></span>
+          </div>
+        </div>
+
+        <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line-soft);padding-top:12px">
+          <span class="mono card-note">Staged diff (parent_rev: 12): <code>working_mode: "solo" → "assisted"</code></span>
+          <div style="display:flex;gap:8px">
+            <button class="btn">Discard Draft</button>
+            <button class="btn btn-primary">Preview &amp; Save rev 13</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="card-head">
+          <h2>Applied Environment History</h2>
+          <span class="card-note">Audit trail · Stale concurrent edits rejected</span>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Revision</th>
+              <th>Timestamp</th>
+              <th>Change Summary</th>
+              <th>Actor</th>
+              <th>Status</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><code>rev 12</code></td>
+              <td>2027-01-01 16:10 UTC</td>
+              <td><code>report_prompt_on_fail: true</code> (global)</td>
+              <td><code>@operator</code></td>
+              <td><span class="pill pill-ok">Persisted</span></td>
+            </tr>
+            <tr>
+              <td><code>rev 11</code></td>
+              <td>2027-01-01 14:22 UTC</td>
+              <td><code>governs_enabled: false</code> · <code>working_mode: solo</code></td>
+              <td><code>@pilot</code></td>
+              <td><span class="pill pill-ok">Persisted</span></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div>
+      <div class="card" style="background:var(--dark-panel);color:#eefcf8;border-color:#1e4e52">
+        <div class="card-head">
+          <h2 style="color:#fff">Add-Ons · Hosted Infrastructure</h2>
+          <span class="pill" style="background:#1b4546;color:#c4b5fd">Placeholder</span>
+        </div>
+        <p style="color:#b7d4ce;margin:0 0 10px;font-size:12px">Optional managed runners to accelerate parallel lanes and clean-room verification. Read-only placeholder until hosted economics are published.</p>
+        <div class="addon-metric-grid">
+          <div class="addon-metric">
+            <div class="addon-metric-label">Availability</div>
+            <div class="addon-metric-val">Coming Later</div>
+          </div>
+          <div class="addon-metric">
+            <div class="addon-metric-label">Cost / Verified Job</div>
+            <div class="addon-metric-val">$— (TBD)</div>
+          </div>
+          <div class="addon-metric">
+            <div class="addon-metric-label">Runner Time / Spend</div>
+            <div class="addon-metric-val">$— (TBD)</div>
+          </div>
+          <div class="addon-metric">
+            <div class="addon-metric-label">Local Baseline</div>
+            <div class="addon-metric-val">Active (Local)</div>
+          </div>
+        </div>
+        <button class="btn btn-disabled" style="width:100%;justify-content:center">Hosted Runners Not Yet Enabled</button>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="card-head">
+          <h2>Policy Guardrails (Locked Read-Only)</h2>
+          <span class="pill pill-muted">Non-Overridable</span>
+        </div>
+        <table>
+          <tbody>
+            <tr>
+              <td><strong>Merge Authority</strong></td>
+              <td class="card-note">Locked to <code>.synlynk/policy.json</code></td>
+            </tr>
+            <tr>
+              <td><strong>App PEM / Tokens</strong></td>
+              <td class="card-note">Stored <code>0600</code> locally; never rendered</td>
+            </tr>
+            <tr>
+              <td><strong>Permission Caps</strong></td>
+              <td class="card-note">Settings cannot expand role grants</td>
+            </tr>
+            <tr>
+              <td><strong>Onboarding Tie-Back</strong></td>
+              <td class="card-note">Stages 10–12 · See Onboarding Guide</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    <span>T29 Minimal Vizor (GA Pilot) &amp; Agent Studio v1 · Synthetic sample data · No paths, hostnames, or secrets rendered</span>
+    <span>GOVERNS Lifecycle: Goal · Open · Visualize · Execute · Release · Notify · Sustain</span>
+  </div>
+</main>
+</body>
+</html>

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>synlynk Add workspace</title>
+<title>synlynk Vizor — Add Workspace</title>
 <style>
 :root {
   --bg: #f6f8fa;
@@ -32,9 +32,7 @@
   --shadow: 0 2px 10px rgba(31, 35, 40, 0.05);
 }
 * { box-sizing: border-box; }
-html, body {
-  min-height: 100vh;
-}
+html, body { min-height: 100vh; }
 body {
   margin: 0;
   background: var(--bg);
@@ -48,17 +46,18 @@ code, .mono {
 .topbar {
   background: var(--panel);
   border-bottom: 1px solid var(--line);
-  padding: 0 28px;
+  padding: 0 24px;
   height: 54px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
+  gap: 12px;
 }
 .brand-wrap {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
+  flex-shrink: 0;
 }
 .logo {
   display: inline-flex;
@@ -84,26 +83,28 @@ code, .mono {
   background: var(--panel-2);
   border: 1px solid var(--line);
   border-radius: 99px;
-  padding: 3px 10px;
+  padding: 3px 9px;
   font-size: 11px;
   font-weight: 600;
   color: var(--muted);
+  white-space: nowrap;
 }
 .tabs {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
 }
 .tab {
   text-decoration: none;
   color: var(--muted);
   font-weight: 600;
-  font-size: 12.5px;
-  padding: 7px 12px;
-  border-radius: 8px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
+  white-space: nowrap;
 }
 .tab.active {
   background: var(--accent-bg);
@@ -111,9 +112,9 @@ code, .mono {
   border: 1px solid var(--accent-bd);
 }
 .tab-tag {
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 700;
-  padding: 1px 6px;
+  padding: 1px 5px;
   border-radius: 99px;
   text-transform: uppercase;
   letter-spacing: 0.03em;
@@ -129,38 +130,35 @@ code, .mono {
   border: 1px solid var(--line);
   background: var(--panel-2);
   color: var(--muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 .mode-pill.rw {
   background: var(--accent-bg);
   border-color: var(--accent-bd);
   color: var(--accent-dark);
 }
-.mode-pill.ff {
-  background: var(--purple-bg);
-  border-color: #ddd6fe;
-  color: var(--purple);
-}
 main {
   max-width: 1360px;
   margin: 0 auto;
-  padding: 24px 28px 40px;
+  padding: 22px 28px 34px;
 }
 .page-head {
   display: flex;
   justify-content: space-between;
   align-items: flex-end;
   gap: 16px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
 .eyebrow {
-  color: var(--accent-dark);
+  color: var(--purple);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   font-size: 11px;
 }
 h1 {
-  font-size: 26px;
+  font-size: 25px;
   margin: 4px 0;
   letter-spacing: -0.02em;
 }
@@ -169,35 +167,25 @@ h1 {
   margin: 0;
   font-size: 13px;
 }
-.kpi-row {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+.banner {
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 16px;
 }
-.kpi {
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 12px;
-  padding: 14px 16px;
-  box-shadow: var(--shadow);
+.banner-warn {
+  background: var(--warn-bg);
+  border: 1px solid #fde68a;
+  color: #92400e;
 }
-.kpi-label {
-  font-size: 11px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--muted);
-}
-.kpi-val {
-  font-size: 22px;
-  font-weight: 800;
-  margin: 4px 0 2px;
-  letter-spacing: -0.02em;
-}
-.kpi-sub {
-  font-size: 11.5px;
-  color: var(--muted);
+.split-2 {
+  display: grid;
+  grid-template-columns: 1.36fr 0.64fr;
+  gap: 16px;
 }
 .card {
   background: var(--panel);
@@ -223,24 +211,67 @@ h1 {
   font-size: 11.5px;
   color: var(--muted);
 }
+.field-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.field-box {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  background: #fafbfc;
+  font-size: 12.5px;
+}
+.topo-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 10px;
+}
+.topo-card {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 11px 12px;
+  background: var(--panel);
+}
+.topo-card.active {
+  border: 1.5px solid var(--accent);
+  background: #f4fcfa;
+}
+.topo-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.topo-card p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
 table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12.5px;
+  font-size: 12px;
 }
 th {
   text-align: left;
-  font-size: 11px;
+  font-size: 10.5px;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--muted);
   font-weight: 700;
-  padding: 8px 10px;
+  padding: 8px;
   border-bottom: 1px solid var(--line);
   background: #fafbfc;
 }
 td {
-  padding: 10px 10px;
+  padding: 10px 8px;
   border-bottom: 1px solid var(--line-soft);
   vertical-align: middle;
 }
@@ -260,28 +291,9 @@ tr:last-child td { border-bottom: none; }
 .pill-bad { background: var(--bad-bg); color: #b91c1c; }
 .pill-muted { background: var(--panel-2); color: var(--muted); }
 .pill-teal { background: var(--accent-bg); color: var(--accent-dark); }
-.pill-blue { background: var(--blue-bg); color: var(--blue); }
-.pill-purple { background: var(--purple-bg); color: var(--purple); }
-.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
-.dot-ok { background: var(--ok); }
-.dot-warn { background: var(--warn); }
-.dot-bad { background: var(--bad); }
-.dot-muted { background: var(--subtle); }
-.cycle-dot {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 700;
-}
-.c-full { background: var(--accent-bg); color: var(--accent-dark); }
-.c-part { background: var(--warn-bg); color: #b45309; }
-.c-none { background: var(--panel-2); color: var(--subtle); }
 .bar-wrap {
   width: 100%;
-  height: 8px;
+  height: 7px;
   background: var(--line-soft);
   border-radius: 99px;
   overflow: hidden;
@@ -290,69 +302,6 @@ tr:last-child td { border-bottom: none; }
   height: 100%;
   border-radius: 99px;
   background: var(--accent);
-}
-.bar-fill.warn { background: var(--warn); }
-.bar-fill.blue { background: var(--blue); }
-.split-2 {
-  display: grid;
-  grid-template-columns: 1.32fr 0.68fr;
-  gap: 16px;
-}
-.compact-table th,
-.compact-table td {
-  padding: 9px 7px;
-  font-size: 12px;
-}
-.eq-2 {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 16px;
-}
-.filter-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  align-items: center;
-  margin-bottom: 12px;
-}
-.chip {
-  padding: 5px 10px;
-  border-radius: 99px;
-  border: 1px solid var(--line);
-  background: var(--panel);
-  color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 600;
-}
-.chip.active {
-  background: var(--accent-bg);
-  border-color: var(--accent-bd);
-  color: var(--accent-dark);
-}
-.banner {
-  border-radius: 10px;
-  padding: 10px 14px;
-  font-size: 12px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 16px;
-}
-.banner-info {
-  background: var(--blue-bg);
-  border: 1px solid #bfdbfe;
-  color: #1e40af;
-}
-.banner-warn {
-  background: var(--warn-bg);
-  border: 1px solid #fde68a;
-  color: #92400e;
-}
-.banner-purple {
-  background: var(--purple-bg);
-  border: 1px solid #ddd6fe;
-  color: #5b21b6;
 }
 .btn {
   display: inline-flex;
@@ -371,13 +320,22 @@ tr:last-child td { border-bottom: none; }
   border-color: var(--accent);
   color: #fff;
 }
-.btn-dark {
-  background: #1f2328;
-  border-color: #1f2328;
-  color: #fff;
+.dark-box {
+  background: #0c2225;
+  border: 1px solid #2b6463;
+  border-radius: 10px;
+  padding: 11px 12px;
+  margin-bottom: 11px;
+}
+.dark-label {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #3de0c0;
+  text-transform: uppercase;
+  margin-bottom: 6px;
 }
 .footer-note {
-  margin-top: 8px;
+  margin-top: 6px;
   font-size: 11px;
   color: var(--muted);
   display: flex;
@@ -385,4 +343,192 @@ tr:last-child td { border-bottom: none; }
 }
 </style>
 </head>
-<body><header class="topbar"><div class="logo"><span class="logo-mark">S</span> synlynk Vizor</div><nav class="tabs"><a class="tab" href="01-status.html">Status</a><a class="tab" href="02-jobs.html">Jobs</a><a class="tab" href="03-scorecard.html">Scorecard</a><a class="tab" href="04-agent-studio.html">Agent Studio</a><a class="tab" href="05-finops.html">FinOps</a><a class="tab" href="06-settings.html">Settings</a><a class="tab active" href="07-add-workspace.html">Add workspace</a><a class="tab" href="08-notices.html">Notices</a><a class="tab" href="09-ftue.html">Onboarding guide</a></nav></header><main><div class="page-head"><div><h1>Add workspace</h1><p class="subtitle">Create a workspace or attach repositories to an existing setup.</p></div><span class="pill pill-teal">Fast follow · Read + write</span></div><section style="background:white;border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0"><h2 style="margin-top:0">Workspace scope</h2><table><thead><tr><th>Field</th><th>Example</th></tr></thead><tbody><tr><td>Workspace</td><td>sample-workspace</td></tr><tr><td>Goal</td><td>Verify the first delegated change</td></tr><tr><td>Repository layout</td><td>Mono-repo / Poly-repo</td></tr></tbody></table></section><section style="background:white;border:1px solid var(--line);border-radius:10px;padding:16px;margin:16px 0"><h2 style="margin-top:0">Clone plan</h2><table><thead><tr><th>Repository alias</th><th>Setup</th><th>Preflight</th></tr></thead><tbody><tr><td>app</td><td>Reuse existing checkout</td><td>Ready</td></tr><tr><td>shared</td><td>Clone an authorized repository</td><td>Access check required</td></tr></tbody></table><p>Review destinations and confirm setup. Retry failed clones from the same plan.</p></section></main></body></html>
+<body>
+<header class="topbar">
+  <div class="brand-wrap">
+    <div class="logo"><span class="logo-mark">S</span> synlynk Vizor</div>
+    <span class="ws-pill">workspace: sample-app</span>
+  </div>
+  <nav class="tabs">
+    <a class="tab" href="01-status.html">Status <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="02-jobs.html">Jobs <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="03-scorecard.html">Scorecard <span class="tab-tag tag-ro">RO</span></a>
+    <a class="tab" href="04-agent-studio.html">Agent Studio <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab" href="05-finops.html">FinOps <span class="tab-tag tag-ff">FF</span></a>
+    <a class="tab" href="06-settings.html">Settings <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab active" href="07-add-workspace.html">Add Workspace <span class="tab-tag tag-rw">R+W</span></a>
+    <a class="tab" href="08-notices.html">Notices <span class="tab-tag tag-ff">FF</span></a>
+    <a class="tab" href="09-ftue.html">Onboarding <span class="tab-tag tag-ff">FF</span></a>
+  </nav>
+  <span class="mode-pill rw">Fast Follow · Read + Write</span>
+</header>
+
+<main>
+  <div class="page-head">
+    <div>
+      <div class="eyebrow">Minimal Vizor · Read + Write Fast Follow (FTUE Stage 5 Tie-Back)</div>
+      <h1>Add Workspace &amp; Repository Clone Setup</h1>
+      <p class="subtitle">Define workspace domain, goal, and acceptance evidence; pick mono-repo or poly-repo layout; and preview safe repository clones or checkout reuse.</p>
+    </div>
+    <span class="mode-pill rw">Idempotent Clone Plan · Preflight Required</span>
+  </div>
+
+  <div class="banner banner-warn">
+    <span><strong>Non-destructive safety guard:</strong> Destination collisions and dirty or mismatched checkouts are rejected before fetch. Existing files are always preserved; retrying resumes only failed clones without duplicating completed repos.</span>
+    <span class="mono" style="white-space:nowrap">Stage 5 · Workspace Context</span>
+  </div>
+
+  <div class="split-2">
+    <div>
+      <div class="card">
+        <div class="card-head">
+          <h2>1. Workspace Context &amp; Repository Configuration</h2>
+          <span class="pill pill-teal">IBPD Product OS Input</span>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:10px">
+          <div>
+            <div class="field-label">Workspace Slug</div>
+            <div class="field-box"><code>payments-core</code></div>
+          </div>
+          <div>
+            <div class="field-label">Industry / Domain</div>
+            <div class="field-box">FinTech · Settlement APIs</div>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div>
+            <div class="field-label">Workspace Goal</div>
+            <div class="field-box">Verify idempotent retry ledger with deterministic contract tests</div>
+          </div>
+          <div>
+            <div class="field-label">Scope &amp; Acceptance Evidence</div>
+            <div class="field-box">Contract pytest suite green + non-author PR review gate</div>
+          </div>
+        </div>
+
+        <div class="topo-grid">
+          <div class="topo-card">
+            <div class="topo-head">
+              <span>Mono-repo Configuration</span>
+              <span class="pill pill-muted">1 Repo</span>
+            </div>
+            <p>Single Git root with optional package subpaths. One checkout, unified PR and CI lifecycle.</p>
+          </div>
+          <div class="topo-card active">
+            <div class="topo-head">
+              <span>Poly-repo Configuration</span>
+              <span class="pill pill-teal">Selected · 3 Repos</span>
+            </div>
+            <p>Explicit multi-repo membership by alias. Mixes existing local checkouts with authorized clones.</p>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" style="margin-bottom:0">
+        <div class="card-head">
+          <h2>2. Repository Membership &amp; Clone Plan</h2>
+          <button class="btn btn-primary">+ Add Repository</button>
+        </div>
+        <table>
+          <thead>
+            <tr>
+              <th>Alias</th>
+              <th>Setup Action</th>
+              <th>Authorized Source</th>
+              <th>Preflight Check</th>
+              <th>Progress / Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>api-gateway</strong><br><span class="card-note">primary</span></td>
+              <td>Reuse existing checkout</td>
+              <td><code>org/api-gateway</code> (<code>main</code>)</td>
+              <td><span class="pill pill-ok">✓ Clean · Matched</span></td>
+              <td>
+                <div style="font-size:11px;margin-bottom:3px;color:#15803d;font-weight:700">100% Attached</div>
+                <div class="bar-wrap"><div class="bar-fill" style="width:100%"></div></div>
+              </td>
+            </tr>
+            <tr>
+              <td><strong>ledger-worker</strong><br><span class="card-note">service</span></td>
+              <td>Clone authorized repo</td>
+              <td><code>org/ledger-worker</code> (<code>main</code>)</td>
+              <td><span class="pill pill-teal">✓ Auth OK · Fresh target</span></td>
+              <td>
+                <div style="font-size:11px;margin-bottom:3px;color:var(--accent-dark);font-weight:700">68% Cloning…</div>
+                <div class="bar-wrap"><div class="bar-fill" style="width:68%"></div></div>
+              </td>
+            </tr>
+            <tr style="background:#fffbeb">
+              <td><strong>shared-proto</strong><br><span class="card-note">contracts</span></td>
+              <td>Clone authorized repo</td>
+              <td><code>org/shared-proto</code> (<code>main</code>)</td>
+              <td><span class="pill pill-bad">! Dirty target / mismatch</span></td>
+              <td><button class="btn">Choose Target / Retry</button></td>
+            </tr>
+          </tbody>
+        </table>
+        <div style="display:flex;justify-content:space-between;align-items:center;border-top:1px solid var(--line-soft);padding-top:12px;margin-top:8px">
+          <span class="card-note">Existing files preserved · Failed clones retry without duplicating completed repos</span>
+          <div style="display:flex;gap:8px">
+            <button class="btn">Re-run Preflight</button>
+            <button class="btn btn-primary">Confirm &amp; Provision Workspace</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div>
+      <div class="card" style="background:var(--dark-panel);color:#eefcf8;border-color:#1e4e52;margin-bottom:0">
+        <div class="card-head">
+          <h2 style="color:#fff">Provisioning &amp; Safety Preview</h2>
+          <span class="pill" style="background:#1b4546;color:#3de0c0">Zero Secrets Rendered</span>
+        </div>
+        <p style="color:#b7d4ce;margin:0 0 12px;font-size:12px">Review intended repository destinations, auth mode, and preflight checks before any filesystem or clone operation runs.</p>
+
+        <div class="dark-box">
+          <div class="dark-label">1. Workspace Plan (Redacted View)</div>
+          <div class="mono" style="font-size:11.5px;color:#d6f5ef;line-height:1.55">
+            workspace: payments-core<br>
+            topology: poly-repo (3 members)<br>
+            auth_route: role-app-token (redacted)<br>
+            reuse: api-gateway [clean checkout]<br>
+            clone: ledger-worker, shared-proto
+          </div>
+        </div>
+
+        <div class="dark-box">
+          <div class="dark-label">2. Collision &amp; Checkout Guards</div>
+          <div style="font-size:12px;color:#d6f5ef;line-height:1.6">
+            <div><span style="color:#4ade80">✓</span> <strong>api-gateway:</strong> clean HEAD, remote verified</div>
+            <div><span style="color:#4ade80">✓</span> <strong>ledger-worker:</strong> empty slot, read access ok</div>
+            <div><span style="color:#f87171">✕</span> <strong>shared-proto:</strong> existing dirty checkout blocked; local files untouched</div>
+          </div>
+        </div>
+
+        <div class="dark-box" style="margin-bottom:12px">
+          <div class="dark-label" style="color:#fbbf24">3. Idempotent Retry &amp; Next Step</div>
+          <p style="color:#b7d4ce;margin:0 0 10px;font-size:12px">After resolving <code>shared-proto</code>, retry only the incomplete member. Once attached, Stage 6 opens Agent Studio for role setup.</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+            <button class="btn" style="background:#1b4546;color:#eefcf8;border-color:#2b6463;justify-content:center">Retry Failed Only</button>
+            <button class="btn btn-primary" style="justify-content:center">Preview Discovery</button>
+          </div>
+        </div>
+
+        <div style="border-top:1px solid #1e4e52;padding-top:10px;font-size:11.5px;color:#b7d4ce;display:flex;justify-content:space-between">
+          <span>Setup State:</span>
+          <span style="color:#fbbf24;font-weight:700">1 Blocked · Ready to Retry</span>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="footer-note">
+    <span>T29 Minimal Vizor (GA Pilot) &amp; Agent Studio v1 · Synthetic sample data · No paths, hostnames, or secrets rendered</span>
+    <span>GOVERNS Lifecycle: Goal · Open · Visualize · Execute · Release · Notify · Sustain</span>
+  </div>
+</main>
+</body>
+</html>
