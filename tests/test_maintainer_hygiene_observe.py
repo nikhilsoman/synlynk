@@ -275,7 +275,8 @@ def test_wake_cycle_runs_hygiene_observe_and_keeps_its_findings(tmp_path):
          patch("synlynk.maintainer.run_tiered_worktree_hygiene", return_value={"removed": 0}), \
          patch("synlynk.maintainer.enforce_cycle_slas", return_value=[]), \
          patch("synlynk.maintainer.run_node_health_check", return_value={"status": "ok"}), \
-         patch("synlynk.maintainer.run_hygiene_observe", return_value=observed) as hygiene:
+         patch("synlynk.maintainer.run_hygiene_observe", return_value=observed) as hygiene, \
+         patch("synlynk.maintainer.run_hygiene_act", return_value={"deleted": 0}) as act:
         result = run_maintainer_wake_cycle(str(tmp_path))
 
     assert hygiene.called
@@ -283,6 +284,9 @@ def test_wake_cycle_runs_hygiene_observe_and_keeps_its_findings(tmp_path):
     assert result["hygiene_observe"]["effect_count"] == 0
     # the wake cycle hands hygiene the same cycle id it uses for everything else
     assert hygiene.call_args.kwargs["cycle_id"].startswith("cycle-")
+    assert result["hygiene_act"]["deleted"] == 0
+    assert act.call_args.kwargs["recorder"] is hygiene.call_args.kwargs["recorder"]
+    assert act.call_args.kwargs["dry_run"] is True
 
 
 def test_wake_cycle_fails_loudly_when_hygiene_observe_fails(tmp_path):
