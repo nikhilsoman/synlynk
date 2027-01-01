@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import time
+from collections.abc import Sequence
 from typing import Any, Dict, Optional
 
 from synlynk.approval_gate import raise_approval_ticket
@@ -28,6 +29,10 @@ SUPERSEDED_STORY_IDS = [
     "story-fda756fd",
     "story-360c0d73",
     "story-dda00e7b",
+    "story-33ab504a",
+    "story-be7cb922",
+    "story-ce11b0df",
+    "story-eb9bfa85",
 ]
 
 def process_comments(conn, comments, *, owner, role_directive_mode="observe", repo=""):
@@ -76,31 +81,63 @@ def _record_role_event(conn, kind, comment, directive):
     )
 
 
-def archive_superseded_stories(conn=None) -> list[str]:
-    """Archive legacy and superseded backlog stories ratified in dec-4e81b29a."""
+def archive_superseded_stories(
+    conn=None, *, ids: Sequence[str] | None = None, dry_run: bool = False,
+) -> list[str]:
+    """Archive the legacy list by default, or validate and archive explicit IDs."""
     from synlynk.db import _get_db
 
     own_conn = conn is None
     if own_conn:
-        conn = _get_db()
+        if dry_run:
+            from synlynk import _get_db as open_db
+
+            conn = open_db(read_only=True)
+        else:
+            conn = _get_db()
     archived = []
     try:
         has_table = conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='stories'"
         ).fetchone()
-        if not has_table:
+        if not has_table and ids is None:
             return []
 
-        for sid in SUPERSEDED_STORY_IDS:
-            cur = conn.execute(
-                "UPDATE stories SET status='archived', archived_at=CURRENT_TIMESTAMP, "
-                "superseded_by='dec-4e81b29a' WHERE story_id=? AND status != 'archived'",
-                (sid,),
-            )
-            rowcount = getattr(cur, "rowcount", 0)
-            if isinstance(rowcount, int) and rowcount > 0:
-                archived.append(sid)
-        conn.commit()
+        conn.execute("SAVEPOINT archive_stories")
+        try:
+            for sid in SUPERSEDED_STORY_IDS if ids is None else dict.fromkeys(ids):
+                row = conn.execute(
+                    "SELECT status FROM stories WHERE story_id=?", (sid,),
+                ).fetchone() if has_table else None
+                if ids is not None:
+                    if row is None:
+                        raise ValueError(f"Unknown story ID: {sid}")
+                    if row[0] == "done":
+                        raise ValueError(f"Story is already done: {sid}")
+                if row is not None and row[0] not in (None, "archived"):
+                    archived.append(sid)
+
+            if not dry_run:
+                for sid in archived:
+                    conn.execute(
+                        "UPDATE stories SET status='archived', archived_at=CURRENT_TIMESTAMP, "
+                        "superseded_by=CASE WHEN ? THEN 'dec-4e81b29a' ELSE superseded_by END "
+                        "WHERE story_id=?",
+                        (ids is None, sid),
+                    )
+                    if ids is not None:
+                        conn.execute(
+                            "INSERT INTO events(event_type,payload_json,created_at,emitted_by) "
+                            "VALUES('story_archived',?,CURRENT_TIMESTAMP,'tpm_sweep')",
+                            (json.dumps({"story_id": sid}),),
+                        )
+        except BaseException:
+            conn.execute("ROLLBACK TO archive_stories")
+            raise
+        finally:
+            conn.execute("RELEASE archive_stories")
+        if not dry_run:
+            conn.commit()
         return archived
     finally:
         if own_conn:
