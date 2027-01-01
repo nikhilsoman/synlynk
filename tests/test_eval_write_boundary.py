@@ -83,6 +83,16 @@ def test_write_guard_blocks_writes_outside_allowlist(tmp_path):
         assert conn.execute("SELECT story_id FROM stories").fetchall() == [("s-ok",)]
 
 
+def test_write_guard_allows_queries_after_exception(tmp_path):
+    with closing(_minimal_db(tmp_path / "state.db")) as conn:
+        with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+            with write_guard(conn):
+                conn.execute("INSERT INTO stories VALUES ('s-1', 'test')")
+
+        conn.execute("INSERT INTO stories VALUES ('s-1', 'test')")
+        assert conn.execute("SELECT story_id FROM stories").fetchall() == [("s-1",)]
+
+
 def test_write_guard_readonly_allowlist_blocks_all_writes(tmp_path):
     with closing(_minimal_db(tmp_path / "state.db")) as conn:
         with write_guard(conn, allowlist=frozenset()):

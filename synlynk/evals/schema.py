@@ -120,7 +120,8 @@ def write_guard(
     try:
         yield
     finally:
-        conn.set_authorizer(None)
+        # Python 3.10 rejects subsequent queries if the callback is None.
+        conn.set_authorizer(lambda *_args: sqlite3.SQLITE_OK)
 
 
 def record_change_event(
