@@ -80,3 +80,155 @@ def test_authenticated_codex_handoff_is_redacted_and_does_not_mutate_environment
     for diagnostic in (repr(provider), repr(result), result.reason):
         assert marker not in diagnostic
         assert root not in diagnostic
+
+
+def _provider(env, **fields):
+    from synlynk.providers import resolve_gateway_profile
+
+    profile = {"base_url_env": "TEST_ROOT", "model": "test-model", **fields}
+    return resolve_gateway_profile(
+        {"gateway_profiles": {"test": profile}}, "test", environ=env,
+    )
+
+
+def _scripted_open(script):
+    import urllib.error
+
+    calls = []
+
+    def open_request(request, timeout):
+        calls.append((request.full_url, request.get_header("Authorization"), timeout))
+        action = script.pop(0)
+        if isinstance(action, BaseException):
+            raise action
+        status, body, location = action
+        if status != 200:
+            from email.message import Message
+
+            headers = Message()
+            if location:
+                headers["Location"] = location
+            raise urllib.error.HTTPError(
+                request.full_url, status, "redirect", headers, None,
+            )
+        payload = body if isinstance(body, bytes) else body.encode()
+
+        class _Body:
+            def read(self):
+                return payload
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return _Body()
+
+    return calls, open_request
+
+
+def test_probe_joins_api_root_and_sends_bearer(monkeypatch):
+    calls, open_request = _scripted_open([
+        (200, '{"data":[{"id":"route-model"}]}', None),
+    ])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    marker = "credential-" + "marker"
+    specs = _provider(
+        {"TEST_ROOT": "https://192.0.2.1/v1/", "TEST_KEY": marker},
+        api_key_env="TEST_KEY",
+    ).probe_models(timeout=1.25)
+    assert calls == [(
+        "https://192.0.2.1/v1/models", f"Bearer {marker}", 1.25,
+    )]
+    assert [spec.model_id for spec in specs] == ["route-model"]
+    assert marker not in repr(specs)
+
+
+def test_probe_omits_authorization_without_a_credential(monkeypatch):
+    calls, open_request = _scripted_open([
+        (200, '{"data":[{"id":"open-model"}]}', None),
+    ])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models()
+    assert calls == [("https://192.0.2.1/v1/models", None, 5.0)]
+    assert [spec.model_id for spec in specs] == ["open-model"]
+
+
+def test_probe_timeout_returns_no_models(monkeypatch):
+    calls, open_request = _scripted_open([TimeoutError("deadline")])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    assert _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models(timeout=0.2) == []
+    assert calls[0][2] == 0.2
+
+
+def test_probe_missing_endpoint_does_not_call_transport(monkeypatch):
+    calls, open_request = _scripted_open([])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    assert _provider({"TEST_ROOT": ""}).probe_models() == []
+    assert calls == []
+
+
+@pytest.mark.parametrize("body", ["not-json", '{"data":"nope"}', '{"models":{}}'])
+def test_probe_malformed_payload_returns_no_models(monkeypatch, body):
+    _, open_request = _scripted_open([(200, body, None)])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    assert _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models() == []
+
+
+def test_probe_drops_invalid_ids_and_keeps_valid_entries(monkeypatch):
+    body = (
+        '{"data":[{"id":"bad id"},{"id":"file.py:3"},{"name":"ok-model"},'
+        '{"id":"also-ok","context_window":4096}]}'
+    )
+    _, open_request = _scripted_open([(200, body, None)])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models()
+    assert [spec.model_id for spec in specs] == ["ok-model", "also-ok"]
+    assert specs[1].context_geometry.max_input_tokens == 4096
+
+
+def test_probe_leaves_missing_prices_unset(monkeypatch):
+    body = (
+        '{"data":[{"id":"priced","pricing":{"input_per_mtok":1.5}},'
+        '{"id":"unpriced","context_window":2048}]}'
+    )
+    _, open_request = _scripted_open([(200, body, None)])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    priced, unpriced = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models()
+    assert priced.probe_rates["input_per_mtok"] == 1.5
+    assert unpriced.probe_rates is None or unpriced.probe_rates.get("input_per_mtok") is None
+    assert unpriced.context_geometry.max_input_tokens == 2048
+
+
+def test_probe_errors_do_not_surface_sensitive_strings(monkeypatch):
+    import urllib.error
+
+    marker = "credential-" + "marker"
+    root = "https://192.0.2.1/v1"
+    _, open_request = _scripted_open([
+        urllib.error.URLError(f"failed {marker} at {root}"),
+    ])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    provider = _provider({"TEST_ROOT": root, "TEST_KEY": marker}, api_key_env="TEST_KEY")
+    assert provider.probe_models() == []
+    assert marker not in repr(provider)
+    assert root not in repr(provider)
+
+
+def test_credentials_do_not_follow_a_redirect_to_another_origin(monkeypatch):
+    marker = "credential-" + "marker"
+    calls, open_request = _scripted_open([
+        (302, "", "https://198.51.100.1/v1/models"),
+        (200, '{"data":[{"id":"moved-model"}]}', None),
+    ])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    specs = _provider(
+        {"TEST_ROOT": "https://192.0.2.1/v1", "TEST_KEY": marker},
+        api_key_env="TEST_KEY",
+    ).probe_models()
+    assert [spec.model_id for spec in specs] == ["moved-model"]
+    assert calls[0][1] == f"Bearer {marker}"
+    assert calls[1][0] == "https://198.51.100.1/v1/models"
+    assert calls[1][1] is None
+    assert marker not in calls[1][0]
