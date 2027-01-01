@@ -33,6 +33,37 @@ def test_archive_named_stories(tmp_path):
         assert [json.loads(row[0]) for row in events] == [{"story_id": "story-selected"}]
 
 
+_OWNER_SUPERSEDED = (
+    "story-33ab504a",
+    "story-be7cb922",
+    "story-ce11b0df",
+    "story-eb9bfa85",
+)
+
+
+def test_default_archive_covers_owner_superseded_stories(tmp_path):
+    """A default archive run retires the four owner-selected superseded stories."""
+    from synlynk.tpm_sweep import SUPERSEDED_STORY_IDS
+
+    for sid in _OWNER_SUPERSEDED:
+        assert sid in SUPERSEDED_STORY_IDS
+    assert "story-a4479016" not in SUPERSEDED_STORY_IDS
+    assert "story-bbeb7349" not in SUPERSEDED_STORY_IDS
+
+    with sl._get_db(str(tmp_path / "state.db")) as conn:
+        conn.executemany(
+            "INSERT INTO stories (story_id, title, status) VALUES (?, ?, 'open')",
+            [(sid, sid) for sid in _OWNER_SUPERSEDED],
+        )
+        assert archive_superseded_stories(conn) == list(_OWNER_SUPERSEDED)
+        rows = conn.execute(
+            "SELECT story_id, status, superseded_by FROM stories ORDER BY story_id"
+        ).fetchall()
+        assert rows == [
+            (sid, "archived", "dec-4e81b29a") for sid in sorted(_OWNER_SUPERSEDED)
+        ]
+
+
 def test_tpm_sweep_archive_cli(monkeypatch, capsys):
     from synlynk.cli import _dispatch_command
 

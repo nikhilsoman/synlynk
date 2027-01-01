@@ -29,6 +29,10 @@ SUPERSEDED_STORY_IDS = [
     "story-fda756fd",
     "story-360c0d73",
     "story-dda00e7b",
+    "story-33ab504a",
+    "story-be7cb922",
+    "story-ce11b0df",
+    "story-eb9bfa85",
 ]
 
 def process_comments(conn, comments, *, owner, role_directive_mode="observe", repo=""):
