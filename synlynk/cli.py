@@ -2039,9 +2039,17 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "sweep", help="Run one autonomous sweep pass over ready stories"
     )
     sweep_parser.add_argument("--assignee", default="nikhilsoman")
-    sweep_parser.add_argument(
+    sweep_modes = sweep_parser.add_mutually_exclusive_group()
+    sweep_modes.add_argument(
         "--patch-slot", nargs="+", type=int, metavar="ISSUE",
         help="Preview a patch slot for the supplied Maintainer combined ticket numbers",
+    )
+    sweep_modes.add_argument(
+        "--archive-stories", nargs="+", metavar="STORY_ID",
+        help="Archive only the supplied stories instead of running a sweep pass",
+    )
+    sweep_parser.add_argument(
+        "--dry-run", action="store_true", help="Preview --archive-stories without writing",
     )
     sweep_parser.add_argument(
         "--observe-patch-slot", action="store_true",
@@ -4174,8 +4182,10 @@ def _dispatch_command(argv=None) -> None:
 
         cmd_pm_wake()
     elif args.command == "tpm" and args.tpm_command == "sweep":
-        from synlynk.tpm_sweep import preview_patch_slot, run_sweep_pass
+        from synlynk.tpm_sweep import archive_superseded_stories, preview_patch_slot, run_sweep_pass
 
+        if args.dry_run and args.archive_stories is None:
+            parser.error("--dry-run requires --archive-stories")
         if args.patch_slot is not None:
             if any(number <= 0 for number in args.patch_slot):
                 parser.error("--patch-slot requires positive issue numbers")
@@ -4189,6 +4199,14 @@ def _dispatch_command(argv=None) -> None:
             return
         if args.observe_patch_slot:
             parser.error("--observe-patch-slot requires --patch-slot")
+        if args.archive_stories is not None:
+            try:
+                archived = archive_superseded_stories(ids=args.archive_stories, dry_run=args.dry_run)
+            except ValueError as exc:
+                parser.error(str(exc))
+            action = "Would archive" if args.dry_run else "Archived"
+            print(f"{action}: {', '.join(archived) or 'none'}")
+            return
         summary = run_sweep_pass(assignee=args.assignee)
         print(
             f"sweep pass: {summary['advanced']} advanced, "
