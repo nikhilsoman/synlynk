@@ -42,7 +42,7 @@ status: in-progress
 - [ ] **Prep:** gateway provider profile design. **Public:** Codex CLI plugin and skill pack draft.
 
 ## Release v0.42.0 (12-30, rung 2 Gateway)
-- [ ] **T18 provider abstraction and generic gateway profile**; model discovery with route-level cost.
+- [x] **T18 provider abstraction and generic gateway profile**; model discovery with route-level cost. Offline release gate verified green (115/115), see docs/superpowers/handoffs/2027-01-01-ga-t18-offline-release-gate-handoff.md.
 - [ ] **T19 Codex CLI and Claude Code through the gateway** (or the declared Codex-direct fallback).
 - [ ] **T20 quota-aware scheduler in observe mode** (#6184).
 - [ ] **T21 clean-environment install matrix and gateway `doctor` checks start.**
