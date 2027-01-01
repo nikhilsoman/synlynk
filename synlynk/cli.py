@@ -1,5 +1,6 @@
 import argparse
 import contextlib
+import difflib
 import json
 import os
 import subprocess
@@ -391,6 +392,101 @@ class _LazySubparsers:
         return parser
 
 
+def _invalid_command_token(message):
+    """Return the rejected top-level token, in either argparse quote style."""
+    prefix = "argument command: invalid choice: "
+    if not message.startswith(prefix):
+        return None
+    rest = message[len(prefix):]
+    marker = " (choose from "
+    if marker in rest and rest.endswith(")"):
+        rest = rest[:rest.rfind(marker)]
+    if len(rest) < 2 or rest[0] not in "'\"" or rest[-1] != rest[0]:
+        return None
+    quote = rest[0]
+    body = rest[1:-1]
+    if quote == "'":
+        body = body.replace("\\'", "'")
+    else:
+        body = body.replace('\\"', '"')
+    return body
+
+
+def _rewrite_unknown_command(parser, message):
+    """Replace argparse's full choice dump with one close-command hint."""
+    token = _invalid_command_token(message)
+    if token is None:
+        return None
+    choices = []
+    for action in parser._actions:
+        if isinstance(action, argparse._SubParsersAction) and action.dest == "command":
+            choices = list(action.choices)
+            break
+    suggestion = difflib.get_close_matches(token, choices, n=1, cutoff=0.5)
+    hint = f" (did you mean '{suggestion[0]}'?)" if suggestion else ""
+    return f"argument command: invalid choice: '{token}'{hint}"
+
+
+def _bind_unknown_command_hint(parser):
+    """Suggest a command on the root parser without changing its class."""
+
+    def error(message):
+        rewritten = _rewrite_unknown_command(parser, message)
+        if rewritten is not None:
+            message = rewritten
+        parser.print_usage(sys.stderr)
+        parser.exit(2, f"{parser.prog}: error: {message}\n")
+
+    parser.error = error
+
+
+def _apply_tier0_one_line_descriptions(parser):
+    """Give every tier-0 command a single-line ``--help`` description."""
+    from synlynk.taxonomy import COMMAND_TAXONOMY
+
+    root_action = next(
+        (
+            action
+            for action in parser._actions
+            if isinstance(action, argparse._SubParsersAction)
+        ),
+        None,
+    )
+    if root_action is None:
+        return
+
+    def _help_for(action, name):
+        for choice in getattr(action, "_choices_actions", ()):
+            if choice.dest == name and choice.help and choice.help is not argparse.SUPPRESS:
+                return " ".join(str(choice.help).split())
+        return ""
+
+    for entry in COMMAND_TAXONOMY:
+        if entry.get("maturity_tier") != 0:
+            continue
+        action = root_action
+        subparser = None
+        for part in entry["command"].split():
+            if not isinstance(action, argparse._SubParsersAction):
+                subparser = None
+                break
+            subparser = action.choices.get(part)
+            if subparser is None or isinstance(subparser, _LazyParserStub):
+                subparser = None
+                break
+            help_text = _help_for(action, part)
+            if help_text:
+                subparser.description = help_text
+            action = next(
+                (
+                    child
+                    for child in subparser._actions
+                    if isinstance(child, argparse._SubParsersAction)
+                ),
+                None,
+            )
+
+
 def build_parser(selected_command=None) -> argparse.ArgumentParser:
     from synlynk._constants import CORE_FLEET
 
@@ -412,7 +508,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         action="store_true",
         help="Unlock experimental prototype commands",
     )
-    subparsers = parser.add_subparsers(dest="command")
+    subparsers = parser.add_subparsers(dest="command", metavar="command")
     if selected_command is not None:
         subparsers = _LazySubparsers(subparsers, selected_command)
 
@@ -523,11 +619,6 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     subparsers.add_parser(
         "quickstart",
         help="Detect harnesses, initialize the workspace, and dispatch a first task",
-        description=(
-            "Detect installed harnesses and set up Synlynk if the workspace is new. "
-            "Quickstart reuses an existing workspace, asks what your first task "
-            "should do, and reports whether the dispatch was verified."
-        ),
     )
     home_parser = subparsers.add_parser("home", help="Display or switch the active home harness")
     home_parser.add_argument("harness", nargs="?", choices=["claude", "agy", "codex", "grok", "local", "muse"], help="Harness to set as home")
@@ -2700,6 +2791,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         )
 
     parser.format_help = format_root_help
+    _apply_tier0_one_line_descriptions(parser)
+    _bind_unknown_command_hint(parser)
     return parser
 
 
@@ -5352,10 +5445,11 @@ def run_with_recorder(argv=None) -> int:
 
     started = time.monotonic()
     stderr_capture = _StderrTee(sys.stderr)
+    stdout_capture = _StderrTee(sys.stdout)
     exit_code = 0
     error = ""
     try:
-        with contextlib.redirect_stderr(stderr_capture):
+        with contextlib.redirect_stderr(stderr_capture), contextlib.redirect_stdout(stdout_capture):
             result = _dispatch_command(cli_tokens)
         exit_code = result if isinstance(result, int) else 0
         return exit_code
@@ -5382,7 +5476,13 @@ def run_with_recorder(argv=None) -> int:
             )
         except Exception:
             pass
-        if exit_code != 0:
+        usage_mistake = exit_code == 2 and (
+            error.startswith("usage:")
+            or "invalid choice" in error
+            or "unrecognized arguments" in error
+        )
+        benign_empty = stdout_capture.first_line == "no captured session"
+        if exit_code != 0 and not usage_mistake and not benign_empty:
             from synlynk.report_cmd import report_hint
 
             print(report_hint(), file=sys.stderr)
