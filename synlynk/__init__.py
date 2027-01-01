@@ -2028,49 +2028,7 @@ def _check_agent_functional(cli: str) -> Optional[str]:
         return None
 
 
-def resolve_fleet(config: dict = None) -> dict:
-    """Resolve current CLI availability and workspace configuration by harness."""
-    import shutil
-
-    from synlynk.gateway import _read_gateway_config
-
-    if config is None:
-        config = load_config()
-
-    # Allow per-project overrides of discovery paths.
-    discovery_paths = AGENT_DISCOVERY_DEFAULTS.copy()
-    discovery_paths.update(config.get("agent_discovery_paths", {}))
-
-    configured_agents = set(config.get("workgroup_agents") or ())
-    gateways = _read_gateway_config(".synlynk/registry.json")
-    openrouter = gateways.get("openrouter", {})
-    fleet = {}
-    for name, defaults in HARNESS_CAPABILITY_BASELINES.items():
-        path = discovery_paths.get(name)
-        cli = defaults["cli"]
-        gateway = name == "openrouter"
-        version = None if gateway else _check_agent_functional(cli)
-        configured = name in configured_agents or bool(path and os.path.exists(path))
-        if gateway:
-            configured = isinstance(openrouter, dict) and bool(openrouter.get("enabled"))
-        availability = "unavailable"
-        if version:
-            availability = "configured" if configured else "installed"
-        elif gateway and configured:
-            availability = "configured"
-        fleet[name] = {
-            "name": name,
-            "cli": cli,
-            "version": version,
-            "functional": version is not None,
-            "availability": availability,
-            "path": None if gateway else shutil.which(cli),
-            "roles": defaults["roles"],
-            "capabilities": defaults["strengths"],
-            "non_interactive_flags": defaults["non_interactive_flags"],
-            "discovery_path": path or "",
-        }
-    return fleet
+from synlynk.fleet import resolve_fleet as resolve_fleet
 
 
 def discover_agents(config: dict = None) -> list:
