@@ -392,17 +392,31 @@ class _LazySubparsers:
         return parser
 
 
-_INVALID_COMMAND_CHOICE = re.compile(
-    r"^argument command: invalid choice: '([^']*)'(?: \(choose from .*\))?$"
-)
+def _invalid_command_token(message):
+    """Return the rejected top-level token, in either argparse quote style."""
+    prefix = "argument command: invalid choice: "
+    if not message.startswith(prefix):
+        return None
+    rest = message[len(prefix):]
+    marker = " (choose from "
+    if marker in rest and rest.endswith(")"):
+        rest = rest[:rest.rfind(marker)]
+    if len(rest) < 2 or rest[0] not in "'\"" or rest[-1] != rest[0]:
+        return None
+    quote = rest[0]
+    body = rest[1:-1]
+    if quote == "'":
+        body = body.replace("\\'", "'")
+    else:
+        body = body.replace('\\"', '"')
+    return body
 
 
 def _rewrite_unknown_command(parser, message):
     """Replace argparse's full choice dump with one close-command hint."""
-    match = _INVALID_COMMAND_CHOICE.match(message)
-    if match is None:
+    token = _invalid_command_token(message)
+    if token is None:
         return None
-    token = match.group(1)
     choices = []
     for action in parser._actions:
         if isinstance(action, argparse._SubParsersAction) and action.dest == "command":
@@ -5431,10 +5445,11 @@ def run_with_recorder(argv=None) -> int:
 
     started = time.monotonic()
     stderr_capture = _StderrTee(sys.stderr)
+    stdout_capture = _StderrTee(sys.stdout)
     exit_code = 0
     error = ""
     try:
-        with contextlib.redirect_stderr(stderr_capture):
+        with contextlib.redirect_stderr(stderr_capture), contextlib.redirect_stdout(stdout_capture):
             result = _dispatch_command(cli_tokens)
         exit_code = result if isinstance(result, int) else 0
         return exit_code
@@ -5466,7 +5481,8 @@ def run_with_recorder(argv=None) -> int:
             or "invalid choice" in error
             or "unrecognized arguments" in error
         )
-        if exit_code != 0 and not usage_mistake:
+        benign_empty = stdout_capture.first_line == "no captured session"
+        if exit_code != 0 and not usage_mistake and not benign_empty:
             from synlynk.report_cmd import report_hint
 
             print(report_hint(), file=sys.stderr)

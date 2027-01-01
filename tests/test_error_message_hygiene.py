@@ -1,5 +1,6 @@
 """Error-message hygiene: real-fault report banner, command suggestions, tier-0 help."""
 import argparse
+import os
 import subprocess
 import sys
 
@@ -43,6 +44,41 @@ def test_mistyped_command_suggests_instead_of_dumping_choices():
     assert "invalid choice: 'statuz'" in result.stderr
     assert "quickstart" not in result.stderr
     assert "report --last" not in result.stderr
+
+
+def test_quoted_typo_does_not_dump_the_command_list():
+    for token in ("stat'uz", 'stat"uz'):
+        result = subprocess.run(
+            [sys.executable, "-m", "synlynk", token],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+        assert result.returncode == 2
+        assert "choose from" not in result.stderr
+        assert token in result.stderr
+        assert "report --last" not in result.stderr
+
+
+def test_cost_session_empty_state_omits_report_hint(tmp_path):
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    env["USERPROFILE"] = str(tmp_path)
+    env.pop("SYNLYNK_STATE_DB_PATH", None)
+    env.pop("SYNLYNK_ALLOW_SHARED_STATE_DB", None)
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk", "cost", "session"],
+        capture_output=True,
+        text=True,
+        check=False,
+        cwd=tmp_path,
+        env=env,
+    )
+
+    assert "no captured session" in result.stdout
+    assert "report --last" not in result.stderr
+    assert "report --last" not in result.stdout
 
 
 def test_report_banner_appears_only_on_a_real_fault(monkeypatch, capsys):
