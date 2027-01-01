@@ -9,6 +9,51 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [v0.41.8] - 2027-01-01
+### Added
+- feat: resolve workspace gateway profiles for T19 (#6461)
+- feat(config): validate portable gateway profiles (#6460)
+- feat(scheduler): observe-only routing decision log (T6 slice, gh:#6184) (#6454)
+- feat(skills): Codex-first native skill fence pack (#6452)
+- feat(eval): implement Phase 1 continuous eval framework (story-0dfba682) (#6445)
+- feat(scheduler): pure target selector with confidence discount (T3, gh:#6184) (#6446)
+- feat(onboarding): add capability introductions and align first-run help (#6399 S10) (#6444)
+- feat(tpm): archive explicitly selected stories (#6440)
+- feat(doctor): add Codex gateway smoke test (#6439)
+- feat(tpm): preview patch slots for Maintainer tickets (#6430)
+- feat(maintainer): gate local branch pruning on exact approval (#6427)
+- feat(skills): add SessionStart hook for the native skill tree (story-9cbe218b) (#6419)
+- feat(cli): add read-only feature checklist (#6403)
+- feat: shadow review capability projection (gh:#5821) (#6394)
+
+### Fixed
+- fix(init): detect languages and stack from project manifests (#6442)
+- fix: resolve fleet availability consistently across CLI commands (#6443)
+- fix(cli): short command errors and a real-fault report banner (#6433)
+- fix(registry): actionable diagnostic for skipped workspaces (#6399 S16) (#6434)
+- fix: validate bundled hitchcock, rxcc, and software domain packs (#6436)
+- fix(status): guide zero-job workspaces on first run (#6432)
+- fix: document and check contributor test setup (#6435)
+- fix(grok): PM sweep pre-spawn cap and double-claim guard (#6431)
+- fix: stop launch at EOF and refuse tui without a terminal (#6428)
+- fix(cli): handle start outside a Git worktree (#6422)
+- fix(init): make synlynk doctor pass on a fresh synlynk init (#6414)
+- fix(docs): make the README 60-second quickstart runnable (#6413)
+- fix: pin the canonical install to the release version (#6412)
+- fix: preserve initialized worktrees during quickstart (#6411)
+- fix: implement approved Decision 1 corrections (#6405)
+- fix(viz): repair Agent Studio data and navigation (#6407)
+- fix(dispatch): fail closed on unresolved explicit stories (#6401)
+- fix(ci): split slow tests and stabilize sentinel compaction check (#6402)
+- fix(release): publish candidate tags with the pm role (#6390)
+
+### Changed
+- test: validate bundled domain packs from the installed wheel (#6438)
+- docs(investigations): compare GitHub App models for role identities (gh:#6424) (#6426)
+- docs: audit Agent Studio current state (#6425)
+- docs: audit maintainer branch and worktree hygiene (#6423)
+- docs: implementation plan for quota awareness P0 (#6400) (#6404)
+
 ## [v0.41.7] - 2026-12-30
 ### Added
 - feat: wire pinned shadow review in observe/dry-run mode only, with live launches gated by owner approval (#6384)

@@ -6,17 +6,17 @@
 
 <p align="center">
   <a href="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml"><img src="https://github.com/nikhilsoman/synlynk/actions/workflows/test.yml/badge.svg" alt="Tests passing"></a>
-  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.41.7-blue" alt="Version"></a>
+  <a href="https://github.com/nikhilsoman/synlynk/releases"><img src="https://img.shields.io/badge/version-0.41.8-blue" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
   <a href="https://www.python.org/downloads/"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
 </p>
 
 Synlynk is a neutral control plane for multi-agent development. It keeps project context, dispatches scoped work to Claude, Codex, Agy, Grok, or local models, tracks cost and lifecycle state, and verifies what actually changed.
 
-**v0.41.7:** Shadow review, quota-aware scheduling groundwork, and release checks: `synlynk` wires pinned shadow review in observe/dry-run mode only, with live launches gated by owner approval. This release adds fleet quota coverage and label evaluation reports, improves job finalization and recovery, and checks for incomplete goals before release.
+**v0.41.8:** Go from a version-pinned install to your first governed commit with a runnable quickstart, better project detection, and clearer diagnostics.
 
 <!-- test-count:start -->
-9100 tests collected.
+9364 tests collected.
 <!-- test-count:end -->
 
 ## Install
