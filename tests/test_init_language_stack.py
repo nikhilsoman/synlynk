@@ -63,3 +63,20 @@ def test_init_prints_detected_language(tmp_path, monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "Languages: Python" in out
     assert "Languages: unknown" not in out
+
+
+def test_init_reports_python_and_javascript_from_mixed_manifests(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("builtins.input", lambda _: "")
+    monkeypatch.setattr(synlynk, "discover_agents", lambda **kw: [])
+    monkeypatch.setattr(synlynk, "_llm_enrich", lambda *a, **kw: False)
+    _tree(tmp_path, {
+        "pyproject.toml": "[project]\nname = 'demo'\n",
+        "package.json": '{"name":"demo"}',
+    })
+    synlynk.init(force=False, non_interactive=True)
+    out = capsys.readouterr().out
+    lang_line = next(line for line in out.splitlines() if "Languages:" in line)
+    assert "Python" in lang_line
+    assert "JavaScript" in lang_line
+    assert "Languages: unknown" not in out
