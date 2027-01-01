@@ -309,3 +309,28 @@ def test_state_restore_cli_prints_json_result(tmp_path, monkeypatch, capsys):
     output = json.loads(capsys.readouterr().out)
     assert output["disposition"] == "planned"
     assert output["destination"] == str(destination)
+
+
+def test_quickstart_help_describes_flags_side_effects_and_capabilities():
+    from synlynk.taxonomy import CAPABILITY_INTRODUCTIONS
+
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk", "quickstart", "--help"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 0, result.stderr
+    help_text = result.stdout
+    assert "Flags:" in help_text
+    assert "-h, --help" in help_text
+    assert "Side effects:" in help_text
+    assert ".synlynk/" in help_text
+    assert "worktree" in help_text
+    assert "Capabilities:" in help_text
+    for cap in CAPABILITY_INTRODUCTIONS:
+        assert cap["name"] in help_text
+        assert cap["what"] in help_text
+        assert cap["when"] in help_text
+        assert cap["first_command"] in help_text

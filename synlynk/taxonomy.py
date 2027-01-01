@@ -1027,3 +1027,75 @@ def format_tiered_help(group: str = "core", *, include_all: bool = False) -> str
     lines.append("Use `synlynk help --all` for the complete command catalog.")
     lines.append("Use `synlynk help packs`, `synlynk help operational`, `synlynk help workflow`, `synlynk help advanced`, or `synlynk help admin` for a tier.")
     return "\n".join(lines)
+
+
+CAPABILITY_INTRODUCTIONS = (
+    {
+        "name": "Workspace setup",
+        "what": "Initialize shared context and discover harnesses",
+        "when": "when setting up a repo",
+        "first_command": "synlynk init --wizard",
+    },
+    {
+        "name": "Repo scan",
+        "what": "Map stack, files, and dependencies",
+        "when": "after init or major repo edits",
+        "first_command": "synlynk scan",
+    },
+    {
+        "name": "Task dispatch",
+        "what": "Route tasks to harnesses in isolated worktrees",
+        "when": "when previewing or running coding work",
+        "first_command": 'synlynk dispatch auto --task "..." --dry-run',
+    },
+    {
+        "name": "GOVERNS tracking",
+        "what": "Link stories to roadmap goals",
+        "when": "before running a live dispatch",
+        "first_command": 'synlynk goal create --outcome "..." --criterion "..."',
+    },
+    {
+        "name": "Jobs & status",
+        "what": "Inspect job logs, fleet state, and burn rate",
+        "when": "after dispatching work",
+        "first_command": "synlynk jobs",
+    },
+    {
+        "name": "Diagnostics",
+        "what": "Verify harnesses, config, and environment health",
+        "when": "after setup or on a blocked dispatch",
+        "first_command": "synlynk doctor",
+    },
+    {
+        "name": "Domain packs",
+        "what": "Apply domain rules and role guidance",
+        "when": "when tailoring a repo to its domain",
+        "first_command": "synlynk domain list",
+    },
+    {
+        "name": "Cost & quota",
+        "what": "Track token spend and harness headroom",
+        "when": "when checking budget or rate limits",
+        "first_command": "synlynk quota",
+    },
+    {
+        "name": "Roles & PR gates",
+        "what": "Separate dev, qa, and pm identities and check PR readiness",
+        "when": "when collaborating or reviewing PRs",
+        "first_command": "synlynk roles",
+    },
+    {
+        "name": "Vizor dashboard",
+        "what": "View status, jobs, and workspace graphs in a browser",
+        "when": "when inspecting workspaces visually",
+        "first_command": "synlynk viz",
+    },
+)
+
+
+def format_capability_introductions(indent: str = "  ") -> list[str]:
+    """Return one-line 'what it is, when to use it, first command' lines."""
+    return [
+        f"{indent}- {cap['name']}: {cap['what']}; use {cap['when']} — first: `{cap['first_command']}`"
+        for cap in CAPABILITY_INTRODUCTIONS
+    ]
