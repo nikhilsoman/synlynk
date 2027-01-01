@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Synlynk Domain Pack manifest",
+  "description": "Top-level manifest structure. The Python validator checks nested fields and cross-field constraints.",
+  "type": "object",
+  "required": ["schema_version", "industry", "domain", "version"],
+  "properties": {
+    "schema_version": {"enum": ["2.0", "2.1", "4.0"]},
+    "industry": {"type": "string"},
+    "domain": {"type": "string"},
+    "version": {"type": "string"},
+    "stacks": {"type": "object", "additionalProperties": {"type": "object"}},
+    "functions": {"type": "object", "additionalProperties": {"type": "object"}}
+  },
+  "if": {"properties": {"schema_version": {"enum": ["2.0", "2.1"]}}},
+  "then": {"required": ["stacks", "functions"]}
+}
