@@ -1099,3 +1099,29 @@ def test_dispatch_supersedes_stale_open_and_held_proposals(isolated_db, project_
         }
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("mode", ["dry_run", "observe"])
+def test_patch_slot_reports_next_patch_without_writing(tmp_path, mode):
+    from synlynk.tpm_sweep import preview_patch_slot
+
+    version = tmp_path / "VERSION"
+    version.write_text("0.41.5\n")
+    assert preview_patch_slot([12, 10, 12], mode=mode, repo_root=str(tmp_path)) == {
+        "mode": mode,
+        "release_version": "v0.41.6",
+        "issue_numbers": [10, 12],
+    }
+    assert list(tmp_path.iterdir()) == [version]
+    assert version.read_text() == "0.41.5\n"
+
+
+def test_patch_slot_off_and_nonstable_versions(tmp_path):
+    from synlynk.tpm_sweep import preview_patch_slot
+
+    version = tmp_path / "VERSION"
+    assert preview_patch_slot([12], repo_root=str(tmp_path)) is None
+    version.write_text("1.0.0rc1")
+    assert preview_patch_slot([12], mode="dry_run", repo_root=str(tmp_path)) is None
+    version.write_text("1.0.0")
+    assert preview_patch_slot([], mode="observe", repo_root=str(tmp_path)) is None

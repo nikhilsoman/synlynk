@@ -349,6 +349,27 @@ def route_ready_story(story: dict, harness: str, task_type: str, *,
     return {"admitted": True, "queued": False, "spawned": True, "admission": admission, "result": result}
 
 
+def preview_patch_slot(issue_numbers: list[int], *, mode: str = "off", repo_root: str = ".") -> Optional[dict]:
+    """Report a candidate patch for operator-selected Maintainer combined tickets."""
+    if mode not in ("dry_run", "observe") or not issue_numbers:
+        return None
+
+    import re
+
+    from synlynk.release_sop import get_current_repo_version
+
+    version = get_current_repo_version(repo_root)
+    match = re.fullmatch(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)", version or "")
+    if not match:
+        return None
+    major, minor, patch = map(int, match.groups())
+    return {
+        "mode": mode,
+        "release_version": f"v{major}.{minor}.{patch + 1}",
+        "issue_numbers": sorted(set(issue_numbers)),
+    }
+
+
 def run_sweep_pass(assignee: str = "nikhilsoman", *, recorder=None) -> Dict[str, Any]:
     """Dispatch each ready, undispatched story after checking policy authority."""
     summary = {"advanced": 0, "parked": 0, "failed": 0, "failure_reasons": []}
