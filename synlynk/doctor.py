@@ -472,7 +472,7 @@ def _hc_todo_drift() -> HealthCheck:
             if warning:
                 return HealthCheck(
                     "todo_drift",
-                    "warn",
+                    _fresh_workspace_status("warn"),
                     "todo.md has drifted from state.db regeneration",
                     fix="Reconcile tasks via synlynk story create or run: synlynk checkpoint",
                 )
@@ -507,12 +507,13 @@ def _hc_native_capture() -> HealthCheck:
 
     # 1. Check settings.json for hook registration
     settings_path = Path(_CLAUDE_SETTINGS_PATH)
+    missing_status = "warn" if _workspace_is_fresh() else "fail"
     if not settings_path.exists():
         return HealthCheck(
             "native_capture",
-            "fail",
+            missing_status,
             f"Claude settings not found at {settings_path}",
-            fix="Run: synlynk doctor --fix",
+            fix="Run: synlynk doctor --fix native_capture",
         )
     try:
         settings = json.loads(settings_path.read_text())
@@ -522,9 +523,9 @@ def _hc_native_capture() -> HealthCheck:
         if not (has_stop and has_end):
             return HealthCheck(
                 "native_capture",
-                "fail",
+                missing_status,
                 "Claude Stop and/or SessionEnd hook is missing",
-                fix="Run: synlynk doctor --fix",
+                fix="Run: synlynk doctor --fix native_capture",
             )
     except Exception as exc:
         return HealthCheck(
@@ -1404,7 +1405,7 @@ def _hc_graphify_dependency() -> HealthCheck:
     if not is_tool_available("graphify"):
         return HealthCheck(
             "graphify_dependency",
-            "fail",
+            "warn" if _workspace_is_fresh() else "fail",
             "graphify is not on PATH",
             fix=fix,
         )
@@ -1442,7 +1443,7 @@ def _fix_graphify() -> int:
     installed = install_tool("graphify")
     check = _hc_graphify_dependency()
     print(f"  {check.status}  {check.name}: {check.message}")
-    if not installed or check.status == "fail":
+    if not installed or check.status != "ok":
         return 1
     return 0
 
@@ -1824,6 +1825,8 @@ def _hc_sweep_health() -> HealthCheck:
     except Exception as exc:
         return HealthCheck("sweep_health", "warn", f"sweep health unavailable: {exc}")
     flags = {flag for row in rows for flag in row["flags"]}
+    if flags == {"STALLED"} and all(not row["last_run"] for row in rows) and _workspace_is_fresh():
+        return HealthCheck("sweep_health", "info", "No sweeps have run yet")
     status = "fail" if "NO_CHANGE_REPEATED" in flags else "warn" if flags else "ok"
     return HealthCheck(
         "sweep_health",
@@ -2128,9 +2131,12 @@ def _hc_docgraph_freshness(repo_root: str = ".") -> HealthCheck:
     from synlynk.docgraph import assess_docgraph_freshness
 
     report = assess_docgraph_freshness(repo_root)
+    status = report["status"]
+    if report["detail"] == "docgraph missing" and os.path.abspath(repo_root) == os.getcwd():
+        status = _fresh_workspace_status(status)
     return HealthCheck(
         "docgraph freshness",
-        report["status"],
+        status,
         report["detail"],
         fix="Rebuild with the docgraph builder, or generate context to refresh a stale sidecar.",
     )
@@ -2344,9 +2350,15 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     if checks is not None:
         return 1 if _print_health_check_report(checks) else 0
 
-    _print_health_check_report(HEALTH_CHECKS)
-
     agent_filter = getattr(args, "agent", None) if args is not None else None
+    health_failed = _print_health_check_report(HEALTH_CHECKS)
+    nested_state_dbs = find_nested_product_state_dbs(".")
+    if not agent_filter and getattr(args, "live_probe", False) is not True and _workspace_is_fresh():
+        for path in nested_state_dbs:
+            print(f"  ✗  nested product state.db: {path}")
+        print("  Fleet probes are available with 'synlynk doctor --live-probe'.")
+        return int(bool(health_failed or nested_state_dbs))
+
     db_conn = _pkg("_get_db")()
     emit_goal_bucket_drift_warnings(db_conn)
     emit_label_eval_line(db_conn, os.getcwd())
@@ -2354,7 +2366,6 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False
     # Once per doctor run: nested product state.db under worktrees is a hard fail.
-    nested_state_dbs = find_nested_product_state_dbs(".")
     # Only enforce missing-instruction FAIL when the repo already looks like a
     # multi-agent project (has ≥1 instruction file). Bare test sandboxes skip.
     enforce_instructions = repo_has_any_core_instruction_file(".")
