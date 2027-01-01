@@ -236,11 +236,13 @@ def enforce_cycle_slas(
 SWEEP_OUTCOME_COMPLETED = "completed"
 SWEEP_OUTCOME_NO_CHANGE = "completed_without_changes"
 SWEEP_OUTCOME_FAILED = "failed"
+SWEEP_OUTCOME_IN_PROGRESS = "in_progress"
 
 SWEEP_RUN_OUTCOMES: tuple[str, ...] = (
     SWEEP_OUTCOME_COMPLETED,
     SWEEP_OUTCOME_NO_CHANGE,
     SWEEP_OUTCOME_FAILED,
+    SWEEP_OUTCOME_IN_PROGRESS,
 )
 
 SWEEP_CYCLE_FAILED_CODE = "SWEEP_CYCLE_FAILED"
@@ -377,12 +379,19 @@ def latest_sweep_run(conn: sqlite3.Connection, role: Optional[str] = None):
 class SweepRunRecorder:
     """Effect counter handed to the body of a :func:`sweep_cycle` block."""
 
-    def __init__(self, role: str, cycle_id: str) -> None:
+    def __init__(self, role: str, cycle_id: str, *, checkpoint=None) -> None:
         self.role = str(role)
         self.cycle_id = str(cycle_id)
         self.effect_count = 0
         self.findings: list = []
         self.eligible_count = None
+        self._checkpoint = checkpoint
+
+    def checkpoint(self) -> None:
+        """Persist the current audit before an action changes external state."""
+        if self._checkpoint is None:
+            raise RuntimeError("sweep audit checkpoint requires a persisted cycle")
+        self._checkpoint()
 
     def add_eligible_work(self, count: int = 1) -> None:
         """Record work eligible for processing, including a known empty queue."""
@@ -433,7 +442,21 @@ def sweep_cycle(
 
     clock = now if callable(now) else (lambda: datetime.now(timezone.utc).timestamp())
     started_at = clock()
-    recorder = SweepRunRecorder(role=role, cycle_id=cycle_id)
+    def checkpoint():
+        record_sweep_run(
+            conn,
+            role=role,
+            cycle_id=cycle_id,
+            archetype=archetype,
+            sfia_code=sfia_code,
+            started_at=started_at,
+            outcome=SWEEP_OUTCOME_IN_PROGRESS,
+            effect_count=recorder.effect_count,
+            eligible_count=recorder.eligible_count,
+            findings=recorder.findings,
+        )
+
+    recorder = SweepRunRecorder(role=role, cycle_id=cycle_id, checkpoint=checkpoint)
 
     try:
         yield recorder
