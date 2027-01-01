@@ -1,0 +1,65 @@
+"""Error-message hygiene: real-fault report banner, command suggestions, tier-0 help."""
+import argparse
+import subprocess
+import sys
+
+import synlynk.cli as cli_mod
+from synlynk.taxonomy import COMMAND_TAXONOMY
+
+
+def _tier0_parser(root, command):
+    action = next(
+        item for item in root._actions if isinstance(item, argparse._SubParsersAction)
+    )
+    parser = None
+    for part in command.split():
+        if not isinstance(action, argparse._SubParsersAction):
+            return None
+        parser = action.choices.get(part)
+        if parser is None:
+            return None
+        action = next(
+            (
+                item
+                for item in parser._actions
+                if isinstance(item, argparse._SubParsersAction)
+            ),
+            None,
+        )
+    return parser
+
+
+def test_mistyped_command_suggests_instead_of_dumping_choices():
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk", "statuz"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == 2
+    assert "did you mean 'status'?" in result.stderr
+    assert "choose from" not in result.stderr
+    assert "invalid choice: 'statuz'" in result.stderr
+    assert "quickstart" not in result.stderr
+    assert "report --last" not in result.stderr
+
+
+def test_report_banner_appears_only_on_a_real_fault(monkeypatch, capsys):
+    monkeypatch.setattr(cli_mod, "_dispatch_command", lambda _argv: 1)
+
+    assert cli_mod.run_with_recorder(["doctor"]) == 1
+    assert "synlynk report --last" in capsys.readouterr().err
+
+
+def test_quickstart_and_tier0_commands_have_one_line_descriptions():
+    parser = cli_mod.build_parser()
+    tier0 = [entry["command"] for entry in COMMAND_TAXONOMY if entry["maturity_tier"] == 0]
+    assert "quickstart" in tier0
+
+    for command in tier0:
+        sub = _tier0_parser(parser, command)
+        assert sub is not None, command
+        description = sub.description or ""
+        assert description.strip(), command
+        assert "\n" not in description, command
