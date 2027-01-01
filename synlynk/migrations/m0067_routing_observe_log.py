@@ -10,7 +10,7 @@ from synlynk.migrations import Migration
 
 
 def _up(conn: sqlite3.Connection) -> None:
-    conn.executescript("""
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS routing_observe_log (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             observed_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -20,7 +20,9 @@ def _up(conn: sqlite3.Connection) -> None:
             actual_pick TEXT NOT NULL,
             match INTEGER NOT NULL CHECK (match IN (0, 1)),
             scores TEXT
-        );
+        )
+    """)
+    conn.execute("""
         CREATE INDEX IF NOT EXISTS idx_routing_observe_log_task_time
             ON routing_observe_log(task_type, observed_at);
     """)

@@ -47,7 +47,10 @@ CREATE TABLE IF NOT EXISTS routing_observe_log (
     actual_pick TEXT NOT NULL,
     match INTEGER NOT NULL CHECK (match IN (0, 1)),
     scores TEXT
-);
+)
+"""
+
+ROUTING_OBSERVE_LOG_INDEX_DDL = """
 CREATE INDEX IF NOT EXISTS idx_routing_observe_log_task_time
     ON routing_observe_log(task_type, observed_at);
 """
@@ -55,7 +58,8 @@ CREATE INDEX IF NOT EXISTS idx_routing_observe_log_task_time
 
 def ensure_observe_table(conn: sqlite3.Connection) -> None:
     """Create the observe-only log table when it is missing (idempotent)."""
-    conn.executescript(ROUTING_OBSERVE_LOG_DDL)
+    conn.execute(ROUTING_OBSERVE_LOG_DDL)
+    conn.execute(ROUTING_OBSERVE_LOG_INDEX_DDL)
 
 
 def predict_best(
