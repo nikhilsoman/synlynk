@@ -990,23 +990,81 @@ def cmd_models_show(model_id: str, json_output: bool = False) -> dict[str, Any] 
     return row
 
 
-def iter_configured_gateway_providers() -> tuple[str, ...]:
-    """Return gateway providers the discovery pass should query.
+def _active_gateway_profiles() -> dict[str, dict]:
+    """Return workspace gateway profiles, tolerating absent or bad config."""
+    try:
+        from synlynk import load_workspace
 
-    The list is empty until a gateway adapter exists. Callers must treat that
-    as a no-op, not as a failed probe.
+        config = load_workspace()
+    except Exception:
+        return {}
+    if not isinstance(config, dict):
+        return {}
+    profiles = config.get("gateway_profiles", {})
+    if not isinstance(profiles, dict):
+        return {}
+    return {name: profile for name, profile in profiles.items() if isinstance(profile, dict)}
+
+
+def iter_configured_gateway_providers() -> tuple[str, ...]:
+    """Return enabled workspace gateway profiles the discovery pass queries.
+
+    Disabled profiles are skipped. An empty tuple is a no-op, not a failure.
     """
-    return tuple(CONFIGURED_GATEWAY_PROVIDERS)
+    profiles = _active_gateway_profiles()
+    return tuple(sorted(
+        name for name, profile in profiles.items() if profile.get("enabled") is not False
+    ))
 
 
 def probe_gateway_provider(provider: str) -> list[ModelSpec]:
-    """List models for one configured gateway.
+    """List models for one workspace gateway profile.
 
-    No adapter is shipped yet (gh:#2076). A configured name therefore
-    contributes nothing and must not fail the rest of the pass.
+    Resolves ``provider`` through the active workspace and GETs ``/models``.
+    Unusable results (unconfigured, unsupported, unreachable, malformed) are
+    an empty list so the caller preserves last-good rows. One spec is
+    emitted per effective harness and accepted model id.
     """
-    del provider
-    return []
+    from synlynk.providers import resolve_gateway_profile
+
+    try:
+        from synlynk import load_workspace
+
+        config = load_workspace()
+    except Exception:
+        return []
+    if not isinstance(config, dict):
+        return []
+    gateway = resolve_gateway_profile(config, provider)
+    try:
+        specs = gateway.probe_models()
+    except Exception:
+        return []
+    if not specs:
+        return []
+    harnesses = tuple(getattr(gateway, "harnesses", ()) or ())
+    if not harnesses:
+        return []
+    out: list[ModelSpec] = []
+    seen: set[tuple[str, str]] = set()
+    for harness in harnesses:
+        for spec in specs:
+            if not is_plausible_model_id(spec.model_id):
+                continue
+            key = (harness, spec.model_id)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(ModelSpec(
+                spec.model_id,
+                spec.family_id or "discovered",
+                harness,
+                context_geometry=spec.context_geometry,
+                discovered=True,
+                discovery_source="provider_api",
+                probe_rates=spec.probe_rates,
+            ))
+    return out
 
 
 def _baseline_harness_names() -> list[str]:
@@ -1172,6 +1230,51 @@ def _rows_from_probe_specs(specs: list[ModelSpec], *, provider: str = "native") 
     return rows
 
 
+def _gateway_rows_from_specs(specs: list[ModelSpec], provider: str) -> list[dict[str, Any]]:
+    """Build gateway rows without curated-catalog rate fallback.
+
+    Missing prices stay SQL NULL with a NULL rate source; reported prices
+    use ``rate_source="provider_api"``. A gateway id that matches a priced
+    native model must not inherit the native rate card.
+    """
+    rows = []
+    for spec in specs:
+        meta = spec.probe_rates if isinstance(spec.probe_rates, dict) else None
+        observed = {}
+        if meta:
+            for name in _PROBE_RATE_FIELDS:
+                if name in meta:
+                    observed[name] = meta[name]
+        row: dict[str, Any] = {
+            "harness_name": spec.harness_binding,
+            "model_id": spec.model_id,
+            "provider": provider,
+            "discovery_source": "provider_api",
+        }
+        if observed:
+            row.update({
+                "rate_input_per_mtok": observed.get("input_per_mtok"),
+                "rate_output_per_mtok": observed.get("output_per_mtok"),
+                "rate_cache_read_per_mtok": observed.get("cache_read_per_mtok"),
+                "rate_cache_write_per_mtok": observed.get("cache_write_per_mtok"),
+                "rate_tool_use_per_mtok": observed.get("tool_use_per_mtok"),
+                "rate_source": "provider_api",
+            })
+        else:
+            row.update({
+                "rate_input_per_mtok": None,
+                "rate_output_per_mtok": None,
+                "rate_cache_read_per_mtok": None,
+                "rate_cache_write_per_mtok": None,
+                "rate_tool_use_per_mtok": None,
+                "rate_source": None,
+            })
+        row.update(_capability_columns(spec.model_id, meta, from_probe=True))
+        row.update(_window_columns(spec.harness_binding, spec.model_id, meta, "provider_api"))
+        rows.append(row)
+    return rows
+
+
 def _curated_rows(harness: str) -> list[dict[str, Any]]:
     if not BUILTIN_MODEL_CATALOG:
         return []
@@ -1306,17 +1409,17 @@ def run_model_catalog_discovery(conn) -> list[dict[str, Any]]:
     for provider in iter_configured_gateway_providers():
         specs = probe_gateway_provider(provider)
         if not specs:
+            # Empty, malformed, unreachable, or unconfigured: preserve
+            # last-good rows and freshness exactly; stale nothing.
             continue
         grouped: dict[str, list[ModelSpec]] = {}
         for spec in specs:
             grouped.setdefault(spec.harness_binding, []).append(spec)
         for harness, group in grouped.items():
-            discovered = _rows_from_probe_specs(group, provider=provider)
+            discovered = _gateway_rows_from_specs(group, provider)
+            if not discovered:
+                continue
             for row in discovered:
-                if not row.get("discovery_source") or str(row["discovery_source"]).startswith("cli:"):
-                    row["discovery_source"] = "provider_api"
-                if row.get("rate_source") == "cli_probe":
-                    row["rate_source"] = "provider_api"
                 _upsert_discovery_row(conn, row)
             _mark_absent_models_stale(
                 conn, harness, provider, {row["model_id"] for row in discovered},
