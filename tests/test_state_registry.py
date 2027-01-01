@@ -1,9 +1,12 @@
 import json
 import os
 import sqlite3
+import subprocess
+from pathlib import Path
 
 import pytest
 
+import synlynk.state_registry as state_registry
 from synlynk.state_registry import (
     StateRegistryError,
     canonical_path,
@@ -13,6 +16,12 @@ from synlynk.state_registry import (
     prune_dead_products,
     product_identity,
 )
+
+
+@pytest.fixture(autouse=True)
+def _reset_skipped_workspace_notices(monkeypatch):
+    if hasattr(state_registry, "_SKIPPED_WORKSPACE_NOTICES"):
+        monkeypatch.setattr(state_registry, "_SKIPPED_WORKSPACE_NOTICES", set())
 
 
 def test_registry_registration_is_idempotent_and_path_bound(tmp_path, monkeypatch):
@@ -171,14 +180,92 @@ def test_product_identity_falls_back_to_legacy_config_json(tmp_path):
 
 
 def test_unsafe_repo_registration_is_skipped(tmp_path, monkeypatch, capsys):
-    from pathlib import Path
-
     from synlynk.state_registry import ensure_registered_product, registry_path
     monkeypatch.delenv('SYNLYNK_ALLOW_TEMP_WORKSPACE', raising=False)
     for repo in (tmp_path, Path('/'), Path('/Users/example/repo/.worktrees/job')):
         assert ensure_registered_product('unsafe', tmp_path / 'state.db', repo_path=repo) is None
     assert not registry_path().exists()
-    assert len(capsys.readouterr().err.splitlines()) == 3
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert "temporary directory" in lines[0]
+    assert "SYNLYNK_ALLOW_TEMP_WORKSPACE=1" in lines[0]
+
+
+def test_distinct_excluded_paths_emit_one_diagnostic_per_run(tmp_path, monkeypatch, capsys):
+    """Three different excluded workspaces in one run share a single diagnostic."""
+    from synlynk.state_registry import ensure_registered_product, registry_path
+
+    monkeypatch.delenv("SYNLYNK_ALLOW_TEMP_WORKSPACE", raising=False)
+    excluded = (
+        Path("/"),
+        Path("/Users/example/repo/.worktrees/job-a"),
+        Path("/Users/example/repo/.worktrees/job-b"),
+        tmp_path,
+    )
+    for index, repo in enumerate(excluded):
+        assert ensure_registered_product(f"unsafe-{index}", tmp_path / "state.db", repo_path=repo) is None
+    assert not registry_path().exists()
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert "filesystem root" in lines[0]
+    assert "cd into a project repository" in lines[0]
+
+
+def test_unsafe_repo_registration_emits_one_actionable_line_for_repeated_calls(tmp_path, monkeypatch, capsys):
+    from synlynk.state_registry import ensure_registered_product, registry_path
+
+    monkeypatch.delenv("SYNLYNK_ALLOW_TEMP_WORKSPACE", raising=False)
+    for _ in range(3):
+        assert ensure_registered_product("unsafe", tmp_path / "state.db", repo_path=tmp_path) is None
+    assert not registry_path().exists()
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert str(tmp_path.resolve()) in lines[0]
+    assert "temporary directory" in lines[0]
+    assert "SYNLYNK_ALLOW_TEMP_WORKSPACE=1" in lines[0]
+
+
+def test_linked_worktree_with_git_file_is_excluded(tmp_path, monkeypatch, capsys):
+    from synlynk.state_registry import ensure_registered_product, registry_path
+
+    monkeypatch.delenv("SYNLYNK_ALLOW_TEMP_WORKSPACE", raising=False)
+    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(tmp_path / "registry.json"))
+    monkeypatch.setattr(state_registry, "_temp_workspace_roots", list, raising=False)
+
+    main_repo = tmp_path / "main-repo"
+    main_repo.mkdir()
+    subprocess.run(["git", "init"], cwd=main_repo, check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init"],
+        cwd=main_repo,
+        check=True,
+        capture_output=True,
+    )
+    linked_wt = tmp_path / "linked-wt"
+    subprocess.run(
+        ["git", "worktree", "add", "-b", "wt-branch", str(linked_wt)],
+        cwd=main_repo,
+        check=True,
+        capture_output=True,
+    )
+
+    assert (linked_wt / ".git").is_file()
+    assert ".worktrees" not in linked_wt.parts
+
+    # Linked worktrees (.git as a file) must be excluded even outside temp roots.
+    assert ensure_registered_product("linked", tmp_path / "linked.db", repo_path=linked_wt) is None
+    assert ensure_registered_product("linked", tmp_path / "linked.db", repo_path=linked_wt) is None
+    assert not registry_path().exists()
+
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1
+    assert "linked git worktree" in lines[0]
+    assert "main repository" in lines[0]
+
+    # Contrast with the main checkout (.git as a directory), which registers cleanly.
+    entry = ensure_registered_product("main", tmp_path / "main.db", repo_path=main_repo)
+    assert entry is not None
+    assert entry["repo_path"] == str(main_repo.resolve())
 
 
 def test_normal_repo_registers_and_override_allows_temp(tmp_path, monkeypatch):
