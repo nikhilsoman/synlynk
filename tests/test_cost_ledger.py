@@ -1536,7 +1536,13 @@ def test_cmd_launch_writes_estimated_tshirt_not_bare_zero(project_dir, monkeypat
     monkeypatch.setattr(synlynk, "DB_PATH", os.path.join(project_dir, "state.db"))
     monkeypatch.setattr(synlynk, "_is_migrated", lambda: True)
     monkeypatch.setattr(synlynk, "generate_context", lambda scope=None: None)
-    monkeypatch.setattr(synlynk.subprocess, "run", lambda *a, **k: type("R", (), {"returncode": 0})())
+    monkeypatch.setattr(
+        synlynk.subprocess,
+        "run",
+        lambda args, **kwargs: synlynk.subprocess.CompletedProcess(
+            args, 0, stdout="1.0.0", stderr=""
+        ),
+    )
     monkeypatch.setattr(synlynk, "log_telemetry_event", lambda e: None)
 
     synlynk.cmd_launch("claude", story_id=None)
