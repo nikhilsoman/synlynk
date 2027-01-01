@@ -148,3 +148,24 @@ def test_taxonomy_matches_real_cli_surface():
     assert not stale_in_taxonomy, (
         f"taxonomy entries for commands no longer in cli.py: {stale_in_taxonomy}"
     )
+
+
+def test_capability_introductions_are_one_line_and_parseable():
+    import shlex
+    from synlynk.taxonomy import CAPABILITY_INTRODUCTIONS, format_capability_introductions
+
+    assert len(CAPABILITY_INTRODUCTIONS) >= 5
+    parser = build_parser()
+    lines = format_capability_introductions()
+    assert len(lines) == len(CAPABILITY_INTRODUCTIONS)
+
+    for cap, line in zip(CAPABILITY_INTRODUCTIONS, lines):
+        assert {"name", "what", "when", "first_command"} <= cap.keys()
+        assert "\n" not in line
+        assert cap["name"] in line
+        assert cap["what"] in line
+        assert cap["when"] in line
+        assert cap["first_command"] in line
+        argv = shlex.split(cap["first_command"])
+        assert argv[0] == "synlynk"
+        parser.parse_args(argv[1:])

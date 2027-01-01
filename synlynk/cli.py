@@ -518,7 +518,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
 
     help_parser = subparsers.add_parser("help", help="Show tiered command help from the command taxonomy")
     help_parser._synlynk_skip_taxonomy = True
-    from synlynk.taxonomy import HELP_GROUPS
+    from synlynk.taxonomy import HELP_GROUPS, format_capability_introductions
     help_parser.add_argument("group", nargs="?", choices=HELP_GROUPS)
     help_parser.add_argument("--all", action="store_true", help="Show every taxonomy command")
 
@@ -619,6 +619,22 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     subparsers.add_parser(
         "quickstart",
         help="Detect harnesses, initialize the workspace, and dispatch a first task",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="\n".join([
+            "Flags:",
+            "  -h, --help  Show this help message and exit. `quickstart` accepts no other flags;",
+            "              use `synlynk init --dry-run` or `synlynk dispatch --dry-run` to preview.",
+            "",
+            "Side effects:",
+            "  - Probes installed harnesses on PATH.",
+            "  - If uninitialized, creates `.synlynk/` (`workspace.json`, `config.json`, `state.db`,",
+            "    `instructions.json`), `project-docs/`, and harness directive files; reuses existing",
+            "    `.synlynk/` state when already initialized.",
+            "  - Prompts once for a task, creates a job and isolated git worktree, and dispatches it.",
+            "",
+            "Capabilities:",
+            *format_capability_introductions(),
+        ]),
     )
     home_parser = subparsers.add_parser("home", help="Display or switch the active home harness")
     home_parser.add_argument("harness", nargs="?", choices=["claude", "agy", "codex", "grok", "local", "muse"], help="Harness to set as home")
@@ -1975,6 +1991,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
             "Pick your first task and dispatch it (FTUE task picker); "
             "approved plans run unattended via `synlynk run --milestone`"
         ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="\n".join([
+            "Capabilities:",
+            *format_capability_introductions(),
+        ]),
     )
     launch_parser.add_argument("--dry-run", action="store_true", dest="dry_run",
         help="Print selected tasks without TUI or dispatching")
