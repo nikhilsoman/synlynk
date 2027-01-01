@@ -279,6 +279,7 @@ def _generate_context_from_db(scope: str = "full", out_path: str = None, role: O
             for section, body in memory_sections:
                 out.write(f"\n### {section}\n{body[:300]}\n")
     _append_vizor_notes(context_file)
+    apply_docgraph_freshness(context_file, os.getcwd())
     with open(context_file) as f:
         return f.read()
 
@@ -312,6 +313,18 @@ def _append_vizor_notes(context_file: str) -> None:
                             f.write(f"\n- ⇄ Reassign agent for: {element_id} — {note.get('text','')}")
                         elif tag == "defer":
                             f.write(f"\n- ⏸ Defer: {element_id} — {note.get('text','')}")
+
+def apply_docgraph_freshness(context_file: str, repo_root: str = ".") -> str:
+    """Refresh a stale docgraph and record the flag on the context snapshot."""
+    from synlynk.docgraph import refresh_docgraph_if_stale
+
+    note = refresh_docgraph_if_stale(repo_root)
+    if not note or not context_file or not os.path.exists(context_file):
+        return note
+    with open(context_file, "a", encoding="utf-8") as handle:
+        handle.write(f"\n## Docgraph\n\n- {note}\n")
+    return note
+
 
 def generate_context(scope: str = "full", out_path: str = None, role: Optional[str] = None) -> str:
     """Aggregates project-docs into .synlynk/context.md (active items only).
@@ -457,6 +470,7 @@ def generate_context(scope: str = "full", out_path: str = None, role: Optional[s
     except OSError:
         pass
     _append_vizor_notes(context_file)
+    apply_docgraph_freshness(context_file, os.getcwd())
     try:
         return open(context_file).read()
     except OSError:
