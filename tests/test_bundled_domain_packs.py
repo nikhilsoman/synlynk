@@ -88,6 +88,7 @@ def _validate_bundled_pack_manifest(domain_id: str, raw: dict, schema: dict, val
     # mobile_applications is explicitly declared schema_version "4.0" (a graph-first
     # v4 guidebook pack); validate it against its intended v4 schema contract, while
     # hitchcock, rxcc, software, and software_generic must satisfy the v2 contract.
+    # PM-approved scope exception: hitchcock, rxcc, software = v2 contract; mobile_applications = v4 contract (own schema).
     if domain_id == "mobile_applications":
         assert raw.get("schema_version") == "4.0", (
             f"{domain_id}: expected schema_version '4.0', got {raw.get('schema_version')!r}"
