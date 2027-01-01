@@ -7,6 +7,13 @@ from synlynk.db import _migrate_db
 from synlynk.migrations import runner
 
 
+@pytest.fixture(autouse=True)
+def migration_66_baseline(monkeypatch):
+    monkeypatch.setattr(runner, "MIGRATIONS", [
+        migration for migration in runner.MIGRATIONS if migration.version <= 66
+    ])
+
+
 @pytest.mark.parametrize("upgrade", [False, True])
 def test_shadow_review_evidence_migration(tmp_path, monkeypatch, upgrade):
     with closing(sqlite3.connect(tmp_path / "state.db")) as conn:

@@ -13,6 +13,7 @@ applies to capability measurements (review cycles, rework, duration, success
 ratio). Cost rows are exact ledger amounts already spent, not noisy samples of
 future capability, so they keep plain median imputation.
 """
+import json
 import logging
 import sqlite3
 from statistics import median
@@ -35,6 +36,140 @@ SCORE_WEIGHTS = {
 }
 
 logger = logging.getLogger(__name__)
+
+ROUTING_OBSERVE_LOG_DDL = """
+CREATE TABLE IF NOT EXISTS routing_observe_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    observed_at TEXT NOT NULL DEFAULT (datetime('now')),
+    task_type TEXT NOT NULL,
+    eligible_harnesses TEXT NOT NULL,
+    would_route_to TEXT NOT NULL,
+    actual_pick TEXT NOT NULL,
+    match INTEGER NOT NULL CHECK (match IN (0, 1)),
+    scores TEXT
+)
+"""
+
+ROUTING_OBSERVE_LOG_INDEX_DDL = """
+CREATE INDEX IF NOT EXISTS idx_routing_observe_log_task_time
+    ON routing_observe_log(task_type, observed_at);
+"""
+
+
+def ensure_observe_table(conn: sqlite3.Connection) -> None:
+    """Create the observe-only log table when it is missing (idempotent)."""
+    conn.execute(ROUTING_OBSERVE_LOG_DDL)
+    conn.execute(ROUTING_OBSERVE_LOG_INDEX_DDL)
+
+
+def predict_best(
+    conn: sqlite3.Connection,
+    task_type: str,
+    eligible_harnesses: list[str],
+) -> str:
+    """Return the harness the pure value selector would choose.
+
+    Lowest :func:`value_score` wins; ties break toward the higher sample
+    count, then alphabetically — mirroring ``LiveQueryRouter.select`` so the
+    observe log compares like with like. Read-only.
+    """
+    if not eligible_harnesses:
+        raise ValueError("eligible_harnesses must be non-empty")
+    if len(eligible_harnesses) == 1:
+        return eligible_harnesses[0]
+    ranked = sorted(
+        (
+            value_score(conn, harness, task_type, eligible_harnesses),
+            -sample_count(conn, harness, task_type),
+            harness,
+        )
+        for harness in eligible_harnesses
+    )
+    return ranked[0][2]
+
+
+def record_observe_decision(
+    conn: sqlite3.Connection,
+    task_type: str,
+    eligible_harnesses: list[str],
+    actual_pick: str,
+    would_pick: str | None = None,
+) -> dict:
+    """Log what the selector would choose beside what dispatch chose.
+
+    Observe-only: performs one INSERT into ``routing_observe_log`` and never
+    alters the returned routing. Callers must catch and ignore errors so a
+    logging failure can never block a dispatch.
+    """
+    if not eligible_harnesses:
+        raise ValueError("eligible_harnesses must be non-empty")
+    would_route_to = would_pick if would_pick is not None else predict_best(
+        conn, task_type, eligible_harnesses
+    )
+    scores = {
+        harness: value_score(conn, harness, task_type, eligible_harnesses)
+        for harness in eligible_harnesses
+    }
+    matched = would_route_to == actual_pick
+    ensure_observe_table(conn)
+    conn.execute(
+        "INSERT INTO routing_observe_log "
+        "(task_type, eligible_harnesses, would_route_to, actual_pick, match, scores) "
+        "VALUES (?, ?, ?, ?, ?, ?)",
+        (
+            task_type,
+            json.dumps(list(eligible_harnesses)),
+            would_route_to,
+            actual_pick,
+            1 if matched else 0,
+            json.dumps(scores),
+        ),
+    )
+    conn.commit()
+    logger.debug(
+        "routing observe task_type=%s would=%s actual=%s match=%s",
+        task_type, would_route_to, actual_pick, matched,
+    )
+    return {
+        "task_type": task_type,
+        "eligible_harnesses": list(eligible_harnesses),
+        "would_route_to": would_route_to,
+        "actual_pick": actual_pick,
+        "match": matched,
+        "scores": scores,
+    }
+
+
+def observe_summary(
+    conn: sqlite3.Connection,
+    task_type: str | None = None,
+) -> dict:
+    """Aggregate observe-log rows into totals and a mismatch rate.
+
+    Read-only except for ensuring the log table exists so fresh databases
+    report ``{"total": 0, ...}`` instead of raising.
+    """
+    ensure_observe_table(conn)
+    if task_type is None:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN match=0 THEN 1 ELSE 0 END), 0) "
+            "FROM routing_observe_log"
+        ).fetchone()
+    else:
+        row = conn.execute(
+            "SELECT COUNT(*), COALESCE(SUM(CASE WHEN match=0 THEN 1 ELSE 0 END), 0) "
+            "FROM routing_observe_log WHERE task_type=?",
+            (task_type,),
+        ).fetchone()
+    total = int(row[0] or 0)
+    mismatches = int(row[1] or 0)
+    return {
+        "task_type": task_type,
+        "total": total,
+        "mismatches": mismatches,
+        "matches": total - mismatches,
+        "mismatch_rate": (mismatches / total) if total else 0.0,
+    }
 
 
 def sample_count(conn: sqlite3.Connection, harness: str, task_type: str) -> int:

@@ -651,6 +651,20 @@ def _resolve_dispatch_agent(
         fallback = eligible[0]
     else:
         fallback = _read_local_fallback(config_path)
+
+    def _return_resolved(target: str) -> str:
+        """Log the harness dispatch actually returns, never a rejected attempt."""
+        if len(eligible) > 1:
+            try:
+                from synlynk.target_selector import record_observe_decision
+
+                record_observe_decision(db, task_type, eligible, target)
+            except Exception:
+                logging.getLogger(__name__).debug(
+                    "routing observe log skipped", exc_info=True
+                )
+        return target
+
     # Preserve established auto-routing for callers that have not explicitly
     # opted a task into the graduated pilot. The Local Pilot is an additive,
     # narrow cohort; it must not redefine the legacy `auto` contract.
@@ -660,18 +674,18 @@ def _resolve_dispatch_agent(
             message = f"Routing to: {fallback} (local oMLX unreachable)"
             print(message)
             _log_routing_fallback(message, requested="local", actual=fallback)
-            return fallback
+            return _return_resolved(fallback)
         score = _get_local_capability_score(task_type, db)
         if score >= threshold:
             print(f"Routing to: local (tier-0, capability score: {score:.2f})")
-            return "local"
+            return _return_resolved("local")
         message = (
             f"Routing to: {fallback} (local capability score {score:.2f} "
             f"< threshold {threshold:.2f})"
         )
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
 
     from synlynk.local_pilot import (
         REBASELINE_SHARE,
@@ -710,12 +724,12 @@ def _resolve_dispatch_agent(
         message = f"Routing to: {fallback} (local pilot: rebaseline ledger unavailable: {exc})"
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
     if not decision.route_local:
         message = f"Routing to: {fallback} (local pilot: {decision.reason})"
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
     try:
         from synlynk.local_agent import resolve_effective_local_model
 
@@ -731,12 +745,12 @@ def _resolve_dispatch_agent(
         message = f"Routing to: {fallback} (local model preflight failed: {exc})"
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
     if model_resolution["effective_model"] not in runtime["qualified_models"]:
         message = f"Routing to: {fallback} (resolved local model is not pilot-qualified)"
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
     if not active_resume_authorization_matches_runtime(
         db,
         share=REBASELINE_SHARE,
@@ -746,7 +760,7 @@ def _resolve_dispatch_agent(
         message = f"Routing to: {fallback} (local pilot: active resume authorization required)"
         print(message)
         _log_routing_fallback(message, requested="local", actual=fallback)
-        return fallback
+        return _return_resolved(fallback)
     score = _get_local_capability_score(task_type, db)
     _pending_local_pilot_receipt = _seal_local_pilot_receipt({
         "route_local": True,
@@ -771,7 +785,7 @@ def _resolve_dispatch_agent(
         "frontier_fallback": fallback,
     })
     print(f"Routing to: local (pilot {decision.share:.0%}; capability score: {score:.2f})")
-    return "local"
+    return _return_resolved("local")
 
 
 def ast_blast_radius_score(report: Optional[dict]) -> int:
