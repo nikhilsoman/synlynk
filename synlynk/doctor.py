@@ -2260,6 +2260,10 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     Returns exit code: 0 if all checks ok/warn, 1 if any check fails.
     """
+    if args is not None and getattr(args, "gateway_smoke", None) is not None:
+        from synlynk.gateway_smoke import check_gateway
+
+        return check_gateway(_pkg("load_config")(), args.gateway_smoke)
     if args is not None and getattr(args, "fix", None) == "roadmap":
         repair_roadmap_merge_parity()
         return 0
