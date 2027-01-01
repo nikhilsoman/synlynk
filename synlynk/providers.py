@@ -1,11 +1,20 @@
 """Resolve workspace gateway profiles and describe child environment changes."""
 
+from __future__ import annotations
+
+import json
 import os
+import time
+import urllib.error
+import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
-from urllib.parse import urlsplit
+from typing import TYPE_CHECKING, Literal
+from urllib.parse import urljoin, urlsplit
+
+if TYPE_CHECKING:
+    from synlynk.models import ModelSpec
 
 from synlynk.config_schema import (
     _GATEWAY_PROFILE_FIELDS,
@@ -69,6 +78,161 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
             status, reason, *identity, env_overrides=overrides,
             clear_env=("CODEX_API_KEY", "OPENAI_API_KEY"),
         )
+
+    def probe_models(self, timeout: float = 5.0) -> list[ModelSpec]:
+        """GET <api-root>/models. Unusable results are an empty list.
+
+        Redirects and the response body share one deadline. A malformed
+        redirect is an advisory empty result and is not followed.
+        """
+        if self._failure or not self.base_url:
+            return []
+        from synlynk.models import (
+            ContextGeometry,
+            ModelSpec,
+            _meta_from_mapping,
+            is_plausible_model_id,
+        )
+
+        url = self.base_url.rstrip("/") + "/models"
+        headers = {}
+        if self.credential:
+            headers["Authorization"] = f"Bearer {self.credential}"
+        origin = _origin(url)
+        deadline = time.monotonic() + timeout
+        for _ in range(5):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return []
+            request = urllib.request.Request(url, headers=headers, method="GET")
+            try:
+                with _open_request(request, remaining) as response:
+                    raw = _read_bounded(response, deadline)
+                    if raw is None:
+                        return []
+            except urllib.error.HTTPError as exc:
+                location = exc.headers.get("Location") if exc.headers else None
+                if exc.code not in {301, 302, 303, 307, 308} or not location:
+                    return []
+                try:
+                    target = urljoin(url, location)
+                except ValueError:
+                    return []
+                target_origin = _origin(target)
+                if target_origin is None:
+                    return []
+                if target_origin != origin:
+                    headers.pop("Authorization", None)
+                url = target
+                continue
+            except (OSError, TimeoutError, urllib.error.URLError, ValueError):
+                return []
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+            except (UnicodeError, json.JSONDecodeError, AttributeError):
+                return []
+            rows = _model_rows(payload)
+            if rows is None:
+                return []
+            specs = []
+            seen = set()
+            for item in rows:
+                if not isinstance(item, dict):
+                    continue
+                model_id = item.get("id") or item.get("name")
+                if not is_plausible_model_id(model_id) or model_id in seen:
+                    continue
+                seen.add(model_id)
+                meta = _meta_from_mapping(item)
+                prices = {
+                    key: meta[key] for key in (
+                        "input_per_mtok", "output_per_mtok", "cache_read_per_mtok",
+                        "cache_write_per_mtok", "tool_use_per_mtok",
+                    ) if key in meta
+                }
+                context = None
+                if "context_window_tokens" in meta or "max_output_tokens" in meta:
+                    context = ContextGeometry(
+                        int(meta.get("context_window_tokens") or 0),
+                        int(meta.get("max_output_tokens") or 0),
+                    )
+                specs.append(ModelSpec(
+                    model_id, "discovered", self.harnesses[0] if self.harnesses else "codex",
+                    context_geometry=context,
+                    discovered=True,
+                    discovery_source="provider_api",
+                    probe_rates=prices or None,
+                ))
+            return specs
+        return []
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _open_request(request, timeout):
+    """Open one response and leave redirect policy to the caller."""
+    opener = urllib.request.build_opener(_NoRedirect)
+    return opener.open(request, timeout=timeout)
+
+
+_READ_CHUNK = 8192
+
+
+def _read_bounded(response, deadline):
+    """Read the body in chunks, stopping when the shared deadline has passed.
+
+    A chunk that finishes at or after the deadline is discarded so a late
+    body cannot become model results.
+    """
+    chunks = []
+    while True:
+        if time.monotonic() >= deadline:
+            return None
+        remaining = deadline - time.monotonic()
+        for candidate in (
+            response,
+            getattr(response, "fp", None),
+            getattr(getattr(response, "fp", None), "raw", None),
+        ):
+            setter = getattr(candidate, "settimeout", None)
+            if setter is None:
+                continue
+            try:
+                setter(remaining)
+            except (OSError, TypeError):
+                continue
+        try:
+            chunk = response.read(_READ_CHUNK)
+        except (OSError, TimeoutError, ValueError):
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
+
+
+def _origin(url: str) -> tuple[str, str, int | None] | None:
+    try:
+        parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return None
+        return (parts.scheme, parts.hostname.lower(), parts.port)
+    except ValueError:
+        return None
+
+
+def _model_rows(payload):
+    if isinstance(payload, list):
+        return payload
+    if isinstance(payload, dict):
+        rows = payload.get("data", payload.get("models"))
+        if isinstance(rows, list):
+            return rows
+    return None
 
 
 def _valid_api_root(url: str) -> bool:
