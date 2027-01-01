@@ -2123,6 +2123,19 @@ def _check_model_catalogs() -> HealthCheck:
     return HealthCheck("model_catalog_consistency", result["status"], result["detail"])
 
 
+def _hc_docgraph_freshness(repo_root: str = ".") -> HealthCheck:
+    """Warn when the docgraph sidecar is missing or past its age/commit limits."""
+    from synlynk.docgraph import assess_docgraph_freshness
+
+    report = assess_docgraph_freshness(repo_root)
+    return HealthCheck(
+        "docgraph freshness",
+        report["status"],
+        report["detail"],
+        fix="Rebuild with the docgraph builder, or generate context to refresh a stale sidecar.",
+    )
+
+
 def _hc_docs_links():
     from pathlib import Path
 
@@ -2149,6 +2162,7 @@ HEALTH_CHECKS = [
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_docs_links,
+    _hc_docgraph_freshness,
     _hc_todo_drift,
     _hc_native_capture,
     _hc_pricing_coverage,
