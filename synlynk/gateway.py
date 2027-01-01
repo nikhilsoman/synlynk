@@ -104,6 +104,24 @@ def _extract_model_meta(model: Any) -> tuple[str, Optional[str], Optional[str]]:
     )
 
 
+def _extract_profile_name(model: Any) -> Optional[str]:
+    """Return explicit workspace profile provenance carried by a model value."""
+    candidates: list[Any] = []
+    if isinstance(model, Mapping):
+        for key in ("gateway_profile", "profile_name", "gateway_profile_name"):
+            candidates.append(model.get(key))
+    else:
+        for key in ("gateway_profile", "profile_name", "gateway_profile_name"):
+            try:
+                candidates.append(getattr(model, key, None))
+            except Exception:
+                candidates.append(None)
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return None
+
+
 def _lookup_db_discovery(
     conn: sqlite3.Connection,
     harness_norm: str,
@@ -170,6 +188,8 @@ def resolve_gateway(
     *,
     discovery_source: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    gateway_profile: Optional[str] = None,
+    profile_name: Optional[str] = None,
 ) -> str:
     """Resolve the gateway identifier for a ``(harness, model, env)`` target.
 
@@ -177,10 +197,25 @@ def resolve_gateway(
     passed directly, carried on a ``ModelSpec``/mapping, via ``SYNLYNK_DISCOVERY_SOURCE``,
     or stored in ``harness_models``/``models`` when ``conn`` is provided), falling back
     to harness-scoped environment signals and ``'native'`` by default.
+
+    Explicit workspace profile provenance (``gateway_profile``/``profile_name``,
+    a ``gateway_profile``/``profile_name`` key on a model mapping, or
+    ``SYNLYNK_GATEWAY_PROFILE``) wins ahead of endpoint heuristics so telemetry
+    keeps the ``(harness, profile_name, model)`` identity even when profiles
+    share one API root or a model also exists in the native catalog.
     """
     harness_norm = (harness or "").strip().lower()
     environ: Mapping[str, str] = os.environ if env is None else env
     model_id, model_source, model_provider = _extract_model_meta(model)
+
+    explicit_profile = (
+        (gateway_profile or "").strip()
+        or (profile_name or "").strip()
+        or (_extract_profile_name(model) or "")
+        or _env_value(environ, "SYNLYNK_GATEWAY_PROFILE")
+    )
+    if explicit_profile:
+        return explicit_profile
 
     effective_source = (
         (discovery_source or "").strip()
@@ -189,14 +224,15 @@ def resolve_gateway(
         or _env_value(environ, "DISCOVERY_SOURCE")
         or _env_value(environ, "discovery_source")
     )
-    effective_provider = (model_provider or "").strip().lower()
+    effective_provider_raw = (model_provider or "").strip()
 
     if not effective_source and conn is not None and model_id:
         db_source, db_provider = _lookup_db_discovery(conn, harness_norm, model_id)
         if db_source:
             effective_source = str(db_source).strip()
-        if not effective_provider and db_provider:
-            effective_provider = str(db_provider).strip().lower()
+        if not effective_provider_raw and db_provider:
+            effective_provider_raw = str(db_provider).strip()
+    effective_provider = effective_provider_raw.lower()
 
     derived = gateway_from_discovery_source(effective_source)
     if derived is not None:
@@ -208,6 +244,7 @@ def resolve_gateway(
         provider_derived = gateway_from_discovery_source(effective_provider)
         if provider_derived is not None:
             return provider_derived
+        return effective_provider_raw
 
     explicit_gateway = _env_value(environ, "SYNLYNK_GATEWAY")
     if explicit_gateway:
@@ -265,6 +302,8 @@ def resolve_target_key(
     *,
     discovery_source: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    gateway_profile: Optional[str] = None,
+    profile_name: Optional[str] = None,
 ) -> tuple[str, str, str]:
     """Resolve the canonical ``(harness, gateway, model)`` target key."""
     model_id, _, _ = _extract_model_meta(model)
@@ -274,6 +313,8 @@ def resolve_target_key(
         env,
         discovery_source=discovery_source,
         conn=conn,
+        gateway_profile=gateway_profile,
+        profile_name=profile_name,
     )
     return target_key(harness, gateway, model_id)
 

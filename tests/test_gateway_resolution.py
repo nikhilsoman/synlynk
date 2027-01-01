@@ -186,3 +186,63 @@ def test_two_gateways_serving_one_model_yield_two_distinct_target_keys():
     assert key_native == ("claude", "native", "claude-sonnet-5")
     assert key_openrouter == ("openrouter", "openrouter", "claude-sonnet-5")
     assert key_native != key_openrouter
+
+
+def test_explicit_gateway_profile_yields_profile_identity():
+    assert (
+        resolve_gateway("codex", "alias-small", {}, gateway_profile="primary")
+        == "primary"
+    )
+    assert resolve_target_key(
+        "codex", "alias-small", {}, gateway_profile="primary"
+    ) == ("codex", "primary", "alias-small")
+
+
+def test_gateway_profile_identity_beats_shared_api_root():
+    shared_env = {"OPENAI_BASE_URL": "http://gateway.local:8000/v1"}
+    key_a = resolve_target_key(
+        "codex", "alias-small", shared_env, gateway_profile="primary"
+    )
+    key_b = resolve_target_key(
+        "codex", "alias-small", shared_env, gateway_profile="secondary"
+    )
+    assert key_a == ("codex", "primary", "alias-small")
+    assert key_b == ("codex", "secondary", "alias-small")
+    assert key_a != key_b
+
+
+def test_provider_carrying_profile_name_beats_endpoint_heuristic():
+    env = {"OPENAI_BASE_URL": "http://gateway.local:8000/v1"}
+    assert (
+        resolve_gateway(
+            "codex", {"model_id": "alias-small", "provider": "primary"}, env
+        )
+        == "primary"
+    )
+    assert resolve_target_key(
+        "codex", {"model_id": "alias-small", "provider": "primary"}, env
+    ) == ("codex", "primary", "alias-small")
+
+
+def test_profile_identity_preserved_for_native_catalog_model():
+    # ``gpt-6.2-sol`` ships in the native Codex catalog; explicit profile
+    # provenance must still attribute telemetry to the workspace profile.
+    assert (
+        resolve_gateway(
+            "codex", {"model_id": "gpt-6.2-sol", "provider": "primary"}, {}
+        )
+        == "primary"
+    )
+    assert resolve_target_key(
+        "codex", {"model_id": "gpt-6.2-sol", "provider": "primary"}, {}
+    ) == ("codex", "primary", "gpt-6.2-sol")
+
+
+def test_model_mapping_gateway_profile_key_beats_endpoint_heuristic():
+    env = {"OPENAI_BASE_URL": "http://gateway.local:8000/v1"}
+    assert (
+        resolve_gateway(
+            "codex", {"model_id": "alias-small", "gateway_profile": "primary"}, env
+        )
+        == "primary"
+    )
