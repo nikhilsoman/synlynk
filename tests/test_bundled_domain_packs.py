@@ -28,6 +28,12 @@ def _raw_pack(domain_id: str) -> dict:
     raise AssertionError(f"no bundled pack file for {domain_id}")
 
 
+def test_required_domain_packs_are_bundled():
+    ids = set(_bundled_pack_ids())
+    missing = sorted({"hitchcock", "rxcc", "software"} - ids)
+    assert missing == []
+
+
 @pytest.mark.parametrize("domain_id", _bundled_pack_ids())
 def test_bundled_pack_validates_and_loads(domain_id):
     pack = validate_pack_dict(_raw_pack(domain_id))
@@ -58,12 +64,27 @@ from importlib.resources import files
 
 sys.path.insert(0, sys.argv[1])
 from synlynk.domain_pack_loader import load_builtin_pack
+from synlynk.domain_pack_schema import validate_pack_dict
 
-resource = files("synlynk").joinpath("schemas", "domain-pack.schema.json")
-schema = json.loads(resource.read_text(encoding="utf-8"))
+root = files("synlynk")
+schema = json.loads(root.joinpath("schemas", "domain-pack.schema.json").read_text(encoding="utf-8"))
 assert "schema_version" in schema["required"]
+found = set(sys.argv[2:])
+missing = sorted({"hitchcock", "rxcc", "software"} - found)
+assert missing == [], missing
 for domain_id in sys.argv[2:]:
-    assert load_builtin_pack(domain_id) is not None, domain_id
+    raw = None
+    for folder in ("domain_packs", "packs"):
+        candidate = root.joinpath(folder, f"{domain_id}.json")
+        if candidate.is_file():
+            raw = json.loads(candidate.read_text(encoding="utf-8"))
+            break
+    assert raw is not None, domain_id
+    pack = validate_pack_dict(raw)
+    assert pack.domain == raw.get("domain", domain_id)
+    loaded = load_builtin_pack(domain_id)
+    assert loaded is not None, domain_id
+    assert loaded.schema_version == pack.schema_version
 """,
             str(installed), *_bundled_pack_ids(),
         ],
