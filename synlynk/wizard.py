@@ -295,6 +295,10 @@ def cmd_launch_ftue(
             return True
         if chosen is None:
             return True
+        entry = _pkg("resolve_fleet")().get(chosen["agent"])
+        if entry is not None and entry["availability"] == "unavailable":
+            print(f"  {chosen['agent']} is unavailable.")
+            return False
 
         try:
             confirmed, prompt = _launch_screen_preview(chosen, scan)

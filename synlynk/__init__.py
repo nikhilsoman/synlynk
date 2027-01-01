@@ -2028,39 +2028,15 @@ def _check_agent_functional(cli: str) -> Optional[str]:
         return None
 
 
+from synlynk.fleet import resolve_fleet as resolve_fleet
+
+
 def discover_agents(config: dict = None) -> list:
-    """Scans for installed harness CLIs and checks each is functional.
-
-    Returns list of dicts: {name, cli, version, functional, capabilities,
-    roles, discovery_path}.
-    Agents not found on disk are omitted. Agents found but failing --version
-    are included with functional=False.
-    """
-    if config is None:
-        config = load_config()
-
-    # Allow per-project overrides of discovery paths.
-    discovery_paths = AGENT_DISCOVERY_DEFAULTS.copy()
-    discovery_paths.update(config.get("agent_discovery_paths", {}))
-
-    found = []
-    for name, defaults in HARNESS_CAPABILITY_BASELINES.items():
-        path = discovery_paths.get(name)
-        if path and not os.path.exists(path):
-            continue  # config dir not present — skip entirely
-        cli = defaults["cli"]
-        version = _check_agent_functional(cli)
-        found.append({
-            "name": name,
-            "cli": cli,
-            "version": version,
-            "functional": version is not None,
-            "roles": defaults["roles"],
-            "capabilities": defaults["strengths"],
-            "non_interactive_flags": defaults["non_interactive_flags"],
-            "discovery_path": path or "",
-        })
-    return found
+    """Return discovered CLI harnesses for callers that route executable agents."""
+    return [
+        agent for agent in resolve_fleet(config).values()
+        if agent["functional"] or agent["path"]
+    ]
 
 
 def probe_all_configured_harnesses(agents: list = None) -> dict:
@@ -2503,7 +2479,11 @@ def cmd_launch(agent: str, story_id: str = None) -> None:
         print(f"Unknown agent '{agent}'. Known: {list(HARNESS_CAPABILITY_BASELINES)}")
         return
 
-    cli = HARNESS_CAPABILITY_BASELINES[agent]["cli"]
+    entry = resolve_fleet()[agent]
+    if not entry["functional"]:
+        print(f"{agent} is {entry['availability']} and has no usable interactive CLI.")
+        return
+    cli = entry["cli"]
 
     try:
         generate_context(scope="full")
@@ -3744,12 +3724,13 @@ def init(force: bool = False, agents: list = None,
         for ag in functional:
             roles = ", ".join(ag["roles"])
             print(f"    {_GREEN}✓ {ag['name']:10}{_RESET} {ag['version']}  "
+                  f"({ag.get('availability', 'installed')})  "
                   f"roles: {roles}")
     else:
         print(f"  {_YELLOW}No agents detected. Install Claude, Gemini, or Codex to route coding tasks.{_RESET}")
 
     if non_functional:
-        print(f"\n  {_DIM}Found but not configured (run --version failed):{_RESET}")
+        print(f"\n  {_DIM}Unavailable (version check failed):{_RESET}")
         for ag in non_functional:
             print(f"    {_DIM}✗ {ag['name']} — check API key / install{_RESET}")
 

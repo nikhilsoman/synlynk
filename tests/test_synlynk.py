@@ -6205,6 +6205,7 @@ def test_cmd_shell_injects_synlynk_env(project_dir, monkeypatch):
 
 def test_cmd_launch_starts_agent_interactively(project_dir, monkeypatch):
     import synlynk as sl
+    monkeypatch.setattr(sl, "_check_agent_functional", lambda cli: "claude 1.0" if cli == "claude" else None)
     launched = []
     def fake_run(cmd, **kw):
         launched.append(cmd)
@@ -6213,7 +6214,7 @@ def test_cmd_launch_starts_agent_interactively(project_dir, monkeypatch):
         return R()
     monkeypatch.setattr("subprocess.run", fake_run)
     sl.cmd_launch("claude", story_id="14")
-    assert any("claude" in str(c) for c in launched)
+    assert ["claude"] in launched
 
 
 def test_cmd_launch_unknown_agent_prints_error(project_dir, capsys):
@@ -6225,6 +6226,7 @@ def test_cmd_launch_unknown_agent_prints_error(project_dir, capsys):
 
 def test_cmd_launch_generates_agent_context(project_dir, monkeypatch):
     import synlynk as sl
+    monkeypatch.setattr(sl, "_check_agent_functional", lambda cli: "claude 1.0" if cli == "claude" else None)
     monkeypatch.setattr("subprocess.run", lambda *a, **kw: type("R", (), {"returncode": 0})())
     sl.cmd_launch("claude", story_id="5")
     assert os.path.exists(".synlynk/context-claude.md")
