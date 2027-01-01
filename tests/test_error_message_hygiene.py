@@ -3,6 +3,7 @@ import argparse
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 import synlynk.cli as cli_mod
 from synlynk.taxonomy import COMMAND_TAXONOMY
@@ -65,8 +66,11 @@ def test_cost_session_empty_state_omits_report_hint(tmp_path):
     env = os.environ.copy()
     env["HOME"] = str(tmp_path)
     env["USERPROFILE"] = str(tmp_path)
-    env.pop("SYNLYNK_STATE_DB_PATH", None)
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parents[1])
+    env["SYNLYNK_STATE_DB_PATH"] = str(tmp_path / "state.db")
+    env.pop("SYNLYNK_ALLOW_CWD_FALLBACK", None)
     env.pop("SYNLYNK_ALLOW_SHARED_STATE_DB", None)
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, env=env, check=True)
     result = subprocess.run(
         [sys.executable, "-m", "synlynk", "cost", "session"],
         capture_output=True,
@@ -76,7 +80,7 @@ def test_cost_session_empty_state_omits_report_hint(tmp_path):
         env=env,
     )
 
-    assert "no captured session" in result.stdout
+    assert "no captured session" in result.stdout, result.stderr
     assert "report --last" not in result.stderr
     assert "report --last" not in result.stdout
 
