@@ -1941,6 +1941,14 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "sweep", help="Run one autonomous sweep pass over ready stories"
     )
     sweep_parser.add_argument("--assignee", default="nikhilsoman")
+    sweep_parser.add_argument(
+        "--patch-slot", nargs="+", type=int, metavar="ISSUE",
+        help="Preview a patch slot for the supplied Maintainer combined ticket numbers",
+    )
+    sweep_parser.add_argument(
+        "--observe-patch-slot", action="store_true",
+        help="Report the patch slot in observe mode (requires --patch-slot)",
+    )
     tpm_subparsers.add_parser("wake", help="Raw GitHub-issue intake, triage, ambiguity routing (durable wake cycle)")
 
     score_parser = subparsers.add_parser("score", help="Manage capability scores")
@@ -4065,8 +4073,21 @@ def _dispatch_command(argv=None) -> None:
 
         cmd_pm_wake()
     elif args.command == "tpm" and args.tpm_command == "sweep":
-        from synlynk.tpm_sweep import run_sweep_pass
+        from synlynk.tpm_sweep import preview_patch_slot, run_sweep_pass
 
+        if args.patch_slot is not None:
+            if any(number <= 0 for number in args.patch_slot):
+                parser.error("--patch-slot requires positive issue numbers")
+            mode = "observe" if args.observe_patch_slot else "dry_run"
+            slot = preview_patch_slot(args.patch_slot, mode=mode)
+            if slot is None:
+                print("Patch slot unavailable. VERSION must contain a stable X.Y.Z version.")
+            else:
+                issues = ", ".join(f"#{number}" for number in slot["issue_numbers"])
+                print(f"Patch slot ({mode}): {slot['release_version']} for {issues}")
+            return
+        if args.observe_patch_slot:
+            parser.error("--observe-patch-slot requires --patch-slot")
         summary = run_sweep_pass(assignee=args.assignee)
         print(
             f"sweep pass: {summary['advanced']} advanced, "
