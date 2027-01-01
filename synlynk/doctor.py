@@ -2260,10 +2260,15 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
 
     Returns exit code: 0 if all checks ok/warn, 1 if any check fails.
     """
-    if args is not None and getattr(args, "gateway_smoke", None) is not None:
+    # Only an explicit profile name selects the smoke test. Other doctor
+    # callers (including MagicMock args, which invent every attribute) must
+    # keep the existing checks and return code. Unset or non-string values
+    # are ignored so this check stays opt-in.
+    gateway_profile = getattr(args, "gateway_smoke", None) if args is not None else None
+    if isinstance(gateway_profile, str) and gateway_profile.strip():
         from synlynk.gateway_smoke import check_gateway
 
-        return check_gateway(_pkg("load_config")(), args.gateway_smoke)
+        return check_gateway(_pkg("load_config")(), gateway_profile)
     if args is not None and getattr(args, "fix", None) == "roadmap":
         repair_roadmap_merge_parity()
         return 0
