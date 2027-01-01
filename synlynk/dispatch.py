@@ -636,6 +636,14 @@ def _resolve_dispatch_agent(
         from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
         router = LiveQueryRouter()
         fallback = router.select(eligible, task_type, db)
+        try:
+            from synlynk.target_selector import record_observe_decision
+
+            record_observe_decision(db, task_type, eligible, fallback)
+        except Exception:
+            logging.getLogger(__name__).debug(
+                "routing observe log skipped", exc_info=True
+            )
         if (
             router.last_selection.get("sub_floor")
             and (requires_gh_write or task_type in SUB_FLOOR_GUARDED_TASK_TYPES)
