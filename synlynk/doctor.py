@@ -2353,7 +2353,12 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     agent_filter = getattr(args, "agent", None) if args is not None else None
     health_failed = _print_health_check_report(HEALTH_CHECKS)
     nested_state_dbs = find_nested_product_state_dbs(".")
-    if not agent_filter and getattr(args, "live_probe", False) is not True and _workspace_is_fresh():
+    if (
+        not agent_filter
+        and getattr(args, "live_probe", False) is not True
+        and os.path.isfile(".synlynk/workspace.json")
+        and _workspace_is_fresh()
+    ):
         for path in nested_state_dbs:
             print(f"  ✗  nested product state.db: {path}")
         print("  Fleet probes are available with 'synlynk doctor --live-probe'.")
