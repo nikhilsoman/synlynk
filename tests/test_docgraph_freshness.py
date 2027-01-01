@@ -6,6 +6,8 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import pytest
+
 from synlynk.docgraph import (
     DEFAULT_DOCGRAPH_MAX_AGE_DAYS,
     DEFAULT_DOCGRAPH_MAX_COMMITS,
@@ -140,6 +142,39 @@ def test_nonfinite_config_thresholds_fall_back_to_defaults(tmp_path):
     age, commits = docgraph_thresholds(str(tmp_path))
     assert age == DEFAULT_DOCGRAPH_MAX_AGE_DAYS
     assert commits == DEFAULT_DOCGRAPH_MAX_COMMITS
+
+
+@pytest.mark.parametrize(
+    "field,raw_value",
+    [
+        ("docgraph_max_age_days", "1e999"),
+        ("docgraph_max_commits", "1e999"),
+        ("docgraph_max_age_days", "1" + "0" * 400),
+        ("docgraph_max_commits", "1" + "0" * 400),
+    ],
+    ids=["age-1e999", "commits-1e999", "age-10e400", "commits-10e400"],
+)
+def test_oversized_and_nonfinite_thresholds_fall_back_in_non_git_freshness(
+    tmp_path, field, raw_value
+):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "note.md").write_text("# Note\n", encoding="utf-8")
+    build_docgraph(str(tmp_path))
+
+    config = tmp_path / ".synlynk" / "config.json"
+    config.write_text(f'{{"{field}": {raw_value}}}\n', encoding="utf-8")
+
+    age, commits = docgraph_thresholds(str(tmp_path))
+    assert age == DEFAULT_DOCGRAPH_MAX_AGE_DAYS
+    assert commits == DEFAULT_DOCGRAPH_MAX_COMMITS
+
+    report = assess_docgraph_freshness(str(tmp_path))
+    assert report["status"] == "ok"
+    assert report["stale"] is False
+    assert report["commit_distance"] is None
+    assert report["max_age_days"] == DEFAULT_DOCGRAPH_MAX_AGE_DAYS
+    assert report["max_commits"] == DEFAULT_DOCGRAPH_MAX_COMMITS
 
 
 def test_fresh_non_git_sidecar_stays_fresh_across_two_checks(tmp_path):

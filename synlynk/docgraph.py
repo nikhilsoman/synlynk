@@ -368,12 +368,12 @@ def build_docgraph(repo_root: str, output_path: Optional[str] = None) -> DocGrap
 def _finite_float(value: Any) -> Optional[float]:
     """Return a finite float, or None for non-numeric and non-finite values.
 
-    ``1e999`` is valid JSON and decodes to infinity; ``int()`` then raises
-    ``OverflowError``, which is not a ``ValueError``.
+    ``1e999`` decodes to infinity and oversized JSON integers (e.g. ``10**400``)
+    raise ``OverflowError`` in ``float()``.
     """
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     if not math.isfinite(number):
         return None
