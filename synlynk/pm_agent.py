@@ -208,7 +208,8 @@ def _invoke_headless_claude(prompt: str) -> dict:
     }
 
 
-def cmd_pm_sweep(dry_run: bool = False, radar: bool = False):
+def cmd_pm_sweep(dry_run: bool = False, radar: bool = False, *,
+                 story_id: str | None = None, estimate_usd: float | None = None):
     config = _load_config()
     prompt = _compose_prompt(config)
 
@@ -222,14 +223,12 @@ def cmd_pm_sweep(dry_run: bool = False, radar: bool = False):
         print(prompt)
         return None
 
-    from synlynk.pm_sweep_guard import evaluate_pre_spawn, load_workspace_guard
+    from synlynk.pm_sweep_guard import evaluate_workspace_pre_spawn
 
-    verdict = evaluate_pre_spawn(
-        None,
-        story_id=None,
-        estimate_usd=3.0,
+    verdict = evaluate_workspace_pre_spawn(
+        story_id=story_id or os.environ.get("SYNLYNK_STORY_ID"),
+        estimate_usd=estimate_usd,
         sweep_role="pm",
-        config=load_workspace_guard(),
     )
     if verdict["decision"] == "refuse":
         print(

@@ -10,7 +10,10 @@ concurrent jobs for the sweep role.
 from __future__ import annotations
 
 import json
+import math
 import os
+import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 
 MODE_OBSERVE = "observe"
@@ -73,6 +76,8 @@ def _reasons(conn, cfg, *, story_id, estimate_usd, sweep_role, active_jobs,
              already_claimed, now):
     reasons = []
     estimate = float(estimate_usd)
+    if not math.isfinite(estimate) or estimate < 0:
+        return ["cost_unavailable"]
     if estimate > float(cfg["max_cost_per_job_usd"]):
         reasons.append("per_job_cost_cap")
 
@@ -194,3 +199,24 @@ def evaluate_pre_spawn(conn, *, story_id, estimate_usd, sweep_role="pm",
     if spawn is not None and not blocks:
         result["spawn_result"] = spawn() if callable(spawn) else spawn
     return result
+
+
+def evaluate_workspace_pre_spawn(conn=None, *, story_id, estimate_usd=None, sweep_role):
+    """Use the supplied ledger or open the workspace ledger read-only."""
+    from synlynk import _get_db
+
+    config = load_workspace_guard()
+    inputs = {
+        "story_id": story_id,
+        "estimate_usd": config["max_cost_per_job_usd"] if estimate_usd is None else estimate_usd,
+        "sweep_role": sweep_role,
+        "config": config,
+    }
+    if config["enabled"] and conn is None:
+        try:
+            ledger = _get_db(read_only=True)
+        except (OSError, sqlite3.Error):
+            return evaluate_pre_spawn(None, **inputs)
+        with closing(ledger):
+            return evaluate_pre_spawn(ledger, **inputs)
+    return evaluate_pre_spawn(conn, **inputs)
