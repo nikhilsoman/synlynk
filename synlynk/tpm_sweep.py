@@ -269,6 +269,40 @@ def route_ready_story(story: dict, harness: str, task_type: str, *,
     stories decline pre-admission and let ``dispatch_agent``'s own
     ``gate_dispatch`` call admit them under ``purpose="review"`` instead.
     """
+    from synlynk.pm_sweep_guard import evaluate_pre_spawn, load_workspace_guard
+
+    guard_cfg = load_workspace_guard()
+    guard_conn = conn
+    opened = False
+    if guard_cfg.get("enabled") and guard_conn is None:
+        from synlynk import _get_db
+        guard_conn = _get_db()
+        opened = True
+    try:
+        guard = evaluate_pre_spawn(
+            guard_conn,
+            story_id=story.get("story_id"),
+            estimate_usd=3.0,
+            sweep_role="tpm",
+            config=guard_cfg,
+        )
+    finally:
+        if opened:
+            guard_conn.close()
+    if guard["decision"] == "refuse":
+        logger.warning(
+            "sweep guard %s for %s: %s",
+            guard["mode"], story.get("story_id"), ",".join(guard["reasons"]),
+        )
+    if guard["blocks_spawn"]:
+        return {
+            "admitted": False,
+            "queued": False,
+            "spawned": False,
+            "admission": None,
+            "refused": guard["reasons"],
+        }
+
     if task_type == "review":
         result = dispatch_agent(
             harness,

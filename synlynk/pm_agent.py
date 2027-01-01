@@ -222,6 +222,23 @@ def cmd_pm_sweep(dry_run: bool = False, radar: bool = False):
         print(prompt)
         return None
 
+    from synlynk.pm_sweep_guard import evaluate_pre_spawn, load_workspace_guard
+
+    verdict = evaluate_pre_spawn(
+        None,
+        story_id=None,
+        estimate_usd=3.0,
+        sweep_role="pm",
+        config=load_workspace_guard(),
+    )
+    if verdict["decision"] == "refuse":
+        print(
+            f"pm sweep guard: {verdict['mode']} {','.join(verdict['reasons'])}",
+            file=sys.stderr,
+        )
+    if verdict["blocks_spawn"]:
+        return {"refused": True, "reasons": verdict["reasons"]}
+
     result = _invoke_headless_claude(prompt)
     if result["returncode"] != 0:
         print(
