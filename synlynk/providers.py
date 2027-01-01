@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import time
@@ -125,7 +126,7 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
                     headers.pop("Authorization", None)
                 url = target
                 continue
-            except (OSError, TimeoutError, urllib.error.URLError, ValueError):
+            except (OSError, TimeoutError, urllib.error.URLError, ValueError, http.client.HTTPException):
                 return []
             try:
                 payload = json.loads(raw.decode("utf-8"))
@@ -184,29 +185,38 @@ _READ_CHUNK = 8192
 def _read_bounded(response, deadline):
     """Read the body in chunks, stopping when the shared deadline has passed.
 
-    A chunk that finishes at or after the deadline is discarded so a late
-    body cannot become model results.
+    Uses single-syscall ``read1`` when available and resets socket timeouts
+    (including ``response.fp.raw._sock``) to the remaining budget before each
+    read so trickling or stalled peers return promptly at the deadline.
     """
     chunks = []
+    reader = getattr(response, "read1", None)
+    if not callable(reader):
+        reader = response.read
+    fp = getattr(response, "fp", None)
+    raw = getattr(fp, "raw", None)
+    timeout_targets = (
+        response,
+        fp,
+        raw,
+        getattr(raw, "_sock", None),
+        getattr(response, "_sock", None),
+    )
     while True:
-        if time.monotonic() >= deadline:
-            return None
         remaining = deadline - time.monotonic()
-        for candidate in (
-            response,
-            getattr(response, "fp", None),
-            getattr(getattr(response, "fp", None), "raw", None),
-        ):
+        if remaining <= 0:
+            return None
+        for candidate in timeout_targets:
             setter = getattr(candidate, "settimeout", None)
-            if setter is None:
+            if not callable(setter):
                 continue
             try:
                 setter(remaining)
             except (OSError, TypeError):
                 continue
         try:
-            chunk = response.read(_READ_CHUNK)
-        except (OSError, TimeoutError, ValueError):
+            chunk = reader(_READ_CHUNK)
+        except (OSError, TimeoutError, ValueError, http.client.HTTPException):
             return None
         if time.monotonic() >= deadline:
             return None

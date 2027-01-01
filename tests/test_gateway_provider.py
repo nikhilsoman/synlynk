@@ -326,3 +326,76 @@ def test_probe_rejects_malformed_redirect_location(monkeypatch, location):
     rendered = repr(provider)
     assert marker not in rendered
     assert location not in rendered
+
+
+def _run_socketpair_probe(monkeypatch, server_fn, *, initial_socket_timeout=None, probe_timeout=0.15):
+    import http.client
+    import socket
+    import threading
+    import time
+
+    client_sock, server_sock = socket.socketpair()
+    stop = threading.Event()
+    peer = threading.Thread(target=server_fn, args=(server_sock, stop), daemon=True)
+    peer.start()
+
+    def open_real_http_response(request, timeout):
+        client_sock.settimeout(
+            timeout if initial_socket_timeout is None else initial_socket_timeout
+        )
+        response = http.client.HTTPResponse(client_sock)
+        response.begin()
+        return response
+
+    monkeypatch.setattr("synlynk.providers._open_request", open_real_http_response)
+    try:
+        started = time.monotonic()
+        specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models(timeout=probe_timeout)
+        elapsed = time.monotonic() - started
+    finally:
+        stop.set()
+        client_sock.close()
+        peer.join(timeout=1.0)
+    return specs, elapsed
+
+
+def test_probe_aborts_slow_streaming_body_promptly(monkeypatch):
+    """A real HTTPResponse trickling bytes past the deadline returns promptly."""
+    payload = b'{"data":[{"id":"slow-model"}]}'
+
+    def trickle(server_sock, stop):
+        try:
+            server_sock.sendall(
+                f"HTTP/1.1 200 OK\r\nContent-Length: {len(payload)}\r\n\r\n".encode("ascii")
+            )
+            for idx in range(len(payload)):
+                if stop.wait(0.03):
+                    break
+                server_sock.sendall(payload[idx : idx + 1])
+        except OSError:
+            pass
+        finally:
+            server_sock.close()
+
+    specs, elapsed = _run_socketpair_probe(monkeypatch, trickle)
+    assert specs == []
+    assert elapsed < 0.4
+
+
+def test_probe_updates_http_response_socket_timeout_to_remaining_budget(monkeypatch):
+    """_read_bounded tightens the underlying HTTPResponse socket timeout."""
+
+    def stall_after_headers(server_sock, stop):
+        try:
+            server_sock.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 30\r\n\r\n")
+            stop.wait(2.0)
+        except OSError:
+            pass
+        finally:
+            server_sock.close()
+
+    specs, elapsed = _run_socketpair_probe(
+        monkeypatch, stall_after_headers, initial_socket_timeout=2.0,
+    )
+    assert specs == []
+    assert elapsed < 0.4
