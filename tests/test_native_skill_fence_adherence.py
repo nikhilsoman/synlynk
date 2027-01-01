@@ -40,3 +40,44 @@ def test_non_codex_adherence_fails_soft():
         assert result["ok"] is True
         assert result["soft"] is True
         assert result["harness"] == harness
+
+
+def test_codex_rejects_markerless_and_reversed_fence():
+    prose_lines = [
+        line for line in managed_fence_text().splitlines() if not line.startswith("<!--")
+    ]
+    markerless_in_order = "\n".join(prose_lines)
+    markerless_reversed = "\n".join(reversed(prose_lines))
+
+    for malformed in (markerless_in_order, markerless_reversed):
+        codex = adherence_check("codex", malformed)
+        assert codex["ok"] is False
+        assert codex["soft"] is False
+        assert codex["missing"]
+
+        for harness in ("claude", "agy", "grok", "local"):
+            soft_result = adherence_check(harness, malformed)
+            assert soft_result["ok"] is True
+            assert soft_result["soft"] is True
+            assert soft_result["missing"]
+
+
+def test_codex_rejects_reordered_or_noncontiguous_marked_fence():
+    lines = managed_fence_text().splitlines()
+    start_marker, body, end_marker = lines[0], lines[1:-1], lines[-1]
+
+    reversed_inside_markers = "\n".join([start_marker, *reversed(body), end_marker])
+    noncontiguous_inside_markers = "\n".join([start_marker, body[0], "interleaved line", *body[1:], end_marker])
+    missing_end_marker = "\n".join([start_marker, *body])
+
+    for malformed in (reversed_inside_markers, noncontiguous_inside_markers, missing_end_marker):
+        codex = adherence_check("codex", malformed)
+        assert codex["ok"] is False
+        assert codex["soft"] is False
+        assert codex["missing"]
+
+        for harness in ("claude", "agy", "grok", "local"):
+            soft_result = adherence_check(harness, malformed)
+            assert soft_result["ok"] is True
+            assert soft_result["soft"] is True
+            assert soft_result["missing"]

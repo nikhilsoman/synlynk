@@ -26,14 +26,27 @@ def managed_fence_text() -> str:
 
 
 def adherence_check(harness: str, text: str) -> dict:
-    """Check whether ``text`` follows the managed fence.
+    """Check whether ``text`` contains the complete managed fence block.
 
-    ``codex`` fails when any required line is absent. Every other harness
-    stays ``ok`` and sets ``soft`` when the fence is incomplete.
+    ``codex`` fails unless the entire managed block (including boundary markers)
+    appears contiguously and in sequence. Every other harness stays ``ok`` and
+    sets ``soft`` when the block is absent or malformed.
     """
     card = managed_fence_text()
-    required = [line for line in card.splitlines() if line and not line.startswith("<!--")]
-    missing = [line for line in required if line not in (text or "")]
+    required = card.splitlines()
+    lines = (text or "").splitlines()
+    block_len = len(required)
+    matched = any(
+        lines[idx : idx + block_len] == required
+        for idx in range(len(lines) - block_len + 1)
+    )
+    if matched:
+        missing: list[str] = []
+    else:
+        present = set(lines)
+        missing = [line for line in required if line not in present]
+        if not missing:
+            missing = [card.rstrip("\n")]
     if harness == "codex":
         return {"ok": not missing, "soft": False, "missing": missing, "harness": harness}
     return {"ok": True, "soft": bool(missing), "missing": missing, "harness": harness}
