@@ -309,6 +309,23 @@ def _run_daily_label_eval_pass(conn=None, *, window="7d", now=None) -> None:
         owned.close()
 
 
+def _run_eval_collect_pass(conn=None) -> None:
+    """Materialize continuous-eval trace events idempotently on the daemon tick."""
+    from synlynk.evals.collect import collect_trace
+
+    if conn is not None:
+        collect_trace(conn)
+        return
+
+    from synlynk import _get_db
+
+    owned = _get_db()
+    try:
+        collect_trace(owned)
+    finally:
+        owned.close()
+
+
 def _poll_proposal_comments_pass(conn=None) -> None:
     from synlynk.tpm_sweep import poll_and_process_proposal_comments
 
@@ -334,6 +351,7 @@ def _autonomy_pass(conn=None) -> None:
         ("maintainer_triage", lambda: _run_maintainer_triage_pass()),
         ("proposal_comments", lambda: _poll_proposal_comments_pass(conn=conn)),
         ("daily_label_eval", lambda: _run_daily_label_eval_pass(conn=conn)),
+        ("eval_collect", lambda: _run_eval_collect_pass(conn=conn)),
     ):
         try:
             stage_fn()

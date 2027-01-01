@@ -118,3 +118,12 @@ Integrating the Harness² model establishes the theoretical framework for:
 - **v0.26.1:** Unifying Charter Schemas, enforcing Superpowers skill contracts, and activating the Maintainer triage loop.
 - **v0.26.2:** Fully automating the Maintainer *Probe* cycle with ephemeral scratch worktree execution.
 - **v0.27.0+ (Epic #2547):** Autonomous Recursive Self-Improvement (RSI) across agent prompts, routing policies, and harness adapters.
+
+---
+
+## 6. Continuous Eval Layer (Join of $T_{trk}$ and $V_{har}$)
+
+The Phase 1 continuous-eval framework (`synlynk/evals/`) joins telemetry ($T_{trk}$) and verification ($V_{har}$) into an observe-only story trajectory (`eval_stage_event`, `eval_change_event`), deterministic graders, rolling-window monitors (`eval_finding`), per-role cycle ledgers (`rsi_evaluations`), metric-health checks, and advisory promotion reports. Operational tables remain strictly read-only.
+
+- **Design Spec:** [Continuous Eval Framework: Trajectory, Autonomy, and Promotion Evidence](../superpowers/specs/2026-12-16-continuous-eval-framework-design.md)
+- **Phase 1 Plan:** [Continuous Eval Framework Phase 1: Implementation Plan](../superpowers/plans/2026-12-29-continuous-eval-framework-phase1.md)

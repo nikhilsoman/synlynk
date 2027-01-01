@@ -1813,6 +1813,62 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         help="Output machine-readable JSON",
     )
 
+    eval_collect_p = eval_sub.add_parser(
+        "collect",
+        help="Materialize operational rows into eval_stage_event / eval_change_event",
+    )
+    eval_collect_p.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Output machine-readable JSON",
+    )
+
+    eval_report_p = eval_sub.add_parser(
+        "report",
+        help="Print observe-only dwell, loop, and autonomy metrics",
+    )
+    eval_report_p.add_argument(
+        "--story", default=None, dest="story_id",
+        help="Filter report to a single story ID",
+    )
+    eval_report_p.add_argument(
+        "--window", default="28d", choices=["7d", "28d"],
+        help="Rolling window to report over (default: 28d)",
+    )
+    eval_report_p.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Output machine-readable JSON",
+    )
+
+    eval_promo_p = eval_sub.add_parser(
+        "promotion",
+        help="Advisory promotion/demotion report for gates or roles (changes nothing)",
+    )
+    eval_promo_p.add_argument(
+        "--gate", default=None,
+        help="Evaluate a named policy gate (e.g. governs_authority, muse_shadow)",
+    )
+    eval_promo_p.add_argument(
+        "--role", default=None,
+        help="Evaluate a named sweep/agent role (e.g. pm, tpm, maintainer)",
+    )
+    eval_promo_p.add_argument(
+        "--window", default=None, choices=["7d", "14d", "28d"],
+        help="Optional reporting window override",
+    )
+    eval_promo_p.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Output machine-readable JSON",
+    )
+
+    eval_health_p = eval_sub.add_parser(
+        "health",
+        help="Check coverage, non-zero rate, and staleness of eval metrics",
+    )
+    eval_health_p.add_argument(
+        "--json", action="store_true", dest="json_output",
+        help="Output machine-readable JSON",
+    )
+
     relay_parser = subparsers.add_parser("relay", help="Relay event broker commands")
     relay_sub = relay_parser.add_subparsers(dest="relay_action")
 
@@ -4030,7 +4086,8 @@ def _dispatch_command(argv=None) -> None:
                      json_output=getattr(args, "json_output", False),
                      verify=getattr(args, "verify", False))
     elif args.command == "eval":
-        if getattr(args, "eval_cmd", None) == "labels":
+        eval_cmd = getattr(args, "eval_cmd", None)
+        if eval_cmd == "labels":
             from synlynk.db import _get_db
             from synlynk.label_eval import cmd_eval_labels
             eval_conn = _get_db()
@@ -4041,6 +4098,42 @@ def _dispatch_command(argv=None) -> None:
                     record=getattr(args, "record", False),
                     json_output=getattr(args, "json_output", False),
                 ))
+            finally:
+                eval_conn.close()
+        if eval_cmd in {"collect", "report", "promotion", "health"}:
+            from synlynk import _get_db
+            from synlynk.evals.cli import (
+                cmd_eval_collect,
+                cmd_eval_health,
+                cmd_eval_promotion,
+                cmd_eval_report,
+            )
+
+            eval_conn = _get_db()
+            try:
+                json_out = getattr(args, "json_output", False)
+                if eval_cmd == "collect":
+                    rc = cmd_eval_collect(eval_conn, json_output=json_out)
+                elif eval_cmd == "report":
+                    rc = cmd_eval_report(
+                        eval_conn,
+                        story_id=getattr(args, "story_id", None),
+                        window=getattr(args, "window", "28d"),
+                        json_output=json_out,
+                    )
+                elif eval_cmd == "promotion":
+                    rc = cmd_eval_promotion(
+                        eval_conn,
+                        gate=getattr(args, "gate", None),
+                        role=getattr(args, "role", None),
+                        window=getattr(args, "window", None),
+                        json_output=json_out,
+                    )
+                else:
+                    rc = cmd_eval_health(eval_conn, json_output=json_out)
+                if rc:
+                    raise SystemExit(rc)
+                return
             finally:
                 eval_conn.close()
         parser.parse_args(["eval", "--help"])
