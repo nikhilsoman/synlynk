@@ -150,6 +150,28 @@ synlynk dispatch agy --as-agent dev \
 
 Dispatch task text must be non-empty. Every job is associated with an isolated worktree and emits a receipt marker so delivery can be audited. See the [safe caller construction guide](docs/reference/safe-caller-construction.md) before building task text programmatically.
 
+## Gateway profiles
+
+The GA path for harness routing is `gateway_profiles` in the workspace config. A profile stores portable references only: environment-variable names and a model alias.
+
+```json
+{
+  "gateway_profiles": {
+    "primary": {
+      "base_url_env": "GATEWAY_BASE_URL",
+      "model": "alias-small",
+      "api_key_env": "GATEWAY_API_KEY"
+    }
+  }
+}
+```
+
+Omitted fields fall back to `provider_type: openai_compatible`, `harnesses: ["codex"]`, `enabled: true`, and `fallback: codex_direct` (`fail` is the strict alternative). An explicit empty `harnesses` list stays empty.
+
+With `api_key_env` set and resolved, the Codex route sends Bearer auth via `OPENAI_BASE_URL` plus `OPENAI_API_KEY`. With `api_key_env` omitted, the route is credential-free: it supplies the endpoint, clears inherited auth, and never injects a key. Other harnesses stay unsupported until their native protocol and auth are verified.
+
+The `/models` catalog check is advisory with its own short deadline and never decides the smoke verdict. Discovery keeps unpriced gateway models with missing rates and excludes them from pricing-dependent routing. The legacy OpenRouter entry in `.synlynk/registry.json` is a separate registry path and is not part of `gateway_profiles`.
+
 ## Documentation
 
 - [Documentation hub](docs/README.md)
