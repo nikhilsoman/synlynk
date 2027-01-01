@@ -990,6 +990,14 @@ def cmd_models_show(model_id: str, json_output: bool = False) -> dict[str, Any] 
     return row
 
 
+_RESERVED_GATEWAY_PROVIDERS = frozenset({"native"})
+
+
+def _is_reserved_gateway_provider(name: object) -> bool:
+    """Return True when ``name`` collides with the native discovery provider."""
+    return isinstance(name, str) and name.strip().lower() in _RESERVED_GATEWAY_PROVIDERS
+
+
 def _active_gateway_profiles() -> dict[str, dict]:
     """Return workspace gateway profiles, tolerating absent or bad config."""
     try:
@@ -1009,11 +1017,14 @@ def _active_gateway_profiles() -> dict[str, dict]:
 def iter_configured_gateway_providers() -> tuple[str, ...]:
     """Return enabled workspace gateway profiles the discovery pass queries.
 
-    Disabled profiles are skipped. An empty tuple is a no-op, not a failure.
+    Disabled profiles and the reserved ``native`` provider name are skipped.
+    An empty tuple is a no-op, not a failure.
     """
     profiles = _active_gateway_profiles()
     return tuple(sorted(
-        name for name, profile in profiles.items() if profile.get("enabled") is not False
+        name
+        for name, profile in profiles.items()
+        if profile.get("enabled") is not False and not _is_reserved_gateway_provider(name)
     ))
 
 
@@ -1025,6 +1036,8 @@ def probe_gateway_provider(provider: str) -> list[ModelSpec]:
     an empty list so the caller preserves last-good rows. One spec is
     emitted per effective harness and accepted model id.
     """
+    if _is_reserved_gateway_provider(provider):
+        return []
     from synlynk.providers import resolve_gateway_profile
 
     try:
@@ -1407,6 +1420,8 @@ def run_model_catalog_discovery(conn) -> list[dict[str, Any]]:
         rows.extend(discovered)
 
     for provider in iter_configured_gateway_providers():
+        if _is_reserved_gateway_provider(provider):
+            continue
         specs = probe_gateway_provider(provider)
         if not specs:
             # Empty, malformed, unreachable, or unconfigured: preserve

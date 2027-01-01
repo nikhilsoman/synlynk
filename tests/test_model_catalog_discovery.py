@@ -628,3 +628,69 @@ def test_gateway_id_matching_priced_native_model_keeps_null_rates(monkeypatch):
     assert stored["rate_input_per_mtok"] is None
     assert stored["rate_source"] is None
     conn.close()
+
+
+def test_gateway_profile_named_native_is_reserved_and_preserves_native_rows(monkeypatch):
+    _only(monkeypatch, "codex")
+    native_priced = ModelSpec(
+        "gpt-6.1-terra", "gpt-6", "codex",
+        rates=RateCard(input_per_1k=0.003, output_per_1k=0.015),
+    )
+    native_absent = ModelSpec(
+        "gpt-6.2-sol", "gpt-6", "codex",
+        rates=RateCard(input_per_1k=0.005, output_per_1k=0.025),
+    )
+    monkeypatch.setattr("synlynk.models.BUILTIN_MODEL_CATALOG", (native_priced, native_absent))
+    _gateway_workspace(monkeypatch, {
+        "native": {"base_url_env": "GW_ROOT", "model": "gw-model"},
+        "Native": {"base_url_env": "GW_ROOT", "model": "gw-model"},
+        " native ": {"base_url_env": "GW_ROOT", "model": "gw-model"},
+        "gw": {"base_url_env": "GW2_ROOT", "model": "gw-model"},
+    })
+    _gateway_env(monkeypatch, {
+        "GW_ROOT": "https://192.0.2.1/v1",
+        "GW2_ROOT": "https://192.0.2.2/v1",
+    })
+    requested_urls = []
+
+    def handler(request, timeout):
+        requested_urls.append(request.full_url)
+        return _gateway_ok_body(["gpt-6.1-terra", "gateway-only-model"])
+
+    _mock_gateway_transport(monkeypatch, handler)
+    monkeypatch.setattr("synlynk.models.probe_cli_harness", lambda *a, **k: [])
+    conn = _conn()
+    from synlynk.models import (
+        iter_configured_gateway_providers,
+        probe_gateway_provider,
+        run_model_catalog_discovery,
+    )
+
+    assert iter_configured_gateway_providers() == ("gw",)
+    assert probe_gateway_provider("native") == []
+    assert requested_urls == []
+
+    rows = run_model_catalog_discovery(conn)
+    assert requested_urls == ["https://192.0.2.2/v1/models"]
+
+    kept_matching = _row(conn, "codex", "gpt-6.1-terra", provider="native")
+    assert kept_matching["status"] == "active"
+    assert kept_matching["discovery_source"] == "curated_fallback"
+    assert kept_matching["rate_source"] == "curated_fallback"
+    assert kept_matching["rate_input_per_mtok"] == 3.0
+    assert kept_matching["rate_output_per_mtok"] == 15.0
+
+    kept_absent = _row(conn, "codex", "gpt-6.2-sol", provider="native")
+    assert kept_absent["status"] == "active"
+    assert kept_absent["discovery_source"] == "curated_fallback"
+
+    gateway_only_as_native = conn.execute(
+        "SELECT 1 FROM harness_models WHERE harness_name='codex' AND model_id='gateway-only-model' AND provider='native'"
+    ).fetchone()
+    assert gateway_only_as_native is None
+
+    gw_row = _row(conn, "codex", "gateway-only-model", provider="gw")
+    assert gw_row["status"] == "active"
+    assert gw_row["discovery_source"] == "provider_api"
+    assert any(r["provider"] == "gw" and r["model_id"] == "gateway-only-model" for r in rows)
+    conn.close()
