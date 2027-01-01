@@ -47,7 +47,10 @@ Versioning follows <a href="https://semver.org/spec/v2.0.0.html">Semantic Versio
 <h2><a href="https://github.com/nikhilsoman/synlynk/compare/v0.3.0...HEAD">Unreleased</a></h2>
 <div class="changelog-version-header"><span class="changelog-version">vv0.41.8</span><span class="changelog-date">2027-01-01</span></div>
 <p>Go from a version-pinned install to your first governed commit with a runnable quickstart, better project detection, and clearer diagnostics.</p>
+<p>Discover model IDs from OpenAI-compatible gateways and see when the documentation graph is stale against the current checkout.</p>
 <h3 class="tag-added">Added</h3>
+- feat(docgraph): freshness check against HEAD (#6466)
+- feat: probe OpenAI-compatible gateway model catalogs (#6462)
 - feat: resolve workspace gateway profiles for T19 (#6461)
 - feat(config): validate portable gateway profiles (#6460)
 - feat(scheduler): observe-only routing decision log (T6 slice, gh:#6184) (#6454)
@@ -84,6 +87,7 @@ Versioning follows <a href="https://semver.org/spec/v2.0.0.html">Semantic Versio
 - fix(ci): split slow tests and stabilize sentinel compaction check (#6402)
 - fix(release): publish candidate tags with the pm role (#6390)
 <h3 class="tag-changed">Changed</h3>
+- release: prepare v0.41.8 collateral (#6464)
 - test: validate bundled domain packs from the installed wheel (#6438)
 - docs(investigations): compare GitHub App models for role identities (gh:#6424) (#6426)
 - docs: audit Agent Studio current state (#6425)
