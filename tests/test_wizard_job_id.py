@@ -21,6 +21,8 @@ def test_wizard_prints_real_job_id(capsys):
     }
 
     def mock_pkg(name):
+        if name == "resolve_fleet":
+            return lambda: {"claude": {"availability": "installed"}}
         if name == "dispatch_agent":
             return lambda **kw: fake_job
         if name == "run_workspace_scan":

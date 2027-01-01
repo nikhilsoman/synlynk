@@ -408,7 +408,7 @@ def _format_status_terminal(
         "BUDGET  limit tracked via .synlynk/config.json",
         _format_rates_line(rates_updated_at),
         "",
-        f"{'AGENT SCORE':<14} {'TIER':>10}  {'ATTACH':>8}  {'COMPLETE':>9}  {'VERSION':>10}",
+        f"{'AGENT SCORE':<14} {'TIER':>10}  {'ATTACH':>8}  {'COMPLETE':>9}  {'VERSION':>10}  AVAILABILITY",
     ]
     for row in harness_rows:
         attach = f"{float(row.get('attach_rate_24h', 0.0) or 0.0) * 100:.0f}%"
@@ -419,6 +419,7 @@ def _format_status_terminal(
         tier = row.get("fleet_tier") or "—"
         lines.append(
             f"  {row['harness_name']:<12} {tier:>10}  {attach:>8}  {complete:>9}  {ver}{drift}"
+            f"  {row.get('availability', 'unknown')}"
         )
 
     lines += ["", f"{'CAPACITY':<14} {'R(read)':>8}  {'W(write)':>9}  {'T(tools)':>8}  {'CTX':>8}"]
@@ -497,7 +498,7 @@ def cmd_status(
     include_worktree_hint: bool = True,
 ) -> str:
     """Print ecosystem status for the current workspace."""
-    from synlynk import _get_db, _read_sentinel_alerts, load_config
+    from synlynk import _get_db, _read_sentinel_alerts, load_config, resolve_fleet
 
     if include_worktree_hint:
         from synlynk.capability_watch import capability_sweep_status, is_smoke_test_stale
@@ -521,6 +522,18 @@ def cmd_status(
     sweeps = sweep_health(db_conn, config) if db_conn is not None and not first_run else []
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
+    live_fleet = resolve_fleet(config)
+    stored_rows = {row["harness_name"]: row for row in harness_rows}
+    harness_rows = [
+        {
+            **stored_rows.get(name, {}),
+            "harness_name": name,
+            "availability": entry["availability"],
+            "installed_version": entry["version"],
+            "attach_point_in_time": int(entry["availability"] != "unavailable"),
+        }
+        for name, entry in live_fleet.items()
+    ]
     # Annotate fleet operability tier (Supported / Proven / Experimental / …)
     if include_worktree_hint:
         try:
