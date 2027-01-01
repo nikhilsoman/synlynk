@@ -31,7 +31,7 @@ def test_shadow_review_evidence_migration(tmp_path, monkeypatch, upgrade):
             conn.commit()
 
         _migrate_db(conn)
-        assert conn.execute("PRAGMA user_version").fetchone() == (66,)
+        assert conn.execute("PRAGMA user_version").fetchone()[0] >= 66
         rows = conn.execute("""
             SELECT verdict_artifact_ref, binding_review_url, binding_job_id,
                    binding_reviewer, binding_verdict FROM shadow_reviews

@@ -8,18 +8,18 @@ from synlynk.migrations import runner
 from synlynk.target_selector import ensure_observe_table
 
 
-def test_upgrade_to_m0067(monkeypatch):
-    migrations = [migration for migration in runner.MIGRATIONS if migration.version <= 67]
+def test_upgrade_to_m0068(monkeypatch):
+    migrations = [migration for migration in runner.MIGRATIONS if migration.version <= 68]
     with closing(sqlite3.connect(":memory:")) as conn:
         monkeypatch.setattr(runner, "MIGRATIONS", migrations[:-1])
         _migrate_db(conn)
-        assert conn.execute("PRAGMA user_version").fetchone() == (66,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (67,)
         monkeypatch.setattr(runner, "MIGRATIONS", migrations)
         runner.run_pending_migrations(conn)
 
-        assert conn.execute("PRAGMA user_version").fetchone() == (67,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (68,)
         assert conn.execute(
-            "SELECT name FROM migration_history WHERE version = 67"
+            "SELECT name FROM migration_history WHERE version = 68"
         ).fetchone() == ("routing_observe_log",)
         assert [row[2] for row in conn.execute(
             "PRAGMA index_info(idx_routing_observe_log_task_time)"
@@ -34,7 +34,7 @@ def test_upgrade_to_m0067(monkeypatch):
         ).fetchone() == (1,)
 
 
-@pytest.mark.parametrize("create_schema", [runner.M0067.up, ensure_observe_table])
+@pytest.mark.parametrize("create_schema", [runner.M0068.up, ensure_observe_table])
 def test_observe_schema_respects_caller_rollback(create_schema):
     with closing(sqlite3.connect(":memory:")) as conn:
         conn.execute("BEGIN")

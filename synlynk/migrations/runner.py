@@ -60,7 +60,8 @@ from synlynk.migrations.m0063_gateway_dimension import MIGRATION as M0063
 from synlynk.migrations.m0064_repair_shadow_reviews_and_indexes import MIGRATION as M0064
 from synlynk.migrations.m0065_shadow_review_runs import MIGRATION as M0065
 from synlynk.migrations.m0066_shadow_review_evidence import MIGRATION as M0066
-from synlynk.migrations.m0067_routing_observe_log import MIGRATION as M0067
+from synlynk.migrations.m0067_eval_framework import MIGRATION as M0067
+from synlynk.migrations.m0068_routing_observe_log import MIGRATION as M0068
 from synlynk.wal_ledger import write_transaction
 
 logger = logging.getLogger(__name__)
@@ -76,6 +77,7 @@ MIGRATIONS: list[Migration] = [
     M0065,
     M0066,
     M0067,
+    M0068,
 ]
 
 
@@ -162,7 +164,7 @@ def run_pending_migrations(conn: sqlite3.Connection) -> None:
         if migration.version in {
             M0024.version, M0026.version, M0049.version, M0050.version, M0051.version,
             M0052.version, M0059.version, M0061.version, M0062.version, M0063.version,
-            M0064.version, M0065.version, M0066.version,
+            M0064.version, M0065.version, M0066.version, M0067.version, M0068.version,
         }:
             with write_transaction(conn):
                 migration.up(conn)

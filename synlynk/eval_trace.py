@@ -38,6 +38,7 @@ EVAL_STAGES: tuple[str, ...] = (
 
 # Existing tables and the GitHub read a collector is allowed to join against.
 EVAL_SOURCES: tuple[str, ...] = (
+    "stories",
     "daemon_jobs",
     "job_terminal_decision",
     "review_attempts",

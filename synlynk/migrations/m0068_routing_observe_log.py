@@ -1,4 +1,4 @@
-"""Migration 67: observe-only routing decision log (quota-aware scheduler T6).
+"""Migration 68: observe-only routing decision log (quota-aware scheduler T6).
 
 Records what the pure value selector would choose beside what dispatch
 actually chose. Observe-only: writers log, readers aggregate, nothing blocks
@@ -28,4 +28,4 @@ def _up(conn: sqlite3.Connection) -> None:
     """)
 
 
-MIGRATION = Migration(version=67, name="routing_observe_log", up=_up)
+MIGRATION = Migration(version=68, name="routing_observe_log", up=_up)
