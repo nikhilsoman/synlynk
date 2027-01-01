@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Iterator, Optional
@@ -19,6 +20,39 @@ from typing import Iterator, Optional
 
 REGISTRY_VERSION = 1
 _PRODUCT_NAMESPACE = uuid.UUID("7e4d3f42-7a57-4d16-a8a0-2f4a0f8757c4")
+_SKIPPED_NOTICE_LOCK = threading.Lock()
+_SKIPPED_WORKSPACE_NOTICES: set[Path] = set()
+
+
+def _temp_workspace_roots() -> list[Path]:
+    """Return resolved temporary directory roots excluded from workspace registration."""
+    roots = [
+        Path(p).resolve()
+        for p in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir())
+    ]
+    if os.environ.get("TMPDIR"):
+        roots.append(Path(os.environ["TMPDIR"]).expanduser().resolve())
+    return roots
+
+
+def _unsafe_workspace_diagnostic(repo: Path) -> Optional[str]:
+    """Return one actionable diagnostic line when ``repo`` is excluded from registration."""
+    if repo == Path("/"):
+        return (
+            f"Registry registration skipped for {repo} (filesystem root): "
+            "cd into a project repository before running synlynk."
+        )
+    if ".worktrees" in repo.parts or (repo / ".git").is_file():
+        return (
+            f"Registry registration skipped for {repo} (linked git worktree): "
+            "linked worktrees share the main repository ledger; run from the main repository checkout to register."
+        )
+    if any(repo.is_relative_to(root) for root in _temp_workspace_roots()):
+        return (
+            f"Registry registration skipped for {repo} (temporary directory): "
+            "move the repository outside temp storage or set SYNLYNK_ALLOW_TEMP_WORKSPACE=1 to register it."
+        )
+    return None
 
 
 class StateRegistryError(RuntimeError):
@@ -195,11 +229,14 @@ def ensure_registered_product(
     """Idempotently register a canonical product path and return its entry."""
     if repo_path is not None and os.environ.get("SYNLYNK_ALLOW_TEMP_WORKSPACE") != "1":
         repo = Path(repo_path).expanduser().resolve()
-        roots = [Path(p).resolve() for p in ("/tmp", "/private/tmp", "/var/folders", "/private/var/folders", tempfile.gettempdir())]
-        if os.environ.get("TMPDIR"):
-            roots.append(Path(os.environ["TMPDIR"]).expanduser().resolve())
-        if repo == Path("/") or ".worktrees" in repo.parts or (repo / ".git").is_file() or any(repo.is_relative_to(root) for root in roots):
-            print(f"Skipping registry registration for unsafe workspace: {repo}", file=sys.stderr)
+        diagnostic = _unsafe_workspace_diagnostic(repo)
+        if diagnostic is not None:
+            with _SKIPPED_NOTICE_LOCK:
+                already_reported = repo in _SKIPPED_WORKSPACE_NOTICES
+                if not already_reported:
+                    _SKIPPED_WORKSPACE_NOTICES.add(repo)
+            if not already_reported:
+                print(diagnostic, file=sys.stderr)
             return None
     registry = registry_path()
     path = path.expanduser().resolve()
