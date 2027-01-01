@@ -1933,6 +1933,11 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--radar", action="store_true",
         help="Plot Ring 3 opportunities to .synlynk/radar.json and docs/pm/opportunities-radar.md"
     )
+    pm_sweep_parser.add_argument("--story", help="Story ID to check for an active claim")
+    pm_sweep_parser.add_argument(
+        "--estimate-usd", type=float,
+        help="Estimated sweep cost in USD (defaults to the guard's per-job cap)",
+    )
     pm_subparsers.add_parser("wake", help="Approve/reprioritize TPM's drafted intake queue (durable wake cycle)")
 
     tpm_parser = subparsers.add_parser("tpm", help="TPM sweep commands")
@@ -4067,7 +4072,8 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "pm" and args.pm_command == "sweep":
         from synlynk.pm_agent import cmd_pm_sweep
 
-        cmd_pm_sweep(dry_run=args.dry_run, radar=getattr(args, "radar", False))
+        cmd_pm_sweep(dry_run=args.dry_run, radar=args.radar,
+                     story_id=args.story, estimate_usd=args.estimate_usd)
     elif args.command == "pm" and args.pm_command == "wake":
         from synlynk.pm_agent import cmd_pm_wake
 
