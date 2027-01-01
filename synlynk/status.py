@@ -559,9 +559,12 @@ def cmd_status(
         host_auth_events=host_auth_events,
     )
     if json_output:
+        from synlynk.evals.monitor import eval_status_summary
+
         payload = json.loads(output)
         payload["sweeps"] = sweeps
         payload["label_eval"] = label_eval
+        payload["eval"] = eval_status_summary(db_conn)
         output = json.dumps(payload, indent=2)
     else:
         extra_lines = []
