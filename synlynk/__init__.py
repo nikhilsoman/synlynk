@@ -3707,6 +3707,7 @@ def init(force: bool = False, agents: list = None,
     print(f"  Project : {_BOLD}{scan['project_name']}{_RESET}")
     print(f"  Commits : {scan['commit_count']}")
     print(f"  Languages: {', '.join(scan['languages']) or 'unknown'}")
+    print(f"  Stack: {', '.join(scan.get('stack') or []) or 'none'}")
     if scan["recent_topics"]:
         print(f"  Recent  : {scan['recent_topics'][0]}")
     if not scan["has_structured_commits"] and scan["commit_count"] > 0:

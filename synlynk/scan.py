@@ -927,16 +927,12 @@ def _static_scan(root: str = ".") -> dict:
             if os.path.isdir(os.path.join(root, e))
             and not e.startswith(".") and e not in ("node_modules", "__pycache__", "venv")
         ])
-        lang_map = {".py": "Python", ".ts": "TypeScript", ".tsx": "TypeScript",
-                    ".js": "JavaScript", ".go": "Go", ".rs": "Rust", ".rb": "Ruby"}
-        langs = set()
-        for e in entries:
-            ext = os.path.splitext(e)[1]
-            if ext in lang_map:
-                langs.add(lang_map[ext])
-        result["languages"] = sorted(langs)
     except OSError:
         pass
+
+    # Manifests and nested sources, not only top-level extensions.
+    labels = fingerprint_stack(root)
+    result["languages"], result["stack"] = _split_language_and_stack(labels)
 
     return result
 
@@ -1113,6 +1109,19 @@ def fingerprint_stack(repo_path: str) -> list:
             _add(label)
 
     return labels
+
+
+_LANGUAGE_LABELS = set(_STACK_EXT_MAP.values()) | {
+    "Python", "TypeScript", "JavaScript", "Rust", "Go",
+}
+
+
+def _split_language_and_stack(labels):
+    """Separate language names from toolchain fingerprints."""
+    languages = [label for label in labels if label in _LANGUAGE_LABELS]
+    stack = [label for label in labels if label not in _LANGUAGE_LABELS]
+    return languages, stack
+
 
 _KNOWN_SKILL_PATTERNS = [
     "~/.claude/plugins/cache/superpowers-marketplace/superpowers/*/",
