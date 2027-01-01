@@ -131,3 +131,59 @@ def test_observe_logging_never_changes_routing_result():
     assert conn.execute(
         "SELECT cursor FROM routing_rotation_state WHERE task_type='implement'"
     ).fetchone()[0] == 1
+
+
+def test_observe_records_reachable_local_not_cloud_fallback():
+    """A reachable local backend with score 1.0 is the actual pick, not the cloud fallback."""
+    import synlynk.dispatch as dispatch_mod
+    from unittest.mock import patch
+
+    conn = _make_db()
+    _seed_cycles(conn, "codex", "implement", [1.0])
+    _seed_cycles(conn, "grok", "implement", [3.0])
+    conn.execute(
+        "CREATE TABLE capability_scores ("
+        "agent TEXT, task_type TEXT, score REAL, recorded_at TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO capability_scores (agent, task_type, score, recorded_at) "
+        "VALUES ('local', 'implement', 1.0, '2026-01-01')"
+    )
+
+    with patch.object(
+        dispatch_mod, "_eligible_harnesses_for_task_type", return_value=["codex", "grok"]
+    ), patch.object(dispatch_mod, "_preflight_local_silent", return_value=True):
+        result = dispatch_mod._resolve_dispatch_agent(
+            "auto", "implement", conn, task="build x",
+        )
+
+    assert result == "local"
+    row = conn.execute(
+        "SELECT actual_pick FROM routing_observe_log"
+    ).fetchone()
+    assert row == ("local",)
+
+
+def test_observe_does_not_record_a_rejected_dispatch():
+    """Sub-floor enforcement rejects the dispatch before any actual_pick is logged."""
+    import pytest
+    import synlynk.dispatch as dispatch_mod
+    from unittest.mock import patch
+
+    conn = _make_db()
+    _seed_cycles(conn, "codex", "deploy", [1.0])
+    _seed_cycles(conn, "grok", "deploy", [3.0])
+
+    with patch.object(
+        dispatch_mod, "_eligible_harnesses_for_task_type", return_value=["codex", "grok"]
+    ), patch(
+        "synlynk.routing.sub_floor_exploration_mode", return_value="enforce"
+    ):
+        with pytest.raises(RuntimeError, match="sub-floor exploration"):
+            dispatch_mod._resolve_dispatch_agent(
+                "auto", "deploy", conn, task="ship it",
+            )
+
+    assert conn.execute(
+        "SELECT name FROM sqlite_master WHERE name = 'routing_observe_log'"
+    ).fetchone() is None
