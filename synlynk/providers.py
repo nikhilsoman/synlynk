@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import subprocess
 import threading
 import time
 import urllib.error
@@ -12,6 +13,7 @@ import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Literal
 from urllib.parse import urljoin, urlsplit
 
@@ -26,6 +28,13 @@ from synlynk.config_schema import (
 
 GatewayStatus = Literal["unconfigured", "unsupported", "unauthenticated", "authenticated"]
 GatewayFallback = Literal["codex_direct", "fail"]
+SmokeVerdict = Literal["PASS", "WARN", "FAIL"]
+
+
+@dataclass(frozen=True)
+class SmokeResult:
+    verdict: SmokeVerdict
+    diagnostic: str
 
 
 @dataclass(frozen=True)
@@ -110,6 +119,44 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
             return []
         result = holder.get("result")
         return result if isinstance(result, list) else []
+
+    def smoke_test(self, timeout: float = 30) -> SmokeResult:
+        """Check the Codex Responses path with fixed, redacted diagnostics."""
+        if self._failure:
+            return SmokeResult("FAIL" if self.validation_failed else "WARN", self._failure[1])
+        if not self.base_url or not self.default_model:
+            return SmokeResult("WARN", "Gateway profile is unconfigured.")
+
+        try:
+            with TemporaryDirectory(prefix="synlynk-gateway-") as directory:
+                env = os.environ.copy()
+                env.pop("CODEX_API_KEY", None)
+                env.update(
+                    CODEX_HOME=directory,
+                    OPENAI_BASE_URL=self.base_url,
+                    OPENAI_API_KEY=self.credential,
+                )
+                result = subprocess.run(
+                    ["codex", "exec", "--ephemeral", "--skip-git-repo-check",
+                     "--sandbox", "read-only", "-m", self.default_model,
+                     "Reply with exactly OK."],
+                    cwd=directory, env=env, stdin=subprocess.DEVNULL,
+                    capture_output=True, text=True, errors="replace", timeout=timeout,
+                )
+        except subprocess.TimeoutExpired:
+            return SmokeResult("WARN", "Gateway smoke test timed out.")
+        except (OSError, ValueError):
+            return SmokeResult("FAIL", "Could not run the Codex CLI.")
+        if result.returncode == 0 and result.stdout.strip() == "OK":
+            return SmokeResult("PASS", "Codex gateway responded.")
+        if result.returncode != 0 and any(
+            reason in result.stderr.lower() for reason in (
+                "connection refused", "network is unreachable", "no route to host",
+                "failed to lookup address", "could not resolve host", "connection timed out",
+            )
+        ):
+            return SmokeResult("WARN", "Gateway is unreachable.")
+        return SmokeResult("FAIL", "Codex gateway smoke test failed.")
 
     def _probe_models_within(self, timeout: float, holder: dict) -> None:
         try:
@@ -312,7 +359,7 @@ def _valid_api_root(url: str) -> bool:
 def resolve_gateway_profile(
     config: Mapping[str, object], profile_name: str, *,
     environ: Mapping[str, str] | None = None,
-) -> GatewayProvider:
+) -> OpenAICompatibleGatewayProvider:
     """Resolve a workspace profile with fixed, redacted diagnostics."""
     profiles = config.get("gateway_profiles", {})
     profile = profiles.get(profile_name) if isinstance(profiles, Mapping) else profiles
