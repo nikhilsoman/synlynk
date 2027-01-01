@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>synlynk Minimal Vizor — Agent Studio</title>
+<style>
+:root {
+  --bg: #f6f8fa;
+  --panel: #ffffff;
+  --panel-2: #f1f5f9;
+  --ink: #1f2328;
+  --muted: #59636e;
+  --subtle: #8b949e;
+  --line: #d8dee4;
+  --line-soft: #eaeef2;
+  --accent: #0d9e87;
+  --accent-dark: #087462;
+  --accent-bg: #e6f7f4;
+  --accent-bd: #99e2d6;
+  --ok: #16a34a;
+  --ok-bg: #dcfce7;
+  --warn: #d97706;
+  --warn-bg: #fef3c7;
+  --bad: #dc2626;
+  --bad-bg: #fee2e2;
+  --blue: #2563eb;
+  --blue-bg: #eff6ff;
+  --purple: #7c3aed;
+  --purple-bg: #f5f3ff;
+  --dark-panel: #102a2d;
+  --shadow: 0 2px 10px rgba(31, 35, 40, 0.05);
+}
+* { box-sizing: border-box; }
+html, body {
+  min-height: 100vh;
+}
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 13px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, sans-serif;
+}
+code, .mono {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, monospace;
+  font-size: 12px;
+}
+.topbar {
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+  padding: 0 28px;
+  height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.brand-wrap {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 14px;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+.logo-mark {
+  width: 24px;
+  height: 24px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: #fff;
+  display: grid;
+  place-items: center;
+  font-size: 13px;
+  font-weight: 800;
+}
+.ws-pill {
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 3px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab {
+  text-decoration: none;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 12.5px;
+  padding: 7px 12px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.tab.active {
+  background: var(--accent-bg);
+  color: var(--accent-dark);
+  border: 1px solid var(--accent-bd);
+}
+.tab-tag {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 99px;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+.tag-ro { background: var(--panel-2); color: var(--muted); }
+.tag-rw { background: var(--accent); color: #fff; }
+.tag-ff { background: var(--purple-bg); color: var(--purple); }
+.mode-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--muted);
+}
+.mode-pill.rw {
+  background: var(--accent-bg);
+  border-color: var(--accent-bd);
+  color: var(--accent-dark);
+}
+.mode-pill.ff {
+  background: var(--purple-bg);
+  border-color: #ddd6fe;
+  color: var(--purple);
+}
+main {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 24px 28px 40px;
+}
+.page-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+.eyebrow {
+  color: var(--accent-dark);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 11px;
+}
+h1 {
+  font-size: 26px;
+  margin: 4px 0;
+  letter-spacing: -0.02em;
+}
+.subtitle {
+  color: var(--muted);
+  margin: 0;
+  font-size: 13px;
+}
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.kpi {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 14px 16px;
+  box-shadow: var(--shadow);
+}
+.kpi-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.kpi-val {
+  font-size: 22px;
+  font-weight: 800;
+  margin: 4px 0 2px;
+  letter-spacing: -0.02em;
+}
+.kpi-sub {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 16px 18px;
+  box-shadow: var(--shadow);
+  margin-bottom: 16px;
+}
+.card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.card-head h2 {
+  font-size: 15px;
+  margin: 0;
+  font-weight: 700;
+}
+.card-note {
+  font-size: 11.5px;
+  color: var(--muted);
+}
+table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.5px;
+}
+th {
+  text-align: left;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-weight: 700;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  background: #fafbfc;
+}
+td {
+  padding: 10px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  vertical-align: middle;
+}
+tr:last-child td { border-bottom: none; }
+.pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 99px;
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.pill-ok { background: var(--ok-bg); color: #15803d; }
+.pill-warn { background: var(--warn-bg); color: #b45309; }
+.pill-bad { background: var(--bad-bg); color: #b91c1c; }
+.pill-muted { background: var(--panel-2); color: var(--muted); }
+.pill-teal { background: var(--accent-bg); color: var(--accent-dark); }
+.pill-blue { background: var(--blue-bg); color: var(--blue); }
+.pill-purple { background: var(--purple-bg); color: var(--purple); }
+.dot { width: 7px; height: 7px; border-radius: 50%; display: inline-block; }
+.dot-ok { background: var(--ok); }
+.dot-warn { background: var(--warn); }
+.dot-bad { background: var(--bad); }
+.dot-muted { background: var(--subtle); }
+.cycle-dot {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 700;
+}
+.c-full { background: var(--accent-bg); color: var(--accent-dark); }
+.c-part { background: var(--warn-bg); color: #b45309; }
+.c-none { background: var(--panel-2); color: var(--subtle); }
+.bar-wrap {
+  width: 100%;
+  height: 8px;
+  background: var(--line-soft);
+  border-radius: 99px;
+  overflow: hidden;
+}
+.bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+.bar-fill.warn { background: var(--warn); }
+.bar-fill.blue { background: var(--blue); }
+.split-2 {
+  display: grid;
+  grid-template-columns: 1.32fr 0.68fr;
+  gap: 16px;
+}
+.compact-table th,
+.compact-table td {
+  padding: 9px 7px;
+  font-size: 12px;
+}
+.eq-2 {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+.filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.chip {
+  padding: 5px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.chip.active {
+  background: var(--accent-bg);
+  border-color: var(--accent-bd);
+  color: var(--accent-dark);
+}
+.banner {
+  border-radius: 10px;
+  padding: 10px 14px;
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+.banner-info {
+  background: var(--blue-bg);
+  border: 1px solid #bfdbfe;
+  color: #1e40af;
+}
+.banner-warn {
+  background: var(--warn-bg);
+  border: 1px solid #fde68a;
+  color: #92400e;
+}
+.banner-purple {
+  background: var(--purple-bg);
+  border: 1px solid #ddd6fe;
+  color: #5b21b6;
+}
+.btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn-dark {
+  background: #1f2328;
+  border-color: #1f2328;
+  color: #fff;
+}
+.footer-note {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--muted);
+  display: flex;
+  justify-content: space-between;
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="brand-wrap">
+    <div class="logo"><span class="logo-mark">S</span> synlynk Vizor</div>
+    <span class="ws-pill">workspace: sample-app</span>
+  </div>
+  <nav class="tabs"><a class="tab" href="01-status.html">Status <span class="tab-tag tag-ro">RO</span></a><a class="tab" href="02-jobs.html">Jobs <span class="tab-tag tag-ro">RO</span></a><a class="tab" href="03-scorecard.html">Scorecard <span class="tab-tag tag-ro">RO</span></a><a class="tab active" href="04-agent-studio.html">Agent Studio <span class="tab-tag tag-rw">R+W</span></a><a class="tab" href="05-finops.html">FinOps <span class="tab-tag tag-ff">Fast Follow</span></a></nav>
+  <span class="mode-pill rw">Read + Write Surface</span>
+</header>
+<main>
+
+<div class="page-head">
+  <div>
+    <div class="eyebrow">Agent Studio v1 · Read + Write Surface</div>
+    <h1>Agent Studio &amp; GitHub App Onboarding</h1>
+    <p class="subtitle">Manage workspace role charters and provision role GitHub Apps. <strong>Interactive write surface</strong>: GitHub App manifest creation requires a browser session and cannot be done via API.</p>
+  </div>
+  <span class="mode-pill rw">Read + Write · Charter JSON &amp; App Manifest</span>
+</div>
+
+<div class="banner banner-warn">
+  <span><strong>Why Vizor exists:</strong> GitHub App creation (<code>POST /settings/apps/new</code> + OAuth manifest callback) cannot be automated over REST API. Vizor hosts the browser session hand-off and guarded charter edits in one place.</span>
+  <span class="mono" style="white-space:nowrap">Source of truth: charter JSON</span>
+</div>
+
+<div class="split-2">
+  <div>
+    <div class="card">
+      <div class="card-head">
+        <h2>Workspace Roles (3 active · 1 pending GitHub App)</h2>
+        <button class="btn btn-primary">+ Add Role</button>
+      </div>
+      <table>
+        <thead>
+          <tr>
+            <th>Role</th>
+            <th>Durability &amp; Harness</th>
+            <th>GitHub App Identity</th>
+            <th>Charter Rev</th>
+            <th>Action</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><strong>@dev</strong><br><span class="card-note">Delivery engineer</span></td>
+            <td><span class="pill pill-teal">durable</span> · <code>codex</code></td>
+            <td><span class="pill pill-ok">✓ Installed</span><br><code class="card-note">syn-sample-dev</code></td>
+            <td><code>rev 4</code></td>
+            <td><button class="btn">Edit Charter</button></td>
+          </tr>
+          <tr>
+            <td><strong>@qa</strong><br><span class="card-note">Merge &amp; review gate</span></td>
+            <td><span class="pill pill-teal">durable</span> · <code>claude</code></td>
+            <td><span class="pill pill-ok">✓ Installed</span><br><code class="card-note">syn-sample-qa</code></td>
+            <td><code>rev 3</code></td>
+            <td><button class="btn">Edit Charter</button></td>
+          </tr>
+          <tr style="background:#f8fffd">
+            <td><strong>@designer</strong><br><span class="card-note">UI / UX &amp; mocks</span></td>
+            <td><span class="pill pill-muted">dispatch-only</span> · <code>agy</code></td>
+            <td><span class="pill pill-warn">Pending App Setup</span><br><code class="card-note">syn-sample-designer</code></td>
+            <td><code>rev 1</code></td>
+            <td><button class="btn btn-primary">Provision App ↗</button></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Guarded Charter Edit — <code>@designer</code> (rev 1 → preview rev 2)</h2>
+        <span class="pill pill-muted">Allowlisted fields only · Governance policy read-only</span>
+      </div>
+      <div style="display:grid;gap:10px">
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px">
+          <div>
+            <div class="kpi-label" style="margin-bottom:4px">Display Name</div>
+            <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fafbfc">Experience &amp; Visual Designer</div>
+          </div>
+          <div>
+            <div class="kpi-label" style="margin-bottom:4px">Default GOVERNS Cycle SLA</div>
+            <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fafbfc"><code>visualize</code> (4h SLA) · <code>execute</code> (12h SLA)</div>
+          </div>
+        </div>
+        <div>
+          <div class="kpi-label" style="margin-bottom:4px">Mandate (Instructions section)</div>
+          <div style="border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:#fafbfc;font-size:12px">Produce static HTML/PNG visual mocks for Vizor specs before build. Never alter merge authority or policy gates.</div>
+        </div>
+        <div style="background:#0f172a;color:#e2e8f0;border-radius:8px;padding:10px 12px;font-family:ui-monospace,monospace;font-size:11.5px;line-height:1.5">
+          <div style="color:#94a3b8;margin-bottom:4px">Diff preview (parent_revision: 1 · atomic charter JSON write):</div>
+          <div style="color:#fca5a5">- "cycle_sla_hours": {"visualize": 8}</div>
+          <div style="color:#86efac">+ "cycle_sla_hours": {"visualize": 4}</div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <span class="card-note">Protected fields (<code>merge_authority</code>, <code>credentials</code>, <code>autonomy_cap</code>) locked read-only</span>
+          <div style="display:flex;gap:8px">
+            <button class="btn">Preview Diff</button>
+            <button class="btn btn-primary">Confirm &amp; Save rev 2</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" style="background:var(--dark-panel);color:#eefcf8;border-color:#1e4e52">
+    <div class="card-head">
+      <h2 style="color:#fff">GitHub App Creation Hand-Off</h2>
+      <span class="pill" style="background:#1b4546;color:#3de0c0">Interactive Browser Flow</span>
+    </div>
+    <p style="color:#b7d4ce;margin:0 0 14px;font-size:12.5px">Selected role: <strong style="color:#fff">@designer</strong>. GitHub requires a logged-in human browser session to submit the App Manifest form and install the App onto the repository.</p>
+
+    <div style="background:#0c2225;border:1px solid #2b6463;border-radius:10px;padding:12px;margin-bottom:12px">
+      <div style="font-size:11px;font-weight:700;color:#3de0c0;text-transform:uppercase;margin-bottom:6px">1. Generated Manifest Payload</div>
+      <div class="mono" style="font-size:11.5px;color:#d6f5ef;line-height:1.55">
+        app_name: syn-sample-designer<br>
+        target: https://github.com/settings/apps/new<br>
+        redirect_url: http://localhost:27472/auth/callback?role=designer<br>
+        permissions: metadata:read, contents:write, issues:write, pull_requests:write
+      </div>
+    </div>
+
+    <div style="background:#0c2225;border:1px solid #2b6463;border-radius:10px;padding:12px;margin-bottom:12px">
+      <div style="font-size:11px;font-weight:700;color:#3de0c0;text-transform:uppercase;margin-bottom:6px">2. Interactive Browser Step</div>
+      <p style="color:#b7d4ce;margin:0 0 10px;font-size:12px">Submits hidden manifest form to GitHub, receives <code>?code=...</code> on loopback callback, exchanges via <code>/app-manifests/{code}/conversions</code>, and stores PEM locally (<code>0600</code>, never rendered).</p>
+      <button class="btn btn-primary" style="width:100%;justify-content:center">Create GitHub App in Browser ↗</button>
+    </div>
+
+    <div style="background:#0c2225;border:1px solid #2b6463;border-radius:10px;padding:12px;margin-bottom:12px">
+      <div style="font-size:11px;font-weight:700;color:#fbbf24;text-transform:uppercase;margin-bottom:6px">3. Install &amp; Sync Installation ID</div>
+      <p style="color:#b7d4ce;margin:0 0 10px;font-size:12px">After GitHub creates the App, install it on the target repository and sync the installation ID into <code>.synlynk/roles.yaml</code>.</p>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+        <button class="btn" style="background:#1b4546;color:#eefcf8;border-color:#2b6463;justify-content:center">Install on GitHub ↗</button>
+        <button class="btn" style="background:#1b4546;color:#eefcf8;border-color:#2b6463;justify-content:center">Sync Installation</button>
+      </div>
+    </div>
+
+    <div style="border-top:1px solid #1e4e52;padding-top:10px;font-size:11.5px;color:#b7d4ce;display:flex;justify-content:space-between">
+      <span>Readiness Check:</span>
+      <span style="color:#fbbf24;font-weight:700">Awaiting Manifest Submit</span>
+    </div>
+  </div>
+</div>
+
+<div class="footer-note">
+  <span>T29 Minimal Vizor (GA Pilot) &amp; Agent Studio v1 · Synthetic sample data · No paths, hostnames, or secrets rendered</span>
+  <span>GOVERNS Lifecycle: Goal · Open · Visualize · Execute · Release · Notify · Sustain</span>
+</div>
+</main>
+</body>
+</html>
