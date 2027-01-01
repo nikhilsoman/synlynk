@@ -22,9 +22,21 @@ def _check_field(data: dict, key: str, spec: dict, path: str, errors: list) -> N
         type_name = getattr(expected_type, "__name__", str(expected_type))
         errors.append(f"{path}{key}: expected type {type_name}, got {type(value).__name__}")
         return
+    if spec.get("nonblank") and isinstance(value, str) and not value.strip():
+        errors.append(f"{path}{key}: must be a non-blank string")
     enum = spec.get("enum")
     if enum and value not in enum:
         errors.append(f"{path}{key}: value {value!r} not in allowed set {enum}")
+    item_type = spec.get("item_type")
+    if item_type and isinstance(value, list):
+        for index, item in enumerate(value):
+            if not isinstance(item, item_type):
+                type_name = getattr(item_type, "__name__", str(item_type))
+                errors.append(
+                    f"{path}{key}[{index}]: expected type {type_name}, got {type(item).__name__}"
+                )
+            elif spec.get("item_nonblank") and isinstance(item, str) and not item.strip():
+                errors.append(f"{path}{key}[{index}]: must be a non-blank string")
     minimum = spec.get("minimum")
     if minimum is not None and isinstance(value, (int, float)) and value < minimum:
         errors.append(f"{path}{key}: value {value!r} must be >= {minimum}")
@@ -34,6 +46,14 @@ def _check_field(data: dict, key: str, spec: dict, path: str, errors: list) -> N
     nested = spec.get("fields")
     if nested and isinstance(value, dict):
         validate_fields(value, nested, path=f"{path}{key}.", errors=errors)
+    value_fields = spec.get("value_fields")
+    if value_fields and isinstance(value, dict):
+        for name, item in value.items():
+            item_path = f"{path}{key}.{name}"
+            if not isinstance(item, dict):
+                errors.append(f"{item_path}: expected type dict, got {type(item).__name__}")
+                continue
+            validate_fields(item, value_fields, path=f"{item_path}.", errors=errors)
 
 
 def validate_fields(data: dict, schema_fields: dict, *, path: str = "", errors: list = None) -> list:
@@ -41,6 +61,34 @@ def validate_fields(data: dict, schema_fields: dict, *, path: str = "", errors: 
     for key, spec in schema_fields.items():
         _check_field(data, key, spec, path, errors)
     return errors
+
+
+_GATEWAY_PROFILE_FIELDS = {
+    "base_url_env": {"type": str, "required": True, "nonblank": True},
+    "model": {"type": str, "required": True, "nonblank": True},
+    "api_key_env": {"type": str, "nonblank": True},
+    "provider_type": {"type": str},
+    "harnesses": {"type": list, "item_type": str, "item_nonblank": True},
+    "enabled": {"type": bool},
+    "fallback": {"type": str, "enum": ["codex_direct", "fail"]},
+}
+
+
+def effective_gateway_profile(profile: dict) -> dict:
+    """Return a profile with portable defaults filled for omitted fields.
+
+    An explicit empty harness list stays empty. Stored values are env-var
+    names and model aliases; this function does not read the environment.
+    """
+    effective = dict(profile)
+    effective.setdefault("provider_type", "openai_compatible")
+    if "harnesses" not in profile:
+        effective["harnesses"] = ["codex"]
+    else:
+        effective["harnesses"] = list(profile["harnesses"])
+    effective.setdefault("enabled", True)
+    effective.setdefault("fallback", "codex_direct")
+    return effective
 
 
 def validate(data: dict, schema: dict) -> list:
@@ -116,6 +164,7 @@ WORKSPACE_SCHEMA = {
                 "log_retention_days": {"type": int, "minimum": 1},
             },
         },
+        "gateway_profiles": {"type": dict, "value_fields": _GATEWAY_PROFILE_FIELDS},
     }
 }
 
