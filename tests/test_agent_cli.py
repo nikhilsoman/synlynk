@@ -3502,7 +3502,8 @@ def test_harness_config_and_listing_with_harnesses_dir(tmp_path, monkeypatch, ca
 
     dummy_cursor = type("DummyCursor", (), {"fetchone": lambda self: None})()
     dummy_db = type("DummyDB", (), {"execute": lambda self, *a, **k: dummy_cursor, "close": lambda self: None})()
-    monkeypatch.setattr(synlynk.support_engineer, "_pkg", lambda name: lambda: dummy_db)
+    package_functions = {"_get_db": lambda: dummy_db, "resolve_fleet": lambda: {}}
+    monkeypatch.setattr(synlynk.support_engineer, "_pkg", package_functions.__getitem__)
     cmd_harness_list()
     captured = capsys.readouterr()
     assert "codex" in captured.out

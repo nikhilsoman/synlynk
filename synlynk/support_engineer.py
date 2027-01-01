@@ -178,25 +178,27 @@ def _install_cron_entry(name: str) -> None:
     print(f"  [cron] Installed: {entry}")
 
 def cmd_harness_list() -> None:
-    """List .harnesses/ or .agents/ config files and their last run status."""
+    """List fleet availability and last run status for local harness profiles."""
     harness_dir = ".harnesses" if os.path.exists(".harnesses") else (".agents" if os.path.exists(".agents") else ("harnesses" if os.path.exists("harnesses") else "agents"))
-    if not os.path.exists(harness_dir):
-        print("  No .harnesses/ or .agents/ directory found")
-        return
-    files = [f for f in os.listdir(harness_dir) if f.endswith(".json")]
-    if not files:
-        print(f"  No harness configs in {harness_dir}/")
-        return
-    conn = _pkg("_get_db")()
-    for fname in sorted(files):
-        harness_name = fname[:-5]
-        row = conn.execute(
-            "SELECT ts, status FROM autopilot_runs WHERE harness_name=? ORDER BY ts DESC LIMIT 1",
-            (harness_name,)
-        ).fetchone()
-        last_run = f"{row[0]}  status={row[1]}" if row else "never run"
-        print(f"  {harness_name:<25}  {last_run}")
-    conn.close()
+    profiles = {
+        fname[:-5] for fname in os.listdir(harness_dir) if fname.endswith(".json")
+    } if os.path.isdir(harness_dir) else set()
+    fleet = _pkg("resolve_fleet")()
+    conn = _pkg("_get_db")() if profiles else None
+    try:
+        for name in sorted(fleet.keys() | profiles):
+            availability = fleet.get(name, {}).get("availability", "unavailable")
+            last_run = ""
+            if conn is not None and name in profiles:
+                row = conn.execute(
+                    "SELECT ts, status FROM autopilot_runs WHERE harness_name=? ORDER BY ts DESC LIMIT 1",
+                    (name,),
+                ).fetchone()
+                last_run = f"  {row[0]}  status={row[1]}" if row else "  never run"
+            print(f"  {name:<25}  {availability}{last_run}")
+    finally:
+        if conn is not None:
+            conn.close()
 
 
 cmd_agent_list = cmd_harness_list
