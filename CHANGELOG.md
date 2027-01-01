@@ -13,7 +13,11 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Go from a version-pinned install to your first governed commit with a runnable quickstart, better project detection, and clearer diagnostics.
 
+Discover model IDs from OpenAI-compatible gateways and see when the documentation graph is stale against the current checkout.
+
 ### Added
+- feat(docgraph): freshness check against HEAD (#6466)
+- feat: probe OpenAI-compatible gateway model catalogs (#6462)
 - feat: resolve workspace gateway profiles for T19 (#6461)
 - feat(config): validate portable gateway profiles (#6460)
 - feat(scheduler): observe-only routing decision log (T6 slice, gh:#6184) (#6454)
@@ -52,6 +56,7 @@ Go from a version-pinned install to your first governed commit with a runnable q
 - fix(release): publish candidate tags with the pm role (#6390)
 
 ### Changed
+- release: prepare v0.41.8 collateral (#6464)
 - test: validate bundled domain packs from the installed wheel (#6438)
 - docs(investigations): compare GitHub App models for role identities (gh:#6424) (#6426)
 - docs: audit Agent Studio current state (#6425)
