@@ -841,9 +841,10 @@ def role_yield(
 
     # Build job -> pr_number, merged PRs, reverted PRs, and loop rework per story
     job_prs: dict[str, int] = {}
-    if _table_exists(conn, "cost_entries") and {"job_id", "pr_number"} <= _table_columns(conn, "cost_entries"):
+    if {"job_id", "pr_number"} <= _table_columns(conn, "cost_entries_effective"):
         for jid, pr in conn.execute(
-            "SELECT job_id, pr_number FROM cost_entries WHERE job_id IS NOT NULL AND pr_number IS NOT NULL"
+            "SELECT job_id, pr_number FROM cost_entries_effective "
+            "WHERE job_id IS NOT NULL AND pr_number IS NOT NULL"
         ):
             job_prs[jid] = int(pr)
     if _table_exists(conn, "review_attempts") and {"job_id", "pr_number"} <= _table_columns(conn, "review_attempts"):

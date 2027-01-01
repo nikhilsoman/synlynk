@@ -178,10 +178,11 @@ def _latest_terminal_decisions(conn: sqlite3.Connection) -> dict[str, dict[str, 
 
 def _job_pr_lookup(conn: sqlite3.Connection) -> dict[str, int]:
     prs: dict[str, int] = {}
-    ce_cols = _table_columns(conn, "cost_entries")
+    ce_cols = _table_columns(conn, "cost_entries_effective")
     if {"job_id", "pr_number"} <= ce_cols:
         for job_id, pr_number in conn.execute(
-            "SELECT job_id, pr_number FROM cost_entries WHERE job_id IS NOT NULL AND pr_number IS NOT NULL"
+            "SELECT job_id, pr_number FROM cost_entries_effective "
+            "WHERE job_id IS NOT NULL AND pr_number IS NOT NULL"
         ):
             prs[job_id] = int(pr_number)
     ra_cols = _table_columns(conn, "review_attempts")
