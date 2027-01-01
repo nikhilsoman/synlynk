@@ -143,10 +143,16 @@ Dispatch task text must be non-empty. Every job is associated with an isolated w
 
 ## Development
 
+Use Python 3.10 or newer. Replace `python3.10` with your supported interpreter if needed.
+
 ```bash
 git clone https://github.com/nikhilsoman/synlynk.git
 cd synlynk
-python3 bin/synlynk.py --help
+python3.10 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[test]"
+python bin/check-dev.py
+python bin/synlynk.py --help
 pytest -q
 ```
 
