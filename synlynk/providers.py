@@ -5,6 +5,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -85,9 +86,38 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
 
         Redirects and the response body share one deadline. A malformed
         redirect is an advisory empty result and is not followed.
+        The network call runs on a daemon thread so a read stuck inside
+        chunk framing cannot hold the caller past that deadline.
         """
         if self._failure or not self.base_url:
             return []
+        holder: dict = {}
+        worker = threading.Thread(
+            target=self._probe_models_within,
+            args=(timeout, holder),
+            daemon=True,
+        )
+        worker.start()
+        worker.join(timeout if timeout > 0 else 0)
+        if worker.is_alive():
+            response = holder.get("response")
+            if response is not None:
+                # close() can block on the thread stuck in read, so it must
+                # not run on the caller. A late body is ignored either way.
+                threading.Thread(
+                    target=_close_response, args=(response,), daemon=True,
+                ).start()
+            return []
+        result = holder.get("result")
+        return result if isinstance(result, list) else []
+
+    def _probe_models_within(self, timeout: float, holder: dict) -> None:
+        try:
+            holder["result"] = self._probe_models_blocking(timeout, holder)
+        except Exception:
+            holder["result"] = []
+
+    def _probe_models_blocking(self, timeout: float, holder: dict) -> list[ModelSpec]:
         from synlynk.models import (
             ContextGeometry,
             ModelSpec,
@@ -108,6 +138,7 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with _open_request(request, remaining) as response:
+                    holder["response"] = response
                     raw = _read_bounded(response, deadline)
                     if raw is None:
                         return []
@@ -171,6 +202,22 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _close_response(response):
+    """Best-effort close. Must not run on the caller of a timed-out probe."""
+    try:
+        raw = getattr(getattr(response, "fp", None), "raw", None)
+        sock = getattr(raw, "_sock", None)
+        shutdown = getattr(sock, "shutdown", None)
+        if callable(shutdown):
+            shutdown(2)  # SHUT_RDWR, unblocks a peer read without importing socket
+    except OSError:
+        pass
+    try:
+        response.close()
+    except OSError:
+        pass
 
 
 def _open_request(request, timeout):

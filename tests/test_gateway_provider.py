@@ -382,6 +382,31 @@ def test_probe_aborts_slow_streaming_body_promptly(monkeypatch):
     assert elapsed < 0.4
 
 
+def test_probe_aborts_slow_chunked_body_promptly(monkeypatch):
+    """One read1 stays inside chunk framing, so the deadline must not wait on it."""
+    # A long chunk-size line, one byte every 30 ms, keeps readline inside
+    # HTTPResponse.read1 well past a 150 ms budget (~600 ms before the newline).
+    framing = b"1" * 20 + b"\r\nZ\r\n0\r\n\r\n"
+
+    def trickle(server_sock, stop):
+        try:
+            server_sock.sendall(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+            )
+            for idx in range(len(framing)):
+                if stop.wait(0.03):
+                    break
+                server_sock.sendall(framing[idx:idx + 1])
+        except OSError:
+            pass
+        finally:
+            server_sock.close()
+
+    specs, elapsed = _run_socketpair_probe(monkeypatch, trickle)
+    assert specs == []
+    assert elapsed < 0.4
+
+
 def test_probe_updates_http_response_socket_timeout_to_remaining_budget(monkeypatch):
     """_read_bounded tightens the underlying HTTPResponse socket timeout."""
 
