@@ -10,6 +10,9 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ## [Unreleased]
 
 ## [v0.41.8] - 2027-01-01
+
+Go from a version-pinned install to your first governed commit with a runnable quickstart, better project detection, and clearer diagnostics.
+
 ### Added
 - feat: resolve workspace gateway profiles for T19 (#6461)
 - feat(config): validate portable gateway profiles (#6460)
@@ -27,11 +30,12 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - feat: shadow review capability projection (gh:#5821) (#6394)
 
 ### Fixed
+- fix(gateway): preserve profile identity in target keys (#6465)
 - fix(init): detect languages and stack from project manifests (#6442)
 - fix: resolve fleet availability consistently across CLI commands (#6443)
 - fix(cli): short command errors and a real-fault report banner (#6433)
 - fix(registry): actionable diagnostic for skipped workspaces (#6399 S16) (#6434)
-- fix: validate bundled hitchcock, rxcc, and software domain packs (#6436)
+- fix: validate bundled domain packs (#6436)
 - fix(status): guide zero-job workspaces on first run (#6432)
 - fix: document and check contributor test setup (#6435)
 - fix(grok): PM sweep pre-spawn cap and double-claim guard (#6431)
@@ -41,7 +45,7 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - fix(docs): make the README 60-second quickstart runnable (#6413)
 - fix: pin the canonical install to the release version (#6412)
 - fix: preserve initialized worktrees during quickstart (#6411)
-- fix: implement approved Decision 1 corrections (#6405)
+- fix(ci): stabilize CI paths and isolate test fixtures (#6405)
 - fix(viz): repair Agent Studio data and navigation (#6407)
 - fix(dispatch): fail closed on unresolved explicit stories (#6401)
 - fix(ci): split slow tests and stabilize sentinel compaction check (#6402)
@@ -53,6 +57,8 @@ Versioning follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - docs: audit Agent Studio current state (#6425)
 - docs: audit maintainer branch and worktree hygiene (#6423)
 - docs: implementation plan for quota awareness P0 (#6400) (#6404)
+
+See the [release commit inventory](docs/release/v0.41.8-release-notes.md) for the main baseline and release branch commits.
 
 ## [v0.41.7] - 2026-12-30
 ### Added
