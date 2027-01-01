@@ -182,6 +182,17 @@ def test_quickstart_does_not_require_an_opt_in_workspace_agent(readme_text):
         )
 
 
+def test_readme_introduces_each_capability(readme_text):
+    """S10 discovery copy states what, when, and the first command."""
+    from synlynk.taxonomy import format_capability_introductions
+
+    start = readme_text.index("<!-- capabilities:start -->")
+    end = readme_text.index("<!-- capabilities:end -->")
+    section = readme_text[start:end]
+    for line in format_capability_introductions(indent=""):
+        assert line in section
+
+
 def test_quickstart_dispatch_preview_runs_on_a_fresh_workspace(
     readme_text, project_dir, capsys
 ):
