@@ -186,11 +186,29 @@ def test_unsafe_repo_registration_is_skipped(tmp_path, monkeypatch, capsys):
         assert ensure_registered_product('unsafe', tmp_path / 'state.db', repo_path=repo) is None
     assert not registry_path().exists()
     lines = capsys.readouterr().err.splitlines()
-    assert len(lines) == 3
+    assert len(lines) == 1
     assert "temporary directory" in lines[0]
     assert "SYNLYNK_ALLOW_TEMP_WORKSPACE=1" in lines[0]
-    assert "filesystem root" in lines[1]
-    assert "linked git worktree" in lines[2]
+
+
+def test_distinct_excluded_paths_emit_one_diagnostic_per_run(tmp_path, monkeypatch, capsys):
+    """Three different excluded workspaces in one run share a single diagnostic."""
+    from synlynk.state_registry import ensure_registered_product, registry_path
+
+    monkeypatch.delenv("SYNLYNK_ALLOW_TEMP_WORKSPACE", raising=False)
+    excluded = (
+        Path("/"),
+        Path("/Users/example/repo/.worktrees/job-a"),
+        Path("/Users/example/repo/.worktrees/job-b"),
+        tmp_path,
+    )
+    for index, repo in enumerate(excluded):
+        assert ensure_registered_product(f"unsafe-{index}", tmp_path / "state.db", repo_path=repo) is None
+    assert not registry_path().exists()
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(lines) == 1
+    assert "filesystem root" in lines[0]
+    assert "cd into a project repository" in lines[0]
 
 
 def test_unsafe_repo_registration_emits_one_actionable_line_for_repeated_calls(tmp_path, monkeypatch, capsys):

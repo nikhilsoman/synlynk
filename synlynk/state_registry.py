@@ -232,7 +232,8 @@ def ensure_registered_product(
         diagnostic = _unsafe_workspace_diagnostic(repo)
         if diagnostic is not None:
             with _SKIPPED_NOTICE_LOCK:
-                already_reported = repo in _SKIPPED_WORKSPACE_NOTICES
+                # One diagnostic per process, not per excluded path.
+                already_reported = bool(_SKIPPED_WORKSPACE_NOTICES)
                 if not already_reported:
                     _SKIPPED_WORKSPACE_NOTICES.add(repo)
             if not already_reported:
