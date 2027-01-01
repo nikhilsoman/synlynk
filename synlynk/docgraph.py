@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -364,6 +365,21 @@ def build_docgraph(repo_root: str, output_path: Optional[str] = None) -> DocGrap
     return graph
 
 
+def _finite_float(value: Any) -> Optional[float]:
+    """Return a finite float, or None for non-numeric and non-finite values.
+
+    ``1e999`` is valid JSON and decodes to infinity; ``int()`` then raises
+    ``OverflowError``, which is not a ``ValueError``.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
 def docgraph_thresholds(repo_root: str) -> Tuple[float, int]:
     """Age (days) and commit-distance limits from `.synlynk/config.json`."""
     max_age = DEFAULT_DOCGRAPH_MAX_AGE_DAYS
@@ -377,15 +393,16 @@ def docgraph_thresholds(repo_root: str) -> Tuple[float, int]:
     if not isinstance(data, dict):
         return max_age, max_commits
     if "docgraph_max_age_days" in data:
-        try:
-            max_age = max(0.0, float(data["docgraph_max_age_days"]))
-        except (TypeError, ValueError):
-            pass
+        parsed = _finite_float(data["docgraph_max_age_days"])
+        if parsed is not None:
+            max_age = max(0.0, parsed)
     if "docgraph_max_commits" in data:
-        try:
-            max_commits = max(0, int(data["docgraph_max_commits"]))
-        except (TypeError, ValueError):
-            pass
+        parsed = _finite_float(data["docgraph_max_commits"])
+        if parsed is not None:
+            try:
+                max_commits = max(0, int(parsed))
+            except (TypeError, ValueError, OverflowError):
+                pass
     return max_age, max_commits
 
 
@@ -469,26 +486,36 @@ def assess_docgraph_freshness(repo_root: str, *, now: Optional[datetime] = None)
     if built_at is not None:
         age_days = max(0.0, (moment - built_at).total_seconds() / 86400.0)
     head = _head_commit(repo_root)
-    distance = _commit_distance(repo_root, str(payload.get("built_at_commit") or ""), head)
+    distance = (
+        _commit_distance(repo_root, str(payload.get("built_at_commit") or ""), head)
+        if head
+        else None
+    )
     report["age_days"] = age_days
     report["commit_distance"] = distance
 
     age_stale = age_days is None or age_days > max_age
-    commit_stale = distance is None or distance > max_commits
+    # No Git HEAD: commit distance is unavailable, not evidence of staleness.
+    commit_stale = bool(head) and (distance is None or distance > max_commits)
     if not age_stale and not commit_stale:
         report["status"] = "ok"
         report["stale"] = False
+        if head:
+            span = f"{distance} commits"
+        else:
+            span = "no git HEAD"
         report["detail"] = (
-            f"docgraph fresh ({distance} commits, {age_days:.1f} days; "
+            f"docgraph fresh ({span}, {age_days:.1f} days; "
             f"limits {max_commits} commits / {max_age:g} days)"
         )
         return report
 
     parts = []
-    if distance is None:
-        parts.append("build commit is not on HEAD")
-    else:
-        parts.append(f"{distance} commits behind HEAD")
+    if head:
+        if distance is None:
+            parts.append("build commit is not on HEAD")
+        else:
+            parts.append(f"{distance} commits behind HEAD")
     if age_days is None:
         parts.append("build time missing")
     else:

@@ -6,7 +6,14 @@ import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from synlynk.docgraph import assess_docgraph_freshness, refresh_docgraph_if_stale
+from synlynk.docgraph import (
+    DEFAULT_DOCGRAPH_MAX_AGE_DAYS,
+    DEFAULT_DOCGRAPH_MAX_COMMITS,
+    assess_docgraph_freshness,
+    build_docgraph,
+    docgraph_thresholds,
+    refresh_docgraph_if_stale,
+)
 from synlynk.doctor import HEALTH_CHECKS, _hc_docgraph_freshness
 
 
@@ -121,6 +128,39 @@ def test_refresh_rebuilds_stale_sidecar_and_flags(tmp_path, monkeypatch):
     rebuilt = json.loads((tmp_path / ".synlynk" / "docgraph.json").read_text())
     assert rebuilt["built_at_commit"] == _git(tmp_path, "rev-parse", "HEAD")
     assert assess_docgraph_freshness(str(tmp_path))["status"] == "ok"
+
+
+def test_nonfinite_config_thresholds_fall_back_to_defaults(tmp_path):
+    path = tmp_path / ".synlynk" / "config.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        '{"docgraph_max_commits": 1e999, "docgraph_max_age_days": 1e999}\n',
+        encoding="utf-8",
+    )
+    age, commits = docgraph_thresholds(str(tmp_path))
+    assert age == DEFAULT_DOCGRAPH_MAX_AGE_DAYS
+    assert commits == DEFAULT_DOCGRAPH_MAX_COMMITS
+
+
+def test_fresh_non_git_sidecar_stays_fresh_across_two_checks(tmp_path):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "note.md").write_text("# Note\n", encoding="utf-8")
+    build_docgraph(str(tmp_path))
+    sidecar = tmp_path / ".synlynk" / "docgraph.json"
+    before = sidecar.read_text(encoding="utf-8")
+
+    first = assess_docgraph_freshness(str(tmp_path))
+    second = assess_docgraph_freshness(str(tmp_path))
+    assert first["status"] == "ok"
+    assert first["stale"] is False
+    assert first["commit_distance"] is None
+    assert second["status"] == "ok"
+    assert second["stale"] is False
+
+    assert refresh_docgraph_if_stale(str(tmp_path)) == ""
+    assert refresh_docgraph_if_stale(str(tmp_path)) == ""
+    assert sidecar.read_text(encoding="utf-8") == before
 
 
 def test_context_generation_records_the_flag(tmp_path, monkeypatch):
