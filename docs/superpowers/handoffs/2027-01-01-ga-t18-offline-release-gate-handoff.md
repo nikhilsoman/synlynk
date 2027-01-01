@@ -18,9 +18,11 @@ and merged on `main` before this dispatch:
 | 1. Validate portable gateway profiles | #6460 | `gateway_profiles` added to `WORKSPACE_SCHEMA` |
 | 2. Resolve gateway profiles / T19 handoff contract | #6461 | `synlynk/providers.py`: `GatewayProvider`, `OpenAICompatibleGatewayProvider.resolve_harness_env` |
 | 3. Probe the OpenAI-compatible model catalog | #6462 | `probe_models()` |
-| 4. Persist gateway discovery with last-good freshness | (folded into #6461/#6462 wiring in `synlynk/models.py`) | |
+| 4. Persist gateway discovery with last-good freshness | #6469 | `synlynk/models.py`: persist discovery with last-good freshness |
 | 5. Preserve the doctor Responses verdict with advisory discovery | #6468 | `smoke_test()` / `check_gateway()` split from advisory `/models` probe |
 | 6. Preserve gateway profile identity in telemetry + docs | #6465 | `target_key()` provenance, README `gateway_profiles` docs |
+
+Story 4's last-good discovery persistence shipped in #6469.
 
 This dispatch performed no production-code changes — story 7 is a
 verification-and-handoff task, not an implementation task. No new test was
@@ -41,7 +43,7 @@ pytest -q tests/test_config_schema.py tests/test_doctor_config_schema.py \
           tests/test_gateway_resolution.py tests/test_gateway.py
 ```
 
-Result: **exit 0, 103 passed, 0 failed, 0 skipped.**
+Result: **exit 0, 115 passed, 0 failed, 0 skipped.**
 
 Per-file collected counts (sum verified to match the combined run):
 
@@ -50,12 +52,12 @@ Per-file collected counts (sum verified to match the combined run):
 | tests/test_config_schema.py | 14 |
 | tests/test_doctor_config_schema.py | 6 |
 | tests/test_gateway_provider.py | 37 |
-| tests/test_model_catalog_discovery.py | 11 |
+| tests/test_model_catalog_discovery.py | 23 |
 | tests/test_doctor_model_catalog.py | 3 |
 | tests/test_gateway_smoke.py | 9 |
 | tests/test_gateway_resolution.py | 13 |
 | tests/test_gateway.py | 10 |
-| **Total** | **103** |
+| **Total** | **115** |
 
 Also confirmed unaffected by this dispatch's worktree-seed fix (see below):
 `tests/test_domain_pack_eval.py` (39 passed), and
