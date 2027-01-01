@@ -138,9 +138,9 @@ def test_probe_joins_api_root_and_sends_bearer(monkeypatch):
         {"TEST_ROOT": "https://192.0.2.1/v1/", "TEST_KEY": marker},
         api_key_env="TEST_KEY",
     ).probe_models(timeout=1.25)
-    assert calls == [(
-        "https://192.0.2.1/v1/models", f"Bearer {marker}", 1.25,
-    )]
+    assert calls[0][0] == "https://192.0.2.1/v1/models"
+    assert calls[0][1] == f"Bearer {marker}"
+    assert calls[0][2] == pytest.approx(1.25, abs=0.05)
     assert [spec.model_id for spec in specs] == ["route-model"]
     assert marker not in repr(specs)
 
@@ -151,7 +151,9 @@ def test_probe_omits_authorization_without_a_credential(monkeypatch):
     ])
     monkeypatch.setattr("synlynk.providers._open_request", open_request)
     specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models()
-    assert calls == [("https://192.0.2.1/v1/models", None, 5.0)]
+    assert calls[0][0] == "https://192.0.2.1/v1/models"
+    assert calls[0][1] is None
+    assert calls[0][2] == pytest.approx(5.0, abs=0.05)
     assert [spec.model_id for spec in specs] == ["open-model"]
 
 
@@ -159,7 +161,7 @@ def test_probe_timeout_returns_no_models(monkeypatch):
     calls, open_request = _scripted_open([TimeoutError("deadline")])
     monkeypatch.setattr("synlynk.providers._open_request", open_request)
     assert _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models(timeout=0.2) == []
-    assert calls[0][2] == 0.2
+    assert calls[0][2] == pytest.approx(0.2, abs=0.05)
 
 
 def test_probe_missing_endpoint_does_not_call_transport(monkeypatch):
@@ -232,3 +234,55 @@ def test_credentials_do_not_follow_a_redirect_to_another_origin(monkeypatch):
     assert calls[1][0] == "https://198.51.100.1/v1/models"
     assert calls[1][1] is None
     assert marker not in calls[1][0]
+
+
+def test_probe_shares_one_deadline_across_redirects_and_body_reads(monkeypatch):
+    """Several stages that each fit in the full timeout still share one budget."""
+    clock = iter((0.0, 0.0, 0.3, 0.6, 1.05))
+
+    def monotonic():
+        return next(clock)
+
+    monkeypatch.setattr("synlynk.providers.time.monotonic", monotonic)
+    reads = []
+    calls, open_request = _scripted_open([
+        (302, "", "/v1/hop-1"),
+        (302, "", "/v1/hop-2"),
+        (200, '{"data":[{"id":"too-late"}]}', None),
+    ])
+
+    def bounded_open(request, timeout):
+        body = open_request(request, timeout)
+        original = body.read
+
+        def read():
+            reads.append(timeout)
+            return original()
+
+        body.read = read
+        return body
+
+    monkeypatch.setattr("synlynk.providers._open_request", bounded_open)
+    specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models(timeout=1.0)
+    assert specs == []
+    assert reads == []
+    assert [round(call[2], 2) for call in calls] == [1.0, 0.7, 0.4]
+
+
+def test_probe_rejects_malformed_redirect_location(monkeypatch):
+    marker = "credential-" + "marker"
+    bad_port = "https://192.0.2.1:not-a-port/v1/models"
+    calls, open_request = _scripted_open([
+        (302, "", bad_port),
+        (200, '{"data":[{"id":"should-not-follow"}]}', None),
+    ])
+    monkeypatch.setattr("synlynk.providers._open_request", open_request)
+    provider = _provider(
+        {"TEST_ROOT": "https://192.0.2.1/v1", "TEST_KEY": marker},
+        api_key_env="TEST_KEY",
+    )
+    assert provider.probe_models() == []
+    assert len(calls) == 1
+    rendered = repr(provider)
+    assert marker not in rendered
+    assert "not-a-port" not in rendered

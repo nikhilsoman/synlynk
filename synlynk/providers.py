@@ -1,14 +1,20 @@
 """Resolve workspace gateway profiles and describe child environment changes."""
 
+from __future__ import annotations
+
 import json
 import os
+import time
 import urllib.error
 import urllib.request
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 from urllib.parse import urljoin, urlsplit
+
+if TYPE_CHECKING:
+    from synlynk.models import ModelSpec
 
 from synlynk.config_schema import (
     _GATEWAY_PROFILE_FIELDS,
@@ -73,8 +79,12 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
             clear_env=("CODEX_API_KEY", "OPENAI_API_KEY"),
         )
 
-    def probe_models(self, timeout: float = 5.0) -> list:
-        """GET <api-root>/models. Unusable results are an empty list."""
+    def probe_models(self, timeout: float = 5.0) -> list[ModelSpec]:
+        """GET <api-root>/models. Unusable results are an empty list.
+
+        Redirects and the response body share one deadline. A malformed
+        redirect is an advisory empty result and is not followed.
+        """
         if self._failure or not self.base_url:
             return []
         from synlynk.models import (
@@ -89,21 +99,31 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
         if self.credential:
             headers["Authorization"] = f"Bearer {self.credential}"
         origin = _origin(url)
+        deadline = time.monotonic() + timeout
         for _ in range(5):
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return []
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
-                with _open_request(request, timeout) as response:
-                    raw = response.read()
+                with _open_request(request, remaining) as response:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return []
+                    raw = _read_bounded(response, remaining)
             except urllib.error.HTTPError as exc:
                 location = exc.headers.get("Location") if exc.headers else None
                 if exc.code not in {301, 302, 303, 307, 308} or not location:
                     return []
                 target = urljoin(url, location)
-                if _origin(target) != origin:
+                target_origin = _origin(target)
+                if target_origin is None:
+                    return []
+                if target_origin != origin:
                     headers.pop("Authorization", None)
                 url = target
                 continue
-            except (OSError, TimeoutError, urllib.error.URLError):
+            except (OSError, TimeoutError, urllib.error.URLError, ValueError):
                 return []
             try:
                 payload = json.loads(raw.decode("utf-8"))
@@ -156,14 +176,31 @@ def _open_request(request, timeout):
     return opener.open(request, timeout=timeout)
 
 
+def _read_bounded(response, timeout):
+    """Bound the body read by the time still left on the shared deadline."""
+    for candidate in (
+        response,
+        getattr(response, "fp", None),
+        getattr(getattr(response, "fp", None), "raw", None),
+    ):
+        setter = getattr(candidate, "settimeout", None)
+        if setter is None:
+            continue
+        try:
+            setter(timeout)
+        except (OSError, TypeError):
+            continue
+    return response.read()
+
+
 def _origin(url: str) -> tuple[str, str, int | None] | None:
     try:
         parts = urlsplit(url)
+        if parts.scheme not in {"http", "https"} or not parts.hostname:
+            return None
+        return (parts.scheme, parts.hostname.lower(), parts.port)
     except ValueError:
         return None
-    if parts.scheme not in {"http", "https"} or not parts.hostname:
-        return None
-    return (parts.scheme, parts.hostname.lower(), parts.port)
 
 
 def _model_rows(payload):
