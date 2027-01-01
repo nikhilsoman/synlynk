@@ -114,8 +114,15 @@ def _scripted_open(script):
         payload = body if isinstance(body, bytes) else body.encode()
 
         class _Body:
-            def read(self):
-                return payload
+            def __init__(self):
+                self._offset = 0
+
+            def read(self, size=-1):
+                if size is None or size < 0:
+                    size = len(payload) - self._offset
+                chunk = payload[self._offset:self._offset + size]
+                self._offset += len(chunk)
+                return chunk
 
             def __enter__(self):
                 return self
@@ -269,11 +276,44 @@ def test_probe_shares_one_deadline_across_redirects_and_body_reads(monkeypatch):
     assert [round(call[2], 2) for call in calls] == [1.0, 0.7, 0.4]
 
 
-def test_probe_rejects_malformed_redirect_location(monkeypatch):
-    marker = "credential-" + "marker"
-    bad_port = "https://192.0.2.1:not-a-port/v1/models"
+def test_probe_discards_a_body_that_expires_while_reading(monkeypatch):
+    """The shared deadline still applies after a body read has started."""
+    clock = {"now": 0.0}
+
+    def monotonic():
+        return clock["now"]
+
+    monkeypatch.setattr("synlynk.providers.time.monotonic", monotonic)
     calls, open_request = _scripted_open([
-        (302, "", bad_port),
+        (200, '{"data":[{"id":"late-model"}]}', None),
+    ])
+
+    def slow_open(request, timeout):
+        body = open_request(request, timeout)
+        original = body.read
+
+        def read(size=-1):
+            chunk = original(size)
+            clock["now"] = 2.0
+            return chunk
+
+        body.read = read
+        return body
+
+    monkeypatch.setattr("synlynk.providers._open_request", slow_open)
+    specs = _provider({"TEST_ROOT": "https://192.0.2.1/v1"}).probe_models(timeout=1.0)
+    assert specs == []
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("location", [
+    "https://192.0.2.1:not-a-port/v1/models",
+    "http://[",
+])
+def test_probe_rejects_malformed_redirect_location(monkeypatch, location):
+    marker = "credential-" + "marker"
+    calls, open_request = _scripted_open([
+        (302, "", location),
         (200, '{"data":[{"id":"should-not-follow"}]}', None),
     ])
     monkeypatch.setattr("synlynk.providers._open_request", open_request)
@@ -285,4 +325,4 @@ def test_probe_rejects_malformed_redirect_location(monkeypatch):
     assert len(calls) == 1
     rendered = repr(provider)
     assert marker not in rendered
-    assert "not-a-port" not in rendered
+    assert location not in rendered

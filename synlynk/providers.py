@@ -107,15 +107,17 @@ class OpenAICompatibleGatewayProvider(GatewayProvider):
             request = urllib.request.Request(url, headers=headers, method="GET")
             try:
                 with _open_request(request, remaining) as response:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    raw = _read_bounded(response, deadline)
+                    if raw is None:
                         return []
-                    raw = _read_bounded(response, remaining)
             except urllib.error.HTTPError as exc:
                 location = exc.headers.get("Location") if exc.headers else None
                 if exc.code not in {301, 302, 303, 307, 308} or not location:
                     return []
-                target = urljoin(url, location)
+                try:
+                    target = urljoin(url, location)
+                except ValueError:
+                    return []
                 target_origin = _origin(target)
                 if target_origin is None:
                     return []
@@ -176,21 +178,41 @@ def _open_request(request, timeout):
     return opener.open(request, timeout=timeout)
 
 
-def _read_bounded(response, timeout):
-    """Bound the body read by the time still left on the shared deadline."""
-    for candidate in (
-        response,
-        getattr(response, "fp", None),
-        getattr(getattr(response, "fp", None), "raw", None),
-    ):
-        setter = getattr(candidate, "settimeout", None)
-        if setter is None:
-            continue
+_READ_CHUNK = 8192
+
+
+def _read_bounded(response, deadline):
+    """Read the body in chunks, stopping when the shared deadline has passed.
+
+    A chunk that finishes at or after the deadline is discarded so a late
+    body cannot become model results.
+    """
+    chunks = []
+    while True:
+        if time.monotonic() >= deadline:
+            return None
+        remaining = deadline - time.monotonic()
+        for candidate in (
+            response,
+            getattr(response, "fp", None),
+            getattr(getattr(response, "fp", None), "raw", None),
+        ):
+            setter = getattr(candidate, "settimeout", None)
+            if setter is None:
+                continue
+            try:
+                setter(remaining)
+            except (OSError, TypeError):
+                continue
         try:
-            setter(timeout)
-        except (OSError, TypeError):
-            continue
-    return response.read()
+            chunk = response.read(_READ_CHUNK)
+        except (OSError, TimeoutError, ValueError):
+            return None
+        if time.monotonic() >= deadline:
+            return None
+        if not chunk:
+            return b"".join(chunks)
+        chunks.append(chunk)
 
 
 def _origin(url: str) -> tuple[str, str, int | None] | None:
