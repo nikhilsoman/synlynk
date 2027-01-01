@@ -458,6 +458,29 @@ Obtain access to the live portal and verify endpoint path, auth header, supporte
 
 Approve the provider taxonomy and adapter contract. Define the catalog/route/cost schema and how it extends capability scoring. Define Domain Pack manifest compatibility with the generalized Domain Framework and skill-pack coexistence rules. Record decisions in a design spec before implementation planning.
 
+### Codex gateway smoke test
+
+Add a named profile to `.synlynk/workspace.json`:
+
+```json
+{
+  "gateway_profiles": {
+    "generic": {
+      "base_url_env": "GATEWAY_BASE_URL",
+      "api_key_env": "GATEWAY_API_KEY",
+      "model": "your-gateway-model-alias"
+    }
+  }
+}
+```
+
+Set the referenced environment variables before running
+`synlynk doctor --gateway-smoke generic`. The base URL must point to the
+gateway's OpenAI-compatible API root, where Codex can call the Responses API.
+Omit `api_key_env` for a gateway that requires no authentication. The check
+sends one short prompt, reports a warning with exit code 0 when the profile
+is unconfigured or the gateway is unreachable, and exits 1 on other failures.
+
 ### Phase 2 — Read-only customer profile and local inference proof
 
 Implement/configure health probe and live model-list discovery if supported. Test one non-sensitive inference call through the approved API surface using a personal VK. Validate usage attribution and error handling. Do not yet route all harnesses through it.
