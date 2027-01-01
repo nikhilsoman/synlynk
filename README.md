@@ -16,7 +16,7 @@ Synlynk is a neutral control plane for multi-agent development. It keeps project
 **v0.41.8:** Go from a version-pinned install to your first governed commit with a runnable quickstart, better project detection, and clearer diagnostics.
 
 <!-- test-count:start -->
-9364 tests collected.
+9400 tests collected.
 <!-- test-count:end -->
 
 ## Install

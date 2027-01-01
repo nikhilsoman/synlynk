@@ -9,12 +9,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
+import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
+
+DEFAULT_DOCGRAPH_MAX_AGE_DAYS = 7.0
+DEFAULT_DOCGRAPH_MAX_COMMITS = 20
 
 
 @dataclass
@@ -358,3 +363,180 @@ def build_docgraph(repo_root: str, output_path: Optional[str] = None) -> DocGrap
         json.dump(graph.to_dict(), f, indent=2)
 
     return graph
+
+
+def _finite_float(value: Any) -> Optional[float]:
+    """Return a finite float, or None for non-numeric and non-finite values.
+
+    ``1e999`` decodes to infinity and oversized JSON integers (e.g. ``10**400``)
+    raise ``OverflowError`` in ``float()``.
+    """
+    try:
+        number = float(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(number):
+        return None
+    return number
+
+
+def docgraph_thresholds(repo_root: str) -> Tuple[float, int]:
+    """Age (days) and commit-distance limits from `.synlynk/config.json`."""
+    max_age = DEFAULT_DOCGRAPH_MAX_AGE_DAYS
+    max_commits = DEFAULT_DOCGRAPH_MAX_COMMITS
+    path = os.path.join(repo_root, ".synlynk", "config.json")
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        return max_age, max_commits
+    if not isinstance(data, dict):
+        return max_age, max_commits
+    if "docgraph_max_age_days" in data:
+        parsed = _finite_float(data["docgraph_max_age_days"])
+        if parsed is not None:
+            max_age = max(0.0, parsed)
+    if "docgraph_max_commits" in data:
+        parsed = _finite_float(data["docgraph_max_commits"])
+        if parsed is not None:
+            try:
+                max_commits = max(0, int(parsed))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return max_age, max_commits
+
+
+def _parse_built_at(value: str) -> Optional[datetime]:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def _head_commit(repo_root: str) -> str:
+    try:
+        from synlynk.scan import _read_git_head_commit_direct
+
+        return _read_git_head_commit_direct(repo_root) or ""
+    except Exception:
+        return ""
+
+
+def _commit_distance(repo_root: str, built: str, head: str) -> Optional[int]:
+    if not built or not head:
+        return None
+    if built == head:
+        return 0
+    try:
+        result = subprocess.run(
+            ["git", "rev-list", "--count", f"{built}..{head}"],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError:
+        return None
+    if result.returncode != 0:
+        return None
+    try:
+        return int(result.stdout.strip())
+    except ValueError:
+        return None
+
+
+def assess_docgraph_freshness(repo_root: str, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Compare the sidecar build commit and timestamp with HEAD.
+
+    Stale when either the commit distance or the age exceeds the configured
+    threshold. A missing sidecar is a warning, not a silent pass.
+    """
+    repo_root = os.path.abspath(repo_root)
+    max_age, max_commits = docgraph_thresholds(repo_root)
+    path = os.path.join(repo_root, ".synlynk", "docgraph.json")
+    report: Dict[str, Any] = {
+        "status": "warn",
+        "detail": "docgraph missing",
+        "commit_distance": None,
+        "age_days": None,
+        "stale": True,
+        "max_age_days": max_age,
+        "max_commits": max_commits,
+    }
+    if not os.path.isfile(path):
+        return report
+    try:
+        with open(path, encoding="utf-8") as handle:
+            payload = json.load(handle)
+    except (OSError, json.JSONDecodeError, UnicodeError):
+        report["detail"] = "docgraph unreadable"
+        return report
+    if not isinstance(payload, dict):
+        report["detail"] = "docgraph unreadable"
+        return report
+
+    moment = now or datetime.now(timezone.utc)
+    built_at = _parse_built_at(str(payload.get("built_at") or ""))
+    age_days = None
+    if built_at is not None:
+        age_days = max(0.0, (moment - built_at).total_seconds() / 86400.0)
+    head = _head_commit(repo_root)
+    distance = (
+        _commit_distance(repo_root, str(payload.get("built_at_commit") or ""), head)
+        if head
+        else None
+    )
+    report["age_days"] = age_days
+    report["commit_distance"] = distance
+
+    age_stale = age_days is None or age_days > max_age
+    # No Git HEAD: commit distance is unavailable, not evidence of staleness.
+    commit_stale = bool(head) and (distance is None or distance > max_commits)
+    if not age_stale and not commit_stale:
+        report["status"] = "ok"
+        report["stale"] = False
+        if head:
+            span = f"{distance} commits"
+        else:
+            span = "no git HEAD"
+        report["detail"] = (
+            f"docgraph fresh ({span}, {age_days:.1f} days; "
+            f"limits {max_commits} commits / {max_age:g} days)"
+        )
+        return report
+
+    parts = []
+    if head:
+        if distance is None:
+            parts.append("build commit is not on HEAD")
+        else:
+            parts.append(f"{distance} commits behind HEAD")
+    if age_days is None:
+        parts.append("build time missing")
+    else:
+        parts.append(f"{age_days:.1f} days old")
+    report["detail"] = (
+        "docgraph stale: " + ", ".join(parts)
+        + f" (limits {max_commits} commits / {max_age:g} days)"
+    )
+    return report
+
+
+def refresh_docgraph_if_stale(repo_root: str) -> str:
+    """Rebuild a stale sidecar. A missing sidecar is flagged and left alone."""
+    report = assess_docgraph_freshness(repo_root)
+    if report["status"] == "ok":
+        return ""
+    path = os.path.join(os.path.abspath(repo_root), ".synlynk", "docgraph.json")
+    if not os.path.isfile(path):
+        return f"docgraph flagged: {report['detail']}"
+    try:
+        build_docgraph(repo_root)
+    except Exception:
+        return f"docgraph flagged: {report['detail']}; refresh failed"
+    return f"docgraph refreshed: {report['detail']}"
