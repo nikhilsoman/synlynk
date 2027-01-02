@@ -1,5 +1,8 @@
-"""Non-TTY contract: launch must stop at EOF, tui must refuse a missing terminal."""
+"""Non-TTY contract: launch and tui must refuse a missing terminal cleanly."""
 import io
+import json
+import os
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -14,10 +17,11 @@ CLI = REPO / "bin" / "synlynk.py"
 _OUTPUT_BOUND = 64_000
 
 
-def _run(args):
+def _run(args, cwd=None, env=None):
     return subprocess.run(
         [sys.executable, str(CLI), *args],
-        cwd=str(REPO),
+        cwd=str(cwd or REPO),
+        env=env,
         stdin=subprocess.DEVNULL,
         capture_output=True,
         timeout=20,
@@ -25,14 +29,36 @@ def _run(args):
     )
 
 
-def test_launch_closes_at_eof_with_bounded_output():
-    result = _run(["launch"])
+def test_launch_needs_a_terminal_and_exits_nonzero(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    synlynk_dir = repo / ".synlynk"
+    synlynk_dir.mkdir()
+    jobs_file = synlynk_dir / "jobs.json"
+    jobs_file.write_text("[]", encoding="utf-8")
+    db_path = synlynk_dir / "state.db"
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("CREATE TABLE daemon_jobs (job_id TEXT PRIMARY KEY)")
+        conn.commit()
+
+    env = os.environ.copy()
+    env["SYNLYNK_STATE_DB_PATH"] = str(db_path)
+    result = _run(["launch"], cwd=repo, env=env)
     output = result.stdout + result.stderr
-    assert result.returncode == 0
+    assert result.returncode != 0
+    assert result.stdout == b""
+    assert b"terminal" in result.stderr.lower()
+    assert b"dry-run" in result.stderr.lower()
+    assert b"dispatch" in result.stderr.lower()
+    assert b"report --last" not in output.lower()
     assert len(output) < _OUTPUT_BOUND
+    assert json.loads(jobs_file.read_text(encoding="utf-8")) == []
+    with sqlite3.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM daemon_jobs").fetchone()[0] == 0
 
 
-def test_noninteractive_launch_skips_workspace_scan(monkeypatch):
+def test_noninteractive_launch_skips_workspace_scan(monkeypatch, capsys):
     scans = []
 
     def scan_workspace(**options):
@@ -42,8 +68,24 @@ def test_noninteractive_launch_skips_workspace_scan(monkeypatch):
     monkeypatch.setattr(sys, "stdin", io.StringIO())
     monkeypatch.setattr(synlynk, "run_workspace_scan", scan_workspace)
 
-    assert main(["launch"]) == 0
+    assert main(["launch"]) == 1
     assert scans == []
+    captured = capsys.readouterr()
+    assert "terminal" in captured.err.lower()
+    assert "dry-run" in captured.err.lower()
+    assert "dispatch" in captured.err.lower()
+    assert "report --last" not in (captured.out + captured.err).lower()
+
+
+def test_launch_dry_run_and_list_succeed_without_tty(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    for flag in ("--dry-run", "--list"):
+        result = _run(["launch", flag], cwd=repo)
+        output = result.stdout + result.stderr
+        assert result.returncode == 0
+        assert len(output) < _OUTPUT_BOUND
 
 
 def test_launch_reads_key_when_terminal_raw_mode_is_unavailable(monkeypatch):
@@ -52,6 +94,23 @@ def test_launch_reads_key_when_terminal_raw_mode_is_unavailable(monkeypatch):
     monkeypatch.setattr(sys, "stdin", stdin)
 
     assert wizard._read_launch_key() == "q"
+
+
+def test_cmd_launch_ftue_returns_false_on_eof_mid_session(monkeypatch):
+    dispatched = []
+    monkeypatch.setattr(synlynk, "_select_launch_tasks", lambda scan: [{"id": "t1", "agent": "codex", "cycle": "build", "title": "T1", "description": "D1"}])
+    monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan: None)
+    monkeypatch.setattr(synlynk, "resolve_fleet", lambda: {"codex": {"availability": "installed"}})
+    monkeypatch.setattr(synlynk, "dispatch_agent", lambda **kw: dispatched.append(kw))
+
+    monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: (_ for _ in ()).throw(EOFError()))
+    assert wizard.cmd_launch_ftue(workspace={"workspace_name": "ws"}) is False
+    assert dispatched == []
+
+    monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: {"id": "t1", "agent": "codex", "cycle": "build", "title": "T1", "description": "D1"})
+    monkeypatch.setattr(wizard, "_launch_screen_preview", lambda task, scan: (_ for _ in ()).throw(EOFError()))
+    assert wizard.cmd_launch_ftue(workspace={"workspace_name": "ws"}) is False
+    assert dispatched == []
 
 
 def test_tui_needs_a_terminal_and_exits_nonzero():

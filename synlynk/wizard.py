@@ -292,7 +292,7 @@ def cmd_launch_ftue(
         try:
             chosen = _launch_screen_tasks(tasks, scan)
         except EOFError:
-            return True
+            return False
         if chosen is None:
             return True
         entry = _pkg("resolve_fleet")().get(chosen["agent"])
@@ -303,7 +303,7 @@ def cmd_launch_ftue(
         try:
             confirmed, prompt = _launch_screen_preview(chosen, scan)
         except EOFError:
-            return True
+            return False
         if not confirmed:
             continue
 

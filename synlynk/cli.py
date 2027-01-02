@@ -3908,7 +3908,23 @@ def _dispatch_command(argv=None) -> None:
                 if args.story_id is not None and (
                     not args.create_story or args.story_id.startswith("gh:#")
                 ):
-                    validate_explicit_story_id(args.story_id)
+                    from synlynk.dispatch import _open_read_only_db
+
+                    dry_db = None
+                    should_close = False
+                    try:
+                        dry_db, should_close = _open_read_only_db()
+                    except Exception:
+                        import sqlite3 as _sqlite3
+
+                        dry_db = _sqlite3.connect(":memory:")
+                        dry_db.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY)")
+                        should_close = True
+                    try:
+                        validate_explicit_story_id(args.story_id, db_conn=dry_db)
+                    finally:
+                        if should_close and dry_db is not None:
+                            dry_db.close()
 
                 context_mode = getattr(args, "context_mode", "task")
                 preview = _render_dispatch_preview(
@@ -3939,6 +3955,10 @@ def _dispatch_command(argv=None) -> None:
                 requires_gh_write = preview["requires_gh_write"]
                 print(f"capabilities: requires_gh_write={'true' if requires_gh_write else 'false'}")
                 print(f"capabilities: gh_write_target_kind={_resolved_gh_write_target_kind}")
+                if preview.get("governed_prerequisite") == "required":
+                    print("governance:   GOVERNS requires --story <id> before live execution (off in --dry-run)")
+                elif getattr(args, "story_id", None):
+                    print(f"governance:   GOVERNS satisfied by --story {args.story_id}")
                 print()
                 print("(dry run — no job, worktree, or cost entry created)")
                 return
@@ -4226,8 +4246,13 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "open":
         cmd_launch(args.agent, story_id=getattr(args, "story_id", None))
     elif args.command == "launch":
-        if not (args.dry_run or args.list_mode) and not sys.stdin.isatty():
-            return 0
+        if not (args.dry_run or args.list_mode) and not (sys.stdin.isatty() and sys.stdout.isatty()):
+            print(
+                'synlynk launch needs an interactive terminal. '
+                'Run `synlynk launch --dry-run` or `synlynk dispatch auto --task "..." --dry-run` in a plain shell.',
+                file=sys.stderr,
+            )
+            return 1
         cmd_launch_ftue(
             dry_run=getattr(args, "dry_run", False),
             list_mode=getattr(args, "list_mode", False),
@@ -5655,7 +5680,17 @@ def run_with_recorder(argv=None) -> int:
             or "unrecognized arguments" in error
         )
         benign_empty = stdout_capture.first_line == "no captured session"
-        if exit_code != 0 and not usage_mistake and not benign_empty and not prerequisite_failure:
+        non_tty_prerequisite = (
+            selected_command == "launch"
+            and error.startswith("synlynk launch needs an interactive terminal.")
+        )
+        if (
+            exit_code != 0
+            and not usage_mistake
+            and not benign_empty
+            and not prerequisite_failure
+            and not non_tty_prerequisite
+        ):
             from synlynk.report_cmd import report_hint
 
             print(report_hint(), file=sys.stderr)

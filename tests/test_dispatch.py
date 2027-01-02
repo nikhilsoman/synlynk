@@ -5035,3 +5035,155 @@ def test_observe_review_launch_records_running_attempt(project_dir, monkeypatch)
         assert conn.execute(
             "SELECT status FROM review_attempts WHERE job_id=?", ("job-observe-review",)
         ).fetchone() == ("running",)
+
+
+def test_render_dispatch_preview_discloses_governed_prerequisite(tmp_path, monkeypatch):
+    from synlynk.dispatch import _render_dispatch_preview
+
+    monkeypatch.chdir(tmp_path)
+    without_story = _render_dispatch_preview("claude", "Add tests", "none")
+    with_story = _render_dispatch_preview("claude", "Add tests", "none", story_id="story-1")
+
+    assert without_story["governed_prerequisite"] == "required"
+    assert with_story["governed_prerequisite"] == "present"
+
+
+def test_resolve_dispatch_agent_preview_mode_performs_no_db_writes(tmp_path, monkeypatch):
+    import sqlite3
+    from synlynk import dispatch as dispatch_mod
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / ".synlynk").mkdir()
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute("CREATE TABLE capability_ratings (story_id TEXT, agent TEXT, task_type TEXT, pr_review_cycles REAL)")
+    conn.execute("CREATE TABLE cost_entries (agent TEXT, type_id TEXT, total_cost_usd REAL, estimate_basis TEXT)")
+    conn.execute("CREATE VIEW cost_entries_effective AS SELECT * FROM cost_entries")
+    conn.execute("CREATE TABLE routing_rotation_state (task_type TEXT PRIMARY KEY, cursor INTEGER NOT NULL DEFAULT 0, exploration_spend_usd REAL DEFAULT 0.0, updated_at TEXT)")
+    conn.execute("INSERT INTO routing_rotation_state (task_type, cursor) VALUES ('implement', 0)")
+    conn.execute(
+        "CREATE TABLE routing_observe_log (id INTEGER PRIMARY KEY AUTOINCREMENT, task_type TEXT, eligible_harnesses TEXT, would_route_to TEXT, actual_pick TEXT, match INTEGER, scores TEXT)"
+    )
+    conn.commit()
+
+    monkeypatch.setattr(dispatch_mod, "_eligible_harnesses_for_task_type", lambda _tt: ["codex", "grok"])
+    monkeypatch.setattr(dispatch_mod, "_preflight_local_silent", lambda: False)
+
+    picked = dispatch_mod._resolve_dispatch_agent(
+        "auto",
+        "implement",
+        conn,
+        task="Add unit tests",
+        review_fallback_enabled=False,
+    )
+
+    assert picked == "codex"
+    assert conn.execute("SELECT cursor FROM routing_rotation_state WHERE task_type='implement'").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM routing_observe_log").fetchone()[0] == 0
+    assert not (tmp_path / ".synlynk" / "sentinel.md").exists()
+    conn.close()
+
+
+def test_cli_dispatch_auto_dry_run_discloses_governance_and_is_zero_mutation(
+    git_worktree_repo, monkeypatch, capsys
+):
+    import json
+    import subprocess
+    import synlynk as sl
+    import synlynk.cli as cli_mod
+    import synlynk.dispatch as dispatch_mod
+
+    db_path = git_worktree_repo / ".synlynk" / "state.db"
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    with closing(sl._get_db(db_path=str(db_path))) as conn:
+        conn.execute("INSERT INTO stories (story_id) VALUES ('story-preview-1')")
+        conn.commit()
+
+    jobs_json = git_worktree_repo / ".synlynk" / "jobs.json"
+    jobs_json.write_text("[]", encoding="utf-8")
+
+    policy = {
+        "schema_version": 1,
+        "role_task_type_compat": {
+            "dev": ["implement", "testing"],
+            "architect": ["review"],
+        },
+        "overrides": {
+            "dev_authority": {
+                "task_allocation": {
+                    "implement": {"harness": "codex", "fallback": ["grok"]},
+                    "testing": {"harness": "agy", "fallback": ["codex"]},
+                    "review": {"harness": "claude", "fallback": ["codex"]},
+                }
+            }
+        },
+    }
+    (git_worktree_repo / ".synlynk" / "policy.json").write_text(json.dumps(policy))
+    monkeypatch.setattr(dispatch_mod, "_preflight_local_silent", lambda: False)
+
+    def _snapshot():
+        wt = subprocess.run(
+            ["git", "worktree", "list", "--porcelain"],
+            cwd=git_worktree_repo,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        with closing(sl._get_db(db_path=str(db_path), read_only=True)) as conn:
+            return {
+                "daemon_jobs": conn.execute("SELECT COUNT(*) FROM daemon_jobs").fetchone()[0],
+                "stories": [r[0] for r in conn.execute("SELECT story_id FROM stories ORDER BY story_id")],
+                "cost_entries": conn.execute("SELECT COUNT(*) FROM cost_entries").fetchone()[0],
+                "rotation": conn.execute("SELECT COUNT(*) FROM routing_rotation_state").fetchone()[0],
+                "observe": conn.execute("SELECT COUNT(*) FROM routing_observe_log").fetchone()[0],
+                "jobs_json": jobs_json.read_text(encoding="utf-8"),
+                "worktrees": wt,
+                "sentinel_exists": (git_worktree_repo / ".synlynk" / "sentinel.md").exists(),
+            }
+
+    before = _snapshot()
+
+    # 1. Without --story: discloses GOVERNS prerequisite.
+    monkeypatch.setattr(
+        "sys.argv",
+        ["synlynk", "dispatch", "auto", "--task", "Add a dry-run preview test", "--dry-run"],
+    )
+    cli_mod.main()
+    out_no_story = capsys.readouterr().out
+    assert "GOVERNS requires --story <id> before live execution (off in --dry-run)" in out_no_story
+    assert "no job, worktree, or cost entry created" in out_no_story
+    assert _snapshot() == before
+
+    # 2. With --story: satisfies GOVERNS prerequisite note and still creates nothing.
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "synlynk", "dispatch", "auto",
+            "--task", "Add a dry-run preview test",
+            "--story", "story-preview-1",
+            "--dry-run",
+        ],
+    )
+    cli_mod.main()
+    out_with_story = capsys.readouterr().out
+    assert "GOVERNS requires --story <id>" not in out_with_story
+    assert "story-preview-1" in out_with_story
+    assert _snapshot() == before
+
+    # 3. With --task-type review --role architect --requires-gh-write: zero mutation.
+    monkeypatch.setattr(
+        "sys.argv",
+        [
+            "synlynk", "dispatch", "auto",
+            "--task", "Review PR #42 architecture",
+            "--task-type", "review",
+            "--role", "architect",
+            "--requires-gh-write",
+            "--dry-run",
+        ],
+    )
+    cli_mod.main()
+    out_review = capsys.readouterr().out
+    assert "requires_gh_write=true" in out_review
+    assert "GOVERNS requires --story <id> before live execution (off in --dry-run)" in out_review
+    assert _snapshot() == before

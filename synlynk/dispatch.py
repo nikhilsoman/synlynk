@@ -638,6 +638,8 @@ def _resolve_dispatch_agent(
     if len(eligible) > 1:
         from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
         router = LiveQueryRouter()
+        if not review_fallback_enabled:
+            router._persist_rotation = False
         fallback = router.select(eligible, task_type, db)
         if (
             router.last_selection.get("sub_floor")
@@ -657,7 +659,7 @@ def _resolve_dispatch_agent(
 
     def _return_resolved(target: str) -> str:
         """Log the harness dispatch actually returns, never a rejected attempt."""
-        if len(eligible) > 1:
+        if len(eligible) > 1 and review_fallback_enabled:
             try:
                 from synlynk.target_selector import record_observe_decision
 
@@ -668,6 +670,10 @@ def _resolve_dispatch_agent(
                 )
         return target
 
+    def _record_fallback(message: str, *, actual: str) -> None:
+        if review_fallback_enabled:
+            _log_routing_fallback(message, requested="local", actual=actual)
+
     # Preserve established auto-routing for callers that have not explicitly
     # opted a task into the graduated pilot. The Local Pilot is an additive,
     # narrow cohort; it must not redefine the legacy `auto` contract.
@@ -676,7 +682,7 @@ def _resolve_dispatch_agent(
         if not _preflight_local_silent():
             message = f"Routing to: {fallback} (local oMLX unreachable)"
             print(message)
-            _log_routing_fallback(message, requested="local", actual=fallback)
+            _record_fallback(message, actual=fallback)
             return _return_resolved(fallback)
         score = _get_local_capability_score(task_type, db)
         if score >= threshold:
@@ -687,7 +693,7 @@ def _resolve_dispatch_agent(
             f"< threshold {threshold:.2f})"
         )
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
 
     from synlynk.local_pilot import (
@@ -726,12 +732,12 @@ def _resolve_dispatch_agent(
     except Exception as exc:
         message = f"Routing to: {fallback} (local pilot: rebaseline ledger unavailable: {exc})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if not decision.route_local:
         message = f"Routing to: {fallback} (local pilot: {decision.reason})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     try:
         from synlynk.local_agent import resolve_effective_local_model
@@ -747,12 +753,12 @@ def _resolve_dispatch_agent(
         # route, not a host-side local attempt.
         message = f"Routing to: {fallback} (local model preflight failed: {exc})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if model_resolution["effective_model"] not in runtime["qualified_models"]:
         message = f"Routing to: {fallback} (resolved local model is not pilot-qualified)"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if not active_resume_authorization_matches_runtime(
         db,
@@ -762,7 +768,7 @@ def _resolve_dispatch_agent(
     ):
         message = f"Routing to: {fallback} (local pilot: active resume authorization required)"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     score = _get_local_capability_score(task_type, db)
     _pending_local_pilot_receipt = _seal_local_pilot_receipt({
@@ -2658,6 +2664,7 @@ def _render_dispatch_preview(agent: str, task: str, context_mode: str,
         "context_digest": context_digest,
         "context_bytes": context_bytes,
         "requires_gh_write": requires_gh_write,
+        "governed_prerequisite": "present" if story_id else "required",
     }
 
 
@@ -5255,6 +5262,16 @@ def _call_best_agent(best_agent, story_id, required_capabilities):
     return best_agent(story_id)
 
 
+def _open_read_only_db():
+    """Open state.db read-only, returning ``(conn, should_close)``."""
+    from synlynk import _get_db
+
+    try:
+        return _get_db(read_only=True), True
+    except TypeError:
+        return _get_db(), False
+
+
 def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = None,
                               force_agent: bool = False, requires_gh_write: bool = False,
                               static_baseline: bool = False, task_domain: str = None,
@@ -5308,17 +5325,20 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     picked = None
     if task_domain and not static_baseline:
         try:
-            from synlynk import _get_db
-            conn = _get_db()
-            has_evidence = conn.execute(
-                "SELECT 1 FROM capability_ledger WHERE task_domain=? LIMIT 1", (task_domain,)
-            ).fetchone()
-            if has_evidence:
-                from synlynk._constants import CORE_FLEET
-                candidates = [name for name in baselines_map if name in CORE_FLEET]
-                choice = route_expected_value(candidates, task_domain, criticality,
-                                               conn=conn, lambda_=lambda_)
-                picked = choice["harness"] if choice else None
+            conn, should_close = _open_read_only_db()
+            try:
+                has_evidence = conn.execute(
+                    "SELECT 1 FROM capability_ledger WHERE task_domain=? LIMIT 1", (task_domain,)
+                ).fetchone()
+                if has_evidence:
+                    from synlynk._constants import CORE_FLEET
+                    candidates = [name for name in baselines_map if name in CORE_FLEET]
+                    choice = route_expected_value(candidates, task_domain, criticality,
+                                                   conn=conn, lambda_=lambda_)
+                    picked = choice["harness"] if choice else None
+            finally:
+                if should_close:
+                    conn.close()
         except Exception:
             picked = None
     if story_id and not static_baseline and picked is None:
@@ -5345,18 +5365,21 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     excluded_harnesses = set()
     if task_type in {"review", "pr_review"} and task:
         try:
-            from synlynk import _get_db
             from synlynk.db import _implementation_job_from_branch
-            conn = _get_db()
-            for pr_num in _explicit_pr_numbers(task):
-                job_id = _implementation_job_from_branch(conn, pr_num)
-                if job_id:
-                    row = conn.execute(
-                        "SELECT lower(COALESCE(NULLIF(harness, ''), agent, '')) FROM daemon_jobs WHERE job_id=?",
-                        (job_id,),
-                    ).fetchone()
-                    if row and row[0]:
-                        excluded_harnesses.add(row[0].strip().lower())
+            conn, should_close = _open_read_only_db()
+            try:
+                for pr_num in _explicit_pr_numbers(task):
+                    job_id = _implementation_job_from_branch(conn, pr_num)
+                    if job_id:
+                        row = conn.execute(
+                            "SELECT lower(COALESCE(NULLIF(harness, ''), agent, '')) FROM daemon_jobs WHERE job_id=?",
+                            (job_id,),
+                        ).fetchone()
+                        if row and row[0]:
+                            excluded_harnesses.add(row[0].strip().lower())
+            finally:
+                if should_close:
+                    conn.close()
         except Exception:
             pass
 
