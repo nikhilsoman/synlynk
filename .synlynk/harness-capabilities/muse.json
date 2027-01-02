@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "profile_id": "trial-profile-muse-v1",
+  "harness": "muse",
+  "harness_version": {
+    "version_ref": "ref:harness_version/muse/verified",
+    "probe_argv": ["ref:cli/muse", "--version"]
+  },
+  "model_version": {
+    "model_ref": "ref:model/muse/default",
+    "tier": "pro",
+    "model_flag": "--model"
+  },
+  "argv_template": [
+    "ref:cli/muse",
+    "exec",
+    "--no-foreign-personal-context",
+    "--json",
+    "--approval-mode",
+    "never",
+    "--model",
+    "ref:model/muse/default",
+    "{sandbox_flags}",
+    "{prompt}"
+  ],
+  "prompt_delivery": "arg",
+  "instruction_loading": {
+    "instruction_file": "AGENTS.md",
+    "shared_protocol_file": "AI_INSTRUCTIONS.md",
+    "reload_tier": "session",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"]
+  },
+  "skill_loading": {
+    "native_skill_dir_ref": "ref:skills/muse/native",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"],
+    "hybrid_supported": true
+  },
+  "sandbox_approval": {
+    "approval_mode": "approval_mode_never",
+    "read_only_flags": ["--workspace", "ref:path/worktree", "--trust-workspace"],
+    "workspace_write_flags": ["--workspace", "ref:path/worktree", "--trust-workspace"],
+    "gh_write_flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+  },
+  "mcp_api_setup": {
+    "auth_probe_argv": ["ref:cli/muse", "--version"],
+    "credential_refs": ["ref:credential/muse_api_key"],
+    "endpoint_refs": ["ref:endpoint/muse_api"],
+    "required_env_refs": []
+  },
+  "role_repo_requirements": {
+    "role_identity_ref": "ref:role/trial-executor",
+    "gh_write_actor_ref": "ref:github_app/role-dev",
+    "review_actor_ref": "ref:github_app/role-qa",
+    "trial_repo_ref": "ref:repo/trial-target",
+    "worktree_isolation": "git_worktree",
+    "read_only_review_enforced": false
+  },
+  "known_failure_modes": [
+    "auth_expired",
+    "quota_exhausted",
+    "sandbox_denied",
+    "untrusted_workspace_ignores_rules_and_skills"
+  ],
+  "invalid_flags": [
+    "--dangerously-skip-permissions",
+    "--always-approve"
+  ],
+  "combinations": [
+    {
+      "combination_id": "muse-implement-instruction-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+    },
+    {
+      "combination_id": "muse-test-instruction-headless",
+      "task_type": "test",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+    },
+    {
+      "combination_id": "muse-review-instruction-headless",
+      "task_type": "review",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+    },
+    {
+      "combination_id": "muse-pm-docs-instruction-headless",
+      "task_type": "pm/docs",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+    },
+    {
+      "combination_id": "muse-gh-write-instruction-headless",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--workspace", "ref:path/worktree", "--trust-workspace"]
+    },
+    {
+      "combination_id": "muse-untrusted-workspace-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": false,
+      "flags": ["--workspace", "ref:path/worktree"],
+      "reason": "Muse ignores project rules and skills in an untrusted workspace"
+    }
+  ]
+}

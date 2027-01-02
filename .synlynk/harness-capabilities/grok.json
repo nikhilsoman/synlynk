@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "profile_id": "trial-profile-grok-v1",
+  "harness": "grok",
+  "harness_version": {
+    "version_ref": "ref:harness_version/grok/verified",
+    "probe_argv": ["ref:cli/grok", "--version"]
+  },
+  "model_version": {
+    "model_ref": "ref:model/grok/default",
+    "tier": "pro",
+    "model_flag": "--model"
+  },
+  "argv_template": [
+    "ref:cli/grok",
+    "--model",
+    "ref:model/grok/default",
+    "{sandbox_flags}",
+    "--single",
+    "{prompt}"
+  ],
+  "prompt_delivery": "arg",
+  "instruction_loading": {
+    "instruction_file": "GROK.md",
+    "shared_protocol_file": "AI_INSTRUCTIONS.md",
+    "reload_tier": "per-turn",
+    "supported_routes": ["instruction_file"]
+  },
+  "skill_loading": {
+    "native_skill_dir_ref": "ref:skills/grok/native",
+    "supported_routes": ["instruction_file"],
+    "hybrid_supported": false
+  },
+  "sandbox_approval": {
+    "approval_mode": "bypass_permissions_explicit_opt_in",
+    "read_only_flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"],
+    "workspace_write_flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"],
+    "gh_write_flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+  },
+  "mcp_api_setup": {
+    "auth_probe_argv": ["ref:cli/grok", "--version"],
+    "credential_refs": ["ref:credential/grok_auth"],
+    "endpoint_refs": ["ref:endpoint/grok_chat_proxy"],
+    "required_env_refs": []
+  },
+  "role_repo_requirements": {
+    "role_identity_ref": "ref:role/trial-executor",
+    "gh_write_actor_ref": "ref:github_app/role-dev",
+    "review_actor_ref": "ref:github_app/role-qa",
+    "trial_repo_ref": "ref:repo/trial-target",
+    "worktree_isolation": "git_worktree",
+    "read_only_review_enforced": false
+  },
+  "known_failure_modes": [
+    "auth_expired",
+    "quota_exhausted_balance_402",
+    "sandbox_denied_bash",
+    "false_negative_job_status_on_gh_write",
+    "dont_ask_silently_cancels_tools"
+  ],
+  "invalid_flags": [
+    "--yes",
+    "--dangerously-skip-permissions",
+    "--print",
+    "--non-interactive"
+  ],
+  "combinations": [
+    {
+      "combination_id": "grok-implement-instruction-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+    },
+    {
+      "combination_id": "grok-test-instruction-headless",
+      "task_type": "test",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+    },
+    {
+      "combination_id": "grok-review-instruction-headless",
+      "task_type": "review",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+    },
+    {
+      "combination_id": "grok-pm-docs-instruction-headless",
+      "task_type": "pm/docs",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+    },
+    {
+      "combination_id": "grok-gh-write-instruction-headless",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox", "synlynk-dispatch", "--always-approve", "--permission-mode", "bypassPermissions"]
+    },
+    {
+      "combination_id": "grok-dont-ask-permission-mode",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": false,
+      "flags": ["--permission-mode", "dontAsk"],
+      "reason": "LIVE-13: Grok --permission-mode dontAsk silently cancels tool calls"
+    }
+  ]
+}
