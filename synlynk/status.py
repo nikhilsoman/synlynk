@@ -484,12 +484,15 @@ def _first_run_summary(db_conn) -> str:
         "AND status NOT IN ('done', 'superseded', 'absorbed') "
         "ORDER BY priority, id LIMIT 5"
     ).fetchall()
+    initialized = any(
+        os.path.isfile(path) for path in (".synlynk/workspace.json", ".synlynk/config.json")
+    )
     return "\n".join([
         "Goals:",
         *([f"  {goal_id}: {outcome}" for goal_id, outcome in goals] or ["  No active goals"]),
         "Stories:",
         *([f"  {story_id}: {title or '(untitled)'}" for story_id, title in stories] or ["  No open stories"]),
-        zero_job_next_action(),
+        zero_job_next_action() if initialized else "Next action: run `synlynk init`.",
         "Capabilities:",
         *format_capability_introductions(),
     ])
@@ -519,8 +522,7 @@ def cmd_status(
     from synlynk.cycle_sla import format_sweep_health, sweep_health
 
     first_run = (
-        not json_output
-        and db_conn is not None
+        db_conn is not None
         and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
     )
     sweeps = sweep_health(db_conn, config) if db_conn is not None and not first_run else []

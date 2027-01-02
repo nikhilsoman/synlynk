@@ -8808,10 +8808,10 @@ def test_hc_instruction_files_ok(tmp_path, monkeypatch):
 def test_hc_instruction_files_warn(tmp_path, monkeypatch):
     import synlynk
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "CLAUDE.md").write_text("")  # others missing
+    monkeypatch.setattr(synlynk, "load_config", lambda: {"workgroup_agents": ["codex"]})
     result = synlynk._hc_instruction_files()
     assert result.status == "warn"
-    assert "GEMINI.md" in result.message or "AGENTS.md" in result.message
+    assert result.message == "Missing instruction files: AGENTS.md"
 
 
 def test_hc_version_current_up_to_date(monkeypatch):

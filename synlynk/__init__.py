@@ -3925,7 +3925,9 @@ def init(force: bool = False, agents: list = None,
             json.dump(config_data, f, indent=2)
 
     _update_config({
-        "workgroup_agents": [a["name"] for a in functional],
+        "workgroup_agents": list(dict.fromkeys(agents)) if agents is not None else [
+            a["name"] for a in functional
+        ],
         "workgroup_invite_email": email or None,
         "industry": industry,
     })
