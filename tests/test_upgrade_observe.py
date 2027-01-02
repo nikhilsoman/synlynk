@@ -5,6 +5,9 @@ Offline-only: no network, no writes to the workspace, no commits.
 import json
 import os
 import sys
+from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -86,3 +89,32 @@ def test_observe_report_mentions_sparse_checkout_disable_first(tmp_path):
     repo = _make_repo(tmp_path)
     report = upgrade_observe.observe_workspace_upgrade(str(repo))
     assert "git sparse-checkout disable" in report["report_text"]
+
+
+def _snapshot_tree(root):
+    snap = {}
+    for path in sorted(Path(root).rglob("*")):
+        if path.is_file():
+            snap[str(path.relative_to(root))] = path.read_bytes()
+    return snap
+
+
+def test_cli_observe_leaves_initialized_target_unchanged(tmp_path, monkeypatch, capsys):
+    """Real CLI entry point: `upgrade --observe` must not touch an initialized target.
+
+    Regression: observe mode used to run after job reconciliation and the
+    flight recorder, creating `.synlynk/flight.jsonl` (even with
+    SYNLYNK_SKIP_RECONCILE=1) and reaching the database-backed staleness
+    check before the observe handler.
+    """
+    from synlynk.cli import main
+
+    repo = _make_repo(tmp_path, autonomy_mode="manual")
+    before = _snapshot_tree(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("SYNLYNK_SKIP_RECONCILE", raising=False)
+    with pytest.raises(SystemExit) as exc_info:
+        main(["upgrade", "--observe", "--repo", "."])
+    assert exc_info.value.code == 0
+    assert "observe-only" in capsys.readouterr().out
+    assert _snapshot_tree(repo) == before
