@@ -64,6 +64,7 @@ def test_hc_todo_drift_warns_on_split_path_divergence(tmp_path, monkeypatch):
 
 
 def test_hc_todo_drift_warns_on_state_db_drift(tmp_path, monkeypatch):
+    monkeypatch.setattr("synlynk.doctor._workspace_is_fresh", lambda: False)
     with patch("synlynk.doctor._pkg") as mock_pkg:
         def _get_pkg(name, default=None):
             if name == "_is_migrated":

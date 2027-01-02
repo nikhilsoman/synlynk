@@ -17,16 +17,8 @@ code, after configuring the host-scoped prerequisites through the same paths the
 supported setup uses. See that test's own docstring for exactly which branch of
 `cmd_doctor` it pins.
 
-Known gap, tracked as gh:#6416: a full `synlynk doctor` CLI run (one with no
-explicit `checks=`) does not stop at the health-check report — it discards that
-report's return value and derives its exit code from the hard checks and the
-per-harness TC probes that follow, over every harness in
-`HARNESS_CAPABILITY_BASELINES`. `local`'s TC-3 wants a model server on
-127.0.0.1:8000 and so can fail the run; `openrouter` has no CLI to install, but
-its TC-9 is diagnostic only, because only Grok's TC-9 is folded into
-`hard_tcs_passed`. So the CLI's own exit code can stay 1 regardless of `init`.
-That is a pre-existing probe-loop defect, not a fresh-init defect, and is out of
-scope here.
+Plain doctor on a fresh workspace uses the health report's exit code and
+leaves fleet probes available through an explicit request.
 """
 
 import json
@@ -216,7 +208,7 @@ def _configure_host_prerequisites(tmp_path, monkeypatch, graphify_bin_dir):
         session_hooks, "ERROR_LOG", home / ".synlynk" / "native_capture_errors.log"
     )
 
-    assert doctor._hc_native_capture().status == "fail", (
+    assert doctor._hc_native_capture().status == "warn", (
         "fixture precondition: capture hooks must start unregistered"
     )
     rc = doctor.cmd_doctor(args=SimpleNamespace(fix="native_capture", yes=True))
@@ -294,6 +286,39 @@ def test_default_policy_does_not_declare_a_gh_write_route(tmp_path, monkeypatch)
     assert _policy_requires_gh_write(str(repo)) is False
 
 
+def test_capability_report_accepts_fresh_policy(tmp_path, monkeypatch, capsys):
+    from synlynk.capability_report import cmd_capability_report
+
+    _fresh_init(tmp_path, monkeypatch)
+    capsys.readouterr()
+
+    cmd_capability_report(as_json=True)
+
+    assert json.loads(capsys.readouterr().out)["proposals"] == []
+
+
+def test_plain_doctor_on_fresh_workspace_without_optional_tools(tmp_path, monkeypatch):
+    from synlynk import doctor
+
+    _fresh_init(tmp_path, monkeypatch)
+    monkeypatch.setattr(doctor, "_CLAUDE_SETTINGS_PATH", tmp_path / "missing-settings.json")
+    monkeypatch.setattr("synlynk.tool_installer.is_tool_available", lambda name: False)
+    checks = [
+        (doctor._hc_native_capture, "native_capture"),
+        (doctor._hc_graphify_dependency, "graphify"),
+    ]
+    for check_fn, fix_target in checks:
+        check = check_fn()
+        assert check.status == "warn"
+        assert f"synlynk doctor --fix {fix_target}" in check.fix
+    for check_fn in (doctor._hc_docgraph_freshness, doctor._hc_todo_drift, doctor._hc_sweep_health):
+        assert check_fn().status in {"ok", "info"}
+
+    monkeypatch.setattr(doctor, "HEALTH_CHECKS", [fn for fn, _ in checks])
+    monkeypatch.setattr(synlynk, "_run_tc0", lambda *args: pytest.fail("unexpected harness probe"))
+    assert doctor.cmd_doctor() == 0
+
+
 @pytest.mark.parametrize("brownfield", [False, True])
 def test_fresh_init_doctor_health_check_registry_exits_zero(
     tmp_path, monkeypatch, capsys, brownfield, graphify_prerequisite
@@ -303,11 +328,8 @@ def test_fresh_init_doctor_health_check_registry_exits_zero(
     The boundary this pins, precisely: `cmd_doctor` with an explicit `checks=`
     argument runs every registered health check and returns the integer exit code
     of that health-check-only branch — `return 1 if _print_health_check_report(...)
-    else 0` — which returns *before* the per-harness TC probe loop. So this is a
-    real exit code over the complete registry, not a boolean over a hand-picked
-    subset, but it is not the exit code of a bare `synlynk doctor` CLI run: that
-    path discards the health report's return value and derives its exit from the
-    hard checks and harness probes that follow (gh:#6416, see module docstring).
+    else 0`. The separate plain doctor test exercises automatic selection of
+    the fresh-workspace path.
     """
     _fresh_init(tmp_path, monkeypatch, brownfield=brownfield)
     _configure_host_prerequisites(tmp_path, monkeypatch, graphify_prerequisite)

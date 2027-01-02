@@ -20,6 +20,7 @@ def test_graphify_check_is_appended_after_existing_checks():
 
 
 def test_graphify_check_fails_when_binary_missing(monkeypatch):
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     monkeypatch.setattr("synlynk.tool_installer.is_tool_available", lambda name: False)
     called = []
     monkeypatch.setattr(

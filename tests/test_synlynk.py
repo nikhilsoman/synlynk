@@ -507,6 +507,14 @@ def test_dispatch_static_baseline_flag_threads_to_resolve_dispatch_harness(tmp_p
 
 def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
     monkeypatch.chdir(tmp_path)
+    from synlynk import doctor
+
+    # A legacy workspace with no dispatch history still runs fleet diagnostics.
+    (tmp_path / ".synlynk").mkdir(exist_ok=True)
+    (tmp_path / ".synlynk" / "config.json").write_text("{}")
+    monkeypatch.setattr(doctor, "HEALTH_CHECKS", [
+        lambda: doctor.HealthCheck("cli_entrypoint_health", "fail", "CLI not on PATH"),
+    ])
     monkeypatch.setattr(
         synlynk,
         "HARNESS_CAPABILITY_BASELINES",
@@ -532,6 +540,7 @@ def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
     monkeypatch.setattr(synlynk, "load_config", lambda: {"roles": {}})
     synlynk.cmd_doctor()
     out = capsys.readouterr().out
+    assert "cli_entrypoint_health" in out
     assert "TC-5 sops" in out
     assert "missing 1 section(s)" in out
 

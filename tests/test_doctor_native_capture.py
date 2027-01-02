@@ -42,7 +42,8 @@ def test_doctor_native_capture_ok_when_compliant(test_env):
     assert hc.status == "ok"
 
 
-def test_doctor_native_capture_fail_when_hooks_missing(test_env):
+def test_doctor_native_capture_fail_when_hooks_missing(test_env, monkeypatch):
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     test_env["settings"].write_text(json.dumps({}))
     hc = doctor._hc_native_capture()
     assert hc.status == "fail"
