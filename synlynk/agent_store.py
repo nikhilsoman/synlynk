@@ -1,18 +1,23 @@
 """Workspace-level storage for durable agents' charter, memory, and
 Statements of Record. See docs/superpowers/specs/2026-08-15-workspace-agent-artifact-storage-design.md.
 """
+import fcntl
 import hashlib
 import json
 import os
 import re
 import uuid
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Optional
 
 from synlynk import _write_json_atomic
 from synlynk import charter_schema
 
 _FALLBACK_WORKSPACE_ROOTS = {}
+_REPO_ROOT = ContextVar("agent_store_repo_root", default=".")
 _WORKSPACE_UUID_RE = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
 )
@@ -22,11 +27,21 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+@contextmanager
+def workspace_repo(repo_path):
+    """Scope registry and charter access without changing the process cwd."""
+    token = _REPO_ROOT.set(os.fspath(repo_path))
+    try:
+        yield
+    finally:
+        _REPO_ROOT.reset(token)
+
+
 def _config_path() -> str:
-    workspace_path = os.path.join(".synlynk", "workspace.json")
+    workspace_path = os.path.join(_REPO_ROOT.get(), ".synlynk", "workspace.json")
     if os.path.exists(workspace_path):
         return workspace_path
-    return os.path.join(".synlynk", "config.json")
+    return os.path.join(_REPO_ROOT.get(), ".synlynk", "config.json")
 
 
 def _load_raw_config() -> dict:
@@ -51,7 +66,7 @@ def _recover_workspace_id_from_projections() -> Optional[str]:
     config.workspace_id was overwritten with the slug, the agent registry is
     still keyed by the UUID in those projections (LIVE-16 follow-up / #1796).
     """
-    agents_dir = os.path.join(".synlynk", "agents")
+    agents_dir = os.path.join(_REPO_ROOT.get(), ".synlynk", "agents")
     if not os.path.isdir(agents_dir):
         return None
     found = []
@@ -119,7 +134,7 @@ def _workspace_root(workspace_id: str) -> str:
 
 
 def _local_workspace_root(workspace_id: str) -> str:
-    return os.path.abspath(os.path.join(".synlynk", "workspaces", workspace_id))
+    return os.path.abspath(os.path.join(_REPO_ROOT.get(), ".synlynk", "workspaces", workspace_id))
 
 
 def _write_registry_with_fallback(registry: dict, workspace_id: str) -> None:
@@ -243,53 +258,18 @@ def _read_versioned_file(file_path: str, revisions_path: str):
     return content, revision
 
 
-def _write_versioned_file(
-    file_path: str,
-    revisions_path: str,
-    content: str,
-    actor: str,
-    parent_revision: int,
-    actor_type: str = "service",
-) -> int:
-    """Write a new revision of a single-file versioned artifact.
-
-    Raises RevisionConflictError on stale parent_revision.
-    """
-    _, current_revision = _read_versioned_file(file_path, revisions_path)
-    if parent_revision != current_revision:
-        raise RevisionConflictError(
-            f"parent_revision {parent_revision} does not match current head {current_revision}"
-        )
-    parent_hash = None
-    if current_revision > 0:
-        with open(file_path) as f:
-            parent_hash = _content_hash(f.read())
-
-    os.makedirs(os.path.dirname(file_path), exist_ok=True)
-    with open(file_path, "w") as f:
-        f.write(content)
-
-    new_revision = current_revision + 1
-    entry = {
-        "revision": new_revision,
-        "parent_hash": parent_hash,
-        "content_hash": _content_hash(content),
-        "actor": actor,
-        "actor_type": actor_type,
-        "workspace_id": get_workspace_id(),
-        "timestamp": _now_iso(),
-    }
-    with open(revisions_path, "a") as f:
-        f.write(json.dumps(entry) + "\n")
-    return new_revision
-
 def read_charter(agent_id: str):
     """Return (content, current_revision) for an agent's charter."""
     base = agent_store_path(agent_id)
-    return _read_versioned_file(
-        os.path.join(base, "charter.md"),
-        os.path.join(base, "charter.revisions.jsonl"),
-    )
+    charter = os.path.join(base, "charter.md")
+    revisions = os.path.join(base, "charter.revisions.jsonl")
+    try:
+        lock = open(os.path.join(base, "charter.lock"), "r")
+    except FileNotFoundError:
+        return _read_versioned_file(charter, revisions)
+    with lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        return _read_versioned_file(charter, revisions)
 
 
 _VALID_ACTOR_TYPES = ("human", "agent", "service")
@@ -314,14 +294,39 @@ def propose_charter_revision(
         )
     charter_schema.validate_charter(content)
     base = agent_store_path(agent_id)
-    return _write_versioned_file(
-        os.path.join(base, "charter.md"),
-        os.path.join(base, "charter.revisions.jsonl"),
-        content,
-        actor,
-        parent_revision,
-        actor_type=actor_type,
-    )
+    from synlynk.graph_generation import atomic_write_text
+
+    os.makedirs(base, exist_ok=True)
+    charter = Path(base) / "charter.md"
+    revisions = Path(base) / "charter.revisions.jsonl"
+    with open(Path(base) / "charter.lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        previous, head = _read_versioned_file(str(charter), str(revisions))
+        if parent_revision != head:
+            raise RevisionConflictError(
+                f"parent_revision {parent_revision} does not match current head {head}"
+            )
+        history = revisions.read_text(encoding="utf-8") if revisions.exists() else ""
+        entry = {
+            "revision": head + 1,
+            "parent_hash": _content_hash(previous) if head else None,
+            "content_hash": _content_hash(content),
+            "actor": actor,
+            "actor_type": actor_type,
+            "workspace_id": get_workspace_id(),
+            "timestamp": _now_iso(),
+        }
+        existed = charter.exists()
+        atomic_write_text(charter, content)
+        try:
+            atomic_write_text(revisions, history + json.dumps(entry) + "\n")
+        except OSError:
+            if existed:
+                atomic_write_text(charter, previous)
+            else:
+                charter.unlink()
+            raise
+    return head + 1
 
 
 def sync_dispatch_routing(agent_id: str, role: str, actor: str) -> int:
