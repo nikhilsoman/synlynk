@@ -1,8 +1,14 @@
 """Vizor onboarding pages and GitHub App manifest conversion."""
 import html
 import json
-import os
+import re
 from pathlib import Path
+
+
+ROLE_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,48}")
+GITHUB_WEB_BASE = "https://github.com"
+GITHUB_API_BASE = "https://api.github.com"
+
 def get_role_manifest_payload(
     role: str,
     repo_name: str = "workspace",
@@ -70,12 +76,16 @@ def get_role_manifest_payload(
     }
 
 
-def handle_github_app_conversion(code: str, role: str, repo_root: str = ".") -> dict:
+def handle_github_app_conversion(
+    code: str, role: str, repo_root: str = ".", *, api_base: str = GITHUB_API_BASE,
+) -> dict:
     """Exchange GitHub App manifest conversion code and write credentials."""
     import urllib.request
-    from pathlib import Path
+    from synlynk.graph_generation import atomic_write_text
 
-    url = f"https://api.github.com/app-manifests/{code}/conversions"
+    if not ROLE_SLUG.fullmatch(role) or not re.fullmatch(r"[A-Za-z0-9_-]+", code):
+        raise ValueError("Invalid manifest callback")
+    url = f"{api_base}/app-manifests/{code}/conversions"
     req = urllib.request.Request(url, method="POST", headers={"Accept": "application/vnd.github+json"})
 
     with urllib.request.urlopen(req) as resp:
@@ -83,6 +93,8 @@ def handle_github_app_conversion(code: str, role: str, repo_root: str = ".") -> 
 
     app_id = data.get("id")
     pem = data.get("pem")
+    if type(app_id) is not int or not isinstance(pem, str) or not pem:
+        raise ValueError("Incomplete manifest conversion")
 
     root = Path(repo_root).resolve()
     role_dir = root / ".synlynk" / "github_apps" / role
@@ -91,23 +103,14 @@ def handle_github_app_conversion(code: str, role: str, repo_root: str = ".") -> 
     app_json_path = role_dir / f"{role}.app.json"
     pem_path = role_dir / f"{role}.private-key.pem"
 
-    app_json_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    if pem:
-        pem_path.write_text(pem, encoding="utf-8")
-    os.chmod(str(app_json_path), 0o600)
-    if pem_path.exists():
-        os.chmod(str(pem_path), 0o600)
+    atomic_write_text(pem_path, pem)
+    atomic_write_text(app_json_path, json.dumps(data, indent=2))
 
     # Also persist standard flat files expected by synlynk doctor and team.py
     apps_dir = root / ".synlynk" / "github_apps"
     legacy_json_path = apps_dir / f"{role}.json"
     legacy_pem_path = apps_dir / f"{role}.pem"
-    if pem:
-        legacy_pem_path.write_text(pem, encoding="utf-8")
-        try:
-            os.chmod(str(legacy_pem_path), 0o600)
-        except OSError:
-            pass
+    atomic_write_text(legacy_pem_path, pem)
 
     flat_config = {
         "role": role,
@@ -117,20 +120,35 @@ def handle_github_app_conversion(code: str, role: str, repo_root: str = ".") -> 
         "installation_id": data.get("installation_id"),
         "private_key_path": str(legacy_pem_path if legacy_pem_path.exists() else pem_path),
     }
-    legacy_json_path.write_text(json.dumps(flat_config, indent=2) + "\n", encoding="utf-8")
-    try:
-        os.chmod(str(legacy_json_path), 0o600)
-    except OSError:
-        pass
-
-    try:
-        from synlynk.github_app_auth import refresh_installation_token
-        from synlynk.product_store import resolve_github_apps_dir
-        refresh_installation_token(role, apps_dir=str(resolve_github_apps_dir(str(root))))
-    except Exception:
-        pass
+    atomic_write_text(legacy_json_path, json.dumps(flat_config, indent=2) + "\n")
 
     return {"ok": True, "role": role, "app_id": app_id, "slug": data.get("slug")}
+
+
+def studio_app_handoff(role, status, app_slug, workspace, origin, state, web_base, scope=""):
+    """Render the selected role's next manifest hand-off action."""
+    from urllib.parse import urlencode
+
+    if status == "Installed":
+        return "<p>Readiness check: App installation recorded.</p>"
+    scope_query = "&" + urlencode({"workspace": scope}) if scope else ""
+    if status == "Pending Installation":
+        app_slug = app_slug if isinstance(app_slug, str) and ROLE_SLUG.fullmatch(app_slug) else role
+        return (
+            f'<a href="{web_base}/apps/{app_slug}/installations/new" '
+            'target="_blank" rel="noopener">Install on GitHub</a> '
+            f'<a href="/auth/sync?role={role}{html.escape(scope_query)}">Sync Installation</a>'
+        )
+    manifest = get_role_manifest_payload(role, repo_name=workspace)
+    query = urlencode({"role": role, "state": state})
+    manifest["redirect_url"] = f"{origin}/auth/callback?{query}{scope_query}"
+    encoded = html.escape(json.dumps(manifest), quote=True)
+    return (
+        f'<p>App name <code>{html.escape(manifest["name"])}</code></p>'
+        f'<form action="{web_base}/settings/apps/new" method="POST" target="_blank">'
+        f'<input type="hidden" name="manifest" value="{encoded}">'
+        '<button type="submit">Create GitHub App in Browser</button></form>'
+    )
 
 
 def generate_onboarding_html(data: dict = None, port: int = 27472) -> str:
