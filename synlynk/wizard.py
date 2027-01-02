@@ -257,7 +257,7 @@ def cmd_launch_ftue(
         print()
         return True
 
-    if not dry_run and workspace is None and not _require_launch_tty():
+    if not dry_run and not _require_launch_tty():
         return False
 
     if workspace is None:

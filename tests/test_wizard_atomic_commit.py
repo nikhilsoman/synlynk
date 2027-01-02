@@ -1,5 +1,7 @@
 """Regression coverage for the wizard's all-or-nothing completion boundary."""
 
+import sys
+
 import pytest
 
 import synlynk
@@ -12,6 +14,8 @@ def test_wizard_dispatch_failure_preserves_confirmed_workspace_and_writes_nothin
     """A failed auto-launch must abort before any configuration-side effect."""
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
 
     confirmed = {
         "workspace_name": "confirmed-workspace",
