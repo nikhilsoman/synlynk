@@ -53,7 +53,7 @@ def resolve_fleet(config: dict = None, *, probe_versions: bool = True) -> dict:
     discovery_paths = AGENT_DISCOVERY_DEFAULTS.copy()
     discovery_paths.update(config.get("agent_discovery_paths", {}))
 
-    configured_agents = set(config.get("workgroup_agents") or ())
+    configured_agents = set(config.get("workgroup_agents") or ()) | set(config.get("agents") or {})
     gateways = _read_gateway_config(".synlynk/registry.json")
     openrouter = gateways.get("openrouter", {})
     fleet = {}
@@ -77,6 +77,8 @@ def resolve_fleet(config: dict = None, *, probe_versions: bool = True) -> dict:
             "cli": cli,
             "version": version,
             "functional": version is not None,
+            "configured": configured,
+            "detected": installed or cli_path is not None or (gateway and configured),
             "availability": availability,
             "path": cli_path,
             "roles": defaults["roles"],

@@ -42,6 +42,8 @@ def test_first_run_commands_agree_on_shared_path(monkeypatch, tmp_path, capsys):
             db_conn=conn, json_output=True, include_worktree_hint=False,
         ))
     assert payload["agents"]["codex"]["availability"] == "installed"
+    assert payload["fleet"]["attached"] == 0
+    assert payload["agents"]["codex"]["attach_point_in_time"] == 0
     assert payload["agents"]["claude"]["availability"] == "unavailable"
 
     capsys.readouterr()
@@ -67,6 +69,27 @@ def test_first_run_commands_agree_on_shared_path(monkeypatch, tmp_path, capsys):
         assert wizard.cmd_launch_ftue(workspace={}) is expected
     assert dispatched == ["codex"]
     assert "claude is unavailable" in capsys.readouterr().out
+
+
+def test_status_counts_only_configured_usable_routes(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr(synlynk, "AGENT_DISCOVERY_DEFAULTS", {})
+    monkeypatch.setattr(synlynk, "load_config", lambda: {"workgroup_agents": ["codex"]})
+    monkeypatch.setattr("synlynk.probe_binding.probe_harness_live",
+                        lambda name, **kwargs: {"auth_verified": True})
+    for name in ("codex", "claude"):
+        cli = tmp_path / name
+        cli.write_text("#!/bin/sh\n")
+        cli.chmod(0o755)
+
+    with sqlite3.connect(":memory:") as conn:
+        payload = json.loads(status.cmd_status(
+            db_conn=conn, json_output=True, include_worktree_hint=False,
+        ))
+    assert payload["fleet"]["total"] == payload["fleet"]["attached"] == 1
+    assert payload["agents"]["codex"]["readiness"]["usable"]
+    assert payload["agents"]["claude"]["attach_point_in_time"] == 0
 
 
 def test_fleet_distinguishes_cli_installation_and_gateway_configuration(
