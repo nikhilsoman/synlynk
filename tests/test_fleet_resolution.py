@@ -103,6 +103,7 @@ def test_launch_reports_missing_cli(monkeypatch, tmp_path, capsys):
 
 def test_status_uses_live_fleet_instead_of_stored_attachment(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
     monkeypatch.setattr(synlynk, "load_config", lambda: {})
     monkeypatch.setattr(synlynk, "_check_agent_functional", lambda cli: None)
     with sqlite3.connect(":memory:") as conn:

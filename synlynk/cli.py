@@ -3227,12 +3227,18 @@ def _dispatch_command(argv=None) -> None:
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
             raise _RepositoryPrerequisiteError(2) from exc
-    if selected_command == "doctor" and not any(flag in cli_tokens for flag in ("-h", "--help")):
+    needs_repo = selected_command in {"doctor", "status", "launch"} and not (
+        selected_command == "status" and "--platform" in cli_tokens
+    )
+    if needs_repo and not any(flag in cli_tokens for flag in ("-h", "--help")):
         repo = subprocess.run(
             ["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False
         )
         if repo.returncode:
-            print("error: synlynk doctor requires a Git repository. Run git init first.", file=sys.stderr)
+            print(
+                f"error: synlynk {selected_command} requires a Git repository. Run git init first.",
+                file=sys.stderr,
+            )
             raise _RepositoryPrerequisiteError(2)
 
     # Reporting is read-only until the user explicitly files or saves a draft.

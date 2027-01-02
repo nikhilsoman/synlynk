@@ -484,12 +484,15 @@ def _first_run_summary(db_conn) -> str:
         "AND status NOT IN ('done', 'superseded', 'absorbed') "
         "ORDER BY priority, id LIMIT 5"
     ).fetchall()
+    initialized = any(
+        os.path.isfile(path) for path in (".synlynk/workspace.json", ".synlynk/config.json")
+    )
     return "\n".join([
         "Goals:",
         *([f"  {goal_id}: {outcome}" for goal_id, outcome in goals] or ["  No active goals"]),
         "Stories:",
         *([f"  {story_id}: {title or '(untitled)'}" for story_id, title in stories] or ["  No open stories"]),
-        zero_job_next_action(),
+        zero_job_next_action() if initialized else "Next action: run `synlynk init`.",
         "Capabilities:",
         *format_capability_introductions(),
     ])
@@ -518,22 +521,27 @@ def cmd_status(
     config = load_config()
     from synlynk.cycle_sla import format_sweep_health, sweep_health
 
-    first_run = (
-        not json_output
-        and db_conn is not None
-        and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
-    )
+    try:
+        first_run = (
+            db_conn is not None
+            and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
+        )
+    except sqlite3.OperationalError:
+        first_run = False
     sweeps = sweep_health(db_conn, config) if db_conn is not None and not first_run else []
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
-    live_fleet = resolve_fleet(config)
+    live_fleet = resolve_fleet(config, probe_versions=include_worktree_hint)
     stored_rows = {row["harness_name"]: row for row in harness_rows}
     harness_rows = [
         {
             **stored_rows.get(name, {}),
             "harness_name": name,
             "availability": entry["availability"],
-            "installed_version": entry["version"],
+            "installed_version": (
+                entry["version"] or stored_rows.get(name, {}).get("installed_version")
+                if entry["availability"] != "unavailable" else None
+            ),
             "attach_point_in_time": int(entry["availability"] != "unavailable"),
         }
         for name, entry in live_fleet.items()
