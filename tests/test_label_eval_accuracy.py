@@ -12,7 +12,7 @@ import pytest
 
 from test_eval_trace import conn  # noqa: F401
 
-NOW = datetime(2026, 12, 29, 12, 0, 0, tzinfo=timezone.utc)
+NOW = datetime.now(timezone.utc)
 
 
 def _day(offset):
