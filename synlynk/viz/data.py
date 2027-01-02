@@ -1261,17 +1261,13 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
     Harnesses below ``SCORECARD_MIN_SAMPLES`` render ``unmeasured`` with
     suppressed medians. Zero samples overall render an actionable empty
     state naming the filling command.
+
+    Only the trusted canonical harness keys (``synlynk._constants``) ever
+    become output labels: ``status_agents`` orders known harnesses but an
+    unknown Status key — e.g. a configured gateway profile name — is never
+    echoed as a row.
     """
-    canonical = tuple(
-        dict.fromkeys(
-            [
-                str(agent).strip().lower()
-                for agent in (status_agents or [])
-                if isinstance(agent, str) and agent.strip()
-            ]
-            + list(_scorecard_canonical_harnesses())
-        )
-    )
+    canonical = _scorecard_canonical_harnesses()
     groups: dict = {}
     encounter_order: list = []
     for row in rows or []:

@@ -513,6 +513,59 @@ def test_scorecard_unscoped_routes_drive_alignment_from_status(monkeypatch):
         db.close()
 
 
+def test_scorecard_gateway_profile_name_never_rendered(monkeypatch):
+    from contextlib import nullcontext
+
+    from synlynk.viz.scorecard import generate_scorecard_html
+    from synlynk.viz.server import VizorHandler
+
+    profile = "synthetic-customer.example.invalid"
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE capability_ratings (agent TEXT, quality REAL, pr_review_cycles INTEGER, "
+        "dispatch_rework INTEGER, micro_rework INTEGER, test_pass_rate REAL, ts TEXT)"
+    )
+    for row in _codex_rows():
+        db.execute(
+            "INSERT INTO capability_ratings VALUES (?,?,?,?,?,?,?)",
+            (
+                row["agent"],
+                row["quality"],
+                row["pr_review_cycles"],
+                row["dispatch_rework"],
+                row["micro_rework"],
+                row["test_pass_rate"],
+                row["ts"],
+            ),
+        )
+    monkeypatch.setattr(viz_data, "_pilot_db", lambda workspace=None: nullcontext(db))
+    monkeypatch.setattr(
+        viz_data,
+        "_load_ecosystem",
+        lambda workspace=None: {"agents": {"codex": {}, profile: {}}},
+    )
+    try:
+        view = viz_data.scorecard_view(_codex_rows(), status_agents=["codex", profile])
+        assert profile not in json.dumps(view)
+        assert {r["harness"] for r in view["rows"]} <= set(
+            viz_data._scorecard_canonical_harnesses()
+        )
+        assert [r["harness"] for r in view["rows"]] == ["codex"]
+        assert profile not in generate_scorecard_html(view)
+
+        status, _, json_body = _dispatch_get(VizorHandler, "/api/scorecard")
+        assert status == 200
+        assert profile not in json_body
+        assert [r["harness"] for r in json.loads(json_body)["rows"]] == ["codex"]
+
+        status, _, html_body = _dispatch_get(VizorHandler, "/scorecard")
+        assert status == 200
+        assert "codex" in html_body
+        assert profile not in html_body
+    finally:
+        db.close()
+
+
 def test_scorecard_html_empty_state_names_filling_command():
     from synlynk.viz.scorecard import generate_scorecard_html
 
