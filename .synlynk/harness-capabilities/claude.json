@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "profile_id": "trial-profile-claude-v1",
+  "harness": "claude",
+  "harness_version": {
+    "version_ref": "ref:harness_version/claude/verified",
+    "probe_argv": ["ref:cli/claude", "--version"]
+  },
+  "model_version": {
+    "model_ref": "ref:model/claude/default",
+    "tier": "pro",
+    "model_flag": "--model"
+  },
+  "argv_template": [
+    "ref:cli/claude",
+    "--print",
+    "--output-format",
+    "json",
+    "--model",
+    "ref:model/claude/default",
+    "{sandbox_flags}"
+  ],
+  "prompt_delivery": "stdin",
+  "instruction_loading": {
+    "instruction_file": "CLAUDE.md",
+    "shared_protocol_file": "AI_INSTRUCTIONS.md",
+    "reload_tier": "session",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"]
+  },
+  "skill_loading": {
+    "native_skill_dir_ref": "ref:skills/claude/native",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"],
+    "hybrid_supported": true
+  },
+  "sandbox_approval": {
+    "approval_mode": "allowed_tools_scoped",
+    "read_only_flags": ["--allowedTools", "Read,Glob,Grep,LS"],
+    "workspace_write_flags": ["--allowedTools", "Bash(pytest:*),Edit,Glob,Grep,LS,MultiEdit,Read,Write"],
+    "gh_write_flags": ["--allowedTools", "Bash,Edit,Glob,Grep,LS,MultiEdit,Read,Write"],
+    "bypass_opt_in_flag": "--dangerously-skip-permissions"
+  },
+  "mcp_api_setup": {
+    "auth_probe_argv": ["ref:cli/claude", "auth", "status"],
+    "credential_refs": ["ref:credential/claude_auth"],
+    "endpoint_refs": ["ref:endpoint/claude_api"],
+    "optional_mcp_refs": ["ref:mcp/claude/optional"],
+    "required_env_refs": []
+  },
+  "role_repo_requirements": {
+    "role_identity_ref": "ref:role/trial-executor",
+    "gh_write_actor_ref": "ref:github_app/role-dev",
+    "review_actor_ref": "ref:github_app/role-qa",
+    "trial_repo_ref": "ref:repo/trial-target",
+    "worktree_isolation": "git_worktree",
+    "read_only_review_enforced": true
+  },
+  "known_failure_modes": [
+    "auth_expired",
+    "quota_exhausted",
+    "timeout",
+    "malformed_response",
+    "receipt_missing"
+  ],
+  "invalid_flags": [
+    "--always-approve",
+    "--non-interactive"
+  ],
+  "combinations": [
+    {
+      "combination_id": "claude-implement-instruction-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--allowedTools", "Bash(pytest:*),Edit,Glob,Grep,LS,MultiEdit,Read,Write"]
+    },
+    {
+      "combination_id": "claude-test-instruction-headless",
+      "task_type": "test",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--allowedTools", "Bash(pytest:*),Edit,Glob,Grep,LS,MultiEdit,Read,Write"]
+    },
+    {
+      "combination_id": "claude-review-instruction-headless",
+      "task_type": "review",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--allowedTools", "Read,Glob,Grep,LS"]
+    },
+    {
+      "combination_id": "claude-pm-docs-instruction-headless",
+      "task_type": "pm/docs",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--allowedTools", "Edit,Glob,Grep,LS,Read,Write"]
+    },
+    {
+      "combination_id": "claude-gh-write-instruction-headless",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--allowedTools", "Bash,Edit,Glob,Grep,LS,MultiEdit,Read,Write"]
+    },
+    {
+      "combination_id": "claude-gateway-openrouter-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "gateway",
+      "verified": false,
+      "flags": [],
+      "reason": "Gateway routes are deferred to follow-up scope under gh:#6499"
+    }
+  ]
+}

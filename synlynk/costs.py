@@ -1169,6 +1169,7 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
     the estimated_tshirt chain.
     """
     agent_name = harness or agent or (command.split()[0] if command else "")
+    gateway = None
     if job_id:
         conn = _pkg("_get_db")()
         try:
@@ -1178,6 +1179,14 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
             ).fetchone()
             if row and row[0]:
                 model_version = row[0]
+            if "accounting_route" in {
+                column[1] for column in conn.execute("PRAGMA table_info(daemon_jobs)")
+            }:
+                route = conn.execute(
+                    "SELECT accounting_route FROM daemon_jobs WHERE job_id=?", (job_id,)
+                ).fetchone()
+                if route and route[0]:
+                    agent_name, gateway, model_version = json.loads(route[0])
         finally:
             conn.close()
     if not model_version:
@@ -1242,9 +1251,10 @@ def update_costs(command: str, in_tokens: int, out_tokens: int, duration: float,
             actual_usd=actual_usd,
             payment_mode=payment_value.mode,
             dispatch_context=dispatch_context,
-            harness=harness or agent_name,
+            harness=agent_name,
             agent_role=agent_role,
             turn_breakdown=turn_breakdown,
+            gateway=gateway,
         )
         _pkg("_generate_costs_md")()
         _pkg("_dr_sync")("costs.md")
