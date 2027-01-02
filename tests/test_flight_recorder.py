@@ -238,3 +238,70 @@ def test_report_command_is_not_recorded_or_given_footer(tmp_path, monkeypatch, c
     assert cli.run_with_recorder(["report", "--last"]) == 1
     assert not (tmp_path / ".synlynk" / "flight.jsonl").exists()
     assert "synlynk report --last" not in capsys.readouterr().err
+
+
+def test_error_line_normalizes_home_paths_at_write_time(tmp_path, monkeypatch):
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.setenv("HOME", "/Users/alice")
+
+    fr.record(
+        tmp_path,
+        "doctor",
+        [],
+        1,
+        0.0,
+        "failed at /Users/alice/dev/repo and /home/bob/work",
+    )
+
+    rec = json.loads(
+        (tmp_path / ".synlynk" / "flight.jsonl").read_text().splitlines()[-1]
+    )
+    assert "/Users/alice" not in rec["error"]
+    assert "/home/bob" not in rec["error"]
+    assert "~/dev/repo" in rec["error"]
+    assert "~/work" in rec["error"]
+
+
+def test_prerequisite_error_suppresses_report_hint_and_bare_dir_state(
+    tmp_path, monkeypatch, capsys
+):
+    monkeypatch.chdir(tmp_path)
+    import synlynk.cli as cli
+
+    with pytest.raises(SystemExit) as raised:
+        cli.run_with_recorder(["launch"])
+
+    assert raised.value.code == 2
+    assert not (tmp_path / ".synlynk").exists()
+    err = capsys.readouterr().err
+    assert "git init" in err
+    assert "synlynk report --last" not in err
+
+
+def test_error_line_redacts_hosts_emails_and_file_urls_at_write_time(
+    tmp_path, monkeypatch
+):
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.setenv("HOME", "/Users/alice")
+
+    fr.record(
+        tmp_path,
+        "doctor",
+        [],
+        1,
+        0.0,
+        "ssh: connect to host devbox.example.test: Permission denied for alice@example.test; file:///home/other/private.txt",
+    )
+
+    rec = json.loads(
+        (tmp_path / ".synlynk" / "flight.jsonl").read_text().splitlines()[-1]
+    )
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in rec["error"]
+    assert "[redacted]" in rec["error"]

@@ -3244,7 +3244,7 @@ def _dispatch_command(argv=None) -> None:
             raise _RepositoryPrerequisiteError(2)
 
     # Reporting is read-only until the user explicitly files or saves a draft.
-    if not cli_tokens or cli_tokens[0] != "report":
+    if selected_command != "report":
         try:
             from synlynk.upgrade import check_for_updates_background, get_update_notice
 

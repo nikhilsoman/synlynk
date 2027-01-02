@@ -8,7 +8,12 @@ import tempfile
 import urllib.parse
 from pathlib import Path
 
-from synlynk.report_bundle import PUBLIC_NOTICE, collect_bundle, render_body
+from synlynk.report_bundle import (
+    PUBLIC_NOTICE,
+    collect_bundle,
+    render_body,
+    sanitize_report_text,
+)
 from synlynk.report_scan import find_secrets
 
 REPO = "nikhilsoman/synlynk"
@@ -114,7 +119,7 @@ def confirm_and_file(
         )
         return path
     if answer("\nFile this public issue? [y/N] ").strip().lower() != "y":
-        print("Nothing was filed.")
+        print("Nothing was filed. Run `synlynk report` when ready to file.")
         return None
     try:
         url = _gh_issue_create(title, body)
@@ -169,7 +174,8 @@ def cmd_report(args=None) -> int:
                 bundle["remote"] = remote
                 withheld.remove("remote")
     body = render_body(bundle, description, withheld=withheld)
+    clean_title = sanitize_report_text(description) if description else "bug report"
     result = confirm_and_file(
-        body, title=f"[report] {description or 'bug report'}"[:100]
+        body, title=f"[report] {clean_title or 'bug report'}"[:100]
     )
     return 0 if result is not None else 1
