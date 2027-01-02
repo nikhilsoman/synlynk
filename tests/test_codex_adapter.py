@@ -33,3 +33,21 @@ def test_codex_classify_failure_returns_none_for_unrelated_errors():
     adapter = CodexAdapter()
     result = adapter.classify_failure(exit_code=1, stderr="some unrelated traceback", raw_text="")
     assert result is None
+
+
+def test_codex_env_clears_before_overrides(monkeypatch):
+    from synlynk.harness_adapters.codex import prepare_codex_env
+    from synlynk.providers import HarnessEnvResolution
+
+    monkeypatch.setenv("OPENAI_API_KEY", "parent-key")
+    baseline = {"OPENAI_API_KEY": "native-key", "CODEX_API_KEY": "native-codex"}
+    resolution = HarnessEnvResolution(
+        "authenticated", "test", "test", "shared", "codex_direct",
+        env_overrides={"OPENAI_API_KEY": "gateway-key"},
+        clear_env=("OPENAI_API_KEY", "CODEX_API_KEY"),
+    )
+    assert prepare_codex_env(baseline, resolution) == {"OPENAI_API_KEY": "gateway-key"}
+    assert baseline == {"OPENAI_API_KEY": "native-key", "CODEX_API_KEY": "native-codex"}
+    import os
+
+    assert os.environ["OPENAI_API_KEY"] == "parent-key"

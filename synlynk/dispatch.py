@@ -11,7 +11,8 @@ import random
 import re
 import secrets
 import shutil
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
+from pathlib import Path
 import select
 import signal
 import sqlite3
@@ -979,6 +980,34 @@ def resolve_dispatch_model(
         "resolved_model": resolved_model,
         "local_resolution": local_resolution,
     }
+
+
+# Open only after the full T19 release gate passes.
+_CODEX_GATEWAY_LAUNCH_ENABLED = False
+
+
+@dataclass(frozen=True)
+class GatewayAttemptEvidence:
+    classified_gateway_failure: bool = False
+    upstream_bytes_seen: bool | None = None
+    job_side_effects_seen: bool | None = None
+
+
+def _gateway_attempt_evidence(proc: subprocess.Popen) -> GatewayAttemptEvidence:
+    """Return transport evidence for this attempt when an observer is available.
+
+    The current CLI provides no trustworthy transport or side-effect events.
+    """
+    return GatewayAttemptEvidence()
+
+
+def _reap_gateway_attempt(proc: subprocess.Popen, domain: dict) -> bool:
+    try:
+        if terminate_job_domain(domain).process_state != "stopped_verified":
+            return False
+        return proc.wait(timeout=5) > 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _resolve_dispatch_gateway(
@@ -5840,10 +5869,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         model_routing["gateway_model_metadata"] = get_dispatch_catalog_model(
             dconn, agent, gateway_resolution.profile_name, model,
         )
-        if owns_dconn and dconn is not None:
-            dconn.close()
-        # The child environment and release gate are subsequent T19 tasks.
-        raise RuntimeError("Gateway dispatch unavailable: launch_gate_closed.")
+        if not _CODEX_GATEWAY_LAUNCH_ENABLED:
+            if owns_dconn and dconn is not None:
+                dconn.close()
+            raise RuntimeError("Gateway dispatch unavailable: launch_gate_closed.")
 
     # Local models have already been validated against the authoritative
     # local policy and authenticated live oMLX inventory above. The global
@@ -6648,23 +6677,28 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     prompt_via_arg = baselines.get("prompt_via_arg", False)
     prompt_flag = baselines.get("prompt_flag")
     exit_marker = "" if coordination_token else f"; echo $? > {_shlex.quote(log_file)}.exit"
-    if prompt_file_flag:
-        cmd_str = " ".join(
-            _shlex.quote(c) for c in [cli] + flags + [prompt_file_flag, prompt_file]
-        )
-        shell_cmd = f"{cmd_str} > {_shlex.quote(log_file)} 2>&1{exit_marker}"
-    elif prompt_via_arg:
-        if prompt_flag:
-            cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags + [prompt_flag])
+
+    def launch_shell(attempt_flags, *, gateway=False):
+        command = [cli, *attempt_flags]
+        prefix = ""
+        if prompt_file_flag:
+            command += [prompt_file_flag, prompt_file]
+            prompt_input = ""
+        elif prompt_via_arg:
+            if prompt_flag:
+                command.append(prompt_flag)
+            prefix = f"synlynk_prompt=$(cat {_shlex.quote(prompt_file)}); "
+            prompt_input = ' "$synlynk_prompt"'
         else:
-            cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags)
-        shell_cmd = (
-            f"synlynk_prompt=$(cat {_shlex.quote(prompt_file)}); "
-            f"{cmd_str} \"$synlynk_prompt\" > {_shlex.quote(log_file)} 2>&1{exit_marker}"
-        )
-    else:
-        cmd_str = " ".join(_shlex.quote(c) for c in [cli] + flags)
-        shell_cmd = f"{cmd_str} < {_shlex.quote(prompt_file)} > {_shlex.quote(log_file)} 2>&1{exit_marker}"
+            prompt_input = f" < {_shlex.quote(prompt_file)}"
+        output = "/dev/null" if gateway else _shlex.quote(log_file)
+        marker = exit_marker
+        if gateway and not coordination_token:
+            marker = f"; code=$?; echo \"$code\" > {_shlex.quote(log_file)}.exit; exit \"$code\""
+        return f"{prefix}{_shlex.join(command)}{prompt_input} > {output} 2>&1{marker}"
+
+    shell_cmd = launch_shell(flags, gateway=gateway_resolution is not None)
+    native_gateway_retry = False
 
     proc_env, pytest_shim_dir = _build_subprocess_env(
         agent,
@@ -6852,6 +6886,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     container_image = resolve_container_image(container_image, baselines)
     spawn_cmd = ["sh", "-c", shell_cmd]
     spawn_env = proc_env
+    if agent == "codex":
+        from synlynk.harness_adapters.codex import prepare_codex_env
+
+        # Profile contributions belong to this attempt alone.
+        spawn_env = prepare_codex_env(proc_env, gateway_resolution)
     spawn_cwd = worktree_path
     stderr_target = subprocess.DEVNULL
     stderr_handle = None
@@ -6871,7 +6910,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 aider_args=flags,
                 pilot_class=local_pilot_receipt["pilot_class"],
                 scope_paths=scope_paths or [],
-                env=proc_env,
+                env=spawn_env,
             )
         except Exception as exc:
             if pytest_shim_dir is not None:
@@ -6922,7 +6961,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             container_cidfile = log_file + ".cid"
             spawn_cmd, spawn_env, spawn_cwd = wrap_container(
                 spawn_cmd,
-                {**proc_env, **({"SYNLYNK_ATTEMPT_ID": attempt_id} if coordination_token else {})},
+                {**spawn_env, **({"SYNLYNK_ATTEMPT_ID": attempt_id} if coordination_token else {})},
                 worktree_path,
                 container_image,
                 docker_bin=docker_bin,
@@ -6990,6 +7029,41 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 cwd=spawn_cwd,
                 env=spawn_env,
             )
+            if gateway_resolution is not None and not coordination_token and container_image is None:
+                gateway_domain = capture_termination_domain(proc)
+                evidence = _gateway_attempt_evidence(proc)
+                if (
+                    gateway_resolution.fallback == "codex_direct"
+                    and evidence.classified_gateway_failure
+                    and evidence.upstream_bytes_seen is False
+                    and evidence.job_side_effects_seen is False
+                    and _reap_gateway_attempt(proc, gateway_domain)
+                ):
+                    model_routing = resolve_dispatch_model(
+                        agent, task, role=resolved_agent_role, task_type=task_type,
+                        model=None, model_tier=model_tier, repo_root=os.getcwd(), scope_paths=scope_paths,
+                    )
+                    native_model = model_routing["resolved_model"]
+                    native_flags = list(flags)
+                    if model:
+                        index = max(
+                            position for position, flag in enumerate(native_flags[:-1])
+                            if flag == "--model" and native_flags[position + 1] == model
+                        )
+                        del native_flags[index:index + 2]
+                    if native_model:
+                        native_flags += ["--model", native_model]
+                    model_at_dispatch = native_model or "unknown"
+                    Path(log_file + ".exit").unlink(missing_ok=True)
+                    proc = subprocess.Popen(
+                        ["sh", "-c", launch_shell(native_flags)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=stderr_target,
+                        start_new_session=True,
+                        cwd=spawn_cwd,
+                        env=prepare_codex_env(proc_env, None),
+                    )
+                    native_gateway_retry = True
             if review_started_at:
                 with dconn:
                     record_attempt(
@@ -7035,7 +7109,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             startup_exit = proc.wait(timeout=1.0)
         except (AttributeError, OSError, subprocess.TimeoutExpired):
             startup_exit = None
-    container_failed = isolated_execution and startup_exit not in (None, 0)
+    gateway_failed = (
+        gateway_resolution is not None and not coordination_token
+        and startup_exit not in (None, 0)
+    )
+    container_failed = (isolated_execution and startup_exit not in (None, 0)) or gateway_failed
     if container_failed:
         if coordination_token:
             if local_slot_claimed:
@@ -7045,7 +7123,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         if not os.path.exists(exit_path):
             with open(exit_path, "w", encoding="utf-8") as exit_handle:
                 exit_handle.write(f"{startup_exit}\n")
-    elif startup_exit not in (None, 0):
+    elif gateway_resolution is None and startup_exit not in (None, 0):
         if force_agent:
             # gh:#2541 -- a forced harness is binding. A launch-time startup
             # failure must fail closed, never silently substitute another
@@ -7201,6 +7279,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         job["requested_harness"] = routing_fallback.get("requested_harness")
         job["actual_harness"] = agent
         job["fallback_reason"] = routing_fallback.get("fallback_reason")
+    if gateway_failed:
+        job["reason"] = "native_retry_failed" if native_gateway_retry else "gateway_attempt_failed"
 
     load_jobs = _pkg("_load_jobs")
     save_jobs = _pkg("_save_jobs")
