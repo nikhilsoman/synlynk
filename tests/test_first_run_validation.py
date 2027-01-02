@@ -51,6 +51,9 @@ def fresh_project(tmp_path, monkeypatch):
     monkeypatch.setattr(
         synlynk, "_check_agent_functional", lambda cli: "1.0" if cli == "codex" else None
     )
+    monkeypatch.setattr(synlynk, "AGENT_DISCOVERY_DEFAULTS", {})
+    monkeypatch.setattr("synlynk.probe_binding.probe_harness_live",
+                        lambda name, **kwargs: {"auth_verified": False})
     synlynk.init(non_interactive=True, quiet=True)
     return tmp_path
 
@@ -68,14 +71,17 @@ def test_first_capability_report(fresh_project, capsys, missing_policy):
 
 def test_fresh_init_schema_and_fleet(fresh_project, capsys):
     assert doctor._hc_config_schema().status == "ok"
+    assert doctor._hc_policy_schema().status == "ok"
     capsys.readouterr()
     assert main(["status", "--json"]) == 0
     payload = json.loads(capsys.readouterr().out)
-    assert payload["fleet"]["attached"] == 1
+    assert payload["fleet"]["attached"] == 0
+    assert payload["fleet"]["total"] == 1
+    assert payload["agents"]["codex"]["readiness"]["state"] == "installed"
     assert payload["sweeps"] == []
     assert main(["status"]) == 0
     output = capsys.readouterr().out
-    assert "FLEET   1/" in output
+    assert "FLEET   0/1" in output
     assert "STALLED" not in output
     assert "overdue" not in output
 
@@ -84,6 +90,8 @@ def test_doctor_skips_unconfigured_claude(fresh_project, monkeypatch):
     monkeypatch.setattr(doctor, "_CLAUDE_SETTINGS_PATH", fresh_project / "missing.json")
     monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: False)
     assert doctor._hc_native_capture().status == "ok"
+    assert doctor._configured_harnesses(synlynk.load_config()) == {"codex"}
+    assert doctor._hc_instruction_files().status == "ok"
 
 
 def test_doctor_summarizes_unavailable_harnesses(fresh_project, monkeypatch, capsys):

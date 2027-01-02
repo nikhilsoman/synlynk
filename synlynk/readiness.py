@@ -18,6 +18,107 @@ _DIM = "\033[2m"
 _RESET = "\033[0m"
 
 
+def evaluate_route_readiness(
+    route: str,
+    *,
+    task: str = "",
+    task_type: str | None = None,
+    requires_gh_write: bool = False,
+    config: dict | None = None,
+) -> dict:
+    """Report local evidence of route readiness without sending a test request."""
+    from synlynk import load_config, resolve_fleet
+
+    if config is None:
+        config = load_config()
+    fleet = resolve_fleet(config, probe_versions=False)
+    return _evaluate_route_readiness(
+        route, config, fleet, task=task, task_type=task_type,
+        requires_gh_write=requires_gh_write,
+    )
+
+
+def _evaluate_route_readiness(
+    route: str,
+    config: dict,
+    fleet: dict,
+    *,
+    task: str = "",
+    task_type: str | None = None,
+    requires_gh_write: bool = False,
+) -> dict:
+    from synlynk.capability_probe import (
+        CAP_GH_WRITE,
+        evaluate_harness_capabilities,
+        infer_task_required_capabilities,
+    )
+    from synlynk.gateway import _read_gateway_config
+    from synlynk.probe_binding import probe_harness_live
+    from synlynk.providers import resolve_gateway_profile
+
+    required = infer_task_required_capabilities(task, task_type, requires_gh_write=requires_gh_write)
+    profiles = config.get("gateway_profiles") or {}
+    harness = route
+    detected = bool(fleet.get(route, {}).get("detected"))
+    authenticated = False
+    reason = "Route is unavailable."
+    remediation = "Install the harness CLI or configure a gateway profile."
+    blocked = False
+
+    if route in profiles:
+        provider = resolve_gateway_profile(config, route)
+        harness = "codex"
+        binding = provider.resolve_harness_env(harness)
+        detected = True
+        authenticated = bool(provider.credential)
+        reason = binding.reason
+        remediation = "Check the gateway profile and set its credential and base URL environment variables."
+        if authenticated and binding.status != "authenticated":
+            blocked = True
+            remediation = "Select a gateway profile that supports Codex."
+        elif authenticated and not fleet.get(harness, {}).get("detected"):
+            blocked = True
+            reason, remediation = "Codex CLI is unavailable.", "Install the Codex CLI."
+    elif route == "openrouter" and detected:
+        gateway = _read_gateway_config(".synlynk/registry.json").get(route, {})
+        authenticated = bool(os.environ.get(gateway.get("api_key_env", "OPENROUTER_API_KEY"), "").strip())
+        reason = "OpenRouter credential is missing."
+        remediation = "Set the OpenRouter credential environment variable."
+        if authenticated and not gateway.get("dispatch_active"):
+            blocked = True
+            reason = "OpenRouter dispatch is disabled."
+            remediation = "Enable dispatch for the OpenRouter gateway."
+    elif detected:
+        auth = probe_harness_live(harness, allow_session_config=False)
+        authenticated = bool(auth.get("auth_verified"))
+        reason, remediation = "CLI authentication is unverified.", f"Sign in to {harness}."
+
+    if authenticated and not blocked:
+        capabilities = evaluate_harness_capabilities(harness, required)
+        if (route in profiles or route == "openrouter") and CAP_GH_WRITE in required:
+            blocked = True
+            reason = "Gateway routes do not support GitHub writes."
+        elif not capabilities.allowed:
+            blocked = True
+            reason = capabilities.reason
+        if blocked:
+            remediation = "Select a route that supports the task's required capabilities."
+
+    usable = authenticated and not blocked
+    if usable:
+        state, reason, remediation = "usable", "Route satisfies the task requirements.", ""
+    elif authenticated:
+        state = "authenticated"
+    elif detected:
+        state = "installed"
+    else:
+        state = "unavailable"
+    return {
+        "route": route, "detected": detected, "authenticated": authenticated,
+        "usable": usable, "state": state, "reason": reason, "remediation": remediation,
+    }
+
+
 def _policy_requires_gh_write(repo_root: Optional[str]) -> bool:
     """Return whether the repo policy declares a GitHub-write route."""
     if not repo_root:
@@ -303,6 +404,8 @@ def check_point_3_policy_authority(repo_path: Optional[str] = None) -> Dict[str,
     try:
         with open(policy_path, "r", encoding="utf-8") as f:
             data = json.load(f)
+        if not isinstance(data, dict) or not isinstance(data.get("overrides", {}), dict):
+            raise ValueError("Expected a policy object with object-valued overrides")
     except Exception as e:
         return {
             "key": "policy_authority",
@@ -328,6 +431,18 @@ def check_point_3_policy_authority(repo_path: Optional[str] = None) -> Dict[str,
     )
 
     if not has_rules:
+        from synlynk import default_policy_payload
+
+        repo_id = data.get("repo_id")
+        if isinstance(repo_id, str) and data == default_policy_payload(repo_id):
+            return {
+                "key": "policy_authority",
+                "name": "Point 3: Policy Authority",
+                "status": "PASS",
+                "message": "Workspace uses default policy authority.",
+                "details": {"version": data["schema_version"], "rules_count": 0},
+                "remediation": "",
+            }
         return {
             "key": "policy_authority",
             "name": "Point 3: Policy Authority",
