@@ -1,29 +1,37 @@
 # GA T19 Codex gateway dispatch release handoff
 
-The release gate failed. Gateway launch remains disabled.
+**Offline-verified, live-unverified.** Gateway launch remains disabled
+pending live verification.
 
 ## Offline verification
 
-The runner denies outbound networking through the macOS sandbox and applies
-the policy to pytest and its children.
+The macOS sandbox blocks outbound connections except on loopback, which the
+manifest callback fixture uses. The policy applies to pytest and its children.
+Run from the checkout with the project test environment's Python.
 
 ```sh
-sandbox-exec -p '(version 1)(allow default)(deny network*)' \
-  pytest -q tests/test_codex_gateway_dispatch.py tests/test_codex_adapter.py \
+env -u SYNLYNK_JOB_ID -u SYNLYNK_GH_ROLE -u SYNLYNK_HARNESS -u SYNLYNK_HARNESS_NAME \
+  sandbox-exec -p '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))' \
+  python -m pytest -q tests/test_codex_gateway_dispatch.py tests/test_codex_adapter.py \
     tests/test_dispatch.py tests/test_dispatch_claim_gate.py tests/test_agent_cli.py \
     tests/test_gateway_provider.py tests/test_gateway_resolution.py tests/test_gateway.py \
     tests/test_model_catalog_discovery.py
 ```
 
-The focused gateway dispatch suite exited 0 with 24 passing tests, including
-the same-model retry, diagnostic suppression, and both disabled-profile
-policies. The attempt events carry distinct route keys and share a job ID.
-Cost, capability, and quota consumers still need to use this attribution.
+Result: **exit 0, 545 passed, 1 skipped.** The skip is the opt-in live
+GitHub-write integration test. The offline attempt attribution, diagnostic
+suppression, and both disabled-profile rollback cases ran and passed.
 
-The full command exited 1 with 539 passing tests, three failures and one skip.
-The failures were in the GitHub shim's refusal message, checkpoint TODO
-regeneration, and the manifest callback server's loopback bind. The sandbox
-denied the bind. Offline release verification remains incomplete.
+The prior run inherited a worker role that changed the GitHub shim's refusal
+message, and a job marker that disabled generated TODO writes. Its network
+policy also denied the callback fixture's loopback bind. All three cases passed
+when rerun with the command's environment and network policy.
+
+The attempt events carry distinct route keys and share a job ID. The route
+that owns the completion log supplies the cost and capability dimensions.
+Quota refresh uses observed usage from the effective cost row. The host
+gateway log retains only numeric Codex turn counters. A verified pre-byte
+failure has no observed usage to charge before the native retry.
 
 ## Rollback and live verification
 

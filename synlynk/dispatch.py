@@ -6680,6 +6680,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     def launch_shell(attempt_flags, *, gateway=False):
         command = [cli, *attempt_flags]
+        retain_gateway_usage = gateway and not container_image
         prefix = ""
         if prompt_file_flag:
             command += [prompt_file_flag, prompt_file]
@@ -6691,7 +6692,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             prompt_input = ' "$synlynk_prompt"'
         else:
             prompt_input = f" < {_shlex.quote(prompt_file)}"
-        output = "/dev/null" if gateway else _shlex.quote(log_file)
+        if retain_gateway_usage:
+            from synlynk.harness_adapters import codex_usage
+
+            command = [sys.executable, codex_usage.__file__, *command]
+        output = "/dev/null" if gateway and not retain_gateway_usage else _shlex.quote(log_file)
         marker = exit_marker
         if gateway and not coordination_token:
             marker = f"; code=$?; echo \"$code\" > {_shlex.quote(log_file)}.exit; exit \"$code\""
@@ -7212,6 +7217,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         "id": job_id,
         "agent": agent,
         "harness": agent,
+        "accounting_route": gateway_attempts[-1] if gateway_attempts else None,
         "role": resolved_agent_role or "",
         "agent_role": resolved_agent_role or "",
         "story_id": story_id or "",
@@ -7479,6 +7485,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                         (cross_branch_pr_value, job_id),
                     )
             _ensure_daemon_job_columns(dconn, {"base_sha": "TEXT"})
+            if gateway_attempts:
+                _ensure_daemon_job_columns(dconn, {"accounting_route": "TEXT"})
+                dconn.execute(
+                    "UPDATE daemon_jobs SET accounting_route=? WHERE job_id=?",
+                    (json.dumps(job["accounting_route"]), job_id),
+                )
             dconn.execute(
                 "UPDATE daemon_jobs SET base_sha=? WHERE job_id=?",
                 (base_sha, job_id),

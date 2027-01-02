@@ -2857,6 +2857,7 @@ def _insert_cost_row(
     compaction_event_type: str = None,
     requested_harness: str = None,
     db_path: str = None,
+    gateway: str = None,
 ) -> None:
     """Insert or update a cost_entries row through the single sanctioned path."""
     from synlynk import _get_db
@@ -3032,6 +3033,7 @@ def _insert_cost_row(
                         ,estimated_cost_usd=COALESCE(estimated_cost_usd, ?)
                         ,compaction_event_type=COALESCE(?, compaction_event_type)
                         ,requested_harness=COALESCE(?, requested_harness)
+                        ,gateway=COALESCE(?, gateway)
                     WHERE job_id=?"""
                 update_params = (
                         session_date,
@@ -3064,6 +3066,7 @@ def _insert_cost_row(
                         estimated_cost_usd,
                         compaction_event_type,
                         requested_harness,
+                        gateway,
                         job_id,
                 )
                 try:
@@ -3084,8 +3087,8 @@ def _insert_cost_row(
         insert_sql = """INSERT INTO cost_entries
                 (session_date, agent, harness, agent_role, model, input_tokens, output_tokens, cache_read_tokens,
                  cost_source, estimate_basis, total_cost_usd, api_equivalent_usd, actual_usd, payment_mode, notes, story_id, type_id, epic_id, phase_id, job_id, dispatch_context, context_mode, session_id, pr_number, decision_revision, turn_usage_json,
-                 estimated_input_tokens, estimated_output_tokens, estimated_cost_usd, compaction_event_type, requested_harness)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+                 estimated_input_tokens, estimated_output_tokens, estimated_cost_usd, compaction_event_type, requested_harness, gateway)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
         insert_params = (
                 session_date,
                 agent_val,
@@ -3118,6 +3121,7 @@ def _insert_cost_row(
                 estimated_cost_usd,
                 compaction_event_type,
                 requested_harness,
+                gateway or "native",
         )
         try:
             conn.execute(insert_sql, insert_params)

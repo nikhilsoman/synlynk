@@ -177,6 +177,50 @@ def test_gateway_and_native_attempts_have_distinct_telemetry(gateway_attempts, p
     for dimension in ("cost", "capability", "quota"):
         assert gateway["accounting"][dimension] == ["codex", "second", "shared"]
         assert native["accounting"][dimension] == ["codex", "native", "shared"]
+    assert list(job["accounting_route"]) == native["accounting"]["cost"]
+
+
+@pytest.mark.parametrize("retry", [False, True])
+def test_completion_accounts_to_the_route_that_produced_usage(
+    gateway_attempts, project_dir, monkeypatch, retry,
+):
+    import synlynk
+    from synlynk.jobs import _write_capability_rating
+    from synlynk.quota import refresh_agent_quotas_from_telemetry
+
+    _, evidence = gateway_attempts
+    evidence((True, False, False) if retry else (False, None, None), retry_exit=0)
+    monkeypatch.setattr(synlynk, "_is_migrated", lambda: True)
+    monkeypatch.setattr(synlynk, "_generate_costs_md", lambda: None)
+    monkeypatch.setattr(synlynk, "_dr_sync", lambda *_: None)
+    with synlynk._get_db() as conn:
+        conn.execute("INSERT INTO stories (story_id, title) VALUES ('story-usage', 'Usage')")
+    job = dispatch.dispatch_agent("codex", "test usage", model="shared", skip_preflight=True)
+    job["story_id"] = "story-usage"
+    harness, gateway, model = job["accounting_route"]
+    assert (harness, gateway) == ("codex", "native" if retry else "second")
+
+    log = '{"type":"turn.completed","usage":{"input_tokens":70,"output_tokens":12}}'
+    synlynk.update_costs(
+        "codex job", 70, 12, 1, agent="codex", model_version="wrong-model",
+        basis="structured_output", job_id=job["id"],
+    )
+    _write_capability_rating(job, log)
+    refresh_agent_quotas_from_telemetry()
+    with synlynk._get_db() as conn:
+        costs = conn.execute(
+            "SELECT harness, gateway, model, input_tokens, output_tokens FROM cost_entries"
+        ).fetchall()
+        ratings = conn.execute(
+            "SELECT agent, gateway, model_version FROM capability_ratings"
+        ).fetchall()
+        quotas = conn.execute(
+            "SELECT harness, gateway, model, used_tokens FROM harness_quotas "
+            "WHERE quota_type='5h' AND unit='tokens'"
+        ).fetchall()
+    assert [tuple(row) for row in costs] == [(harness, gateway, model, 70, 12)]
+    assert [tuple(row) for row in ratings] == [(harness, gateway, model)]
+    assert [tuple(row) for row in quotas] == [(harness, gateway, model, 82)]
 
 
 def test_gateway_diagnostics_redact_profile_material(gateway_attempts, project_dir, capsys, caplog):
@@ -184,7 +228,7 @@ def test_gateway_diagnostics_redact_profile_material(gateway_attempts, project_d
 
     events, _ = gateway_attempts
     job = dispatch.dispatch_agent("codex", "test diagnostics", skip_preflight=True)
-    assert "> /dev/null 2>&1" in events[0][1][-1]
+    assert "codex_usage.py" in events[0][1][-1]
     captured = capsys.readouterr()
     log = Path(job["log_file"])
     diagnostics = (
@@ -194,6 +238,26 @@ def test_gateway_diagnostics_redact_profile_material(gateway_attempts, project_d
     for output in diagnostics:
         assert "gateway-key" not in output
         assert "https://192.0.2.1/v1" not in output
+
+
+def test_gateway_usage_projection_preserves_usage_and_exit_code():
+    import json
+    import subprocess
+    import sys
+
+    usage = {"input_tokens": 70, "output_tokens": 12, "cached_input_tokens": 20}
+    event = {"type": "turn.completed", "usage": {**usage, "private": "synthetic-secret"}}
+    code = (
+        f"import sys; print({json.dumps(event)!r}); "
+        "print('synthetic-diagnostic', file=sys.stderr); sys.exit(7)"
+    )
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk.harness_adapters.codex_usage", sys.executable, "-c", code],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 7
+    assert json.loads(result.stdout) == {"type": "turn.completed", "usage": usage}
+    assert result.stderr == ""
 
 
 def test_pre_byte_gateway_failure_reaps_before_single_native_retry(gateway_attempts, monkeypatch):
