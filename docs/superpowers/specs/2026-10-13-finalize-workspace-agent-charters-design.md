@@ -83,6 +83,9 @@ This choice directly serves the "don't waste token quota" constraint: a cron-tri
   5. On PM approval: convert the proposal into a tracked plan/story (existing `synlynk story create` + `synlynk goal link` mechanics), per the existing GOVERNS-lifecycle event contract — this is not a second independent tracking mechanism.
   6. Continue tracking previously-dispatched work (existing `synlynk tpm suggest` scope) through completion.
   7. **Idle-avoidance:** if there is no new dispatch work to propose (step 6 queue empty), fall back to step 1 (raw backlog triage) rather than exiting. An empty dispatch queue never means idle for TPM — it means "go triage more backlog."
+  8. TPM runs one report-only reconciliation of every in-progress story before the wake branches by autonomy level. Delivery requires a merged PR in the target repository from the exact attributable story-job head and verified coverage of the approved scope. A retry proposal requires terminal or abandoned work and independent confirmation that there is no live claim, open PR, merged candidate, or recoverable branch work.
+  9. Record the story, previous and proposed statuses, sanitized reason, supporting job, branch and PR identifiers, and outcome in the wake's sweep ledger. TPM surfaces missing evidence and ambiguous or partial scope for human review. If reconciliation is unavailable, report the failure and continue the sweep.
+  10. Operators can use `synlynk story reconcile --apply` for explicit guarded transitions with refreshed evidence and audit receipts. Automatic apply requires a separate human rollout decision. To roll back a future automatic rollout, disable automatic apply and restore report-only wakes.
 
 ### QA (`qa.json`, unchanged)
 
