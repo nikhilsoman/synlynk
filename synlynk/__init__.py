@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -352,7 +352,7 @@ def _resolve_db_path() -> str:
         return os.environ["SYNLYNK_STATE_DB_PATH"]
 
     from synlynk.product_store import identity_slug_from_config, migrate_state_db_if_needed, state_db_path
-    from synlynk.state_registry import canonical_path
+    from synlynk.state_registry import MissingStateRegistration, canonical_path
 
     root = _project_root()
     slug = identity_slug_from_config(root)
@@ -362,15 +362,13 @@ def _resolve_db_path() -> str:
             state_db_path(slug),
             allow_unregistered_existing=os.environ.get("SYNLYNK_ALLOW_REGISTRY_RECOVERY") == "1",
         )
-    except Exception as exc:
-        if "no canonical registry entry" in str(exc):
-            if not os.path.exists(os.path.join(root, ".synlynk", "config.json")):
-                return str(state_db_path(slug))
-            raise type(exc)(
-                f"{exc}; run SYNLYNK_ALLOW_REGISTRY_RECOVERY=1 synlynk state register "
-                f"--slug {slug} --path {state_db_path(slug)}"
-            ) from exc
-        raise
+    except MissingStateRegistration as exc:
+        if not os.path.exists(os.path.join(root, ".synlynk", "config.json")):
+            return str(state_db_path(slug))
+        raise MissingStateRegistration(
+            f"{exc}; run SYNLYNK_ALLOW_REGISTRY_RECOVERY=1 synlynk state register "
+            f"--slug {slug} --path {state_db_path(slug)}"
+        ) from exc
     if not _IS_TESTING:
         try:
             migrate_state_db_if_needed(root)
@@ -3941,7 +3939,15 @@ def init(force: bool = False, agents: list = None,
     set_state("stopped")
     from synlynk.capability_sweep import _seed_capability_ledger_from_baseline
 
-    _seed_capability_ledger_from_baseline(_get_db())
+    if not synlynk_exists and not _IS_TESTING and not os.environ.get("SYNLYNK_STATE_DB_PATH"):
+        from synlynk.product_store import identity_slug_from_config, state_db_path
+        from synlynk.state_registry import maybe_register_fresh_init_product
+        _fresh_root = Path(_project_root())
+        _fresh_slug = identity_slug_from_config(_fresh_root)
+        maybe_register_fresh_init_product(_fresh_root, _fresh_slug, state_db_path(_fresh_slug))
+
+    with closing(_get_db()) as conn:
+        _seed_capability_ledger_from_baseline(conn)
 
     # LIVE-21: make probe metadata available before the first dispatch.  Do
     # not probe fallback names when no harness is installed: some harness

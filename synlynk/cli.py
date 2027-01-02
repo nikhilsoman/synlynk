@@ -5603,6 +5603,8 @@ def _system_exit_code(exc: SystemExit) -> int:
 
 def run_with_recorder(argv=None) -> int:
     """Run the CLI and best-effort record its outcome without changing it."""
+    from synlynk.state_registry import MissingStateRegistration
+
     cli_tokens = list(argv) if argv is not None else sys.argv[1:]
     selected_command = _command_from_argv(cli_tokens)
     if selected_command == "features":
@@ -5624,6 +5626,14 @@ def run_with_recorder(argv=None) -> int:
         with contextlib.redirect_stderr(stderr_capture), contextlib.redirect_stdout(stdout_capture):
             result = _dispatch_command(cli_tokens)
         exit_code = result if isinstance(result, int) else 0
+        return exit_code
+    except MissingStateRegistration as exc:
+        exit_code = 1
+        error = str(exc)
+        if selected_command not in {"doctor", "capability", "status"}:
+            raise
+        print(f"Error: {error}", file=sys.stderr)
+        prerequisite_failure = True
         return exit_code
     except SystemExit as exc:
         exit_code = _system_exit_code(exc)
