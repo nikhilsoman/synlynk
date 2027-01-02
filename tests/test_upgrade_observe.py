@@ -99,22 +99,36 @@ def _snapshot_tree(root):
     return snap
 
 
-def test_cli_observe_leaves_initialized_target_unchanged(tmp_path, monkeypatch, capsys):
-    """Real CLI entry point: `upgrade --observe` must not touch an initialized target.
+@pytest.mark.parametrize(
+    ("flag", "skip_reconcile"),
+    [
+        ("--observe", None),
+        ("--obs", None),
+        ("--obs", "1"),
+    ],
+)
+def test_cli_observe_leaves_initialized_target_unchanged(
+    tmp_path, monkeypatch, capsys, flag, skip_reconcile
+):
+    """Real CLI entry point: observe spellings must not touch an initialized target.
 
     Regression: observe mode used to run after job reconciliation and the
     flight recorder, creating `.synlynk/flight.jsonl` (even with
     SYNLYNK_SKIP_RECONCILE=1) and reaching the database-backed staleness
-    check before the observe handler.
+    check before the observe handler. Guarding only `--observe` by string
+    also missed argparse abbreviations like `--obs`.
     """
     from synlynk.cli import main
 
     repo = _make_repo(tmp_path, autonomy_mode="manual")
     before = _snapshot_tree(repo)
     monkeypatch.chdir(repo)
-    monkeypatch.delenv("SYNLYNK_SKIP_RECONCILE", raising=False)
+    if skip_reconcile is None:
+        monkeypatch.delenv("SYNLYNK_SKIP_RECONCILE", raising=False)
+    else:
+        monkeypatch.setenv("SYNLYNK_SKIP_RECONCILE", skip_reconcile)
     with pytest.raises(SystemExit) as exc_info:
-        main(["upgrade", "--observe", "--repo", "."])
+        main(["upgrade", flag, "--repo", "."])
     assert exc_info.value.code == 0
     assert "observe-only" in capsys.readouterr().out
     assert _snapshot_tree(repo) == before

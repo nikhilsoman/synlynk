@@ -1,6 +1,7 @@
 import argparse
 import contextlib
 import difflib
+import io
 import json
 import os
 import subprocess
@@ -3127,7 +3128,15 @@ def _command_from_argv(argv):
 
 def _is_observe_upgrade_request(cli_tokens) -> bool:
     """Return whether this invocation asks for the read-only observe report."""
-    return _command_from_argv(cli_tokens) == "upgrade" and "--observe" in cli_tokens
+    if _command_from_argv(cli_tokens) != "upgrade":
+        return False
+    parser = build_parser(selected_command="upgrade")
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            args, _unknown = parser.parse_known_args(cli_tokens)
+    except (SystemExit, argparse.ArgumentError):
+        return False
+    return getattr(args, "command", None) == "upgrade" and bool(getattr(args, "observe", False))
 
 
 def _run_fast_observability_command(cli_tokens, selected_command):
