@@ -13,7 +13,7 @@
 ## Global Constraints
 
 - Docs-scope plan only: this change adds the plan document and zero implementation code. Each task below is tests-first at implementation time: add the listed test file before the route or view code, then run the listed `pytest -q` gate. Never use `pytest -v`.
-- Offline verification for every task: fixture-backed tests with synthetic data run without network, daemons or a browser. The one browser-flow test uses a mocked manifest POST plus `/auth/callback` and `/auth/sync` loop, never live GitHub.
+- Offline verification for every task: zero external network calls, zero live GitHub requests, and zero external background daemons. Fixture-backed tests for Tasks 1, 2, 4, 5 and Task 3's unit/handler checks run without a browser; Task 3 additionally requires one offline headless-browser end-to-end test (see Review Focus and Task 3 for offline browser prerequisites and the local mocked loop) covering actual form submission and HTTP redirects on `127.0.0.1`.
 - Data-boundary rule: no Vizor route renders `worktree_path`, `log_path`, `dispatch_context`, `task` free text, `gh_host_auth_audit`, hostnames, home directories, secrets or PEM contents. Empty states name what is missing and which command fills it.
 - Mock-screens requirement: every page builds against its committed mock (`01-status` through `09-ftue` HTML + PNG under `docs/brainstorm/t29-vizor-mocks/` on `chore/t29-vizor-mocks-2`), and every fixture uses synthetic sample data with zero hostnames, customer names, keys or personal data.
 - GA pilot stays CLI-first for FTUE stages 1-4 and 8 plus redacted `synlynk report --last` help; Vizor never replaces those paths at GA.
@@ -23,9 +23,9 @@
 
 ## Review Focus
 
-- Agent key join mismatch: `agents` in `status --json` is keyed by harness while `capability_ratings.agent` may hold a dispatch string; join normalization must be verified against live `state.db` before build.
+- Agent key join mismatch: `agents` in `status --json` is keyed by canonical harness name (e.g. `claude`, `codex`, `agy`, `grok`) while `capability_ratings.agent` may hold either canonical harness names or dispatch-string agent keys (e.g. `dispatch/codex/job-0001`, `codex:review`, `claude-sonnet`); the offline acceptance gate is a synthetic fixture covering both key shapes, with any live `state.db` comparison kept as a separate optional non-blocking check.
 - Path or secret leakage: `daemon_jobs.task`, path columns, hostnames or PEM contents crossing any HTTP response boundary fail the task regardless of rendered output.
-- Browser-to-server App flow: handler tests alone miss hidden form fields or callback redirect issues; the mocked browser end-to-end test for manifest POST plus `/auth/callback` plus `/auth/sync` is mandatory, not optional.
+- Browser-to-server App flow: handler tests alone miss hidden form fields, form encoding, or callback redirect issues; Task 3's offline headless-browser end-to-end test for manifest POST plus `/auth/callback` plus `/auth/sync` is mandatory, not optional, and runs exclusively against local `127.0.0.1` HTTP servers with zero GitHub network calls.
 - GA schedule compression: when Agent Studio guarded edits or FinOps slip past 3 January, hold FinOps as the immediate post-GA fast follow first without blocking Status, Jobs, Scorecard and the GitHub App hand-off.
 
 ### Task 1 — T29.1 Status and Jobs pages (read-only, GA pilot)
@@ -40,13 +40,13 @@
 
 ### Task 2 — T29.2 Scorecard page (read-only, GA pilot)
 
-**Files:** Extend `synlynk/viz/data.py` and `synlynk/viz/server.py`; add `tests/test_vizor_t29_scorecard.py` with synthetic `capability_ratings` fixtures. Visual contract: mock `03-scorecard`.
+**Files:** Extend `synlynk/viz/data.py` and `synlynk/viz/server.py`; add `tests/test_vizor_t29_scorecard.py` with a synthetic `status --json` plus `capability_ratings` fixture covering both canonical harness names (`claude`, `codex`, `agy`, `grok`) and dispatch-string agent keys (e.g. `dispatch/codex/job-0001`, `codex:review`, `claude-sonnet`). Visual contract: mock `03-scorecard`.
 
-**Interfaces:** `scorecard_view() -> Scorecard`. Groups `capability_ratings` by reconciled `agent` (canonical harness name matching Status rows).
+**Interfaces:** `scorecard_view() -> Scorecard`. Groups `capability_ratings` by reconciled `agent` (normalizing both canonical harness names and dispatch-string agent keys to the canonical harness key used in Status rows).
 
-- [ ] Add tests for sample size (`COUNT(*)`), quality median, review-cycle median, rework sums, test-pass average over non-null, last-sample max, `unmeasured` rendering with suppressed medians when `COUNT(*) < 5`, reconciled agent-key join, and an actionable empty state on zero samples.
+- [ ] Add tests for sample size (`COUNT(*)`), quality median, review-cycle median, rework sums, test-pass average over non-null, last-sample max, `unmeasured` rendering with suppressed medians when `COUNT(*) < 5`, reconciled agent-key join across the synthetic fixture containing both canonical harness names and dispatch-string agent keys, and an actionable empty state on zero samples.
 - [ ] Add tests asserting no cross-workspace comparison output and a clean data-boundary scan on the Scorecard route.
-- [ ] Build the read-only view against mock `03-scorecard` with synthetic data only. Run `pytest -q tests/test_vizor_t29_scorecard.py` and commit. Acceptance requires `unmeasured` suppression below 5 samples and a join verified against live `state.db` key shapes.
+- [ ] Build the read-only view against mock `03-scorecard` with synthetic data only. Run `pytest -q tests/test_vizor_t29_scorecard.py` and commit. Offline acceptance requires `unmeasured` suppression below 5 samples and the synthetic fixture-backed join passing across both canonical harness names and dispatch-string agent keys; any live `state.db` comparison is a separate optional non-blocking check.
 
 ### Task 3 — T29.3 Agent Studio read plus guarded write (GA pilot)
 
@@ -54,9 +54,11 @@
 
 **Interfaces:** `GET roles/status`; `POST roles/create`; guarded charter edit with `parent_revision` check and atomic write; manifest hand-off (`POST` manifest form to GitHub in an interactive browser session, `/auth/callback?code=...` exchange, Install plus `/auth/sync` plus readiness check). GitHub App creation requires the interactive browser session because the App Manifest flow cannot be automated via REST API, which is the foundational reason this write surface exists.
 
+**Offline Browser Test Prerequisites & Mocked Local Flow:** Requires Python stdlib `http.server.HTTPServer` bound to ephemeral `127.0.0.1:0` ports (one local Vizor server and one local mock GitHub server) plus a pre-installed offline headless browser driver (Playwright with a locally cached Chromium binary; zero runtime browser or network downloads). Onboarding/callback helpers accept configurable GitHub web and API base URLs in test mode so rendered form `action` targets and backend conversion/installation requests stay on `127.0.0.1`. The end-to-end test drives the browser through: (1) loading Agent Studio and submitting the rendered manifest `<form method="POST">` with its hidden `manifest` payload to the local mock GitHub server (handling `target="_blank"` within the browser context); (2) mock GitHub validating the manifest JSON (`syn-<slug>-<role>`, permissions, `redirect_url`) and returning a `302`/`303` redirect to `http://127.0.0.1:<vizor_port>/auth/callback?code=...&role=...&state=...`; (3) browser following the redirect to Vizor `/auth/callback`, which POSTs to the mock GitHub `/app-manifests/<code>/conversions` endpoint, writes `.app.json` and `.private-key.pem` at `0600` (with zero PEM/secret bytes in HTML), and `302`-redirects back to the role view in `Pending Installation` state; and (4) browser following the mocked install and `GET /auth/sync?role=...` loop against mock GitHub `/app/installations`, persisting `installation_id`, updating `.synlynk/roles.yaml`, and redirecting back to `Installed` status without contacting GitHub.
+
 - [ ] Add tests for role inventory reconciliation (durability, target harness, charter revision, App status `Installed` / `Pending App Setup` / `Not Configured`), allowlist enforcement on charter edits (display name, description, GOVERNS cycle SLA, mandate and instructions only), server-side diff preview, stale `parent_revision` conflict rejection, atomic charter JSON write, read-only lock on policy, credential and `merge_authority` fields, and role create persisting mandate.
-- [ ] Add tests for the manifest hand-off with mocked GitHub: valid manifest payload render (`syn-<slug>-<role>`, permissions, callback URL), mocked `/auth/callback` conversion storing PEM at `0600` with no secret in HTML, and `.synlynk/roles.yaml` update on `/auth/sync`. Include the end-to-end mocked browser loop (manifest POST plus callback plus sync); handler-only coverage does not satisfy this step.
-- [ ] Build the read+write views against mock `04-agent-studio` with synthetic data only. Run `pytest -q tests/test_vizor_t29_agent_studio.py` and commit. Acceptance requires a rejected stale revision, an untouched governance field set, `0600` PEM storage and a passing mocked browser loop.
+- [ ] Add tests for the manifest hand-off with mocked GitHub: valid manifest payload render (`syn-<slug>-<role>`, permissions, callback URL), mocked `/auth/callback` conversion storing PEM at `0600` with no secret in HTML, and `.synlynk/roles.yaml` update on `/auth/sync`. Include the mandatory offline headless-browser end-to-end loop above (actual form submission and redirects across local `127.0.0.1` Vizor and mock GitHub servers); handler-only coverage does not satisfy this step.
+- [ ] Build the read+write views against mock `04-agent-studio` with synthetic data only. Run `pytest -q tests/test_vizor_t29_agent_studio.py` and commit. Acceptance requires a rejected stale revision, an untouched governance field set, `0600` PEM storage and a passing offline headless-browser loop.
 
 ### Task 4 — T29.4 FinOps page (read-only fast follow)
 
