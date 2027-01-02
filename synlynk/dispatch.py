@@ -981,6 +981,10 @@ def resolve_dispatch_model(
     }
 
 
+# Open only after the full T19 release gate passes.
+_CODEX_GATEWAY_LAUNCH_ENABLED = False
+
+
 def _resolve_dispatch_gateway(
     config: dict, harness: str, model: str | None,
 ) -> tuple[str, str | None, HarnessEnvResolution | None]:
@@ -5840,10 +5844,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         model_routing["gateway_model_metadata"] = get_dispatch_catalog_model(
             dconn, agent, gateway_resolution.profile_name, model,
         )
-        if owns_dconn and dconn is not None:
-            dconn.close()
-        # The child environment and release gate are subsequent T19 tasks.
-        raise RuntimeError("Gateway dispatch unavailable: launch_gate_closed.")
+        if not _CODEX_GATEWAY_LAUNCH_ENABLED:
+            if owns_dconn and dconn is not None:
+                dconn.close()
+            raise RuntimeError("Gateway dispatch unavailable: launch_gate_closed.")
 
     # Local models have already been validated against the authoritative
     # local policy and authenticated live oMLX inventory above. The global
@@ -6852,6 +6856,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     container_image = resolve_container_image(container_image, baselines)
     spawn_cmd = ["sh", "-c", shell_cmd]
     spawn_env = proc_env
+    if agent == "codex":
+        from synlynk.harness_adapters.codex import prepare_codex_env
+
+        # Profile contributions belong to this attempt alone.
+        spawn_env = prepare_codex_env(proc_env, gateway_resolution)
     spawn_cwd = worktree_path
     stderr_target = subprocess.DEVNULL
     stderr_handle = None
@@ -6871,7 +6880,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 aider_args=flags,
                 pilot_class=local_pilot_receipt["pilot_class"],
                 scope_paths=scope_paths or [],
-                env=proc_env,
+                env=spawn_env,
             )
         except Exception as exc:
             if pytest_shim_dir is not None:
@@ -6922,7 +6931,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             container_cidfile = log_file + ".cid"
             spawn_cmd, spawn_env, spawn_cwd = wrap_container(
                 spawn_cmd,
-                {**proc_env, **({"SYNLYNK_ATTEMPT_ID": attempt_id} if coordination_token else {})},
+                {**spawn_env, **({"SYNLYNK_ATTEMPT_ID": attempt_id} if coordination_token else {})},
                 worktree_path,
                 container_image,
                 docker_bin=docker_bin,

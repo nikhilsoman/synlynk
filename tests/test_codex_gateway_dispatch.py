@@ -67,3 +67,75 @@ def test_dispatch_without_profile_keeps_native_route(config):
     assert dispatch._resolve_dispatch_gateway(config, "codex", "native-model") == (
         "codex", "native-model", None,
     )
+
+
+@pytest.fixture
+def child_environments(project_dir, monkeypatch, config):
+    from types import SimpleNamespace
+
+    import synlynk
+
+    monkeypatch.setattr(dispatch, "_CODEX_GATEWAY_LAUNCH_ENABLED", True)
+    monkeypatch.setattr("synlynk.models.valid_harness_model_ids", lambda *a, **kw: ["shared"])
+    original_load = synlynk.load_config
+    monkeypatch.setattr(synlynk, "load_config", lambda *a, **kw: {
+        **original_load(*a, **kw), **config,
+    })
+    original_build = dispatch._build_subprocess_env
+
+    def build(*args, **kwargs):
+        env, shim = original_build(*args, **kwargs)
+        env.update(OPENAI_API_KEY="native-key", CODEX_API_KEY="native-codex", TEST_SETTING="keep")
+        return env, shim
+
+    monkeypatch.setattr(dispatch, "_build_subprocess_env", build)
+    children = []
+    real_popen = dispatch.subprocess.Popen
+
+    def popen(cmd, *args, **kwargs):
+        if not (isinstance(cmd, list) and cmd[:2] == ["sh", "-c"] and kwargs.get("start_new_session")):
+            return real_popen(cmd, *args, **kwargs)
+        children.append(kwargs["env"])
+        return SimpleNamespace(pid=8888)
+
+    monkeypatch.setattr(dispatch.subprocess, "Popen", popen)
+    return children
+
+
+def test_unauthenticated_gateway_clears_inherited_auth(child_environments):
+    dispatch.dispatch_agent("codex", "test gateway", skip_preflight=True)
+    child, = child_environments
+    assert child["OPENAI_BASE_URL"] == "https://192.0.2.1/v1"
+    assert "OPENAI_API_KEY" not in child
+    assert "CODEX_API_KEY" not in child
+
+
+def test_native_child_excludes_all_gateway_keys(child_environments, config, monkeypatch):
+    from dataclasses import replace
+
+    config["gateway_profiles"]["second"]["api_key_env"] = "TEST_GATEWAY_KEY"
+    monkeypatch.setenv("TEST_GATEWAY_KEY", "gateway-key")
+    original_resolve = dispatch._resolve_dispatch_gateway
+
+    def resolve(*args):
+        harness, model, resolution = original_resolve(*args)
+        if resolution is not None:
+            resolution = replace(
+                resolution, env_overrides={**resolution.env_overrides, "TEST_GATEWAY_EXTRA": "extra"},
+            )
+        return harness, model, resolution
+
+    monkeypatch.setattr(dispatch, "_resolve_dispatch_gateway", resolve)
+    dispatch.dispatch_agent("codex", "test gateway", skip_preflight=True)
+    config["gateway_profiles"]["second"]["enabled"] = False
+    dispatch.dispatch_agent("codex", "test native", skip_preflight=True)
+
+    gateway, native = child_environments
+    assert gateway["OPENAI_BASE_URL"] == "https://192.0.2.1/v1"
+    assert gateway["OPENAI_API_KEY"] == "gateway-key"
+    assert gateway["TEST_GATEWAY_EXTRA"] == "extra"
+    assert "OPENAI_BASE_URL" not in native
+    assert "TEST_GATEWAY_EXTRA" not in native
+    assert native["OPENAI_API_KEY"] == "native-key"
+    assert native["CODEX_API_KEY"] == "native-codex"
+    assert native["TEST_SETTING"] == "keep"
