@@ -5357,6 +5357,376 @@ def cmd_story_done(story_id: str, conn=None) -> None:
     print(f"  {_GREEN}✓{_RESET} Story {story_id} marked done")
 
 
+def ensure_reconcile_transitions_schema(conn) -> None:
+    """Ensure the durable story reconciliation transition receipt table exists."""
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS story_reconcile_transitions (
+            transition_key   TEXT PRIMARY KEY,
+            story_id         TEXT NOT NULL,
+            previous_status  TEXT NOT NULL,
+            proposed_status  TEXT NOT NULL,
+            classification   TEXT NOT NULL,
+            reason           TEXT NOT NULL,
+            job_ids_json     TEXT NOT NULL DEFAULT '[]',
+            branch_refs_json TEXT NOT NULL DEFAULT '[]',
+            pr_numbers_json  TEXT NOT NULL DEFAULT '[]',
+            pr_ids_json      TEXT NOT NULL DEFAULT '[]',
+            audit_status     TEXT NOT NULL DEFAULT 'pending',
+            cycle_id         TEXT,
+            created_at       TEXT NOT NULL,
+            applied_at       TEXT,
+            audited_at       TEXT
+        )"""
+    )
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_story_reconcile_transitions_audit "
+        "ON story_reconcile_transitions(audit_status, story_id)"
+    )
+
+
+def _db_table_exists(conn, table_name: str) -> bool:
+    row = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+        (table_name,),
+    ).fetchone()
+    return row is not None
+
+
+def _is_claim_unexpired(expires_at, now_utc) -> bool:
+    from synlynk.gh_verify import _parse_iso8601
+
+    if not expires_at:
+        return True
+    parsed = _parse_iso8601(expires_at, naive_as="utc")
+    if parsed is None:
+        return True
+    return parsed > now_utc
+
+
+def _apply_guarded_story_transition(
+    story_id: str,
+    status: str,
+    *,
+    conn=None,
+    expected_status: Optional[str] = None,
+    reject_active_claim: bool = False,
+    known_job_ids=None,
+    known_claim_ids=None,
+    transition_key: Optional[str] = None,
+    transition_reason: Optional[str] = None,
+    transition_evidence: Optional[dict] = None,
+    sync_github: bool = False,
+    outcome_out: Optional[dict] = None,
+) -> int:
+    """Atomically transition a story when conditional and claim guards hold."""
+    from datetime import datetime, timezone
+    from synlynk import _GREEN, _RESET, _get_db
+    from synlynk.session import _remove_active_claim
+
+    def _finish(code: int, outcome: str, reason: str) -> int:
+        if outcome_out is not None:
+            outcome_out.clear()
+            outcome_out["outcome"] = outcome
+            outcome_out["reason"] = reason
+        return code
+
+    owns_conn = False
+    if conn is None:
+        try:
+            conn = _get_db()
+            owns_conn = True
+        except Exception as exc:
+            return _finish(1, "failed", f"db_unavailable:{type(exc).__name__}")
+
+    evidence = dict(transition_evidence or {})
+    job_ids = [str(item) for item in (evidence.get("job_ids") or ())]
+    branch_refs = [str(item) for item in (evidence.get("branch_refs") or ())]
+    pr_numbers = [int(item) for item in (evidence.get("pr_numbers") or ())]
+    pr_identifiers = [str(item) for item in (evidence.get("pr_identifiers") or ())]
+    classification = str(evidence.get("classification") or "")
+    cycle_id = evidence.get("cycle_id")
+    reason_text = str(transition_reason or status)
+
+    try:
+        ensure_reconcile_transitions_schema(conn)
+        if not conn.in_transaction:
+            conn.commit()
+    except Exception as exc:
+        if owns_conn:
+            conn.close()
+        return _finish(1, "failed", f"audit_unavailable:{type(exc).__name__}")
+
+    now_utc = datetime.now(timezone.utc)
+    now_iso = now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+    known_job_set = {str(j) for j in known_job_ids} if known_job_ids is not None else None
+    known_claim_set = {str(c) for c in known_claim_ids} if known_claim_ids is not None else None
+
+    use_savepoint = bool(conn.in_transaction)
+    has_phase = False
+    events_written = False
+    done_payload = None
+
+    try:
+        if use_savepoint:
+            conn.execute("SAVEPOINT _guarded_story_tx")
+        else:
+            conn.execute("BEGIN IMMEDIATE")
+
+        if transition_key:
+            existing = conn.execute(
+                "SELECT audit_status FROM story_reconcile_transitions WHERE transition_key=?",
+                (transition_key,),
+            ).fetchone()
+            if existing is not None:
+                if use_savepoint:
+                    conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                    conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+                else:
+                    conn.rollback()
+                return _finish(1, "skipped", "duplicate_transition")
+
+        story_cols = {r[1] for r in conn.execute("PRAGMA table_info(stories)").fetchall()}
+        select_cols = "status, readiness, goal_id" if "goal_id" in story_cols else "status, readiness, NULL"
+        story_row = conn.execute(
+            f"SELECT {select_cols} FROM stories WHERE story_id=?",
+            (story_id,),
+        ).fetchone()
+        if story_row is None:
+            if use_savepoint:
+                conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+            else:
+                conn.rollback()
+            return _finish(1, "failed", "story_not_found")
+
+        current_status, _, primary_goal_id = story_row
+        if expected_status is not None and current_status != expected_status:
+            if use_savepoint:
+                conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+            else:
+                conn.rollback()
+            return _finish(1, "skipped", "stale_snapshot")
+
+        if reject_active_claim or known_claim_set is not None:
+            if _db_table_exists(conn, "task_leases"):
+                lease_rows = conn.execute(
+                    "SELECT lease_id, expires_at FROM task_leases WHERE story_id=? AND status='active'",
+                    (story_id,),
+                ).fetchall()
+                for lease_id, expires_at in lease_rows:
+                    if _is_claim_unexpired(expires_at, now_utc) and (
+                        reject_active_claim or (known_claim_set is not None and str(lease_id) not in known_claim_set)
+                    ):
+                        if use_savepoint:
+                            conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                            conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+                        else:
+                            conn.rollback()
+                        return _finish(1, "skipped", "competing_claim")
+
+            if _db_table_exists(conn, "attempts") and _db_table_exists(conn, "work_item_aliases"):
+                attempt_rows = conn.execute(
+                    "SELECT DISTINCT a.attempt_id, a.expires_at "
+                    "FROM attempts a "
+                    "JOIN work_item_aliases w ON w.work_item_id = a.work_item_id "
+                    "WHERE w.kind='story' AND w.alias=? "
+                    "AND LOWER(a.status) IN ('active', 'launching', 'running', 'parked', 'yielding', 'revoking')",
+                    (story_id,),
+                ).fetchall()
+                for attempt_id, expires_at in attempt_rows:
+                    if _is_claim_unexpired(expires_at, now_utc) and (
+                        reject_active_claim or (known_claim_set is not None and str(attempt_id) not in known_claim_set)
+                    ):
+                        if use_savepoint:
+                            conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                            conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+                        else:
+                            conn.rollback()
+                        return _finish(1, "skipped", "competing_claim")
+
+        if (known_job_set is not None or reject_active_claim) and _db_table_exists(conn, "daemon_jobs"):
+            from synlynk.jobs import _pid_is_alive
+
+            job_rows = conn.execute(
+                "SELECT job_id, status, pid FROM daemon_jobs WHERE story_id=?",
+                (story_id,),
+            ).fetchall()
+            for jid, jstatus, jpid in job_rows:
+                if known_job_set is not None and str(jid) not in known_job_set:
+                    if use_savepoint:
+                        conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                        conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+                    else:
+                        conn.rollback()
+                    return _finish(1, "skipped", "newer_work")
+                jstat_lower = str(jstatus or "").strip().lower()
+                if jstat_lower in ("queued", "pending_verification", "verifying"):
+                    live_job = True
+                elif jstat_lower == "running":
+                    live_job = jpid is None or bool(_pid_is_alive(int(jpid)))
+                else:
+                    live_job = False
+                if live_job:
+                    if use_savepoint:
+                        conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                        conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+                    else:
+                        conn.rollback()
+                    return _finish(1, "skipped", "newer_work")
+
+        match_status = expected_status if expected_status is not None else current_status
+        cur = conn.execute(
+            "UPDATE stories SET status=?, readiness=? WHERE story_id=? AND status=?",
+            (status, status, story_id, match_status),
+        )
+        if cur.rowcount != 1:
+            if use_savepoint:
+                conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+            else:
+                conn.rollback()
+            return _finish(1, "skipped", "stale_snapshot")
+
+        if _db_table_exists(conn, "task_leases"):
+            conn.execute(
+                "UPDATE task_leases SET status='released' WHERE story_id=? AND status='active'",
+                (story_id,),
+            )
+
+        if _db_table_exists(conn, "attempts") and _db_table_exists(conn, "work_item_aliases"):
+            conn.execute(
+                "UPDATE attempts SET status='abandoned' "
+                "WHERE LOWER(status) IN ('active', 'launching') "
+                "AND work_item_id IN (SELECT work_item_id FROM work_item_aliases WHERE kind='story' AND alias=?)",
+                (story_id,),
+            )
+
+        goal_ids = []
+        if status == "done":
+            if _db_table_exists(conn, "roadmap_phases"):
+                phase_result = conn.execute(
+                    "UPDATE roadmap_phases SET status='done' WHERE story_id=? AND status != 'done'",
+                    (story_id,),
+                )
+                has_phase = phase_result.rowcount > 0
+            if not has_phase and _db_table_exists(conn, "goals"):
+                has_phase = bool(
+                    conn.execute("SELECT 1 FROM goals WHERE story_id=?", (story_id,)).fetchone()
+                )
+            if primary_goal_id:
+                goal_ids.append(primary_goal_id)
+            if _db_table_exists(conn, "goal_contributions"):
+                secondary = conn.execute(
+                    "SELECT goal_id FROM goal_contributions WHERE story_id=?",
+                    (story_id,),
+                ).fetchall()
+                goal_ids.extend(g[0] for g in secondary if g[0] not in goal_ids)
+
+        if transition_key:
+            conn.execute(
+                """INSERT INTO story_reconcile_transitions (
+                    transition_key, story_id, previous_status, proposed_status,
+                    classification, reason, job_ids_json, branch_refs_json,
+                    pr_numbers_json, pr_ids_json, audit_status, cycle_id,
+                    created_at, applied_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'applied_pending_audit', ?, ?, ?)""",
+                (
+                    transition_key,
+                    story_id,
+                    current_status,
+                    status,
+                    classification,
+                    reason_text,
+                    json.dumps(job_ids),
+                    json.dumps(branch_refs),
+                    json.dumps(pr_numbers),
+                    json.dumps(pr_identifiers),
+                    cycle_id,
+                    now_iso,
+                    now_iso,
+                ),
+            )
+
+        if _db_table_exists(conn, "events"):
+            event_ts = time.strftime("%Y-%m-%dT%H:%M:%S")
+            if status == "done":
+                done_payload = {"story_id": story_id, "goal_ids": goal_ids}
+                if pr_numbers:
+                    done_payload["pr_numbers"] = pr_numbers
+                    done_payload["pr_number"] = pr_numbers[0]
+                if transition_key:
+                    done_payload["transition_key"] = transition_key
+                conn.execute(
+                    "INSERT INTO events (event_type, payload_json, created_at, emitted_by, parent_event_id) "
+                    "VALUES (?, ?, ?, ?, NULL)",
+                    ("story_done", json.dumps(done_payload), event_ts, "story_reconcile"),
+                )
+            reconcile_payload = {
+                "story_id": story_id,
+                "previous_status": current_status,
+                "proposed_status": status,
+                "classification": classification,
+                "reason": reason_text,
+                "job_ids": job_ids,
+                "branch_refs": branch_refs,
+                "pr_numbers": pr_numbers,
+                "pr_identifiers": pr_identifiers,
+                "transition_key": transition_key,
+                "outcome": "applied",
+            }
+            conn.execute(
+                "INSERT INTO events (event_type, payload_json, created_at, emitted_by, parent_event_id) "
+                "VALUES (?, ?, ?, ?, NULL)",
+                ("story_reconciled", json.dumps(reconcile_payload), event_ts, "story_reconcile"),
+            )
+            events_written = True
+
+        if use_savepoint:
+            conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+        else:
+            conn.commit()
+    except Exception as exc:
+        try:
+            if use_savepoint:
+                conn.execute("ROLLBACK TO SAVEPOINT _guarded_story_tx")
+                conn.execute("RELEASE SAVEPOINT _guarded_story_tx")
+            else:
+                conn.rollback()
+        except Exception:
+            pass
+        return _finish(1, "failed", f"transition_error:{type(exc).__name__}")
+    finally:
+        if owns_conn:
+            conn.close()
+
+    try:
+        _remove_active_claim(story_id)
+    except OSError:
+        pass
+    if status == "done":
+        if has_phase:
+            try:
+                _generate_roadmap_md()
+            except Exception:
+                pass
+        if events_written and done_payload is not None:
+            try:
+                from synlynk.governs_fsm import handle_event_stage_transition
+
+                handle_event_stage_transition("story_done", done_payload)
+            except Exception:
+                pass
+        if sync_github:
+            try:
+                _try_sync_story(story_id)
+            except Exception:
+                pass
+
+    print(f"  {_GREEN}✓{_RESET} Story {story_id} updated successfully")
+    return _finish(0, "applied", reason_text)
+
+
 def cmd_story_update(
     story_id: str,
     status: Optional[str] = None,
@@ -5369,6 +5739,16 @@ def cmd_story_update(
     harness: Optional[str] = None,
     duration_seconds: int = 2700,
     conn=None,
+    *,
+    expected_status: Optional[str] = None,
+    reject_active_claim: bool = False,
+    known_job_ids=None,
+    known_claim_ids=None,
+    transition_key: Optional[str] = None,
+    transition_reason: Optional[str] = None,
+    transition_evidence: Optional[dict] = None,
+    sync_github: bool = True,
+    outcome_out: Optional[dict] = None,
 ) -> int:
     """Updates story fields in state.db.
 
@@ -5376,6 +5756,28 @@ def cmd_story_update(
     and registers an active claim. If a conflicting active lease exists and override=False,
     refuses transition with exit code 1.
     """
+    if (
+        expected_status is not None
+        or reject_active_claim
+        or known_job_ids is not None
+        or known_claim_ids is not None
+        or transition_key is not None
+    ) and status is not None and status != "in_progress":
+        return _apply_guarded_story_transition(
+            story_id,
+            status,
+            conn=conn,
+            expected_status=expected_status,
+            reject_active_claim=reject_active_claim,
+            known_job_ids=known_job_ids,
+            known_claim_ids=known_claim_ids,
+            transition_key=transition_key,
+            transition_reason=transition_reason,
+            transition_evidence=transition_evidence,
+            sync_github=sync_github,
+            outcome_out=outcome_out,
+        )
+
     import os
     import socket
     from synlynk import _GREEN, _RESET, _get_db

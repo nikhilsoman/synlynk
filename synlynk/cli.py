@@ -2088,6 +2088,17 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     story_depend_parser.add_argument("story_id")
     story_depend_parser.add_argument("--on", required=True, dest="depends_on_story_id", help="Story ID this story depends on")
 
+    story_reconcile_parser = story_sub.add_parser(
+        "reconcile",
+        help="Reconcile in-progress stories against job, branch, claim, and PR evidence",
+    )
+    story_reconcile_parser.add_argument(
+        "--apply",
+        action="store_true",
+        default=False,
+        help="Apply verified transitions (default is report-only)",
+    )
+
     story_sub.add_parser("sync", help="Sync/render todo.md from state.db")
 
     pm_parser = subparsers.add_parser("pm", help="PM agent commands")
@@ -4293,6 +4304,13 @@ def _dispatch_command(argv=None) -> None:
                 args.story_id,
                 args.depends_on_story_id,
             ))
+        elif args.story_action == "reconcile":
+            from synlynk.story_reconcile import format_reconcile_report, reconcile_stories
+
+            report = reconcile_stories(apply=getattr(args, "apply", False))
+            print(format_reconcile_report(report))
+            if report.failed:
+                sys.exit(1)
         elif args.story_action == "sync":
             from synlynk.db import _generate_todo_md
             _generate_todo_md()
