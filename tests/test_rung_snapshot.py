@@ -16,6 +16,9 @@ import pytest
 
 from synlynk.rung_snapshot import (
     collect_snapshot,
+    cmd_snapshot_backup,
+    cmd_snapshot_inventory,
+    cmd_snapshot_restore,
     create_backup,
     restore_backup,
     verify_backup,
@@ -35,22 +38,18 @@ def _make_state_db(path: Path, stories: int = 2) -> None:
     conn.close()
 
 
-def _tree_snapshot(target: Path) -> list[str]:
-    """Sorted workspace tree excluding volatile git internals.
-
-    Git background maintenance creates transient files (e.g.
-    ``.git/objects/maintenance.lock``) that appear/disappear between two
-    ``rglob`` calls, so a raw ``rglob("*")`` comparison is flaky. The
-    read-only contract covers user-visible files; ``.git/index`` bytes are
-    asserted separately by the index regression test.
-    """
-    entries: list[str] = []
+def _tree_snapshot(target: Path) -> dict[str, bytes | None]:
+    """Capture fixture bytes, including the Git index and stable metadata."""
+    entries: dict[str, bytes | None] = {}
     for path in target.rglob("*"):
         rel = path.relative_to(target).as_posix()
-        if rel == ".git" or rel.startswith(".git/"):
+        # Git maintenance can add or repack objects and create transient locks.
+        if rel.startswith(".git/objects/") or (
+            rel.startswith(".git/") and path.name.endswith(".lock")
+        ):
             continue
-        entries.append(rel)
-    return sorted(entries)
+        entries[rel] = path.read_bytes() if path.is_file() else None
+    return entries
 
 
 def _make_target(root: Path) -> Path:
@@ -87,7 +86,7 @@ def test_inventory_is_read_only_and_records_versions_state_and_inflight(tmp_path
 
     assert db.read_bytes() == before
     assert _tree_snapshot(target) == before_tree
-    assert snap["target"] == str(target.resolve())
+    assert snap["target"] == "<workspace>"
     assert snap["versions"]["synlynk"]
     assert snap["versions"]["python"]
     assert snap["versions"]["git"]
@@ -98,7 +97,7 @@ def test_inventory_is_read_only_and_records_versions_state_and_inflight(tmp_path
     assert state_entries[0]["size_bytes"] > 0
     assert state_entries[0]["integrity_check"] == "ok"
     assert state_entries[0]["row_counts"]["stories"] == 2
-    assert "notes.txt" in snap["inflight"]["dirty_files"]
+    assert snap["inflight"]["dirty_count"] == 1
     assert snap["inflight"]["is_git_repo"] is True
 
 
@@ -138,8 +137,7 @@ def test_backup_lives_outside_target_and_verifies(tmp_path):
     manifest = create_backup(target, backup_dir)
 
     assert _tree_snapshot(target) == before
-    assert Path(manifest["manifest"]).is_file()
-    assert Path(manifest["backup_dir"]).resolve() == backup_dir.resolve()
+    assert (backup_dir / manifest["manifest"]).is_file()
     evidence = verify_backup(backup_dir)
     assert evidence["integrity_check"] == "ok"
     assert evidence["files"]
@@ -151,6 +149,40 @@ def test_backup_refuses_destination_inside_target(tmp_path):
     target = _make_target(tmp_path)
     with pytest.raises(ValueError, match="outside the target"):
         create_backup(target, target / ".synlynk" / "backups")
+
+
+@pytest.mark.parametrize("redirect", [".synlynk", ".synlynk/config.json", "manifest.json"])
+def test_backup_rejects_symlink_destinations(tmp_path, redirect):
+    target = _make_target(tmp_path)
+    backup = tmp_path / "backup"
+    link = backup / redirect
+    link.parent.mkdir(parents=True)
+    protected = target / "notes.txt"
+    link.symlink_to(target / ".synlynk" if redirect == ".synlynk" else protected)
+    before = _tree_snapshot(target)
+
+    with pytest.raises(ValueError, match="redirect"):
+        create_backup(target, backup)
+
+    assert _tree_snapshot(target) == before
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_snapshot_commands_redact_private_paths(tmp_path, capsys, json_output):
+    target = _make_target(tmp_path)
+    backup = tmp_path / "private-backup"
+    for command, args in (
+        (cmd_snapshot_inventory, (str(target),)),
+        (cmd_snapshot_backup, (str(target), str(backup))),
+        (cmd_snapshot_restore, (str(backup), str(target), True)),
+    ):
+        assert command(*args, json_output=json_output) == 0
+        output = capsys.readouterr().out
+        assert str(tmp_path.resolve()) not in output
+        assert "notes.txt" not in output
+        assert "private-backup" not in output
+        if json_output:
+            assert json.loads(output)
 
 
 def test_verify_detects_tampered_backup(tmp_path):

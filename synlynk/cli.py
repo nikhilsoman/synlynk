@@ -1440,6 +1440,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     )
     snapshot_backup.add_argument("--target", default=".", help="Workspace target path")
     snapshot_backup.add_argument("--backup-dir", required=True, dest="backup_dir")
+    snapshot_backup.add_argument("--json", action="store_true", dest="json_output")
     snapshot_verify = snapshot_sub.add_parser(
         "verify", help="Verify a rung-0 backup"
     )
@@ -1449,6 +1450,7 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     )
     snapshot_restore.add_argument("--backup-dir", required=True, dest="backup_dir")
     snapshot_restore.add_argument("--target", default=".", help="Workspace target path")
+    snapshot_restore.add_argument("--json", action="store_true", dest="json_output")
     snapshot_restore.add_argument("--apply", action="store_true",
                                   help="Actually write the restore (default is dry-run)")
 
@@ -3705,6 +3707,7 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(cmd_snapshot_backup(
                 target=getattr(args, "target", "."),
                 backup_dir=args.backup_dir,
+                json_output=args.json_output,
             ))
         elif args.snapshot_action == "verify":
             sys.exit(cmd_snapshot_verify(args.backup_dir))
@@ -3713,6 +3716,7 @@ def _dispatch_command(argv=None) -> None:
                 args.backup_dir,
                 target=getattr(args, "target", "."),
                 apply=getattr(args, "apply", False),
+                json_output=args.json_output,
             ))
         else:
             help_parsers.get("snapshot", parser).print_help()

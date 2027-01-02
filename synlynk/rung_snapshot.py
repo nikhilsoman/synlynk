@@ -108,7 +108,7 @@ def _connect_source_ro(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
     return sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=timeout)
 
 
-def _describe_state_db(path: Path) -> dict:
+def _describe_state_db(path: Path, label: str) -> dict:
     """Describe one state.db over a read-only connection; never writes."""
     conn = _connect_source_ro(path)
     try:
@@ -120,7 +120,7 @@ def _describe_state_db(path: Path) -> dict:
         conn.close()
     stat = path.stat()
     return {
-        "path": str(path.resolve()),
+        "path": label,
         "size_bytes": stat.st_size,
         "sha256": _sha256(path),
         "integrity_check": integrity,
@@ -138,8 +138,8 @@ def _inflight(target: Path) -> dict:
     """In-flight work via read-only git probes and a read-only story count."""
     git = shutil.which("git")
     is_repo = False
-    dirty_files: list[str] = []
-    worktrees: list[str] = []
+    dirty_count = 0
+    worktree_count = 0
     if git:
         is_repo = (
             _run(
@@ -154,20 +154,13 @@ def _inflight(target: Path) -> dict:
                 target,
             )
             if status:
-                for line in status.splitlines():
-                    # Porcelain v1: two status columns, a space, then the path.
-                    # The leading column is significant, so slice, never strip.
-                    name = (line[3:] if len(line) > 3 else "").strip().strip('"')
-                    if name:
-                        dirty_files.append(name)
+                dirty_count = len(status.splitlines())
             wt = _run(
                 [git, "--no-optional-locks", "-C", str(target), "worktree", "list", "--porcelain"],
                 target,
             )
             if wt:
-                for line in wt.splitlines():
-                    if line.startswith("worktree "):
-                        worktrees.append(line[len("worktree "):].strip())
+                worktree_count = sum(line.startswith("worktree ") for line in wt.splitlines())
     open_stories: int | None = None
     for rel in (Path(".synlynk/state.db"), Path("state.db")):
         db = target / rel
@@ -200,10 +193,8 @@ def _inflight(target: Path) -> dict:
             break
     return {
         "is_git_repo": is_repo,
-        "dirty_files": sorted(dirty_files),
-        "dirty_count": len(dirty_files),
-        "worktrees": sorted(worktrees),
-        "worktree_count": len(worktrees),
+        "dirty_count": dirty_count,
+        "worktree_count": worktree_count,
         "open_stories": open_stories,
     }
 
@@ -212,16 +203,16 @@ def collect_snapshot(target: str | Path = ".") -> dict:
     """Collect a read-only inventory of a workspace; writes nothing."""
     resolved = Path(target).expanduser().resolve()
     if not resolved.is_dir():
-        raise FileNotFoundError(f"workspace target not found: {resolved}")
+        raise FileNotFoundError("workspace target not found")
     state: list[dict] = []
     for rel in (Path(".synlynk/state.db"), Path("state.db")):
         db = resolved / rel
         if db.is_file():
-            state.append(_describe_state_db(db))
+            state.append(_describe_state_db(db, rel.as_posix()))
     return {
         "format": 1,
         "collected_at": datetime.now(timezone.utc).isoformat(),
-        "target": str(resolved),
+        "target": "<workspace>",
         "versions": _versions(),
         "installed": _installed(resolved),
         "state": state,
@@ -233,27 +224,43 @@ def _assert_outside_target(target: Path, backup_dir: Path) -> Path:
     resolved_target = target.expanduser().resolve()
     resolved_backup = backup_dir.expanduser().resolve()
     if resolved_backup == resolved_target or resolved_target in resolved_backup.parents:
-        raise ValueError(
-            f"backup_dir must live outside the target: {resolved_backup} "
-            f"is inside {resolved_target}"
-        )
+        raise ValueError("backup_dir must live outside the target")
     return resolved_backup
+
+
+def _backup_destination(root: Path, rel: Path) -> Path:
+    path = root / rel
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"backup destination redirects: {rel}")
+    if not path.resolve().is_relative_to(root):
+        raise ValueError(f"backup destination redirects: {rel}")
+    if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+        raise ValueError(f"backup destination must be an unshared regular file: {rel}")
+    return path
 
 
 def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") -> dict:
     """Back up state + config outside the target; never writes to the target."""
     resolved_target = Path(target).expanduser().resolve()
     if not resolved_target.is_dir():
-        raise FileNotFoundError(f"workspace target not found: {resolved_target}")
+        raise FileNotFoundError("workspace target not found")
     destination = _assert_outside_target(resolved_target, Path(backup_dir))
     destination.mkdir(parents=True, exist_ok=True)
 
+    manifest_path = _backup_destination(destination, Path("manifest.json"))
+    artifacts = [rel for rel in CONFIG_REL_PATHS if (resolved_target / rel).is_file()]
+    destinations = {rel: _backup_destination(destination, rel) for rel in artifacts}
+    for rel in artifacts:
+        if rel.suffix == ".db":
+            for suffix in ("-wal", "-shm", "-journal"):
+                _backup_destination(destination, Path(f"{rel}{suffix}"))
+
     files: list[dict] = []
-    for rel in CONFIG_REL_PATHS:
+    for rel, dest in destinations.items():
         source = resolved_target / rel
-        if not source.is_file():
-            continue
-        dest = destination / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
         metadata = {}
         if source.suffix == ".db":
@@ -271,7 +278,7 @@ def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") 
                 integrity = dst_conn.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
                     raise sqlite3.DatabaseError(
-                        f"backup failed integrity_check: {source}"
+                        f"backup failed integrity_check: {rel}"
                     )
                 dst_conn.execute("PRAGMA journal_mode=DELETE")
                 dst_conn.commit()
@@ -293,16 +300,16 @@ def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") 
             }
         )
     if not files:
-        raise FileNotFoundError(f"nothing to back up under {resolved_target}")
+        raise FileNotFoundError("nothing to back up under the workspace")
     manifest = {
         "format": 1,
         "created_at": datetime.now(timezone.utc).isoformat(),
-        "target": str(resolved_target),
-        "backup_dir": str(destination),
-        "manifest": str(destination / "manifest.json"),
+        "target": "<workspace>",
+        "backup_dir": "<backup>",
+        "manifest": "manifest.json",
         "files": files,
     }
-    (destination / "manifest.json").write_text(
+    manifest_path.write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     return manifest
@@ -313,17 +320,20 @@ def verify_backup(backup_dir: str | Path) -> dict:
     destination = Path(backup_dir).expanduser().resolve()
     manifest_path = destination / "manifest.json"
     if not manifest_path.is_file():
-        raise FileNotFoundError(f"backup manifest not found: {manifest_path}")
+        raise FileNotFoundError("backup manifest not found: manifest.json")
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     checked: list[dict] = []
     for entry in manifest.get("files", []):
-        path = destination / entry["rel"]
+        rel = entry["rel"]
+        if rel not in {path.as_posix() for path in CONFIG_REL_PATHS}:
+            raise ValueError("unexpected artifact in backup manifest")
+        path = destination / rel
         if not path.is_file():
-            raise FileNotFoundError(f"backup file missing: {path}")
+            raise FileNotFoundError(f"backup file missing: {rel}")
         digest = _sha256(path)
         ok = digest == entry.get("sha256")
         if not ok:
-            raise ValueError(f"backup file checksum mismatch: {path}")
+            raise ValueError(f"backup file checksum mismatch: {rel}")
         integrity: str | None = None
         if path.suffix == ".db":
             try:
@@ -335,14 +345,14 @@ def verify_backup(backup_dir: str | Path) -> dict:
                 finally:
                     conn.close()
             except sqlite3.DatabaseError as exc:
-                raise ValueError(f"backup database unreadable: {path}: {exc}") from exc
+                raise ValueError(f"backup database unreadable: {rel}") from exc
             if integrity != "ok":
-                raise ValueError(f"backup database failed integrity_check: {path}")
+                raise ValueError(f"backup database failed integrity_check: {rel}")
         checked.append(
             {"rel": entry["rel"], "sha256_ok": True, "integrity_check": integrity}
         )
     return {
-        "backup_dir": str(destination),
+        "backup_dir": "<backup>",
         "integrity_check": "ok",
         "files": checked,
     }
@@ -365,7 +375,7 @@ def restore_backup(
             "verified": evidence,
         }
     if not resolved_target.is_dir():
-        raise FileNotFoundError(f"workspace target not found: {resolved_target}")
+        raise FileNotFoundError("workspace target not found")
     restored: list[str] = []
     with ExitStack() as connections:
         existing = {}
@@ -457,8 +467,13 @@ def cmd_snapshot_inventory(target: str = ".", json_output: bool = False) -> int:
     return 0
 
 
-def cmd_snapshot_backup(target: str = ".", backup_dir: str = "backups") -> int:
+def cmd_snapshot_backup(
+    target: str = ".", backup_dir: str = "backups", *, json_output: bool = False
+) -> int:
     manifest = create_backup(target, backup_dir)
+    if json_output:
+        print(json.dumps(manifest, indent=2, sort_keys=True))
+        return 0
     print(f"  ✓ Backup created: {manifest['backup_dir']}")
     print(f"  ✓ Manifest: {manifest['manifest']}")
     print(f"  ✓ Files: {len(manifest['files'])}")
@@ -473,14 +488,18 @@ def cmd_snapshot_verify(backup_dir: str) -> int:
     return 0
 
 
-def cmd_snapshot_restore(backup_dir: str, target: str = ".", apply: bool = False) -> int:
+def cmd_snapshot_restore(
+    backup_dir: str, target: str = ".", apply: bool = False, *, json_output: bool = False
+) -> int:
     result = restore_backup(backup_dir, target, apply=apply)
-    if result["dry_run"]:
+    if json_output:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    elif result["dry_run"]:
         print("  ! Dry run: nothing written (re-run with --apply to restore)")
         for rel in result["would_restore"]:
             print(f"  - would restore: {rel}")
     else:
-        print(f"  ✓ Restored {len(result['restored'])} file(s) into {target}")
+        print(f"  ✓ Restored {len(result['restored'])} file(s) into the workspace")
         for rel in result["restored"]:
             print(f"  - restored: {rel}")
     return 0
