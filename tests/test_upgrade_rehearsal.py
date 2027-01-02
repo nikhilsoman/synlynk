@@ -144,6 +144,73 @@ def test_rehearsal_preserves_linked_worktree_metadata(tmp_path):
         assert snapshot() == before
 
 
+def test_rehearsal_confines_git_to_scratch_despite_external_worktree(tmp_path, monkeypatch):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = tmp_path / "legacy"
+    src.mkdir()
+    (src / "file.txt").write_text("original\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(src)], check=True)
+    subprocess.run(
+        ["git", "-C", str(src), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(src), "config", "user.name", "t"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(src), "sparse-checkout", "init", "--cone"], check=True
+    )
+    external = tmp_path / "external-wt"
+    external.mkdir()
+    (external / "sentinel.txt").write_text("sentinel\n", encoding="utf-8")
+    subprocess.run(
+        ["git", "-C", str(src), "config", "core.worktree", str(external)], check=True
+    )
+    # Inherited Git path overrides must not redirect scratch Git work.
+    monkeypatch.setenv("GIT_DIR", str(src / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(src))
+    monkeypatch.setenv("GIT_INDEX_FILE", str(src / ".git" / "index"))
+
+    def fake_upgrade(scratch):
+        (scratch / "file.txt").write_text("upgraded\n", encoding="utf-8")
+        return {"applied": True}
+
+    report = rehearse_upgrade(src, upgrade_fn=fake_upgrade)
+    assert report["original_untouched"] is True
+    assert (src / "file.txt").read_text(encoding="utf-8") == "original\n"
+    # The disable ran in the scratch copy: scratch is expanded, source stays sparse.
+    assert (external / "sentinel.txt").read_text(encoding="utf-8") == "sentinel\n"
+    assert sorted(p.name for p in external.iterdir()) == ["sentinel.txt"]
+    r = subprocess.run(
+        ["git", "-C", str(src), "config", "--get", "core.sparseCheckout"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert r.stdout.strip().lower() in ("true", "1")
+
+
+def test_rehearsal_surfaces_sparse_checkout_failure(tmp_path):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = tmp_path / "legacy"
+    src.mkdir()
+    (src / "file.txt").write_text("x\n", encoding="utf-8")
+    # Present but invalid Git metadata: `sparse-checkout disable` cannot succeed.
+    (src / ".git").mkdir()
+
+    called = []
+
+    def fake_upgrade(scratch):
+        called.append(True)
+        return {"applied": True}
+
+    with pytest.raises(RuntimeError, match="sparse"):
+        rehearse_upgrade(src, upgrade_fn=fake_upgrade)
+    assert called == []
+    assert (src / "file.txt").read_text(encoding="utf-8") == "x\n"
+
+
 def test_rehearsal_preserves_external_instruction_file(tmp_path):
     from synlynk.upgrade_rehearsal import rehearse_upgrade
 

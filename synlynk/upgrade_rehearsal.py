@@ -70,20 +70,66 @@ def _copy_to_scratch(source: Path, scratch_parent: Optional[str] = None) -> Path
     return dst
 
 
+def _confined_git_env(scratch: Path) -> dict:
+    """Sanitized env that confines Git to the scratch copy.
+
+    Drops every inherited ``GIT_*`` override (``GIT_DIR``,
+    ``GIT_WORK_TREE``, ``GIT_INDEX_FILE``, ``GIT_CONFIG_*``, ...) so the
+    caller's environment cannot redirect Git back at the source, then pins
+    ``GIT_DIR``/``GIT_WORK_TREE`` to the scratch metadata and working tree
+    so a copied ``core.worktree`` cannot either.
+    """
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env["GIT_DIR"] = str(scratch / ".git")
+    env["GIT_WORK_TREE"] = str(scratch)
+    return env
+
+
 def _disable_sparse_checkout(scratch: Path) -> bool:
-    """Run ``git sparse-checkout disable`` inside the scratch copy.
+    """Run ``git sparse-checkout disable`` confined to the scratch copy.
 
     Returns True when the command succeeds and False when it fails or Git
     is unavailable.
     """
+    env = _confined_git_env(scratch)
     try:
         result = subprocess.run(
-            ["git", "-C", str(scratch), "sparse-checkout", "disable"],
+            [
+                "git",
+                "--git-dir",
+                str(scratch / ".git"),
+                "--work-tree",
+                str(scratch),
+                "sparse-checkout",
+                "disable",
+            ],
             capture_output=True,
             text=True,
             check=False,
+            env=env,
         )
-        return result.returncode == 0
+        if result.returncode != 0:
+            return False
+        # Neutralize a copied core.worktree so later Git calls inside the
+        # scratch copy cannot resolve back to the source. Best effort: a
+        # missing key is fine, the disable already succeeded.
+        subprocess.run(
+            [
+                "git",
+                "--git-dir",
+                str(scratch / ".git"),
+                "--work-tree",
+                str(scratch),
+                "config",
+                "--unset",
+                "core.worktree",
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+        return True
     except OSError:
         return False
 
@@ -145,7 +191,11 @@ def rehearse_upgrade(
     try:
         _validate_scratch_symlinks(scratch)
         if (scratch / ".git").is_dir():
-            _disable_sparse_checkout(scratch)
+            if not _disable_sparse_checkout(scratch):
+                raise RuntimeError(
+                    "rehearsal could not expand sparse checkout in "
+                    f"scratch copy: {scratch}"
+                )
             # Expanding a sparse checkout can materialize additional symlinks.
             _validate_scratch_symlinks(scratch)
         before = _snapshot_tree(scratch)
