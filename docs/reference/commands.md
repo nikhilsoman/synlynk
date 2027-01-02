@@ -64,6 +64,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `backup encrypt` (secondary) — sustain
 - `backup package` (secondary) — sustain
 - `backup verify-encrypted` (secondary) — sustain
+- `snapshot inventory` (secondary) — sustain
+- `snapshot backup` (secondary) — sustain
+- `snapshot verify` (secondary) — sustain
+- `snapshot restore` (secondary) — sustain
 - `state inventory` (secondary) — sustain
 - `state promote` (secondary) — sustain
 - `state quarantine` (secondary) — sustain
@@ -161,6 +165,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `dispatch` (primary) — execute
   - `--story <id>`. Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.
   - `--create-story`. Allow dispatch to create the explicit story ID supplied with `--story`.
+  - `--pass-env NAME`. Pass an allowlisted environment variable to this host job only. Repeat for multiple names.
 - `backfill-capability-ratings` (secondary) — execute
 - `charters adapt` (secondary) — sustain
 - `charter migrate` (secondary) — sustain
@@ -192,6 +197,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
 - `pr check` (primary) — release
+- `pr merge` (secondary) — release
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release

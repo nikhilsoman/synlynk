@@ -17,6 +17,7 @@ VIEW_CATALOG = {
     "world": ("world.html", "PROJECTIONS", "World View"),
     "effort": ("effort.html", "TELEMETRY", "Effort & Cost"),
     "efficiency": ("efficiency.html", "TELEMETRY", "Efficiency"),
+    "scorecard": ("scorecard.html", "TELEMETRY", "Scorecard"),
     "observatory": ("observatory.html", "TELEMETRY", "Observatory"),
     "roles": ("roles.html", "AGENTS", "Agent Studio"),
     "organogram": ("organogram.html", "TOPOLOGIES", "Organogram"),

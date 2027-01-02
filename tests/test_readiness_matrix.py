@@ -247,3 +247,61 @@ def test_cmd_doctor_readiness_returns_zero_when_pass():
         }
         ret = cmd_doctor_readiness()
         assert ret == 0
+
+
+def test_route_readiness_states(monkeypatch, tmp_path):
+    from synlynk.readiness import evaluate_route_readiness
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.setattr("synlynk.probe_binding.probe_harness_live",
+                        lambda name, **kwargs: {"auth_verified": False})
+    cli = tmp_path / "codex"
+    cli.write_text("#!/bin/sh\n")
+    cli.chmod(0o755)
+    installed = evaluate_route_readiness("codex", config={})
+    assert installed["state"] == "installed"
+    assert installed["remediation"]
+
+    monkeypatch.setenv("TEST_GATEWAY_URL", "https://example.invalid/v1")
+    monkeypatch.setenv("TEST_GATEWAY_KEY", "test-key")
+    config = {"gateway_profiles": {"test": {
+        "base_url_env": "TEST_GATEWAY_URL", "api_key_env": "TEST_GATEWAY_KEY",
+        "model": "test-model", "harnesses": ["codex"],
+    }}}
+    blocked = evaluate_route_readiness("test", config=config, requires_gh_write=True)
+    assert blocked["state"] == "authenticated"
+    assert blocked["remediation"]
+    assert evaluate_route_readiness("test", config=config)["state"] == "usable"
+
+
+def test_sparse_default_policy_passes(tmp_path):
+    import json
+    from synlynk import default_policy_payload
+
+    directory = tmp_path / ".synlynk"
+    directory.mkdir()
+    (directory / "policy.json").write_text(json.dumps(default_policy_payload("example")))
+    assert check_point_3_policy_authority(str(tmp_path))["status"] == "PASS"
+
+
+def test_codex_config_file_does_not_establish_authentication(monkeypatch, tmp_path):
+    from synlynk.readiness import evaluate_route_readiness
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("PATH", str(tmp_path))
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    settings = tmp_path / ".codex"
+    settings.mkdir()
+    (settings / "config.json").write_text("{}")
+    cli = tmp_path / "codex"
+    cli.write_text(
+        "#!/bin/sh\n"
+        "if [ \"$1\" = --version ]; then echo 'codex 1.0'; exit 0; fi\n"
+        "echo 'Not logged in'\n"
+        "exit 1\n"
+    )
+    cli.chmod(0o755)
+
+    assert evaluate_route_readiness("codex", config={})["state"] == "installed"

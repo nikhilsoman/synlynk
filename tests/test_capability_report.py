@@ -602,3 +602,31 @@ def test_apply_proposals_updates_policy(tmp_path):
     alloc = updated["overrides"]["dev_authority"]["task_allocation"]["content"]
     assert alloc["harness"] == "agy"
     assert "codex" in alloc["fallback"]
+
+
+def test_missing_policy_json(tmp_path, capsys):
+    from synlynk.capability_report import cmd_capability_report
+
+    cmd_capability_report(as_json=True, policy_path=tmp_path / "missing.json")
+    assert "synlynk init" in _json.loads(capsys.readouterr().out)["message"]
+
+
+@pytest.mark.parametrize("policy", [{}, {"capability_policy": {}}])
+def test_empty_policy_defaults(tmp_path, monkeypatch, capsys, policy):
+    import synlynk
+    from synlynk import capability_report
+
+    path = tmp_path / "policy.json"
+    path.write_text(_json.dumps(policy))
+    monkeypatch.setattr(synlynk, "_get_db", lambda **kwargs: sqlite3.connect(":memory:"))
+    monkeypatch.setattr(capability_report, "build_buckets", lambda conn: ({}, 0))
+    original = capability_report.propose_diff
+
+    def check_defaults(summary, allocation, minimum):
+        assert allocation == {}
+        assert minimum == 5
+        return original(summary, allocation, minimum)
+
+    monkeypatch.setattr(capability_report, "propose_diff", check_defaults)
+    capability_report.cmd_capability_report(as_json=True, policy_path=path)
+    assert _json.loads(capsys.readouterr().out)["task_allocation"] == {}

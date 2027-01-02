@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -70,7 +71,12 @@ def _pilot_number(value):
 def _pilot_timestamp(value):
     try:
         if isinstance(value, str):
-            stamp = datetime.fromisoformat(value)
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith(("Z", "z")):
+                text = text[:-1] + "+00:00"
+            stamp = datetime.fromisoformat(text)
             return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc)
         if _pilot_number(value) is not None:
             return datetime.fromtimestamp(value, timezone.utc)
@@ -1179,4 +1185,205 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     except Exception:
         pass
     return data
+
+
+# --- T29.2 Scorecard (read-only, GA pilot) -----------------------------------
+#
+# Groups ``capability_ratings`` by reconciled harness key. ``agent`` values
+# may hold canonical harness names (``codex``) or dispatch-string keys
+# (``dispatch/codex/job-0001``, ``codex:review``, ``claude-sonnet``); only
+# the reconciled canonical key ever crosses the HTTP boundary — raw agent
+# strings are never echoed. No cross-workspace comparison output: one row
+# per harness, no workspace fields, no rankings.
+
+SCORECARD_MIN_SAMPLES = 5
+
+SCORECARD_EMPTY_MESSAGE = (
+    "No capability samples yet. Samples are recorded when dispatched "
+    "jobs complete — run `synlynk dispatch` to generate the first samples."
+)
+
+
+def _scorecard_canonical_harnesses() -> tuple:
+    """Canonical harness keys, matching the keys used in Status rows."""
+    try:
+        from synlynk._constants import HARNESS_CAPABILITY_BASELINES
+
+        return tuple(HARNESS_CAPABILITY_BASELINES)
+    except Exception:
+        return ("claude", "codex", "agy", "grok")
+
+
+def reconcile_harness_key(agent, *, canonical_harnesses=None) -> Optional[str]:
+    """Normalize a ``capability_ratings.agent`` value to a canonical harness.
+
+    Returns the canonical harness key (``claude``, ``codex``, ``agy``,
+    ``grok``, or a key present in ``canonical_harnesses``) or ``None`` when
+    the value matches no known harness.
+    """
+    canonical = (
+        tuple(canonical_harnesses)
+        if canonical_harnesses is not None
+        else _scorecard_canonical_harnesses()
+    )
+    if not isinstance(agent, str):
+        return None
+    text = agent.strip().lower()
+    if not text:
+        return None
+    if text in canonical:
+        return text
+    for separator in ("/", ":", "."):
+        for part in text.split(separator):
+            if part.strip() in canonical:
+                return part.strip()
+    first = re.split(r"[-_]", text, maxsplit=1)[0].strip()
+    if first in canonical:
+        return first
+    base = os.path.basename(text)
+    if base in canonical:
+        return base
+    return None
+
+
+def _scorecard_median(values) -> Optional[float]:
+    clean = [value for value in values if value is not None]
+    if not clean:
+        return None
+    return statistics.median(clean)
+
+
+def scorecard_view(rows, *, status_agents=None) -> dict:
+    """Build the Scorecard payload from ``capability_ratings``-shaped rows.
+
+    Each row needs ``agent``, ``quality``, ``pr_review_cycles``,
+    ``dispatch_rework``, ``micro_rework``, ``test_pass_rate`` and ``ts``.
+    Harnesses below ``SCORECARD_MIN_SAMPLES`` render ``unmeasured`` with
+    suppressed medians. Zero samples overall render an actionable empty
+    state naming the filling command.
+
+    Only the trusted canonical harness keys (``synlynk._constants``) ever
+    become output labels: ``status_agents`` orders known harnesses but an
+    unknown Status key — e.g. a configured gateway profile name — is never
+    echoed as a row.
+    """
+    canonical = _scorecard_canonical_harnesses()
+    groups: dict = {}
+    encounter_order: list = []
+    for row in rows or []:
+        if not isinstance(row, dict):
+            continue
+        key = reconcile_harness_key(row.get("agent"), canonical_harnesses=canonical)
+        if key is None:
+            continue
+        if key not in groups:
+            groups[key] = []
+            encounter_order.append(key)
+        groups[key].append(row)
+    wanted: list = []
+    for agent in status_agents or []:
+        key = reconcile_harness_key(agent, canonical_harnesses=canonical)
+        if key is not None and key not in wanted:
+            wanted.append(key)
+    harnesses = wanted + [key for key in encounter_order if key not in wanted]
+
+    view_rows = []
+    for harness in harnesses:
+        samples = groups.get(harness, [])
+        count = len(samples)
+        measured = count >= SCORECARD_MIN_SAMPLES
+        test_rates = [
+            sample.get("test_pass_rate")
+            for sample in samples
+            if sample.get("test_pass_rate") is not None
+        ]
+        stamps = [
+            parsed
+            for sample in samples
+            if (parsed := _pilot_timestamp(sample.get("ts"))) is not None
+        ]
+        view_rows.append(
+            {
+                "harness": harness,
+                "samples": count,
+                "status": "measured" if measured else "unmeasured",
+                "quality_median": (
+                    _scorecard_median([s.get("quality") for s in samples])
+                    if measured
+                    else None
+                ),
+                "review_cycle_median": (
+                    _scorecard_median(
+                        [s.get("pr_review_cycles") for s in samples]
+                    )
+                    if measured
+                    else None
+                ),
+                "dispatch_rework": sum(
+                    (sample.get("dispatch_rework") or 0) for sample in samples
+                ),
+                "micro_rework": sum(
+                    (sample.get("micro_rework") or 0) for sample in samples
+                ),
+                "test_pass_avg": (
+                    sum(test_rates) / len(test_rates) if test_rates else None
+                ),
+                "last_sample": (
+                    max(stamps).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if stamps
+                    else None
+                ),
+            }
+        )
+
+    total = sum(row["samples"] for row in view_rows)
+    return {
+        "rows": view_rows,
+        "empty": total == 0,
+        "empty_message": SCORECARD_EMPTY_MESSAGE if total == 0 else "",
+        "min_samples": SCORECARD_MIN_SAMPLES,
+    }
+
+
+def scorecard_rows_from_conn(conn) -> list:
+    """Read ``capability_ratings`` rows for :func:`scorecard_view`.
+
+    A missing table reads as zero rows (actionable empty state), never an
+    error.
+    """
+    try:
+        cursor = conn.execute(
+            "SELECT agent, quality, pr_review_cycles, dispatch_rework, "
+            "micro_rework, test_pass_rate, ts FROM capability_ratings"
+        )
+    except Exception:
+        return []
+    columns = [description[0] for description in cursor.description]
+    return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+
+def scorecard_data(repo_path: str = ".", *, workspace=None) -> dict:
+    """Scorecard payload for one workspace product ledger (read-only)."""
+    snapshot = _load_ecosystem(workspace) or {}
+    agents = snapshot.get("agents")
+    status_agents = list(agents.keys()) if isinstance(agents, dict) else []
+    rows = []
+    try:
+        if workspace is not None or str(repo_path) == ".":
+            with _pilot_db(workspace) as conn:
+                rows = scorecard_rows_from_conn(conn)
+        else:
+            from synlynk.board import _open_product_db
+
+            conn, _slug = _open_product_db(str(repo_path), read_only=True)
+            try:
+                rows = scorecard_rows_from_conn(conn)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+    except Exception:
+        rows = []
+    return scorecard_view(rows, status_agents=status_agents)
 

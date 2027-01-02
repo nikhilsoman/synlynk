@@ -53,6 +53,7 @@ from synlynk.viz.journeys import generate_journeys_html
 from synlynk.viz.format import _fmt_pct, _fmt_usd, _stage_color, _svg_text, _viz_json
 from synlynk.viz.effort import generate_effort_html
 from synlynk.viz.efficiency import generate_efficiency_html
+from synlynk.viz.scorecard import generate_scorecard_html
 from synlynk.viz.observatory import generate_observatory_html
 from synlynk.viz.roles import generate_roles_html
 from synlynk.viz.board import generate_board_html, generate_boardroom_html
