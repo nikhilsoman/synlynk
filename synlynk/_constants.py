@@ -513,3 +513,5 @@ def resolve_stable_import_root(fallback: Any = _UNSET) -> Optional[str]:
 # Graphify versions whose output schema the graph adapter has been verified against.
 SUPPORTED_GRAPHIFY_VERSIONS = ("0.9.67",)
 
+DISPATCH_PASS_ENV_ALLOWLIST = frozenset({"OPENROUTER_API_KEY"})
+

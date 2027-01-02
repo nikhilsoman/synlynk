@@ -1602,6 +1602,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     dispatch_parser.add_argument("--static-baseline", action="store_true", dest="static_baseline",
         help="Bypass learned capability-score routing for this dispatch — use the "
              "deterministic static baseline pick instead (Phase 2, #914-adjacent)")
+    dispatch_parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                                 help="Pass an allowlisted environment variable to this job only (repeatable)")
     dispatch_parser.add_argument("--requires-gh-write", action="store_true", dest="requires_gh_write",
         help="Task needs gh write (PR review/merge/comment). Requires a role GitHub App token "
              "(synlynk identity init --role); fails closed if none (#569). "
@@ -3793,6 +3795,7 @@ def _dispatch_command(argv=None) -> None:
         known_agents = sorted(HARNESS_CAPABILITY_BASELINES)
         requested_harness = args.agent
         dispatch_model = args.model
+        pass_env = getattr(args, "pass_env", ())
         try:
             resolved_agent_id = None
             if getattr(args, "as_agent", None):
@@ -3801,9 +3804,11 @@ def _dispatch_command(argv=None) -> None:
             from synlynk.dispatch import (
                 _infer_dispatch_defaults,
                 _infer_task_type,
+                _resolve_pass_env,
                 _task_opens_pr,
                 _task_requires_gh_write,
             )
+            _resolve_pass_env(pass_env, task=args.task)
             defaults = _infer_dispatch_defaults(
                 args.task,
                 story_id=getattr(args, "story_id", None),
@@ -3944,6 +3949,7 @@ def _dispatch_command(argv=None) -> None:
                 return
 
             job = dispatch_agent(args.agent or known_agents[0], args.task, story_id=args.story_id,
+                                 **({"pass_env": pass_env} if pass_env else {}),
                                  create_story=args.create_story,
                                  agent_id=resolved_agent_id,
                                  force_agent=(
@@ -5603,6 +5609,8 @@ def _system_exit_code(exc: SystemExit) -> int:
 
 def run_with_recorder(argv=None) -> int:
     """Run the CLI and best-effort record its outcome without changing it."""
+    from synlynk.state_registry import MissingStateRegistration
+
     cli_tokens = list(argv) if argv is not None else sys.argv[1:]
     selected_command = _command_from_argv(cli_tokens)
     if selected_command == "features":
@@ -5624,6 +5632,14 @@ def run_with_recorder(argv=None) -> int:
         with contextlib.redirect_stderr(stderr_capture), contextlib.redirect_stdout(stdout_capture):
             result = _dispatch_command(cli_tokens)
         exit_code = result if isinstance(result, int) else 0
+        return exit_code
+    except MissingStateRegistration as exc:
+        exit_code = 1
+        error = str(exc)
+        if selected_command not in {"doctor", "capability", "status"}:
+            raise
+        print(f"Error: {error}", file=sys.stderr)
+        prerequisite_failure = True
         return exit_code
     except SystemExit as exc:
         exit_code = _system_exit_code(exc)
