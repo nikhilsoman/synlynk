@@ -8,7 +8,8 @@ def _job(conn, status="completed_without_changes"):
         """INSERT INTO daemon_jobs
            (job_id, agent, task, status, enqueued_at, completed_at, worktree_branch,
             process_state)
-           VALUES ('job-1', 'worker', 'task', ?, '2026-12-25', '2026-12-26',
+           VALUES ('job-1', 'worker', 'task', ?, datetime('now', '-2 days'),
+                   datetime('now', '-1 day'),
                    'feature', 'stopped_verified')""",
         (status,),
     )
