@@ -2533,6 +2533,9 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         default=False,
         help="Verify all modified symbols in PR have associated test coverage via knowledge graph",
     )
+    pr_merge_parser = pr_sub.add_parser("merge", help="Squash-merge a reviewed PR as QA")
+    pr_merge_parser.add_argument("pr_number", type=int)
+    pr_merge_parser.add_argument("--head-sha", required=True)
     pr_sub.add_parser("gate-status", help="qa block-only merge gate (CI matrix + sentinel health)")
     pr_stale_parser = pr_sub.add_parser("stale", help="Sweep idle pull requests using the workspace stale mode")
     pr_stale_parser.add_argument("--dry-run", action="store_true", help="Record proposed actions without GitHub writes")
@@ -4790,6 +4793,9 @@ def _dispatch_command(argv=None) -> None:
                 pr_number=getattr(args, "pr_number", None),
                 impact_attested=getattr(args, "impact_attested", False),
             )
+        elif args.pr_action == "merge":
+            from synlynk.pr_merge import cmd_pr_merge
+            raise SystemExit(cmd_pr_merge(args.pr_number, args.head_sha))
         elif args.pr_action == "gate-status":
             from synlynk.qa_gate import cmd_pr_gate_status
             cmd_pr_gate_status()

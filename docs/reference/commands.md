@@ -193,6 +193,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `marketing ceremony` (secondary) — release
 - `marketing sync-pr` (secondary) — release
 - `pr check` (primary) — release
+- `pr merge` (secondary) — release
 - `provenance attest` (secondary) — sustain
 - `gh` (primary) — execute
 - `pr gate-status` (secondary) — release
