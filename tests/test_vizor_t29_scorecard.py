@@ -114,7 +114,9 @@ def test_scorecard_measured_stats_for_codex():
     assert row["status"] == "measured"
     assert row["quality_median"] == pytest.approx(8.25)
     assert row["review_cycle_median"] == pytest.approx(1.5)
-    assert row["rework_total"] == 7
+    assert row["dispatch_rework"] == 4
+    assert row["micro_rework"] == 3
+    assert "rework_total" not in row
     assert row["test_pass_avg"] == pytest.approx(0.92)
     assert row["last_sample"] == "2027-01-01T00:00:06Z"
 
@@ -173,7 +175,8 @@ def test_scorecard_has_no_cross_workspace_output():
             "status",
             "quality_median",
             "review_cycle_median",
-            "rework_total",
+            "dispatch_rework",
+            "micro_rework",
             "test_pass_avg",
             "last_sample",
         }
@@ -207,8 +210,288 @@ def test_scorecard_html_is_read_only_and_boundary_clean():
     html = generate_scorecard_html(view)
     assert "codex" in html
     assert "unmeasured" in html
+    assert "Dispatch rework" in html
+    assert "Micro rework" in html
+    assert "Rework total" not in html
+    assert "<td>4</td><td>3</td>" in html
+    assert "<td>1</td><td>0</td>" in html
     assert "<form" not in html.lower()
     _assert_boundary_clean(html)
+
+
+def _create_workspace_db(db_path, rating_rows):
+    conn = sqlite3.connect(str(db_path))
+    conn.execute(
+        "CREATE TABLE capability_ratings (agent TEXT, quality REAL, pr_review_cycles INTEGER, "
+        "dispatch_rework INTEGER, micro_rework INTEGER, test_pass_rate REAL, ts TEXT)"
+    )
+    for row in rating_rows:
+        conn.execute(
+            "INSERT INTO capability_ratings VALUES (?,?,?,?,?,?,?)",
+            (
+                row["agent"],
+                row["quality"],
+                row["pr_review_cycles"],
+                row["dispatch_rework"],
+                row["micro_rework"],
+                row["test_pass_rate"],
+                row["ts"],
+            ),
+        )
+    conn.commit()
+    conn.close()
+
+
+def _dispatch_get(handler_cls, path):
+    import io
+
+    handler = handler_cls.__new__(handler_cls)
+    handler.command = "GET"
+    handler.path = path
+    handler.headers = {}
+    handler.wfile = io.BytesIO()
+    responses = []
+    errors = []
+    headers_sent = []
+    handler.send_response = lambda code: responses.append(code)
+    handler.send_header = lambda k, v: headers_sent.append((k, v))
+    handler.end_headers = lambda: None
+    handler.send_error = lambda code, msg=None: errors.append((code, msg))
+    handler.do_GET()
+    return (
+        errors[0][0] if errors else (responses[0] if responses else None),
+        dict(headers_sent),
+        handler.wfile.getvalue().decode("utf-8"),
+    )
+
+
+@pytest.fixture
+def workspace_scorecard_env(tmp_path, monkeypatch):
+    alpha_repo = tmp_path / "alpha_repo"
+    alpha_repo.mkdir()
+    alpha_db = tmp_path / "alpha.db"
+    alpha_rows = [
+        _row("codex", 8.0, 1, 2, 0, 0.80, "2027-01-02T01:00:01Z"),
+        _row("dispatch/codex/job-alpha-0001", 8.5, 2, 1, 1, 0.90, "2027-01-02T01:00:02Z"),
+        _row("codex:review", 9.0, 2, 0, 1, 1.00, "2027-01-02T01:00:03Z"),
+        _row("dispatch/codex/job-alpha-0002", 8.5, 3, 2, 0, None, "2027-01-02T01:00:04Z"),
+        _row("codex", 8.0, 1, 0, 0, 0.90, "2027-01-02T01:00:05Z"),
+    ]
+    _create_workspace_db(alpha_db, alpha_rows)
+
+    beta_repo = tmp_path / "beta_repo"
+    beta_repo.mkdir()
+    beta_db = tmp_path / "beta.db"
+    beta_rows = [
+        _row("dispatch/grok/job-beta-0001", 7.0, 1, 0, 2, 0.80, "2027-01-02T02:00:01Z"),
+        _row("grok:review", 7.5, 1, 1, 1, 0.90, "2027-01-02T02:00:02Z"),
+        _row("grok-review", 8.0, 2, 0, 1, None, "2027-01-02T02:00:03Z"),
+        _row("dispatch/grok/job-beta-0002", 7.5, 1, 0, 1, 0.80, "2027-01-02T02:00:04Z"),
+        _row("grok", 8.0, 2, 0, 1, 0.90, "2027-01-02T02:00:05Z"),
+        _row("claude-sonnet", 9.0, 1, 0, 1, 1.00, "2027-01-02T02:00:06Z"),
+        _row("claude", 8.0, 2, 0, 0, 0.90, "2027-01-02T02:00:07Z"),
+    ]
+    _create_workspace_db(beta_db, beta_rows)
+
+    reg_file = tmp_path / "product-registry.json"
+    reg_file.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "products": {
+                    "ws-alpha": {
+                        "slug": "ws-alpha",
+                        "repo_path": str(alpha_repo),
+                        "canonical_path": str(alpha_db),
+                    },
+                    "ws-beta": {
+                        "slug": "ws-beta",
+                        "repo_path": str(beta_repo),
+                        "canonical_path": str(beta_db),
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("SYNLYNK_REGISTRY_PATH", str(reg_file))
+
+    status_by_slug = {
+        "ws-alpha": {
+            "agents": {"codex": {}, "agy": {}},
+            "gh_host_auth_audit": ["example.invalid", "synthetic-secret"],
+        },
+        "ws-beta": {
+            "agents": {"grok": {}, "claude": {}},
+            "gh_host_auth_audit": ["example.invalid", "synthetic-secret"],
+        },
+    }
+    monkeypatch.setattr(
+        viz_data,
+        "_load_ecosystem",
+        lambda workspace=None: status_by_slug.get(
+            getattr(workspace, "slug", ""), {"agents": {}}
+        ),
+    )
+
+
+def test_scorecard_routes_render_selected_workspace_and_strip_raw_identifiers(
+    workspace_scorecard_env,
+):
+    from synlynk.viz.server import VizorHandler
+    from synlynk.vizor_daemon import build_workspace_routing_handler
+
+    raw_tokens = (
+        "dispatch/codex/job-alpha-0001",
+        "dispatch/codex/job-alpha-0002",
+        "codex:review",
+        "dispatch/grok/job-beta-0001",
+        "dispatch/grok/job-beta-0002",
+        "grok:review",
+        "grok-review",
+        "claude-sonnet",
+        "ws-alpha",
+        "ws-beta",
+        "example.invalid",
+        "synthetic-secret",
+    )
+
+    for handler_cls in (VizorHandler, build_workspace_routing_handler()):
+        # --- ws-alpha JSON & HTML ---
+        status, _, json_body = _dispatch_get(handler_cls, "/w/ws-alpha/api/scorecard")
+        assert status == 200
+        alpha_payload = json.loads(json_body)
+        assert alpha_payload["empty"] is False
+        assert [r["harness"] for r in alpha_payload["rows"]] == ["codex", "agy"]
+        codex_row, agy_row = alpha_payload["rows"]
+        assert codex_row["samples"] == 5
+        assert codex_row["status"] == "measured"
+        assert codex_row["quality_median"] == pytest.approx(8.5)
+        assert codex_row["review_cycle_median"] == pytest.approx(2.0)
+        assert codex_row["dispatch_rework"] == 5
+        assert codex_row["micro_rework"] == 2
+        assert codex_row["test_pass_avg"] == pytest.approx(0.90)
+        assert codex_row["last_sample"] == "2027-01-02T01:00:05Z"
+        assert agy_row["samples"] == 0
+        assert agy_row["status"] == "unmeasured"
+        assert agy_row["quality_median"] is None
+        _assert_boundary_clean(json_body)
+        for token in raw_tokens:
+            assert token not in json_body
+
+        status, _, html_body = _dispatch_get(handler_cls, "/w/ws-alpha/scorecard")
+        assert status == 200
+        assert "codex" in html_body
+        assert "agy" in html_body
+        assert "grok" not in html_body
+        assert "<td>5</td><td>2</td>" in html_body
+        assert "2027-01-02T01:00:05Z" in html_body
+        assert "2027-01-02T02:00:05Z" not in html_body
+        _assert_boundary_clean(html_body)
+        for token in raw_tokens:
+            assert token not in html_body
+
+        # --- ws-beta JSON & HTML ---
+        status, _, beta_json = _dispatch_get(handler_cls, "/w/ws-beta/api/scorecard")
+        assert status == 200
+        beta_payload = json.loads(beta_json)
+        assert [r["harness"] for r in beta_payload["rows"]] == ["grok", "claude"]
+        grok_row, claude_row = beta_payload["rows"]
+        assert grok_row["samples"] == 5
+        assert grok_row["status"] == "measured"
+        assert grok_row["quality_median"] == pytest.approx(7.5)
+        assert grok_row["review_cycle_median"] == pytest.approx(1.0)
+        assert grok_row["dispatch_rework"] == 1
+        assert grok_row["micro_rework"] == 6
+        assert grok_row["test_pass_avg"] == pytest.approx(0.85)
+        assert grok_row["last_sample"] == "2027-01-02T02:00:05Z"
+        assert claude_row["samples"] == 2
+        assert claude_row["status"] == "unmeasured"
+        assert claude_row["quality_median"] is None
+        assert claude_row["dispatch_rework"] == 0
+        assert claude_row["micro_rework"] == 1
+        _assert_boundary_clean(beta_json)
+        for token in raw_tokens:
+            assert token not in beta_json
+
+        status, _, beta_html = _dispatch_get(handler_cls, "/w/ws-beta/scorecard.html")
+        assert status == 200
+        assert "grok" in beta_html
+        assert "claude" in beta_html
+        assert "codex" not in beta_html
+        assert "<td>1</td><td>6</td>" in beta_html
+        assert "2027-01-02T02:00:05Z" in beta_html
+        assert "2027-01-02T01:00:05Z" not in beta_html
+        _assert_boundary_clean(beta_html)
+        for token in raw_tokens:
+            assert token not in beta_html
+
+        # --- unknown workspace rejected ---
+        unknown_json_status, _, _ = _dispatch_get(
+            handler_cls, "/w/unknown-ws/api/scorecard"
+        )
+        assert unknown_json_status == 404
+        unknown_html_status, _, _ = _dispatch_get(
+            handler_cls, "/w/unknown-ws/scorecard"
+        )
+        assert unknown_html_status == 404
+
+
+def test_scorecard_unscoped_routes_drive_alignment_from_status(monkeypatch):
+    from contextlib import nullcontext
+    from synlynk.viz.server import VizorHandler
+
+    db = sqlite3.connect(":memory:")
+    db.execute(
+        "CREATE TABLE capability_ratings (agent TEXT, quality REAL, pr_review_cycles INTEGER, "
+        "dispatch_rework INTEGER, micro_rework INTEGER, test_pass_rate REAL, ts TEXT)"
+    )
+    for row in _codex_rows():
+        db.execute(
+            "INSERT INTO capability_ratings VALUES (?,?,?,?,?,?,?)",
+            (
+                row["agent"],
+                row["quality"],
+                row["pr_review_cycles"],
+                row["dispatch_rework"],
+                row["micro_rework"],
+                row["test_pass_rate"],
+                row["ts"],
+            ),
+        )
+    monkeypatch.setattr(viz_data, "_pilot_db", lambda workspace=None: nullcontext(db))
+    monkeypatch.setattr(
+        viz_data,
+        "_load_ecosystem",
+        lambda workspace=None: {
+            "agents": {"codex": {}, "claude": {}},
+            "gh_host_auth_audit": ["example.invalid", "synthetic-secret"],
+        },
+    )
+    try:
+        status, _, json_body = _dispatch_get(VizorHandler, "/api/scorecard")
+        assert status == 200
+        payload = json.loads(json_body)
+        assert [r["harness"] for r in payload["rows"]] == ["codex", "claude"]
+        codex_row, claude_row = payload["rows"]
+        assert codex_row["dispatch_rework"] == 4
+        assert codex_row["micro_rework"] == 3
+        assert claude_row["samples"] == 0
+        assert claude_row["status"] == "unmeasured"
+        _assert_boundary_clean(json_body)
+        assert "dispatch/codex/job-0001" not in json_body
+        assert "example.invalid" not in json_body
+
+        status, _, html_body = _dispatch_get(VizorHandler, "/scorecard")
+        assert status == 200
+        assert "codex" in html_body
+        assert "claude" in html_body
+        assert "<td>4</td><td>3</td>" in html_body
+        _assert_boundary_clean(html_body)
+        assert "dispatch/codex/job-0001" not in html_body
+        assert "example.invalid" not in html_body
+    finally:
+        db.close()
 
 
 def test_scorecard_html_empty_state_names_filling_command():
