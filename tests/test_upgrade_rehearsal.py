@@ -144,50 +144,150 @@ def test_rehearsal_preserves_linked_worktree_metadata(tmp_path):
         assert snapshot() == before
 
 
-def test_rehearsal_confines_git_to_scratch_despite_external_worktree(tmp_path, monkeypatch):
+def _make_sparse_repo(repo: Path) -> Path:
+    """Create a committed repository with a cone sparse checkout excluding ``excluded/``."""
+    repo.mkdir()
+    (repo / "included").mkdir()
+    (repo / "excluded").mkdir()
+    (repo / "included" / "file.txt").write_text("original\n", encoding="utf-8")
+    (repo / "excluded" / "extra.txt").write_text("excluded\n", encoding="utf-8")
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.email", "t@example.com"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "config", "user.name", "t"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "add", "included/file.txt", "excluded/extra.txt"],
+        check=True,
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qm", "Initial commit"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "sparse-checkout", "init", "--cone"], check=True
+    )
+    subprocess.run(
+        ["git", "-C", str(repo), "sparse-checkout", "set", "included"], check=True
+    )
+    assert (repo / "included" / "file.txt").exists()
+    assert not (repo / "excluded").exists()
+    return repo
+
+
+def _sparse_repo_state(repo: Path) -> dict:
+    """Capture source index and sparse configuration using a clean Git env."""
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    git = ["git", "--git-dir", str(repo / ".git"), "--work-tree", str(repo)]
+    return {
+        "index": (repo / ".git" / "index").read_bytes(),
+        "sparse_file": (repo / ".git" / "info" / "sparse-checkout").read_bytes(),
+        "sparse_checkout": subprocess.check_output(
+            git + ["config", "--get", "core.sparseCheckout"],
+            text=True,
+            env=clean_env,
+        ).strip(),
+        "sparse_cone": subprocess.check_output(
+            git + ["config", "--get", "core.sparseCheckoutCone"],
+            text=True,
+            env=clean_env,
+        ).strip(),
+        "sparse_list": subprocess.check_output(
+            git + ["sparse-checkout", "list"],
+            text=True,
+            env=clean_env,
+        ).strip(),
+    }
+
+
+def _clear_git_env(monkeypatch):
+    """Unset any inherited ``GIT_*`` environment overrides."""
+    for key in list(os.environ):
+        if key.startswith("GIT_"):
+            monkeypatch.delenv(key, raising=False)
+
+
+def test_rehearsal_confines_git_to_scratch_despite_external_core_worktree(tmp_path, monkeypatch):
     from synlynk.upgrade_rehearsal import rehearse_upgrade
 
-    src = tmp_path / "legacy"
-    src.mkdir()
-    (src / "file.txt").write_text("original\n", encoding="utf-8")
-    subprocess.run(["git", "init", "-q", str(src)], check=True)
-    subprocess.run(
-        ["git", "-C", str(src), "config", "user.email", "t@example.com"], check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(src), "config", "user.name", "t"], check=True
-    )
-    subprocess.run(
-        ["git", "-C", str(src), "sparse-checkout", "init", "--cone"], check=True
-    )
+    _clear_git_env(monkeypatch)
+    src = _make_sparse_repo(tmp_path / "legacy")
     external = tmp_path / "external-wt"
     external.mkdir()
     (external / "sentinel.txt").write_text("sentinel\n", encoding="utf-8")
     subprocess.run(
         ["git", "-C", str(src), "config", "core.worktree", str(external)], check=True
     )
+    state_before = _sparse_repo_state(src)
+    seen = {}
+
+    def fake_upgrade(scratch):
+        # Excluded file must materialize in scratch before the upgrader runs.
+        seen["excluded"] = (scratch / "excluded" / "extra.txt").read_text(encoding="utf-8")
+        assert not (src / "excluded").exists()
+        assert not (external / "excluded").exists()
+        assert sorted(p.name for p in external.iterdir()) == ["sentinel.txt"]
+        # Copied core.worktree must be neutralized inside scratch.
+        wt_cfg = subprocess.run(
+            ["git", "-C", str(scratch), "config", "--get", "core.worktree"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert wt_cfg.returncode != 0
+        (scratch / "included" / "file.txt").write_text("upgraded\n", encoding="utf-8")
+        seen["ran"] = True
+        return {"applied": True}
+
+    report = rehearse_upgrade(src, upgrade_fn=fake_upgrade)
+    assert seen.get("ran") is True
+    assert seen.get("excluded") == "excluded\n"
+    assert report["original_untouched"] is True
+    assert (src / "included" / "file.txt").read_text(encoding="utf-8") == "original\n"
+    assert not (src / "excluded").exists()
+    assert (external / "sentinel.txt").read_text(encoding="utf-8") == "sentinel\n"
+    assert sorted(p.name for p in external.iterdir()) == ["sentinel.txt"]
+    state_after = _sparse_repo_state(src)
+    assert state_after == state_before
+    assert state_after["sparse_checkout"].lower() in ("true", "1")
+    src_wt = subprocess.check_output(
+        ["git", "-C", str(src), "config", "--get", "core.worktree"],
+        text=True,
+    ).strip()
+    assert src_wt == str(external)
+
+
+def test_rehearsal_confines_git_to_scratch_despite_inherited_git_env_overrides(tmp_path, monkeypatch):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    _clear_git_env(monkeypatch)
+    src = _make_sparse_repo(tmp_path / "legacy")
+    state_before = _sparse_repo_state(src)
+
     # Inherited Git path overrides must not redirect scratch Git work.
     monkeypatch.setenv("GIT_DIR", str(src / ".git"))
     monkeypatch.setenv("GIT_WORK_TREE", str(src))
     monkeypatch.setenv("GIT_INDEX_FILE", str(src / ".git" / "index"))
+    seen = {}
 
     def fake_upgrade(scratch):
-        (scratch / "file.txt").write_text("upgraded\n", encoding="utf-8")
+        # Excluded file must materialize in scratch before the upgrader runs.
+        seen["excluded"] = (scratch / "excluded" / "extra.txt").read_text(encoding="utf-8")
+        assert not (src / "excluded").exists()
+        (scratch / "included" / "file.txt").write_text("upgraded\n", encoding="utf-8")
+        seen["ran"] = True
         return {"applied": True}
 
     report = rehearse_upgrade(src, upgrade_fn=fake_upgrade)
+    assert seen.get("ran") is True
+    assert seen.get("excluded") == "excluded\n"
     assert report["original_untouched"] is True
-    assert (src / "file.txt").read_text(encoding="utf-8") == "original\n"
-    # The disable ran in the scratch copy: scratch is expanded, source stays sparse.
-    assert (external / "sentinel.txt").read_text(encoding="utf-8") == "sentinel\n"
-    assert sorted(p.name for p in external.iterdir()) == ["sentinel.txt"]
-    r = subprocess.run(
-        ["git", "-C", str(src), "config", "--get", "core.sparseCheckout"],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert r.stdout.strip().lower() in ("true", "1")
+    assert (src / "included" / "file.txt").read_text(encoding="utf-8") == "original\n"
+    assert not (src / "excluded").exists()
+    state_after = _sparse_repo_state(src)
+    assert state_after == state_before
+    assert state_after["sparse_checkout"].lower() in ("true", "1")
 
 
 def test_rehearsal_surfaces_sparse_checkout_failure(tmp_path):
