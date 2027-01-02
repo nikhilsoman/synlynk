@@ -2406,6 +2406,67 @@ def test_build_subprocess_env_allowlists_base_vars_only(monkeypatch):
     shim_dir.cleanup()
 
 
+def test_dispatch_pass_env_is_per_job_and_redacts_output(project_dir, monkeypatch):
+    from types import SimpleNamespace
+    import synlynk.dispatch as dispatch_mod
+
+    name = "OPENROUTER_API_KEY"
+    secret = "synthetic-openrouter-secret"
+    monkeypatch.setenv(name, secret)
+    real_popen = dispatch_mod.subprocess.Popen
+    launches = []
+
+    def fake_popen(command, *args, **kwargs):
+        if command[:2] == ["sh", "-c"] and kwargs.get("start_new_session"):
+            launches.append((command, kwargs["env"]))
+            return SimpleNamespace(pid=12345)
+        return real_popen(command, *args, **kwargs)
+
+    monkeypatch.setattr(dispatch_mod.subprocess, "Popen", fake_popen)
+    options = dict(force_agent=True, skip_preflight=True, context_mode="none")
+    job = dispatch_mod.dispatch_agent("codex", "Run a test", pass_env=[name], **options)
+    dispatch_mod.dispatch_agent("codex", "Run another test", **options)
+
+    command, env = launches[0]
+    assert env[name] == secret
+    assert name not in launches[1][1]
+    assert secret not in repr(command)
+    record = next(record for record in sl._load_jobs() if record["id"] == job["id"])
+    assert record["pass_env"] == [name]
+    assert secret not in json.dumps(record)
+    log = Path(job["log_file"])
+    assert name in log.read_text()
+
+    # Run the same launch wrapper against a worker that echoes the value.
+    import shlex
+
+    argv = shlex.split(command[2])
+    wrapper = argv[:argv.index("--") + 1]
+    with log.open("ab") as output:
+        result = subprocess.run(
+            [*wrapper, "/bin/sh", "-c",
+             'printf "%s\\n" "$OPENROUTER_API_KEY"; printf "%s\\n" "$OPENROUTER_API_KEY" >&2; exit 23'],
+            env=env, stdout=output, check=False,
+        )
+    assert result.returncode == 23
+    assert log.read_text().count("[REDACTED]") == 2
+    assert secret not in log.read_text()
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [("AWS_SECRET_ACCESS_KEY", "not allowlisted"), ("OPENROUTER_API_KEY", "not set")],
+)
+def test_dispatch_pass_env_fails_closed(monkeypatch, name, message):
+    from synlynk.dispatch import dispatch_agent
+
+    monkeypatch.delenv(name, raising=False)
+    with pytest.raises(ValueError, match=message) as error:
+        dispatch_agent("codex", "Run a test", pass_env=[name])
+    if name == "OPENROUTER_API_KEY":
+        assert name in str(error.value)
+
+
 def test_build_subprocess_env_includes_env_passthrough_vars(monkeypatch):
     from synlynk.dispatch import _build_subprocess_env
     import synlynk.dispatch as dispatch_mod
