@@ -2750,6 +2750,14 @@ def _migrate_db(conn: sqlite3.Connection) -> None:
     for version 16+. See synlynk/migrations/runner.py."""
     _run_legacy_migration_and_repairs(conn)
     run_pending_migrations(conn)
+    # Repair ledgers marked current that missed the gateway dimension.
+    _add_column_if_missing(
+        conn,
+        table="cost_entries",
+        column="gateway",
+        definition="TEXT NOT NULL DEFAULT 'native'",
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_cost_entries_gateway ON cost_entries(gateway)")
     _migrate_archetype_schema(conn)
     from synlynk.db_schema import ensure_cost_entries_effective_view, ensure_derived_roadmap_views
     ensure_derived_roadmap_views(conn)
