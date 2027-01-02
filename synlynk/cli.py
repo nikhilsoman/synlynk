@@ -1,7 +1,6 @@
 import argparse
 import contextlib
 import difflib
-import io
 import json
 import os
 import subprocess
@@ -3164,11 +3163,8 @@ def _is_observe_upgrade_request(cli_tokens) -> bool:
     if _command_from_argv(cli_tokens) != "upgrade":
         return False
     parser = build_parser(selected_command="upgrade")
-    try:
-        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
-            args, _unknown = parser.parse_known_args(cli_tokens)
-    except (SystemExit, argparse.ArgumentError):
-        return False
+    # Let argparse exit on malformed input before startup or recording.
+    args, _unknown = parser.parse_known_args(cli_tokens)
     return getattr(args, "command", None) == "upgrade" and bool(getattr(args, "observe", False))
 
 

@@ -152,3 +152,22 @@ def test_cli_observe_leaves_initialized_target_unchanged(
     assert exc_info.value.code == 0
     assert "observe-only" in capsys.readouterr().out
     assert _snapshot_tree(repo) == before
+
+
+@pytest.mark.parametrize("flag", ["--observe", "--obs"])
+def test_cli_observe_missing_repo_value_leaves_workspace_unchanged(
+    tmp_path, monkeypatch, capsys, flag
+):
+    from synlynk.cli import main
+
+    repo = _make_repo(tmp_path)
+    before = _snapshot_tree(repo)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("SYNLYNK_SKIP_RECONCILE", "1")
+
+    with pytest.raises(SystemExit) as exc_info:
+        main(["upgrade", flag, "--repo"])
+
+    assert exc_info.value.code == 2
+    assert "argument --repo: expected one argument" in capsys.readouterr().err
+    assert _snapshot_tree(repo) == before
