@@ -6,6 +6,7 @@ the target; restore is dry-run unless explicitly applied.
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 import subprocess
 from contextlib import closing
@@ -80,6 +81,26 @@ def test_inventory_is_read_only_and_records_versions_state_and_inflight(tmp_path
     assert state_entries[0]["integrity_check"] == "ok"
     assert state_entries[0]["row_counts"]["stories"] == 2
     assert "notes.txt" in snap["inflight"]["dirty_files"]
+    assert snap["inflight"]["is_git_repo"] is True
+
+
+def test_inventory_git_status_leaves_index_untouched(tmp_path):
+    target = _make_target(tmp_path)
+    probe = target / "probe.txt"
+    probe.write_text("probe\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(target), "add", "probe.txt"], check=True)
+    # Recreate with identical bytes but a fresh stat entry: a locking
+    # status probe would refresh the cached stat in .git/index.
+    probe.unlink()
+    probe.write_text("probe\n", encoding="utf-8")
+    stat = probe.stat()
+    os.utime(probe, (stat.st_atime, stat.st_mtime + 10))
+    index = target / ".git" / "index"
+    before = index.read_bytes()
+
+    snap = collect_snapshot(target)
+
+    assert index.read_bytes() == before
     assert snap["inflight"]["is_git_repo"] is True
 
 

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import platform
 import shutil
 import sqlite3
@@ -37,6 +38,9 @@ def _sha256(path: Path) -> str:
 
 
 def _run(argv: list[str], cwd: Path) -> str | None:
+    # Rung 0 inventory never writes to the target: refuse the optional
+    # index lock so read-only probes cannot refresh .git/index.
+    env = dict(os.environ, GIT_OPTIONAL_LOCKS="0")
     try:
         result = subprocess.run(
             argv,
@@ -45,6 +49,7 @@ def _run(argv: list[str], cwd: Path) -> str | None:
             stderr=subprocess.PIPE,
             text=True,
             timeout=30,
+            env=env,
         )
     except (OSError, subprocess.SubprocessError):
         return None
@@ -136,9 +141,18 @@ def _inflight(target: Path) -> dict:
     dirty_files: list[str] = []
     worktrees: list[str] = []
     if git:
-        is_repo = _run([git, "-C", str(target), "rev-parse", "--git-dir"], target) is not None
+        is_repo = (
+            _run(
+                [git, "--no-optional-locks", "-C", str(target), "rev-parse", "--git-dir"],
+                target,
+            )
+            is not None
+        )
         if is_repo:
-            status = _run([git, "-C", str(target), "status", "--porcelain"], target)
+            status = _run(
+                [git, "--no-optional-locks", "-C", str(target), "status", "--porcelain"],
+                target,
+            )
             if status:
                 for line in status.splitlines():
                     # Porcelain v1: two status columns, a space, then the path.
@@ -146,7 +160,10 @@ def _inflight(target: Path) -> dict:
                     name = (line[3:] if len(line) > 3 else "").strip().strip('"')
                     if name:
                         dirty_files.append(name)
-            wt = _run([git, "-C", str(target), "worktree", "list", "--porcelain"], target)
+            wt = _run(
+                [git, "--no-optional-locks", "-C", str(target), "worktree", "list", "--porcelain"],
+                target,
+            )
             if wt:
                 for line in wt.splitlines():
                     if line.startswith("worktree "):
