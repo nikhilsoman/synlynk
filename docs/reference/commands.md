@@ -64,6 +64,10 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `backup encrypt` (secondary) — sustain
 - `backup package` (secondary) — sustain
 - `backup verify-encrypted` (secondary) — sustain
+- `snapshot inventory` (secondary) — sustain
+- `snapshot backup` (secondary) — sustain
+- `snapshot verify` (secondary) — sustain
+- `snapshot restore` (secondary) — sustain
 - `state inventory` (secondary) — sustain
 - `state promote` (secondary) — sustain
 - `state quarantine` (secondary) — sustain

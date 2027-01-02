@@ -338,7 +338,7 @@ _TOP_LEVEL_COMMANDS = (
     "migrate", "rollback", "probe", "doctor", "report", "worktree", "tui", "notify", "exit",
     "repair", "sync", "configure", "identity", "type", "whoami", "events", "session",
     "harness", "agent", "exec", "gh", "watch", "swarm", "daemon", "checkpoint", "status",
-    "backup", "state", "ops", "selftest", "config", "sentinel", "dispatch", "jobs", "relay",
+    "backup", "snapshot", "state", "ops", "selftest", "config", "sentinel", "dispatch", "jobs", "relay",
     "logs", "shell", "open", "launch", "run", "story", "pm", "tpm", "score", "charter", "charters", "cost",
     "roadmap", "features", "proposal", "policy", "credit", "backlog", "quota", "schedule", "pr", "capability",
     "instructions", "marketing", "roles", "release", "release-split", "viz", "provenance",
@@ -1425,6 +1425,34 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         default=None,
         help="macOS Keychain service containing the GPG passphrase",
     )
+
+    snapshot_parser = subparsers.add_parser(
+        "snapshot", help="Rung-0 read-only inventory and restorable backup (gh:#6470)"
+    )
+    snapshot_sub = snapshot_parser.add_subparsers(dest="snapshot_action")
+    snapshot_inventory = snapshot_sub.add_parser(
+        "inventory", help="Read-only inventory; never writes to the target"
+    )
+    snapshot_inventory.add_argument("--target", default=".", help="Workspace target path")
+    snapshot_inventory.add_argument("--json", action="store_true", dest="json_output")
+    snapshot_backup = snapshot_sub.add_parser(
+        "backup", help="Back up state and config outside the target"
+    )
+    snapshot_backup.add_argument("--target", default=".", help="Workspace target path")
+    snapshot_backup.add_argument("--backup-dir", required=True, dest="backup_dir")
+    snapshot_backup.add_argument("--json", action="store_true", dest="json_output")
+    snapshot_verify = snapshot_sub.add_parser(
+        "verify", help="Verify a rung-0 backup"
+    )
+    snapshot_verify.add_argument("--backup-dir", required=True, dest="backup_dir")
+    snapshot_restore = snapshot_sub.add_parser(
+        "restore", help="Dry-run (default) or apply a restore from a backup"
+    )
+    snapshot_restore.add_argument("--backup-dir", required=True, dest="backup_dir")
+    snapshot_restore.add_argument("--target", default=".", help="Workspace target path")
+    snapshot_restore.add_argument("--json", action="store_true", dest="json_output")
+    snapshot_restore.add_argument("--apply", action="store_true",
+                                  help="Actually write the restore (default is dry-run)")
 
     state_parser = subparsers.add_parser(
         "state", help="Inspect canonical and legacy state DB artifacts"
@@ -3663,6 +3691,35 @@ def _dispatch_command(argv=None) -> None:
             cmd_backup_verify_encrypted(args.snapshot, args.keychain_service)
         else:
             help_parsers.get("backup", parser).print_help()
+    elif args.command == "snapshot":
+        from synlynk.rung_snapshot import (
+            cmd_snapshot_backup,
+            cmd_snapshot_inventory,
+            cmd_snapshot_restore,
+            cmd_snapshot_verify,
+        )
+        if args.snapshot_action == "inventory":
+            sys.exit(cmd_snapshot_inventory(
+                target=getattr(args, "target", "."),
+                json_output=getattr(args, "json_output", False),
+            ))
+        elif args.snapshot_action == "backup":
+            sys.exit(cmd_snapshot_backup(
+                target=getattr(args, "target", "."),
+                backup_dir=args.backup_dir,
+                json_output=args.json_output,
+            ))
+        elif args.snapshot_action == "verify":
+            sys.exit(cmd_snapshot_verify(args.backup_dir))
+        elif args.snapshot_action == "restore":
+            sys.exit(cmd_snapshot_restore(
+                args.backup_dir,
+                target=getattr(args, "target", "."),
+                apply=getattr(args, "apply", False),
+                json_output=args.json_output,
+            ))
+        else:
+            help_parsers.get("snapshot", parser).print_help()
     elif args.command == "state":
         if args.state_action == "inventory":
             from synlynk.state_inventory import cmd_state_inventory
