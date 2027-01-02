@@ -2456,6 +2456,10 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
     from synlynk.routing import valid_task_types
     task_type = raw_task_type if raw_task_type in valid_task_types() else None
 
+    gateway = "native"
+    if job.get("accounting_route"):
+        agent, gateway, model_version = job["accounting_route"]
+
     insert_rating_sql = """INSERT INTO capability_ratings
            (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
             engg_domain, discipline, org_domain, role, stage, stack_tags, industry, phase,
@@ -2463,15 +2467,15 @@ def _write_capability_rating(job: dict, log_text: str) -> None:
             verifier_agent, verifier_model,
             test_pass_rate, build_success,
             dispatch_rework, micro_rework, pr_review_cycles,
-            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness, task_type)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
+            duration_vs_estimate, verified_by_ci, correct, ed25519_sig, requested_harness, task_type, gateway)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"""
     insert_rating_params = (story_id, agent, model_version, model_at_dispatch, model_at_completion, split_model,
          engg_domain, story_discipline, org_domain, role, stage, stack_tags, industry, phase,
          signal_source, quality, quality_auto,
          verifier_agent_val, verifier_model,
          signals["test_pass_rate"], signals["build_success"],
          dispatch_rework, micro_rework, signals.get("pr_review_cycles"),
-         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness, task_type)
+         None, signals.get("verified_by_ci"), correct, ed25519_sig, requested_harness, task_type, gateway)
     try:
         conn.execute(insert_rating_sql, insert_rating_params)
     except sqlite3.OperationalError as exc:

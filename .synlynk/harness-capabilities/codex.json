@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "profile_id": "trial-profile-codex-v1",
+  "harness": "codex",
+  "harness_version": {
+    "version_ref": "ref:harness_version/codex/verified",
+    "probe_argv": ["ref:cli/codex", "--version"]
+  },
+  "model_version": {
+    "model_ref": "ref:model/codex/default",
+    "tier": "pro",
+    "model_flag": "--model"
+  },
+  "argv_template": [
+    "ref:cli/codex",
+    "exec",
+    "-",
+    "--model",
+    "ref:model/codex/default",
+    "{sandbox_flags}"
+  ],
+  "prompt_delivery": "stdin",
+  "instruction_loading": {
+    "instruction_file": "AGENTS.md",
+    "shared_protocol_file": "AI_INSTRUCTIONS.md",
+    "reload_tier": "session",
+    "supported_routes": ["instruction_file"]
+  },
+  "skill_loading": {
+    "native_skill_dir_ref": "ref:skills/codex/native",
+    "supported_routes": ["instruction_file"],
+    "hybrid_supported": false
+  },
+  "sandbox_approval": {
+    "approval_mode": "exec_approval_never_default",
+    "read_only_flags": ["-s", "read-only"],
+    "workspace_write_flags": ["-s", "workspace-write"],
+    "gh_write_flags": ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true"]
+  },
+  "mcp_api_setup": {
+    "auth_probe_argv": ["ref:cli/codex", "login", "status"],
+    "credential_refs": ["ref:credential/codex_auth"],
+    "endpoint_refs": ["ref:endpoint/codex_api"],
+    "optional_path_refs": ["ref:path/codex_home"],
+    "required_env_refs": []
+  },
+  "role_repo_requirements": {
+    "role_identity_ref": "ref:role/trial-executor",
+    "gh_write_actor_ref": "ref:github_app/role-dev",
+    "review_actor_ref": "ref:github_app/role-qa",
+    "trial_repo_ref": "ref:repo/trial-target",
+    "worktree_isolation": "git_worktree",
+    "read_only_review_enforced": true
+  },
+  "known_failure_modes": [
+    "auth_expired",
+    "quota_exhausted",
+    "sandbox_denied",
+    "read_only_network_egress_blocked",
+    "removed_approval_policy_flag"
+  ],
+  "invalid_flags": [
+    "--dangerously-bypass-approvals-and-sandbox",
+    "--dangerously-skip-permissions",
+    "--print",
+    "--approval-policy"
+  ],
+  "combinations": [
+    {
+      "combination_id": "codex-implement-instruction-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["-s", "workspace-write"]
+    },
+    {
+      "combination_id": "codex-test-instruction-headless",
+      "task_type": "test",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["-s", "workspace-write"]
+    },
+    {
+      "combination_id": "codex-review-instruction-headless",
+      "task_type": "review",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["-s", "read-only"]
+    },
+    {
+      "combination_id": "codex-pm-docs-instruction-headless",
+      "task_type": "pm/docs",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["-s", "workspace-write"]
+    },
+    {
+      "combination_id": "codex-gh-write-instruction-headless",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["-s", "workspace-write", "-c", "sandbox_workspace_write.network_access=true"]
+    },
+    {
+      "combination_id": "codex-gh-write-read-only-sandbox",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": false,
+      "flags": ["-s", "read-only"],
+      "reason": "Codex read-only sandbox unconditionally blocks DNS and TCP egress"
+    }
+  ]
+}

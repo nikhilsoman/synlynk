@@ -1049,6 +1049,7 @@ def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
             patch("synlynk.tpm_sweep.poll_and_capture_github_intents", return_value={"captured": 0}), \
             patch("synlynk.maintainer.run_backlog_burndown_sweep", return_value={"status": "staged"}), \
             patch("synlynk.tpm_sweep.check_authority") as mock_auth, \
+            patch("synlynk.story_reconcile.reconcile_stories", side_effect=RuntimeError) as reconcile, \
             patch("synlynk.tpm_sweep.dispatch_agent") as mock_dispatch:
         mock_ingest.return_value = {"ingested": 0, "duplicates": 0}
         mock_triage.return_value = []
@@ -1066,6 +1067,11 @@ def test_run_tpm_wake_cycle_reports_blocked_post_release_without_aborting_work(
     assert result["sweep"]["advanced"] == 1
     mock_dispatch.assert_called_once()
     assert result["burndown"] == {"status": "staged"}
+    reconcile.assert_called_once()
+    assert reconcile.call_args.kwargs["apply"] is False
+    assert result["reconciliation"]["human_review"] == [
+        {"reason_code": "reconciliation_unavailable"}
+    ]
 
 
 
