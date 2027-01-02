@@ -361,6 +361,35 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_ok(payload)
             return
 
+        if path == "/api/scorecard" or path.endswith("/api/scorecard"):
+            from synlynk.viz.data import scorecard_data
+            try:
+                payload = scorecard_data(
+                    repo_path=self._resolve_workspace_repo_path(path)
+                )
+            except Exception:
+                from synlynk.viz.data import scorecard_view
+                payload = scorecard_view([], status_agents=[])
+            self._send_json_ok(payload)
+            return
+
+        if path == "/scorecard" or path.endswith("/scorecard"):
+            from synlynk.viz.data import scorecard_data
+            from synlynk.viz.scorecard import generate_scorecard_html
+            try:
+                payload = scorecard_data(
+                    repo_path=self._resolve_workspace_repo_path(path)
+                )
+            except Exception:
+                from synlynk.viz.data import scorecard_view
+                payload = scorecard_view([], status_agents=[])
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(generate_scorecard_html(payload).encode("utf-8"))
+            return
+
         super().do_GET()
 
     def do_OPTIONS(self):
