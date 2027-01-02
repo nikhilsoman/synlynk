@@ -55,6 +55,9 @@ def test_wizard_dispatch_failure_preserves_confirmed_workspace_and_writes_nothin
         return [chosen]
 
     monkeypatch.setattr(synlynk, "_select_launch_tasks", select_tasks)
+    monkeypatch.setattr(
+        synlynk, "resolve_fleet", lambda: {"codex": {"availability": "installed"}}
+    )
     monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: chosen)
     monkeypatch.setattr(wizard, "_launch_screen_preview", lambda task, scan: (True, "do it"))
 

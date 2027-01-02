@@ -136,6 +136,48 @@ def test_cmd_launch_ftue_direct_nontty_skips_workspace_scan_and_returns_false(mo
     assert "dispatch" in err
 
 
+def test_cmd_launch_ftue_with_confirmed_workspace_runs_without_tty(monkeypatch):
+    selected_from = {}
+    dispatched = []
+    confirmed_workspace = {
+        "workspace_name": "confirmed-ws",
+        "topology": "multi",
+        "repos": [{"name": "api"}],
+    }
+    chosen = {
+        "id": "t1",
+        "agent": "codex",
+        "cycle": "build",
+        "title": "T1",
+        "description": "D1",
+    }
+
+    def select_tasks(scan):
+        selected_from.update(scan)
+        return [chosen]
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    monkeypatch.setattr(
+        synlynk,
+        "run_workspace_scan",
+        lambda **kwargs: (_ for _ in ()).throw(AssertionError("must not rescan")),
+    )
+    monkeypatch.setattr(synlynk, "_select_launch_tasks", select_tasks)
+    monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan: None)
+    monkeypatch.setattr(synlynk, "resolve_fleet", lambda: {"codex": {"availability": "installed"}})
+    monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: chosen)
+    monkeypatch.setattr(wizard, "_launch_screen_preview", lambda task, scan: (True, "do it"))
+    monkeypatch.setattr(
+        synlynk,
+        "dispatch_agent",
+        lambda **kw: dispatched.append(kw) or {"id": "job-1"},
+    )
+
+    assert wizard.cmd_launch_ftue(workspace=confirmed_workspace) is True
+    assert selected_from["workspace_name"] == "confirmed-ws"
+    assert len(dispatched) == 1
+
+
 def test_tui_needs_a_terminal_and_exits_nonzero():
     result = _run(["tui"])
     output = result.stdout + result.stderr
