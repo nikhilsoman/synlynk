@@ -450,6 +450,8 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
     active = get_active_harness_models(conn, harness=harness, tier=tier)
     allowlisted = _curated_model_ids(harness, repo_path)
     for row in active:
+        if row.get("provider", "native") != "native":
+            continue
         model_id = row.get("model_id")
         if is_plausible_model_id(model_id) and model_id in allowlisted:
             if live_models and harness in ("agy", "grok", "codex"):
@@ -472,6 +474,8 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
     if discovered:
         harness_rows = get_active_harness_models(conn, harness=harness, tier=tier)
         for row in harness_rows:
+            if row.get("provider", "native") != "native":
+                continue
             model_id = row.get("model_id")
             if is_plausible_model_id(model_id) and model_id in allowlisted:
                 if live_models and harness in ("agy", "grok", "codex"):
@@ -481,7 +485,8 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
             unclassified_models = [
                 row["model_id"]
                 for row in get_active_harness_models(conn, harness=harness)
-                if row.get("complexity_tier") in (None, "low", "medium", "high")
+                if row.get("provider", "native") == "native"
+                and row.get("complexity_tier") in (None, "low", "medium", "high")
                 and is_plausible_model_id(row.get("model_id"))
                 and row["model_id"] in allowlisted
             ]
@@ -513,6 +518,19 @@ def resolve_tier_model(tier: str, harness: str, repo_path: Optional[str] = None)
     return configured
 
 
+def get_dispatch_catalog_model(
+    conn: Optional[sqlite3.Connection], harness: str, provider: str, model_id: str,
+) -> dict | None:
+    """Read active metadata for the effective dispatch route and model."""
+    from synlynk.db import get_active_harness_models
+
+    return next(
+        (row for row in get_active_harness_models(conn, harness=harness)
+         if row.get("provider", "native") == provider and row["model_id"] == model_id),
+        None,
+    )
+
+
 def valid_harness_model_ids(
     harness: str,
     conn: Optional[sqlite3.Connection] = None,
@@ -529,7 +547,10 @@ def valid_harness_model_ids(
 
     live_ids = [m for m in discovered_model_ids(harness) if is_plausible_model_id(m)]
     active_rows = get_active_harness_models(conn, harness=harness) if conn is not None else []
-    active_ids = [row["model_id"] for row in active_rows if is_plausible_model_id(row.get("model_id"))]
+    active_ids = [
+        row["model_id"] for row in active_rows
+        if row.get("provider", "native") == "native" and is_plausible_model_id(row.get("model_id"))
+    ]
     curated_ids = [m for m in _curated_model_ids(harness, repo_path=repo_path) if is_plausible_model_id(m)]
 
     if live_ids and harness in ("agy", "grok"):

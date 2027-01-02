@@ -23,6 +23,8 @@ import time
 from contextlib import nullcontext
 from typing import List, Optional, Sequence, Tuple
 
+from synlynk.providers import HarnessEnvResolution, resolve_gateway_profile
+
 from synlynk import _constants as _synlynk_constants
 from synlynk._constants import (
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
@@ -977,6 +979,21 @@ def resolve_dispatch_model(
         "resolved_model": resolved_model,
         "local_resolution": local_resolution,
     }
+
+
+def _resolve_dispatch_gateway(
+    config: dict, harness: str, model: str | None,
+) -> tuple[str, str | None, HarnessEnvResolution | None]:
+    profile_name = config.get("gateway_profile")
+    if not isinstance(profile_name, str) or not profile_name.strip():
+        return harness, model, None
+
+    resolution = resolve_gateway_profile(config, profile_name.strip()).resolve_harness_env(harness)
+    if resolution.status in ("authenticated", "unauthenticated"):
+        return harness, model or resolution.default_model, resolution
+    if resolution.fallback == "fail":
+        raise RuntimeError(f"Gateway dispatch unavailable: {resolution.status}.")
+    return "codex", None, None
 
 
 def _codex_network_flags(read_only: bool = False) -> list:
@@ -5731,6 +5748,16 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     if agent not in baselines_map:
         raise ValueError(f"Unknown agent: '{agent}'. Known: {list(baselines_map)}")
 
+    requested_model_input = model if agent == initial_agent else None
+    load_config = _pkg("load_config")
+    cfg = load_config() if load_config else {}
+    if agent in ("codex", "claude") and not local_pilot_receipt:
+        agent, requested_model_input, gateway_resolution = _resolve_dispatch_gateway(
+            cfg, agent, requested_model_input,
+        )
+    else:
+        gateway_resolution = None
+
     # Adapter coverage is the source of truth for dispatchable harnesses.
     # Check after capability-driven reroutes, but before opening the DB or
     # creating any job state/worktree.
@@ -5744,7 +5771,6 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     # The explicit model belongs to the requested harness. The tier can
     # carry across a reroute and resolve against the final harness.
-    requested_model_input = model if agent == initial_agent else None
     model_routing = resolve_dispatch_model(
         agent,
         task,
@@ -5806,6 +5832,18 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             return {"passed": False, "status": "blocked", "coordination_reason": "queued",
                     "reason": "Coordination queued: ledger unavailable"}
         raise
+
+    if gateway_resolution is not None:
+        from synlynk.models import get_dispatch_catalog_model
+
+        model_routing["gateway_resolution"] = gateway_resolution
+        model_routing["gateway_model_metadata"] = get_dispatch_catalog_model(
+            dconn, agent, gateway_resolution.profile_name, model,
+        )
+        if owns_dconn and dconn is not None:
+            dconn.close()
+        # The child environment and release gate are subsequent T19 tasks.
+        raise RuntimeError("Gateway dispatch unavailable: launch_gate_closed.")
 
     # Local models have already been validated against the authoritative
     # local policy and authenticated live oMLX inventory above. The global
@@ -6052,8 +6090,6 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         flags += ["--model", model]
     if effort:
         flags += ["--effort", effort]
-    load_config = _pkg("load_config")
-    cfg = load_config() if load_config else {}
     role_list = (cfg.get("roles", {}) or {}).get(agent, [])
     import inspect as _inspect
     if task_type == "review":
