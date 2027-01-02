@@ -184,3 +184,94 @@ def test_restore_preserves_wal_over_existing_database(tmp_path):
     with closing(sqlite3.connect(db)) as conn:
         assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
         assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2
+
+
+def _make_8k_wal_db(path: Path, stories: int = 2) -> None:
+    if path.exists():
+        path.unlink()
+    for suffix in ("-wal", "-shm", "-journal"):
+        sidecar = Path(f"{path}{suffix}")
+        if sidecar.exists():
+            sidecar.unlink()
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA page_size=8192")
+        conn.execute("VACUUM")
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY, title TEXT)")
+        for i in range(stories):
+            conn.execute(
+                "INSERT INTO stories (story_id, title) VALUES (?, ?)",
+                (f"s-{i}", f"story {i}"),
+            )
+        conn.commit()
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 8192
+
+
+def test_restore_reapplies_large_page_wal_snapshot(tmp_path):
+    target = _make_target(tmp_path)
+    db = target / ".synlynk" / "state.db"
+    _make_8k_wal_db(db)
+    backup_dir = tmp_path / "backups"
+    create_backup(target, backup_dir)
+
+    # Case 1: restore to a missing database.
+    db.unlink()
+    restore_backup(backup_dir, target, apply=True)
+    with closing(
+        sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True)
+    ) as conn:
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 8192
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2
+
+    # Case 2: restore over an existing 4096-byte-page database.
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA page_size=4096")
+        conn.execute("VACUUM")
+        conn.execute("DELETE FROM stories")
+        conn.commit()
+    restore_backup(backup_dir, target, apply=True)
+    with closing(
+        sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True)
+    ) as conn:
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 8192
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2
+
+
+def test_inventory_quiescent_wal_writes_nothing(tmp_path):
+    target = _make_target(tmp_path)
+    db = target / ".synlynk" / "state.db"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    for suffix in ("-wal", "-shm"):
+        assert not Path(f"{db}{suffix}").exists()
+    before = db.read_bytes()
+    before_tree = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+
+    snap = collect_snapshot(target)
+
+    assert db.read_bytes() == before
+    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == before_tree
+    assert snap["state"][0]["row_counts"]["stories"] == 2
+
+
+def test_inventory_live_wal_sees_committed_frames(tmp_path):
+    target = _make_target(tmp_path)
+    db = target / ".synlynk" / "state.db"
+    writer = sqlite3.connect(db, timeout=30.0)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute(
+            "INSERT INTO stories (story_id, title) VALUES ('s-live', 'live')"
+        )
+        writer.commit()
+        assert Path(f"{db}-wal").is_file()
+
+        snap = collect_snapshot(target)
+
+        assert snap["state"][0]["row_counts"]["stories"] == 3
+    finally:
+        writer.close()

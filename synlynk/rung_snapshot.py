@@ -87,9 +87,25 @@ def _row_counts(conn: sqlite3.Connection) -> dict[str, int]:
     return counts
 
 
+def _connect_source_ro(path: Path, timeout: float = 5.0) -> sqlite3.Connection:
+    """Open a read-only connection that never creates WAL sidecars.
+
+    ``mode=ro`` alone still lets SQLite create ``-wal``/``-shm`` next to a
+    quiescent WAL database. When no ``-wal`` file exists there are no
+    committed frames to miss, so open immutable; when one exists, open
+    normally so committed WAL frames stay visible.
+    """
+    resolved = path.resolve()
+    if not Path(f"{resolved}-wal").exists():
+        return sqlite3.connect(
+            f"file:{resolved}?mode=ro&immutable=1", uri=True, timeout=timeout
+        )
+    return sqlite3.connect(f"file:{resolved}?mode=ro", uri=True, timeout=timeout)
+
+
 def _describe_state_db(path: Path) -> dict:
     """Describe one state.db over a read-only connection; never writes."""
-    conn = sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True, timeout=5.0)
+    conn = _connect_source_ro(path)
     try:
         integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
         user_version = conn.execute("PRAGMA user_version").fetchone()[0]
@@ -140,7 +156,7 @@ def _inflight(target: Path) -> dict:
         db = target / rel
         if db.is_file():
             try:
-                conn = sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True, timeout=5.0)
+                conn = _connect_source_ro(db)
                 try:
                     tables = {
                         row[0]
@@ -224,16 +240,17 @@ def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") 
         dest.parent.mkdir(parents=True, exist_ok=True)
         metadata = {}
         if source.suffix == ".db":
-            src_conn = sqlite3.connect(
-                f"file:{source.resolve()}?mode=ro", uri=True, timeout=30.0
-            )
+            src_conn = _connect_source_ro(source, timeout=30.0)
             dst_conn = sqlite3.connect(str(dest), timeout=30.0)
             try:
-                metadata["journal_mode"] = src_conn.execute(
-                    "PRAGMA journal_mode"
-                ).fetchone()[0]
                 src_conn.backup(dst_conn)
                 dst_conn.commit()
+                # Read the mode back from the backup copy: the backup
+                # preserves the source's persistent journal mode, while an
+                # immutable source connection always reports "delete".
+                metadata["journal_mode"] = dst_conn.execute(
+                    "PRAGMA journal_mode"
+                ).fetchone()[0]
                 integrity = dst_conn.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
                     raise sqlite3.DatabaseError(
@@ -354,20 +371,25 @@ def restore_backup(
                 dst_conn = existing.get(dest)
                 if dst_conn is None:
                     dst_conn = connections.enter_context(closing(sqlite3.connect(dest)))
-                with closing(sqlite3.connect(
-                    source.as_uri() + "?mode=ro", uri=True, timeout=30.0
-                )) as src_conn:
+                with closing(
+                    _connect_source_ro(source, timeout=30.0)
+                ) as src_conn:
                     mode = entry.get("journal_mode")
                     if mode is None:
                         mode = src_conn.execute("PRAGMA journal_mode").fetchone()[0]
                     if mode not in {"delete", "wal", "truncate", "persist", "memory", "off"}:
                         raise ValueError(f"unsupported SQLite journal mode: {mode}")
+                    # Copy before enabling WAL: setting the journal mode first
+                    # pins the destination page size, which breaks restores
+                    # from snapshots with a different page size.
+                    src_conn.backup(dst_conn)
+                    dst_conn.commit()
                     actual_mode = dst_conn.execute(
                         f"PRAGMA journal_mode={mode}"
                     ).fetchone()[0]
                     if actual_mode != mode:
                         raise sqlite3.OperationalError(f"could not set journal mode on {dest}")
-                    src_conn.backup(dst_conn)
+                    dst_conn.commit()
                 if dst_conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError(f"restore failed integrity_check: {dest}")
             else:
