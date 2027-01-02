@@ -2612,7 +2612,12 @@ def _apply_stage0_explore_bonus(conn, candidates: list, discipline: str, phase: 
     return sorted(result, key=lambda c: c[1], reverse=True)
 
 
-def _best_agent_for_story(story_id: str, required_capabilities: Optional[set] = None) -> Optional[str]:
+def _best_agent_for_story(
+    story_id: str,
+    required_capabilities: Optional[set] = None,
+    *,
+    read_only: bool = False,
+) -> Optional[str]:
     """3-stage routing: capability score → quota headroom → cost.
 
     Stage 1 (capability, #139): rank agents by weighted capability score for
@@ -2623,11 +2628,25 @@ def _best_agent_for_story(story_id: str, required_capabilities: Optional[set] = 
     Stage 3 (cost, #140): among remaining, if top scores are within
     _pkg("_CAPABILITY_COST_TIE_GAP"), pick the cheaper model; else highest capability.
 
+    When ``read_only=True``, opens the ledger read-only and skips telemetry
+    quota refreshes so preview paths never mutate or commit to state.db.
+
     Returns None on cold start (no capability data).
     """
     if not story_id:
         return None
-    conn = _pkg("_get_db")()
+    get_db = _pkg("_get_db")
+    should_close = True
+    if read_only:
+        try:
+            conn = get_db(read_only=True)
+        except TypeError:
+            conn = get_db()
+            should_close = False
+        except (sqlite3.OperationalError, FileNotFoundError):
+            return None
+    else:
+        conn = get_db()
     try:
         story = conn.execute(
             "SELECT discipline, org_domain, industry, phase, estimated_tokens "
@@ -2645,16 +2664,17 @@ def _best_agent_for_story(story_id: str, required_capabilities: Optional[set] = 
         if not candidates:
             return None
 
-        # #291: keep harness_quotas rows current from telemetry before stage-2 gate
-        # so routing sees non-zero used_tokens when exec history exists.
-        refresh_quotas = _pkg("_refresh_agent_quotas_from_telemetry") or _pkg(
-            "refresh_agent_quotas_from_telemetry"
-        )
-        if refresh_quotas:
-            try:
-                refresh_quotas(conn=conn)
-            except Exception:
-                pass  # degraded: empty/stale rows handled by stage-2 below
+        if not read_only:
+            # #291: keep harness_quotas rows current from telemetry before stage-2 gate
+            # so routing sees non-zero used_tokens when exec history exists.
+            refresh_quotas = _pkg("_refresh_agent_quotas_from_telemetry") or _pkg(
+                "refresh_agent_quotas_from_telemetry"
+            )
+            if refresh_quotas:
+                try:
+                    refresh_quotas(conn=conn)
+                except Exception:
+                    pass  # degraded: empty/stale rows handled by stage-2 below
 
         # Stage 2 — quota headroom gate
         gated = []  # (agent, score, model, quota_status)
@@ -2704,7 +2724,8 @@ def _best_agent_for_story(story_id: str, required_capabilities: Optional[set] = 
         )
         return best[0]
     finally:
-        conn.close()
+        if should_close:
+            conn.close()
 
 def _reconciliation_persistence_warning(job: dict, operation: str, exc: Exception, sentinel_path: str) -> None:
     """Surface best-effort persistence failures without stopping reconciliation."""
