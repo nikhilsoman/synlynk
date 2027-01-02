@@ -280,6 +280,22 @@ def ensure_registered_product(
         return entry
 
 
+def maybe_register_fresh_init_product(root: Path, slug: str, path: Path) -> None:
+    """Enroll a fresh-init database when this checkout is its canonical repo."""
+    # Enroll only new databases. Existing unregistered ledgers require
+    # explicit recovery, even when this checkout has no workspace config.
+    if (
+        Path.cwd() == root.resolve()
+        and (root / ".git").is_dir()
+        and not path.exists()
+        and registered_canonical_path(slug) is None
+    ):
+        ensure_registered_product(
+            slug, path, product_identity(slug, str(root)),
+            repo_path=root, allow_temp=True,
+        )
+
+
 def update_registered_product(slug: str, **updates: object) -> dict:
     """Atomically update an existing product registry entry."""
     registry = registry_path()

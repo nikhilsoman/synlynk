@@ -3941,25 +3941,10 @@ def init(force: bool = False, agents: list = None,
 
     if not synlynk_exists and not _IS_TESTING and not os.environ.get("SYNLYNK_STATE_DB_PATH"):
         from synlynk.product_store import identity_slug_from_config, state_db_path
-        from synlynk.state_registry import (
-            ensure_registered_product, product_identity, registered_canonical_path,
-        )
-
-        root = Path(_project_root())
-        slug = identity_slug_from_config(root)
-        path = state_db_path(slug)
-        # Enroll only new databases. Existing unregistered ledgers require
-        # explicit recovery, even when this checkout has no workspace config.
-        if (
-            Path.cwd() == root.resolve()
-            and (root / ".git").is_dir()
-            and not path.exists()
-            and registered_canonical_path(slug) is None
-        ):
-            ensure_registered_product(
-                slug, path, product_identity(slug, str(root)),
-                repo_path=root, allow_temp=True,
-            )
+        from synlynk.state_registry import maybe_register_fresh_init_product
+        _fresh_root = Path(_project_root())
+        _fresh_slug = identity_slug_from_config(_fresh_root)
+        maybe_register_fresh_init_product(_fresh_root, _fresh_slug, state_db_path(_fresh_slug))
 
     with closing(_get_db()) as conn:
         _seed_capability_ledger_from_baseline(conn)
