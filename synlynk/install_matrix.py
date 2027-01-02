@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -209,6 +210,65 @@ def _blocked_tail(stages: list[StageResult], from_index: int) -> list[StageResul
     return out
 
 
+_PIP_WHEEL_RE = re.compile(r"^pip-(\d+(?:\.\d+)*)(?:[-+.]|$)")
+_PIPX_BOOTSTRAP_PKG_RE = re.compile(
+    r"\b(?:pip|wheel|setuptools|packaging|userpath|platformdirs|argcomplete)\b"
+)
+_PIPX_OFFLINE_MARKERS = (
+    "failed to upgrade shared libraries",
+    "no module named 'pipx'",
+    'no module named "pipx"',
+    "no module named 'ensurepip'",
+    "ensurepip is not available",
+    "temporary failure in name resolution",
+    "nameresolutionerror",
+    "newconnectionerror",
+    "maxretryerror",
+    "failed to establish a new connection",
+    "could not resolve host",
+    "network is unreachable",
+)
+
+
+def _parse_pip_wheel_version(filename: str) -> tuple[int, ...] | None:
+    """Return numeric version tuple from a ``pip-*.whl`` filename, or None."""
+    match = _PIP_WHEEL_RE.match(filename)
+    if not match:
+        return None
+    return tuple(int(part) for part in match.group(1).split("."))
+
+
+def _check_pipx_offline_prereqs(wheelhouse: Path | None) -> str | None:
+    """Return a skip reason when an offline wheelhouse cannot satisfy pipx bootstrap."""
+    if wheelhouse is None or not wheelhouse.is_dir():
+        return None
+    pip_versions = [
+        ver
+        for whl in wheelhouse.glob("pip-*.whl")
+        if (ver := _parse_pip_wheel_version(whl.name)) is not None
+    ]
+    if pip_versions and max(pip_versions) < (23, 1):
+        return (
+            "pipx offline install skipped: offline wheelhouse lacks pip>=23.1 "
+            "and network is unavailable"
+        )
+    return None
+
+
+def _pipx_offline_skip_reason(proc: subprocess.CompletedProcess) -> str | None:
+    """Return a sanitized skip reason if *proc* failed due to offline pipx bootstrap."""
+    combined = f"{proc.stdout or ''}\n{proc.stderr or ''}".lower()
+    if any(marker in combined for marker in _PIPX_OFFLINE_MARKERS):
+        return "pipx offline install skipped: pipx bootstrap or network unavailable"
+    for line in combined.splitlines():
+        if (
+            "could not find a version that satisfies the requirement" in line
+            or "no matching distribution found for" in line
+        ) and _PIPX_BOOTSTRAP_PKG_RE.search(line):
+            return "pipx offline install skipped: pipx bootstrap wheels or network unavailable"
+    return None
+
+
 def _run_stage_command(
     runner: Callable[..., subprocess.CompletedProcess],
     cmd: list[str],
@@ -282,6 +342,21 @@ def run_matrix_cell(
             stages=_blocked_tail(stages, 1),
         )
 
+    if method == "installer_pipx":
+        skip_reason = _check_pipx_offline_prereqs(wheelhouse)
+        if skip_reason:
+            stages = [StageResult("install", "skipped", None, skip_reason)]
+            return CellResult(
+                cell=cell_name,
+                method=method,
+                repo_kind=repo_kind,
+                status="skipped",
+                candidate_version=candidate_version,
+                failed_stage="install",
+                reason=skip_reason,
+                stages=_blocked_tail(stages, 1),
+            )
+
     if method == "manual_pip":
         expected_bin_dir = cell_root / "manual_venv" / "bin"
     else:
@@ -292,13 +367,22 @@ def run_matrix_cell(
         "SYNLYNK_INSTALL_SPEC": install_spec,
         "SYNLYNK_HOME": str(home_dir / ".synlynk"),
         "XDG_BIN_HOME": str(expected_bin_dir),
+        "XDG_DATA_HOME": str(home_dir / ".local" / "share"),
+        "XDG_CONFIG_HOME": str(home_dir / ".config"),
+        "XDG_CACHE_HOME": str(home_dir / ".cache"),
         "UV_TOOL_DIR": str(home_dir / "uv_tools"),
         "UV_TOOL_BIN_DIR": str(expected_bin_dir),
         "UV_CACHE_DIR": str(home_dir / "uv_cache"),
         "UV_PYTHON": sys.executable,
         "PIPX_HOME": str(home_dir / "pipx"),
         "PIPX_BIN_DIR": str(expected_bin_dir),
+        "PIPX_SHARED_LIBS": str(home_dir / "pipx" / "shared"),
+        "PIPX_MAN_DIR": str(home_dir / ".local" / "share" / "man"),
         "PIPX_DEFAULT_PYTHON": sys.executable,
+        "PIPX_DEFAULT_BACKEND": "pip",
+        "PIPX_USE_EMOJI": "0",
+        "PIP_CONFIG_FILE": os.devnull,
+        "PIP_CACHE_DIR": str(home_dir / ".cache" / "pip"),
     }
     if wheelhouse is not None:
         install_extra["PIP_FIND_LINKS"] = str(wheelhouse)
@@ -347,6 +431,20 @@ def run_matrix_cell(
         timeout=stage_timeout,
     )
     if inst_err or inst_proc is None or inst_proc.returncode != 0:
+        if method == "installer_pipx" and inst_proc is not None and not inst_err:
+            skip_reason = _pipx_offline_skip_reason(inst_proc)
+            if skip_reason:
+                stages.append(StageResult("install", "skipped", inst_proc.returncode, skip_reason))
+                return CellResult(
+                    cell=cell_name,
+                    method=method,
+                    repo_kind=repo_kind,
+                    status="skipped",
+                    candidate_version=candidate_version,
+                    failed_stage="install",
+                    reason=skip_reason,
+                    stages=_blocked_tail(stages, 1),
+                )
         code = inst_proc.returncode if inst_proc is not None else None
         reason = inst_err or f"installer failed (exit {code})"
         stages.append(StageResult("install", "failed", code, reason))

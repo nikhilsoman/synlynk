@@ -67,6 +67,8 @@ def test_clean_install_matrix_cell(tmp_path, staged_artifacts, method, repo_kind
         wheelhouse=staged_artifacts["wheelhouse"],
         installer_sh=REPO_ROOT / "install.sh",
     )
+    if method == "installer_pipx" and result.status == "skipped":
+        pytest.skip(result.reason)
 
     assert result.status == "passed", f"{result.cell} failed at {result.failed_stage}: {result.reason}"
     assert result.candidate_version == CANDIDATE_VERSION
@@ -197,6 +199,215 @@ def test_unavailable_installer_records_skipped_cell_and_blocks_stages(tmp_path, 
     assert stages["install"].status == "skipped"
     for blocked in ("resolve", "version", "init", "doctor", "start"):
         assert stages[blocked].status == "blocked"
+
+
+def test_pipx_insufficient_offline_wheelhouse_records_skipped_cell(tmp_path, staged_artifacts, monkeypatch):
+    """When offline wheelhouse lacks pip>=23.1, installer_pipx skips cleanly with a clear reason."""
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_pipx = fake_bin / "pipx"
+    fake_pipx.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    fake_pipx.chmod(0o755)
+
+    orig_which = shutil.which
+    monkeypatch.setattr(
+        "synlynk.install_matrix.shutil.which",
+        lambda name, path=None: str(fake_pipx) if name == "pipx" and path is None else orig_which(name, path=path),
+    )
+
+    wheelhouse = tmp_path / "wheelhouse_old_pip"
+    wheelhouse.mkdir()
+    shutil.copy2(staged_artifacts["wheel"], wheelhouse / staged_artifacts["wheel"].name)
+    (wheelhouse / "pip-23.0.1-py3-none-any.whl").write_bytes(b"")
+
+    cell_root = tmp_path / "skipped-pipx-wheelhouse-cell"
+    result = run_matrix_cell(
+        method="installer_pipx",
+        repo_kind="greenfield",
+        cell_root=cell_root,
+        install_spec=str(wheelhouse / staged_artifacts["wheel"].name),
+        candidate_version=CANDIDATE_VERSION,
+        wheelhouse=wheelhouse,
+        installer_sh=REPO_ROOT / "install.sh",
+    )
+
+    assert result.status == "skipped"
+    assert result.failed_stage == "install"
+    assert "pip" in result.reason.lower()
+    assert "offline" in result.reason.lower() or "network" in result.reason.lower()
+    stages = {s.stage: s for s in result.stages}
+    assert stages["install"].status == "skipped"
+    for blocked in ("resolve", "version", "init", "doctor", "start"):
+        assert stages[blocked].status == "blocked"
+
+
+def test_pipx_offline_bootstrap_failure_records_skipped_cell(tmp_path, staged_artifacts, monkeypatch):
+    """When pipx cannot bootstrap shared libs offline, record skipped instead of failing CI."""
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_pipx = fake_bin / "pipx"
+    fake_pipx.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_pipx.chmod(0o755)
+
+    orig_which = shutil.which
+    monkeypatch.setattr(
+        "synlynk.install_matrix.shutil.which",
+        lambda name, path=None: str(fake_pipx) if name == "pipx" and path is None else orig_which(name, path=path),
+    )
+
+    wheelhouse = tmp_path / "wheelhouse_pip24"
+    wheelhouse.mkdir()
+    shutil.copy2(staged_artifacts["wheel"], wheelhouse / staged_artifacts["wheel"].name)
+    (wheelhouse / "pip-24.3.1-py3-none-any.whl").write_bytes(b"")
+
+    def fail_pipx_shared_libs(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="ERROR: No matching distribution found for wheel\npipx >(upgrade:207): Failed to upgrade shared libraries\n",
+        )
+
+    cell_root = tmp_path / "skipped-pipx-bootstrap-cell"
+    result = run_matrix_cell(
+        method="installer_pipx",
+        repo_kind="brownfield",
+        cell_root=cell_root,
+        install_spec=str(wheelhouse / staged_artifacts["wheel"].name),
+        candidate_version=CANDIDATE_VERSION,
+        wheelhouse=wheelhouse,
+        installer_sh=REPO_ROOT / "install.sh",
+        command_runner=fail_pipx_shared_libs,
+    )
+
+    assert result.status == "skipped"
+    assert result.failed_stage == "install"
+    assert "pipx" in result.reason.lower()
+    stages = {s.stage: s for s in result.stages}
+    assert stages["install"].status == "skipped"
+    for blocked in ("resolve", "version", "init", "doctor", "start"):
+        assert stages[blocked].status == "blocked"
+
+
+def test_pipx_real_install_failure_still_fails_cell(tmp_path, staged_artifacts, monkeypatch):
+    """Non-bootstrap install failures in installer_pipx must still fail the cell."""
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_pipx = fake_bin / "pipx"
+    fake_pipx.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_pipx.chmod(0o755)
+
+    orig_which = shutil.which
+    monkeypatch.setattr(
+        "synlynk.install_matrix.shutil.which",
+        lambda name, path=None: str(fake_pipx) if name == "pipx" and path is None else orig_which(name, path=path),
+    )
+
+    wheelhouse = tmp_path / "wheelhouse_pip24"
+    wheelhouse.mkdir()
+    shutil.copy2(staged_artifacts["wheel"], wheelhouse / staged_artifacts["wheel"].name)
+    (wheelhouse / "pip-24.3.1-py3-none-any.whl").write_bytes(b"")
+
+    def fail_synlynk_wheel(cmd, **kwargs):
+        return subprocess.CompletedProcess(
+            cmd,
+            1,
+            stdout="",
+            stderr="ERROR: synlynk-0.0.0-py3-none-any.whl is not a supported wheel on this platform.\n",
+        )
+
+    cell_root = tmp_path / "failed-pipx-real-cell"
+    result = run_matrix_cell(
+        method="installer_pipx",
+        repo_kind="greenfield",
+        cell_root=cell_root,
+        install_spec=str(wheelhouse / staged_artifacts["wheel"].name),
+        candidate_version=CANDIDATE_VERSION,
+        wheelhouse=wheelhouse,
+        installer_sh=REPO_ROOT / "install.sh",
+        command_runner=fail_synlynk_wheel,
+    )
+
+    assert result.status == "failed"
+    assert result.failed_stage == "install"
+
+
+def test_pipx_cell_hermetic_env_isolation(tmp_path, staged_artifacts, monkeypatch):
+    """installer_pipx isolates PIPX/XDG/PIP state inside cell_root and excludes uv."""
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_pipx = fake_bin / "pipx"
+    fake_pipx.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    fake_pipx.chmod(0o755)
+
+    orig_which = shutil.which
+    monkeypatch.setattr(
+        "synlynk.install_matrix.shutil.which",
+        lambda name, path=None: str(fake_pipx) if name == "pipx" and path is None else orig_which(name, path=path),
+    )
+
+    wheelhouse = tmp_path / "wheelhouse_pip24"
+    wheelhouse.mkdir()
+    shutil.copy2(staged_artifacts["wheel"], wheelhouse / staged_artifacts["wheel"].name)
+    (wheelhouse / "pip-24.3.1-py3-none-any.whl").write_bytes(b"")
+
+    captured_env = {}
+
+    def capture_install(cmd, **kwargs):
+        if cmd[:2] == ["/bin/sh", str(REPO_ROOT / "install.sh")]:
+            captured_env.update(kwargs["env"])
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="simulated stop")
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    cell_root = tmp_path / "hermetic-pipx-cell"
+    run_matrix_cell(
+        method="installer_pipx",
+        repo_kind="greenfield",
+        cell_root=cell_root,
+        install_spec=str(wheelhouse / staged_artifacts["wheel"].name),
+        candidate_version=CANDIDATE_VERSION,
+        wheelhouse=wheelhouse,
+        installer_sh=REPO_ROOT / "install.sh",
+        command_runner=capture_install,
+    )
+
+    home_dir = (cell_root / "home").resolve()
+    for key in ("PIPX_HOME", "PIPX_BIN_DIR", "PIPX_SHARED_LIBS", "PIPX_MAN_DIR", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+        assert key in captured_env, f"missing {key} in pipx install env"
+        assert Path(captured_env[key]).resolve().is_relative_to(home_dir), f"{key} escaped cell home"
+    assert captured_env["PIPX_DEFAULT_BACKEND"] == "pip"
+    assert captured_env["PIP_NO_INDEX"] == "1"
+    assert captured_env["PIP_CONFIG_FILE"] == os.devnull
+    assert not (cell_root / "tools_bin" / "uv").exists()
+
+
+def test_non_pipx_cells_do_not_skip_on_bootstrap_errors(tmp_path, staged_artifacts):
+    """Non-pipx cells must still fail rather than skip on wheel/dependency errors."""
+    cell_root = tmp_path / "non-pipx-fail-cell"
+
+    def fail_bootstrap(cmd, **kwargs):
+        if any("pip" in str(part) for part in cmd) or cmd[:2] == ["/bin/sh", str(REPO_ROOT / "install.sh")]:
+            return subprocess.CompletedProcess(
+                cmd,
+                1,
+                stdout="",
+                stderr="ERROR: No matching distribution found for wheel\n",
+            )
+        return subprocess.run(cmd, **kwargs)
+
+    for method in ("installer_stdlib_venv", "manual_pip"):
+        result = run_matrix_cell(
+            method=method,
+            repo_kind="greenfield",
+            cell_root=cell_root / method,
+            install_spec=str(staged_artifacts["wheel"]),
+            candidate_version=CANDIDATE_VERSION,
+            wheelhouse=staged_artifacts["wheelhouse"],
+            installer_sh=REPO_ROOT / "install.sh",
+            command_runner=fail_bootstrap,
+        )
+        assert result.status == "failed"
+        assert result.failed_stage == "install"
 
 
 def test_declining_start_leaves_fixture_workspace_unchanged(tmp_path, staged_artifacts):
