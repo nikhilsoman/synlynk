@@ -191,6 +191,23 @@ def test_scorecard_never_echoes_raw_agent_keys():
     assert "dispatch/grok/job-0003" not in text
 
 
+def test_scorecard_discards_invalid_timestamps_and_normalizes_latest():
+    rows = [
+        _row("codex", 8.0, 1, 0, 0, 0.9, "synthetic-private-marker"),
+        _row("codex", 8.5, 1, 0, 0, 0.9, "2027-01-01 00:00:04"),
+        _row("codex", 9.0, 1, 0, 0, 0.9, "2027-01-01T05:30:06+05:30"),
+        _row("codex", 8.0, 1, 0, 0, 0.9, "2027-01-01T00:00:05Z"),
+        _row("claude", 9.0, 1, 0, 0, 1.0, "synthetic-private-marker"),
+        _row("claude", 8.5, 1, 0, 0, 1.0, ""),
+        _row("claude", 8.0, 1, 0, 0, 1.0, None),
+    ]
+    view = viz_data.scorecard_view(rows, status_agents=["codex", "claude"])
+    by_harness = {r["harness"]: r for r in view["rows"]}
+    assert by_harness["codex"]["last_sample"] == "2027-01-01T00:00:06Z"
+    assert by_harness["claude"]["last_sample"] is None
+    assert "synthetic-private-marker" not in json.dumps(view)
+
+
 # --- data-boundary scan -------------------------------------------------------------
 
 
@@ -271,7 +288,7 @@ def workspace_scorecard_env(tmp_path, monkeypatch):
     alpha_repo.mkdir()
     alpha_db = tmp_path / "alpha.db"
     alpha_rows = [
-        _row("codex", 8.0, 1, 2, 0, 0.80, "2027-01-02T01:00:01Z"),
+        _row("codex", 8.0, 1, 2, 0, 0.80, "synthetic-private-marker"),
         _row("dispatch/codex/job-alpha-0001", 8.5, 2, 1, 1, 0.90, "2027-01-02T01:00:02Z"),
         _row("codex:review", 9.0, 2, 0, 1, 1.00, "2027-01-02T01:00:03Z"),
         _row("dispatch/codex/job-alpha-0002", 8.5, 3, 2, 0, None, "2027-01-02T01:00:04Z"),
@@ -288,7 +305,7 @@ def workspace_scorecard_env(tmp_path, monkeypatch):
         _row("grok-review", 8.0, 2, 0, 1, None, "2027-01-02T02:00:03Z"),
         _row("dispatch/grok/job-beta-0002", 7.5, 1, 0, 1, 0.80, "2027-01-02T02:00:04Z"),
         _row("grok", 8.0, 2, 0, 1, 0.90, "2027-01-02T02:00:05Z"),
-        _row("claude-sonnet", 9.0, 1, 0, 1, 1.00, "2027-01-02T02:00:06Z"),
+        _row("claude-sonnet", 9.0, 1, 0, 1, 1.00, "synthetic-private-marker"),
         _row("claude", 8.0, 2, 0, 0, 0.90, "2027-01-02T02:00:07Z"),
     ]
     _create_workspace_db(beta_db, beta_rows)
@@ -354,6 +371,7 @@ def test_scorecard_routes_render_selected_workspace_and_strip_raw_identifiers(
         "ws-beta",
         "example.invalid",
         "synthetic-secret",
+        "synthetic-private-marker",
     )
 
     for handler_cls in (VizorHandler, build_workspace_routing_handler()):
@@ -410,6 +428,7 @@ def test_scorecard_routes_render_selected_workspace_and_strip_raw_identifiers(
         assert claude_row["quality_median"] is None
         assert claude_row["dispatch_rework"] == 0
         assert claude_row["micro_rework"] == 1
+        assert claude_row["last_sample"] == "2027-01-02T02:00:07Z"
         _assert_boundary_clean(beta_json)
         for token in raw_tokens:
             assert token not in beta_json

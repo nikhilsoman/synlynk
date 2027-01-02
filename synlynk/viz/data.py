@@ -71,7 +71,12 @@ def _pilot_number(value):
 def _pilot_timestamp(value):
     try:
         if isinstance(value, str):
-            stamp = datetime.fromisoformat(value)
+            text = value.strip()
+            if not text:
+                return None
+            if text.endswith(("Z", "z")):
+                text = text[:-1] + "+00:00"
+            stamp = datetime.fromisoformat(text)
             return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc)
         if _pilot_number(value) is not None:
             return datetime.fromtimestamp(value, timezone.utc)
@@ -1297,7 +1302,9 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
             if sample.get("test_pass_rate") is not None
         ]
         stamps = [
-            str(sample.get("ts")) for sample in samples if sample.get("ts")
+            parsed
+            for sample in samples
+            if (parsed := _pilot_timestamp(sample.get("ts"))) is not None
         ]
         view_rows.append(
             {
@@ -1325,7 +1332,11 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
                 "test_pass_avg": (
                     sum(test_rates) / len(test_rates) if test_rates else None
                 ),
-                "last_sample": max(stamps) if stamps else None,
+                "last_sample": (
+                    max(stamps).astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    if stamps
+                    else None
+                ),
             }
         )
 
