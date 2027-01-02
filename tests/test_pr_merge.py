@@ -73,3 +73,13 @@ def test_other_merge_refusal(gh):
     gh.side_effect = [head(), result(error="PR is part of a stack but is blocked", code=1)]
     assert pr_merge.cmd_pr_merge(12, SHA) == 1
     assert gh.call_count == 2
+
+
+def test_pr_merge_registered_in_taxonomy():
+    from synlynk.cli import build_parser
+    from synlynk.taxonomy import get_entry, iter_leaf_commands
+
+    assert "pr merge" in set(iter_leaf_commands(build_parser()))
+    entry = get_entry("pr merge")
+    assert entry["governs_stage"] == "release"
+    assert entry["maturity_tier"] == 2
