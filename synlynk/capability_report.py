@@ -327,8 +327,13 @@ def cmd_capability_report(
     """Print or apply a task allocation proposal from the canonical state DB."""
     from synlynk import _get_db
 
-    policy = _load_policy(policy_path)
-    min_sample_size = policy["capability_policy"]["min_sample_size"]
+    try:
+        policy = _load_policy(policy_path)
+    except FileNotFoundError:
+        message = "No workspace policy found. Run synlynk init first."
+        print(json.dumps({"message": message}) if as_json else message)
+        return
+    min_sample_size = policy.get("capability_policy", {}).get("min_sample_size", 5)
     current_task_allocation = (
         policy.get("overrides", {}).get("dev_authority", {}).get("task_allocation", {})
     )
@@ -341,6 +346,10 @@ def cmd_capability_report(
 
     summary = summarize_buckets(buckets, min_sample_size)
     proposals = propose_diff(summary, current_task_allocation, min_sample_size)
+
+    if not as_json and not buckets and not skipped_no_mapping:
+        print("No capability data yet. Run synlynk dispatch to collect samples.")
+        return
 
     if apply:
         apply_proposals(proposals, policy_path=policy_path)

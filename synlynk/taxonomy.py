@@ -501,6 +501,7 @@ COMMAND_TAXONOMY = [
      "options": {
          "--story <id>": "Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.",
          "--create-story": "Allow dispatch to create the explicit story ID supplied with `--story`.",
+         "--pass-env NAME": "Pass an allowlisted environment variable to this host job only. Repeat for multiple names.",
      },
      "trigger_phrases": ["let's build X", "can you implement...", "hand this to codex"], "hook_event": None},
     {"command": "backfill-capability-ratings", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",
@@ -633,6 +634,9 @@ COMMAND_TAXONOMY = [
     {"command": "pr check", "governs_stage": "release", "maturity_tier": 2, "prominence": "primary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["is this PR's model version attested"], "hook_event": None},
+    {"command": "pr merge", "governs_stage": "release", "maturity_tier": 2, "prominence": "secondary",
+     "orientation_gateway": False, "audience": "human",
+     "trigger_phrases": ["squash-merge a reviewed PR as QA", "merge stacked PR with head SHA"], "hook_event": None},
     {"command": "provenance attest", "governs_stage": "sustain", "maturity_tier": 2, "prominence": "secondary",
      "orientation_gateway": False, "audience": "human",
      "trigger_phrases": ["attest legacy job provenance", "record a confirmed job task type"], "hook_event": None},

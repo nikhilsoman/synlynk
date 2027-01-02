@@ -537,7 +537,8 @@ def test_doctor_prints_tc5_warning(monkeypatch, tmp_path, isolated_db, capsys):
         "_run_tc5",
         lambda files: {"passed": False, "missing": {"claude": ["## Repo Hygiene"]}},
     )
-    monkeypatch.setattr(synlynk, "load_config", lambda: {"roles": {}})
+    monkeypatch.setattr(synlynk, "load_config", lambda: {"workgroup_agents": ["claude"]})
+    monkeypatch.setattr(synlynk, "resolve_fleet", lambda _: {"claude": {"availability": "configured"}})
     synlynk.cmd_doctor()
     out = capsys.readouterr().out
     assert "cli_entrypoint_health" in out
@@ -1278,7 +1279,8 @@ def test_doctor_wizard_offers_fix_menu_on_tc2_failure(tmp_path, isolated_db, mon
     monkeypatch.setattr(synlynk, "_run_tc3", lambda endpoints: {"passed": True, "unreachable": []})
     monkeypatch.setattr(synlynk, "_run_tc4", lambda agent, db_conn: {"passed": True, "failed_verbs": []})
     monkeypatch.setattr(synlynk, "_run_tc5", lambda files: {"passed": True, "missing": {}})
-    monkeypatch.setattr(synlynk, "load_config", lambda: {"roles": {}})
+    monkeypatch.setattr(synlynk, "load_config", lambda: {"workgroup_agents": ["agy"]})
+    monkeypatch.setattr(synlynk, "resolve_fleet", lambda _: {"agy": {"availability": "configured"}})
 
     synlynk.cmd_doctor()
 
@@ -1330,7 +1332,10 @@ def test_doctor_tc5_fix_uses_targeted_repair(monkeypatch, tmp_path, isolated_db)
         "_run_tc5",
         lambda files: {"passed": False, "missing": {"claude": ["## Repo Hygiene"]}},
     )
-    monkeypatch.setattr(synlynk, "load_config", lambda: {"roles": {"claude": ["pm"]}})
+    monkeypatch.setattr(synlynk, "load_config", lambda: {
+        "roles": {"claude": ["pm"]}, "workgroup_agents": ["claude"]
+    })
+    monkeypatch.setattr(synlynk, "resolve_fleet", lambda _: {"claude": {"availability": "configured"}})
     monkeypatch.setattr(synlynk, "cmd_sync", lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("cmd_sync should not be called")))
     monkeypatch.setattr(synlynk, "_doctor_fix_menu", lambda agent, tc_name, tc: "1")
     called = {}
@@ -8808,10 +8813,10 @@ def test_hc_instruction_files_ok(tmp_path, monkeypatch):
 def test_hc_instruction_files_warn(tmp_path, monkeypatch):
     import synlynk
     monkeypatch.chdir(tmp_path)
-    (tmp_path / "CLAUDE.md").write_text("")  # others missing
+    monkeypatch.setattr(synlynk, "load_config", lambda: {"workgroup_agents": ["codex"]})
     result = synlynk._hc_instruction_files()
     assert result.status == "warn"
-    assert "GEMINI.md" in result.message or "AGENTS.md" in result.message
+    assert result.message == "Missing instruction files: AGENTS.md"
 
 
 def test_hc_version_current_up_to_date(monkeypatch):

@@ -49,6 +49,97 @@ def capture_vizor_intent(payload: dict, conn=None) -> dict:
         context=(payload or {}).get("context"), conn=conn,
     )
 
+def _pilot_page(view, query, workspace):
+    from html import escape
+    from urllib.parse import urlencode
+
+    from synlynk.hud import CYCLES
+    from synlynk.viz import data
+
+    def cell(value):
+        return "&mdash;" if value is None else escape(str(value))
+
+    def link(field, value):
+        if value is None:
+            return cell(value)
+        return f'<a href="jobs.html?{urlencode({field: value})}">{cell(value)}</a>'
+
+    def table(title, headers, rows, empty):
+        if not rows:
+            return f"<section><h2>{title}</h2><p>{empty}</p></section>"
+        headings = "".join(f"<th scope='col'>{cell(label)}</th>" for label in headers)
+        body = "".join("<tr>" + "".join(f"<td>{item}</td>" for item in row) + "</tr>" for row in rows)
+        return f"<section><h2>{title}</h2><table><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table></section>"
+
+    if view == "status":
+        title = "Fleet Status &amp; Resident Lanes"
+        fleet = data.status_view(workspace=workspace)
+        attached, total, mode, sentinels, local, stale = fleet.summary
+        metrics = (("Attached", f"{cell(attached)} / {cell(total)}"), ("Dispatch mode", cell(mode)),
+                   ("Active sentinels", cell(sentinels)), ("Local worktrees", cell(local)),
+                   ("Potentially stale", cell(stale)))
+        content = '<dl class="summary">' + "".join(
+            f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in metrics
+        ) + "</dl>"
+        content += table(
+            "Resident Lane Sessions",
+            ("Lane", "Session", "State", "Access Route", "Harness", "Role", "Heartbeat", "Weekly Spend / Cap"),
+            [(link("lane", lane), *map(cell, (session, state, route, harness, role)),
+              f"{age}s ago" if age is not None else cell(None), f"{cell(spend)} / {cell(cap)}")
+             for lane, session, state, route, harness, role, age, spend, cap in fleet.sessions],
+            "No resident sessions from lane_registry and sessions. Start a resident session with "
+            "<code>synlynk lane run</code> when lane support is available.",
+        )
+        content += table(
+            "Harnesses &amp; GOVERNS Cycle Capability",
+            ("Harness", "Availability", "Tier", "Version", "Attach 24h", "Complete 24h", "Adherence",
+             *(cycle.title() for cycle in CYCLES)),
+            [(link("harness", row[0]), *map(cell, row[1:])) for row in fleet.harnesses],
+            "No harness data from <code>synlynk status --json</code>. "
+            "Run <code>synlynk status --json</code> to check fleet status.",
+        )
+    else:
+        title = "Jobs &amp; Lane Execution"
+        fields = ("lane", "harness", "agent", "status")
+        filters = {name: query.get(name, [""])[0] for name in fields}
+        jobs = data.jobs_view(**filters, workspace=workspace)
+        content = '<form method="get">' + "".join(
+            f'<label>{name.title()} <input name="{name}" value="{cell(data._pilot_label(value) or "")}"></label>'
+            for name, value in filters.items()
+        ) + '<button>Filter</button> <a href="jobs.html">Clear</a></form>'
+        content += table(
+            "Recent Dispatch &amp; Lane Jobs",
+            ("Job ID", "Status", "Lane / Session", "Harness / Role", "Agent", "Type / Purpose",
+             "Story", "Enqueued → Completed", "Exit", "Handoffs"),
+            [(cell(job), link("status", status), f'{link("lane", lane)}<br>{cell(session)}',
+              f'{link("harness", harness)} / {cell(role)}', link("agent", agent),
+              f"{cell(kind)} / {cell(purpose)}", cell(story),
+              f"{cell(enqueued)} → {cell(completed)}", cell(exit_code), cell(handoffs))
+             for job, status, lane, session, harness, role, agent, kind, purpose, story,
+             enqueued, completed, exit_code, handoffs in jobs.rows],
+            "No jobs match these filters." if jobs.has_jobs else
+            "No jobs in daemon_jobs. Queue a job with <code>synlynk dispatch</code>.",
+        )
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} · Vizor</title>
+<style>
+body {{ margin:0;background:#f6f8fa;color:#1f2328;font:14px/1.5 system-ui,sans-serif }}
+nav,section,form,dl div {{ background:white;border:1px solid #d8dee4;padding:1rem }}
+nav {{ display:flex;gap:1.5rem }}
+main {{ max-width:1440px;margin:auto;padding:1.5rem }}
+a {{ color:#087462 }} section,dl div,form {{ border-radius:8px }}
+section {{ margin:1rem 0;overflow:auto }} h2 {{ margin-top:0;font-size:1rem }}
+.summary,form {{ display:flex;gap:1rem;flex-wrap:wrap }} dd {{ margin:0;font-size:1.35rem }}
+table {{ width:100%;border-collapse:collapse;text-align:left }}
+th,td {{ padding:.6rem;border-bottom:1px solid #eaeef2;white-space:nowrap }}
+th {{ background:#f1f5f9 }}
+</style>
+<nav aria-label="Vizor"><strong>synlynk Vizor</strong>
+<a href="status.html">Status</a><a href="jobs.html">Jobs</a></nav>
+<main><h1>{title}</h1>{content}</main></html>"""
+
+
 class VizorHandler(http.server.SimpleHTTPRequestHandler):
     """Serves viz-cache/ and handles Vizor POST routes."""
 
@@ -72,12 +163,32 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
     def _authorize_write(self) -> bool:
         from synlynk.local_http_auth import authorize_local_request
 
+        if self._studio_browser_write():
+            return True
         ok, code, message = authorize_local_request(self.headers)
         if ok:
             return True
         self._drain_body()
         self.send_error(code, message)
         return False
+
+    def _studio_origin(self) -> str:
+        port = self.server.server_port
+        host = self.headers.get("Host", "")
+        if host not in (f"127.0.0.1:{port}", f"localhost:{port}"):
+            return ""
+        return f"http://{host}"
+
+    def _studio_browser_write(self) -> bool:
+        path = self.path.split("?", 1)[0]
+        if not re.fullmatch(r"/(?:w/[a-zA-Z0-9_-]+/)?roles/(?:create|charter/update)", path):
+            return False
+        origin = self._studio_origin()
+        return bool(
+            origin and self.headers.get("Origin") == origin
+            and self.headers.get("Sec-Fetch-Site") == "same-origin"
+            and self.headers.get("X-Vizor-Studio") == "1"
+        )
 
     def _send_json_ok(self, payload: dict):
         self.send_response(200)
@@ -130,6 +241,63 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
 
         parsed = urlparse(self.path)
         path = parsed.path
+        if path in ("/roles.html", "/roles/status"):
+            from secrets import token_urlsafe
+            from synlynk.product_store import identity_slug_from_config
+            from synlynk.viz.onboarding import GITHUB_WEB_BASE, ROLE_SLUG, studio_app_handoff
+            from synlynk.viz.roles import studio_page, studio_roles
+
+            roles = studio_roles(getattr(self, "_workspace_repo_path", "."), include_editor=path == "/roles.html")
+            if path == "/roles/status":
+                self._send_json_ok({"roles": [
+                    {key: value for key, value in row.items() if key != "app_slug"}
+                    for row in roles
+                ]})
+                return
+            requested = parse_qs(parsed.query).get("role", [""])[0]
+            selected = next((row for row in roles if row["role"] == requested), roles[0] if roles else None)
+            state = token_urlsafe(24)
+            repo = getattr(self, "_workspace_repo_path", ".")
+            scope = getattr(self, "_studio_scope", "")
+            workspace = getattr(self.server, "studio_slug", None) or identity_slug_from_config(repo)
+            workspace = workspace if ROLE_SLUG.fullmatch(workspace or "") else "workspace"
+            port = self.server.server_port
+            handoff = (
+                studio_app_handoff(
+                    selected["role"], selected["app_status"], selected["app_slug"],
+                    workspace, self._studio_origin() or f"http://127.0.0.1:{port}", state,
+                    getattr(self.server, "github_web_base", GITHUB_WEB_BASE), scope,
+                )
+                if selected else "<p>No roles configured. Run <code>synlynk agent init</code>.</p>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if selected:
+                self.send_header("Set-Cookie", f"vizor_manifest={scope}.{selected['role']}.{state}; "
+                                 "Path=/auth/callback; Max-Age=900; HttpOnly; SameSite=Lax")
+            self.end_headers()
+            self.wfile.write(studio_page(roles, selected["role"] if selected else "", handoff, port).encode())
+            return
+
+        pilot = re.fullmatch(r"/(?:(?:w/)?([a-zA-Z0-9_-]+)/)?(status|jobs)\.html", path)
+        if pilot:
+            slug, view = pilot.groups()
+            workspace = None
+            if slug:
+                from synlynk.vizor_daemon import resolve_workspace_context
+
+                workspace = resolve_workspace_context(slug)
+                if workspace is None:
+                    self.send_error(404, "Workspace unavailable")
+                    return
+            html = _pilot_page(view, parse_qs(parsed.query), workspace)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html.encode("utf-8"))
+            return
 
         release_scope = re.fullmatch(r"/(?:w/)?([^/]+)/api/release_studio", path)
         if path == "/api/release_studio" or release_scope:
@@ -235,37 +403,57 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             return
 
         if path == "/auth/callback":
+            from http.cookies import SimpleCookie
+            from secrets import compare_digest
+            from synlynk.viz.onboarding import GITHUB_API_BASE, ROLE_SLUG
+
             params = parse_qs(parsed.query)
             code = params.get("code", [""])[0]
-            role = params.get("role", [""])[0] or "qa"
-            state_slug = params.get("state", [""])[0]
-            redirect_target = (
-                f"/w/{state_slug}/onboarding/roles?success={role}"
-                if state_slug else f"/onboarding/roles?success={role}"
-            )
+            role = params.get("role", [""])[0]
+            state = params.get("state", [""])[0]
+            scope = getattr(self, "_studio_scope", "")
+            role_page = f"/w/{scope}/roles.html" if scope else "/roles.html"
+            cookie = SimpleCookie(self.headers.get("Cookie", ""))
+            proof = cookie.get("vizor_manifest")
+            if not ROLE_SLUG.fullmatch(role) or not re.fullmatch(r"[A-Za-z0-9_-]{32}", state) or (
+                proof is None or not compare_digest(proof.value.encode(), f"{scope}.{role}.{state}".encode())
+            ):
+                self.send_error(400, "Invalid manifest state")
+                return
             if code:
                 try:
-                    handle_github_app_conversion(code=code, role=role)
+                    handle_github_app_conversion(
+                        code=code, role=role,
+                        repo_root=getattr(self, "_workspace_repo_path", "."),
+                        api_base=getattr(self.server, "github_api_base", GITHUB_API_BASE),
+                    )
                     self.send_response(302)
-                    self.send_header("Location", redirect_target)
+                    self.send_header("Location", f"{role_page}?role={role}")
+                    self.send_header("Set-Cookie", "vizor_manifest=; Path=/auth/callback; Max-Age=0")
                     self.end_headers()
                     return
-                except Exception as e:
-                    self.send_error(500, f"GitHub App conversion error: {e}")
+                except Exception:
+                    self.send_error(502, "GitHub App conversion failed")
                     return
             self.send_error(400, "Missing code query param")
             return
 
         if path == "/auth/sync":
+            from synlynk.viz.onboarding import GITHUB_API_BASE, ROLE_SLUG
+
             params = parse_qs(parsed.query)
             role = params.get("role", [""])[0]
+            if not ROLE_SLUG.fullmatch(role) or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                self.send_error(400, "Invalid role")
+                return
             if role:
                 try:
                     from pathlib import Path
-                    from synlynk.github_app_auth import _sign_jwt, refresh_installation_token
+                    from synlynk.github_app_auth import _sign_jwt
+                    from synlynk.graph_generation import atomic_write_text
                     from synlynk.product_store import resolve_github_apps_dir
                     from urllib.request import Request, urlopen
-                    root = Path(".").resolve()
+                    root = Path(getattr(self, "_workspace_repo_path", ".")).resolve()
                     apps_dir = resolve_github_apps_dir(str(root))
                     json_path = apps_dir / f"{role}.json"
                     app_json_path = apps_dir / role / f"{role}.app.json"
@@ -281,7 +469,7 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                         if app_id and pem_path and os.path.exists(pem_path):
                             jwt = _sign_jwt(app_id, pem_path)
                             req = Request(
-                                "https://api.github.com/app/installations",
+                                f"{getattr(self.server, 'github_api_base', GITHUB_API_BASE)}/app/installations",
                                 headers={
                                     "Accept": "application/vnd.github+json",
                                     "Authorization": f"Bearer {jwt}",
@@ -292,10 +480,11 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                             with urlopen(req) as resp:
                                 inst_payload = json.loads(resp.read().decode("utf-8"))
                             inst_list = inst_payload if isinstance(inst_payload, list) else inst_payload.get("installations", [])
-                            if inst_list and isinstance(inst_list[0], dict) and "id" in inst_list[0]:
+                            if len(inst_list) == 1 and isinstance(inst_list[0], dict) and type(inst_list[0].get("id")) is int:
                                 inst_id = inst_list[0]["id"]
+                                from synlynk.identity_roles import record_role_installation
+                                record_role_installation(role, inst_id, root)
                                 conf["installation_id"] = inst_id
-                                target_path.write_text(json.dumps(conf, indent=2) + "\n", encoding="utf-8")
                                 if json_path.exists() and target_path != json_path:
                                     jconf = json.loads(json_path.read_text(encoding="utf-8"))
                                     jconf["installation_id"] = inst_id
@@ -303,15 +492,14 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                                 if app_json_path.exists() and target_path != app_json_path:
                                     aconf = json.loads(app_json_path.read_text(encoding="utf-8"))
                                     aconf["installation_id"] = inst_id
-                                    app_json_path.write_text(json.dumps(aconf, indent=2) + "\n", encoding="utf-8")
-                                try:
-                                    refresh_installation_token(role, conf, apps_dir=str(apps_dir))
-                                except Exception:
-                                    pass
+                                    atomic_write_text(app_json_path, json.dumps(aconf, indent=2) + "\n")
+                                atomic_write_text(target_path, json.dumps(conf, indent=2) + "\n")
                 except Exception:
                     pass
             self.send_response(302)
-            self.send_header("Location", f"/onboarding/roles?synced={role}")
+            scope = getattr(self, "_studio_scope", "")
+            role_page = f"/w/{scope}/roles.html" if scope else "/roles.html"
+            self.send_header("Location", f"{role_page}?role={role}")
             self.end_headers()
             return
 
@@ -359,6 +547,44 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             except (FileNotFoundError, sqlite3.OperationalError):
                 payload = {"tickets": [], "backlog": []}
             self._send_json_ok(payload)
+            return
+
+        scorecard_route = re.fullmatch(
+            r"/(?:(?:w/)?(?!api/|w/)([a-zA-Z0-9_-]+)/)?(api/scorecard|scorecard(?:\.html)?)",
+            path,
+        )
+        if scorecard_route:
+            slug, route_kind = scorecard_route.groups()
+            workspace = None
+            if slug:
+                from synlynk.vizor_daemon import resolve_workspace_context
+
+                workspace = resolve_workspace_context(slug)
+                if workspace is None:
+                    self.send_error(404, "Workspace unavailable")
+                    return
+            else:
+                workspace = getattr(self, "_workspace_context", None)
+
+            from synlynk.viz.data import scorecard_data
+
+            repo_path = (
+                workspace.repo_path
+                if workspace is not None
+                else self._resolve_workspace_repo_path(path)
+            )
+            payload = scorecard_data(repo_path=repo_path, workspace=workspace)
+            if route_kind == "api/scorecard":
+                self._send_json_ok(payload)
+                return
+
+            from synlynk.viz.scorecard import generate_scorecard_html
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(generate_scorecard_html(payload).encode("utf-8"))
             return
 
         super().do_GET()
@@ -820,6 +1046,7 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
     def _handle_role_create(self, payload: dict) -> dict:
         """Provision a role identity and its first living charter."""
         from synlynk import agent_store, agent_cli, charter_schema
+        from synlynk.viz.write_routes import replace_instructions
 
         role = str(payload.get("role") or "").strip().lower()
         durability = str(payload.get("durability") or "durable").strip().lower()
@@ -851,6 +1078,13 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                 "## Workflow Ownership\n\n"
                 f"Own work assigned to the {role} role.\n"
             )
+        mandate = str(payload.get("mandate") or "").strip()
+        if mandate:
+            try:
+                charter = replace_instructions(charter, mandate)
+            except ValueError as exc:
+                return {"ok": False, "error": str(exc)}
+        charter_schema.validate_charter(charter)
         agent_store.register_agent(agent_id, [{"kind": "role_slug", "value": role}])
         agent_store.propose_charter_revision(
             agent_id, charter, actor="vizor", parent_revision=0, actor_type="human",
@@ -871,26 +1105,21 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
         self._send_json_ok(result)
 
     def _handle_charter_update(self, payload: dict) -> dict:
-        """Apply an edited field onto an existing charter and write a new revision.
-
-        Only the free-text body sections the BAU editor exposes (mandate ->
-        Instructions section body) are supported in this first cut; structural
-        frontmatter fields (role, durability) are not editable here — that
-        remains a CLI-only / role-lifecycle (Phase 3) operation.
-        """
+        """Preview or save an allowlisted charter edit."""
+        from difflib import unified_diff
         from synlynk import agent_store
+        from synlynk.viz.write_routes import CHARTER_FIELDS, apply_charter_fields, public_charter_text
 
+        if payload.keys() - ({"agent_id", "parent_revision", "preview"} | CHARTER_FIELDS):
+            return {"ok": False, "error": "Unsupported charter field"}
+        if not payload.keys() & CHARTER_FIELDS:
+            return {"ok": False, "error": "No charter fields supplied"}
         agent_id = str(payload.get("agent_id") or "").strip()
-        if not agent_id:
-            return {"ok": False, "error": "agent_id required"}
-        try:
-            parent_revision = int(payload.get("parent_revision"))
-        except (TypeError, ValueError):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", agent_id):
+            return {"ok": False, "error": "Invalid agent ID"}
+        parent_revision = payload.get("parent_revision")
+        if type(parent_revision) is not int or parent_revision < 0:
             return {"ok": False, "error": "parent_revision must be an integer"}
-        mandate = str(payload.get("mandate") or "").strip()
-        if not mandate:
-            return {"ok": False, "error": "mandate must not be empty"}
-        capability_id = str(payload.get("capability_id") or "").strip()
 
         content, current_revision = agent_store.read_charter(agent_id)
         if not content and current_revision == 0:
@@ -911,18 +1140,14 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
                          f"reload before editing",
             }
 
-        header = "## Instructions"
-        if header not in content:
-            return {"ok": False, "error": "charter has no Instructions section to update"}
-        before, _, after = content.partition(header)
-        next_header_idx = after.find("\n## ")
-        rest = after[next_header_idx:] if next_header_idx != -1 else ""
-        new_content = f"{before}{header}\n\n{mandate}\n{rest}"
-        if capability_id and capability_id not in new_content:
-            if "tools: []" in new_content:
-                new_content = new_content.replace("tools: []", f"tools:\n  - {capability_id}", 1)
-            elif "tools:" in new_content:
-                new_content = new_content.replace("tools:", f"tools:\n  - {capability_id}", 1)
+        try:
+            new_content = apply_charter_fields(content, payload)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if payload.get("preview") is True:
+            return {"ok": True, "diff": public_charter_text("\n".join(unified_diff(
+                content.splitlines(), new_content.splitlines(), n=0, lineterm="",
+            )))}
 
         try:
             new_revision = agent_store.propose_charter_revision(
@@ -941,8 +1166,8 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             return
         try:
             result = self._handle_charter_update(payload)
-        except Exception as exc:
-            self.send_error(500, str(exc))
+        except Exception:
+            self.send_error(500, "Charter update failed")
             return
         self._send_json_ok(result)
 

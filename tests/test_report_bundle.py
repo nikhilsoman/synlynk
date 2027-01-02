@@ -287,3 +287,131 @@ def test_doctor_collection_does_not_run_mutating_or_network_checks(monkeypatch):
 
     assert called == []
     assert all(row["status"] == "unavailable" for row in rows)
+
+
+def test_collect_bundle_uninitialized_dir_and_empty_db(tmp_path, monkeypatch):
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    empty_db = tmp_path / "empty.db"
+    empty_db.write_bytes(b"")
+    monkeypatch.chdir(bare)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(empty_db))
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+
+    assert not (bare / ".synlynk").exists()
+    assert bundle["schema"] == rb.BUNDLE_SCHEMA_VERSION
+    assert set(bundle) == set(rb.ALLOWED_FIELDS)
+    assert bundle["db_shape"] == "unavailable"
+    assert bundle["config_schema"] == "unavailable"
+    assert bundle["policy_schema"] == "unavailable"
+
+
+def test_render_body_normalizes_embedded_home_paths_and_redacts_secrets(
+    monkeypatch, tmp_path
+):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    secret = "github_pat_" + "A" * 40
+
+    body = rb.render_body(
+        bundle,
+        description=(
+            f"failed at /Users/alice/dev/app and /home/bob/proj "
+            f"with {secret} and password=hunter2hunter2"
+        ),
+    )
+
+    assert "/Users/alice" not in body
+    assert "/home/bob" not in body
+    assert secret not in body
+    assert "hunter2hunter2" not in body
+    assert "~/dev/app" in body
+    assert "~/proj" in body
+    assert "[redacted]" in body
+    assert find_secrets(body) == []
+
+
+def test_sanitize_report_text_redacts_hosts_emails_and_file_urls(monkeypatch, tmp_path):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    raw = (
+        "ssh: connect to host devbox.example.test: Permission denied for "
+        "alice@example.test; file:///home/other/private.txt"
+    )
+
+    normalized = rb.normalize_path(raw)
+    assert "/home/other" not in normalized
+
+    sanitized = rb.sanitize_report_text(raw)
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "alice",
+        "example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in sanitized
+    assert "[redacted]" in sanitized
+
+    # Preserve non-hostname English words following "host"
+    assert (
+        rb.sanitize_report_text("Host key verification failed.")
+        == "Host key verification failed."
+    )
+    assert (
+        rb.sanitize_report_text("host='internal-01.corp' host=db02.corp")
+        == "host='[redacted]' host=[redacted]"
+    )
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    body = rb.render_body(bundle, description=raw)
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in body
+    assert find_secrets(body) == []
+
+
+def test_sanitize_report_text_redacts_explicit_ssh_host_in_non_name_list(
+    monkeypatch, tmp_path
+):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    raw = (
+        "ssh: connect to host unknown: Permission denied for "
+        "alice@example.test; file:///home/other/private.txt"
+    )
+    sanitized = rb.sanitize_report_text(raw)
+    assert "unknown" not in sanitized
+    assert sanitized == "ssh: connect to host [redacted]: Permission denied for [redacted]; [redacted]"
+    assert rb.sanitize_report_text(sanitized) == sanitized
+
+    assert (
+        rb.sanitize_report_text("ssh: connect to host unknown port 22: Connection refused")
+        == "ssh: connect to host [redacted] port 22: Connection refused"
+    )
+    assert (
+        rb.sanitize_report_text(
+            "ssh: Could not resolve hostname unknown: Name or service not known"
+        )
+        == "ssh: Could not resolve hostname [redacted]: Name or service not known"
+    )
+    # Free-floating non-name words remain preserved outside explicit SSH contexts
+    assert rb.sanitize_report_text("host unreachable") == "host unreachable"
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    body = rb.render_body(bundle, description=raw)
+    assert "unknown" not in body
+    assert find_secrets(body) == []

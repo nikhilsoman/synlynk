@@ -6,7 +6,7 @@ from collections.abc import Mapping
 from typing import Optional, Tuple, Union
 import sqlite3 as _sqlite3
 import importlib as _importlib
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 
 from synlynk._constants import (
     HARNESS_CAPABILITY_BASELINES,
@@ -21,10 +21,14 @@ from synlynk._constants import (
 __version__ = VERSION
 
 _IS_TESTING = "pytest" in sys.modules or any("pytest" in str(arg) for arg in sys.argv)
+_ORIGINAL_ARGS = getattr(sys, "orig_argv", ())
 _FAST_CLI = not _IS_TESTING and (
     os.environ.get("SYNLYNK_CLI_ENTRYPOINT") == "1" or (
         os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py", "cli.py"}
         or (os.path.basename(sys.argv[0]) == "__main__.py" and "synlynk" in str(sys.argv[0]))
+        or (sys.argv[0] == "-m" and any(
+            pair == ("-m", "synlynk") for pair in zip(_ORIGINAL_ARGS, _ORIGINAL_ARGS[1:])
+        ))
     ) or any(flag in sys.argv[1:] for flag in ("-h", "--help", "--version"))
 )
 
@@ -348,7 +352,7 @@ def _resolve_db_path() -> str:
         return os.environ["SYNLYNK_STATE_DB_PATH"]
 
     from synlynk.product_store import identity_slug_from_config, migrate_state_db_if_needed, state_db_path
-    from synlynk.state_registry import canonical_path
+    from synlynk.state_registry import MissingStateRegistration, canonical_path
 
     root = _project_root()
     slug = identity_slug_from_config(root)
@@ -358,15 +362,13 @@ def _resolve_db_path() -> str:
             state_db_path(slug),
             allow_unregistered_existing=os.environ.get("SYNLYNK_ALLOW_REGISTRY_RECOVERY") == "1",
         )
-    except Exception as exc:
-        if "no canonical registry entry" in str(exc):
-            if not os.path.exists(os.path.join(root, ".synlynk", "config.json")):
-                return str(state_db_path(slug))
-            raise type(exc)(
-                f"{exc}; run SYNLYNK_ALLOW_REGISTRY_RECOVERY=1 synlynk state register "
-                f"--slug {slug} --path {state_db_path(slug)}"
-            ) from exc
-        raise
+    except MissingStateRegistration as exc:
+        if not os.path.exists(os.path.join(root, ".synlynk", "config.json")):
+            return str(state_db_path(slug))
+        raise MissingStateRegistration(
+            f"{exc}; run SYNLYNK_ALLOW_REGISTRY_RECOVERY=1 synlynk state register "
+            f"--slug {slug} --path {state_db_path(slug)}"
+        ) from exc
     if not _IS_TESTING:
         try:
             migrate_state_db_if_needed(root)
@@ -2016,6 +2018,8 @@ def _check_agent_functional(cli: str) -> Optional[str]:
 
     Returns version string (stdout stripped) on success, None otherwise.
     """
+    import subprocess
+
     try:
         result = subprocess.run(
             [cli, "--version"],
@@ -3925,7 +3929,9 @@ def init(force: bool = False, agents: list = None,
             json.dump(config_data, f, indent=2)
 
     _update_config({
-        "workgroup_agents": [a["name"] for a in functional],
+        "workgroup_agents": list(dict.fromkeys(agents)) if agents is not None else [
+            a["name"] for a in functional
+        ],
         "workgroup_invite_email": email or None,
         "industry": industry,
     })
@@ -3933,7 +3939,15 @@ def init(force: bool = False, agents: list = None,
     set_state("stopped")
     from synlynk.capability_sweep import _seed_capability_ledger_from_baseline
 
-    _seed_capability_ledger_from_baseline(_get_db())
+    if not synlynk_exists and not _IS_TESTING and not os.environ.get("SYNLYNK_STATE_DB_PATH"):
+        from synlynk.product_store import identity_slug_from_config, state_db_path
+        from synlynk.state_registry import maybe_register_fresh_init_product
+        _fresh_root = Path(_project_root())
+        _fresh_slug = identity_slug_from_config(_fresh_root)
+        maybe_register_fresh_init_product(_fresh_root, _fresh_slug, state_db_path(_fresh_slug))
+
+    with closing(_get_db()) as conn:
+        _seed_capability_ledger_from_baseline(conn)
 
     # LIVE-21: make probe metadata available before the first dispatch.  Do
     # not probe fallback names when no harness is installed: some harness
