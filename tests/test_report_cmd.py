@@ -375,3 +375,61 @@ def test_report_last_no_record_cli_exits_one_without_nested_hint(
     assert "No failed command recorded" in captured.out
     assert "report --last" not in captured.err
     assert not (tmp_path / ".synlynk").exists()
+
+
+def test_last_preview_and_saved_draft_redact_hosts_emails_and_file_urls(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+    from types import SimpleNamespace
+
+    (tmp_path / ".synlynk").mkdir()
+    raw_error = (
+        "ssh: connect to host devbox.example.test: Permission denied for "
+        "alice@example.test; file:///home/other/private.txt"
+    )
+    (tmp_path / ".synlynk" / "flight.jsonl").write_text(
+        json.dumps(
+            {
+                "ts": 1,
+                "command": "doctor",
+                "flags": [],
+                "exit_code": 1,
+                "duration": 0.1,
+                "error": raw_error,
+                "failed": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", "/Users/alice")
+    monkeypatch.setattr(rc.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(rc.sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(
+        rc,
+        "_gh_issue_create",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not file")),
+    )
+
+    assert rc.cmd_report(SimpleNamespace(last=True, clear_flight=False)) == 0
+    out = capsys.readouterr().out
+    saved = list((tmp_path / ".synlynk").glob("synlynk-report-*.md"))
+    assert len(saved) == 1
+    draft = saved[0].read_text(encoding="utf-8")
+
+    for surface in (out, draft):
+        assert rc.PUBLIC_NOTICE in surface or surface is draft
+        assert "fingerprint: " in surface
+        for leaked in (
+            "devbox.example.test",
+            "alice@example.test",
+            "alice",
+            "example.test",
+            "file://",
+            "/home/other",
+            "private.txt",
+        ):
+            assert leaked not in surface
+        assert "[redacted]" in surface

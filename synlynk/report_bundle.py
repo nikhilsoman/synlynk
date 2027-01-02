@@ -43,8 +43,81 @@ _DEFAULT_SALT_PATH = Path.home() / ".synlynk" / "report_salt"
 
 
 _HOME_PATH_RE = re.compile(
-    r"(?:(?<=^)|(?<=[\s'\"(\[:=,]))/(?:Users|home)/[^/\s'\"\)\]:;,]+"
+    r"(?:(?<=^)|(?<=[\s'\"(\[:=,])|(?<=file://))/(?:Users|home)/[^/\s'\"\)\]:;,]+"
 )
+_FILE_URL_RE = re.compile(
+    r"file://[^\s'\"<>()\[\];,]*(?:[^\s'\"<>()\[\];,.:!?]|(?<=file://)/)"
+)
+_EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+)
+_USER_AT_HOST_RE = re.compile(
+    r"(?i)(\b(?:for|as|from|user|ssh|scp|sftp)\s+)"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*"
+)
+_HOST_VALUE_RE = re.compile(
+    r"(?i)\b(host(?:name)?\s*(?:[:=]\s*|\s+))(['\"`]?)"
+    r"(\[[0-9a-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(\2)"
+)
+_HOST_NON_NAMES = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "arch",
+        "architecture",
+        "are",
+        "at",
+        "by",
+        "check",
+        "dir",
+        "directory",
+        "down",
+        "env",
+        "environment",
+        "error",
+        "failed",
+        "file",
+        "for",
+        "from",
+        "in",
+        "is",
+        "key",
+        "keys",
+        "machine",
+        "mismatch",
+        "name",
+        "network",
+        "not",
+        "of",
+        "on",
+        "or",
+        "os",
+        "path",
+        "platform",
+        "port",
+        "resolution",
+        "system",
+        "the",
+        "to",
+        "unavailable",
+        "unknown",
+        "unreachable",
+        "up",
+        "user",
+        "was",
+        "were",
+        "with",
+    }
+)
+
+
+def _redact_host_label(match: re.Match[str]) -> str:
+    prefix, quote, candidate = match.group(1), match.group(2), match.group(3)
+    if not quote and "." not in candidate and candidate.lower() in _HOST_NON_NAMES:
+        return match.group(0)
+    return f"{prefix}{quote}[redacted]{quote}"
 
 
 def normalize_path(path: str) -> str:
@@ -81,6 +154,10 @@ def sanitize_report_text(text: str) -> str:
     from synlynk.report_scan import find_secrets
 
     sanitized = _redact_secret_patterns(normalize_path(text))
+    sanitized = _FILE_URL_RE.sub("[redacted]", sanitized)
+    sanitized = _EMAIL_RE.sub("[redacted]", sanitized)
+    sanitized = _USER_AT_HOST_RE.sub(r"\1[redacted]", sanitized)
+    sanitized = _HOST_VALUE_RE.sub(_redact_host_label, sanitized)
     for _ in range(3):
         hits = find_secrets(sanitized)
         if not hits:

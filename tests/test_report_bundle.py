@@ -333,3 +333,51 @@ def test_render_body_normalizes_embedded_home_paths_and_redacts_secrets(
     assert "~/proj" in body
     assert "[redacted]" in body
     assert find_secrets(body) == []
+
+
+def test_sanitize_report_text_redacts_hosts_emails_and_file_urls(monkeypatch, tmp_path):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    raw = (
+        "ssh: connect to host devbox.example.test: Permission denied for "
+        "alice@example.test; file:///home/other/private.txt"
+    )
+
+    normalized = rb.normalize_path(raw)
+    assert "/home/other" not in normalized
+
+    sanitized = rb.sanitize_report_text(raw)
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "alice",
+        "example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in sanitized
+    assert "[redacted]" in sanitized
+
+    # Preserve non-hostname English words following "host"
+    assert (
+        rb.sanitize_report_text("Host key verification failed.")
+        == "Host key verification failed."
+    )
+    assert (
+        rb.sanitize_report_text("host='internal-01.corp' host=db02.corp")
+        == "host='[redacted]' host=[redacted]"
+    )
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    body = rb.render_body(bundle, description=raw)
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in body
+    assert find_secrets(body) == []

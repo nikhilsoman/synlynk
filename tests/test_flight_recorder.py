@@ -276,3 +276,32 @@ def test_prerequisite_error_suppresses_report_hint_and_bare_dir_state(
     err = capsys.readouterr().err
     assert "git init" in err
     assert "synlynk report --last" not in err
+
+
+def test_error_line_redacts_hosts_emails_and_file_urls_at_write_time(
+    tmp_path, monkeypatch
+):
+    (tmp_path / ".synlynk").mkdir()
+    monkeypatch.setenv("HOME", "/Users/alice")
+
+    fr.record(
+        tmp_path,
+        "doctor",
+        [],
+        1,
+        0.0,
+        "ssh: connect to host devbox.example.test: Permission denied for alice@example.test; file:///home/other/private.txt",
+    )
+
+    rec = json.loads(
+        (tmp_path / ".synlynk" / "flight.jsonl").read_text().splitlines()[-1]
+    )
+    for leaked in (
+        "devbox.example.test",
+        "alice@example.test",
+        "file://",
+        "/home/other",
+        "private.txt",
+    ):
+        assert leaked not in rec["error"]
+    assert "[redacted]" in rec["error"]
