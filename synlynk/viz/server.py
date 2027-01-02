@@ -549,6 +549,44 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
             self._send_json_ok(payload)
             return
 
+        scorecard_route = re.fullmatch(
+            r"/(?:(?:w/)?(?!api/|w/)([a-zA-Z0-9_-]+)/)?(api/scorecard|scorecard(?:\.html)?)",
+            path,
+        )
+        if scorecard_route:
+            slug, route_kind = scorecard_route.groups()
+            workspace = None
+            if slug:
+                from synlynk.vizor_daemon import resolve_workspace_context
+
+                workspace = resolve_workspace_context(slug)
+                if workspace is None:
+                    self.send_error(404, "Workspace unavailable")
+                    return
+            else:
+                workspace = getattr(self, "_workspace_context", None)
+
+            from synlynk.viz.data import scorecard_data
+
+            repo_path = (
+                workspace.repo_path
+                if workspace is not None
+                else self._resolve_workspace_repo_path(path)
+            )
+            payload = scorecard_data(repo_path=repo_path, workspace=workspace)
+            if route_kind == "api/scorecard":
+                self._send_json_ok(payload)
+                return
+
+            from synlynk.viz.scorecard import generate_scorecard_html
+
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(generate_scorecard_html(payload).encode("utf-8"))
+            return
+
         super().do_GET()
 
     def do_OPTIONS(self):
