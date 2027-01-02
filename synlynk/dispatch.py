@@ -6699,6 +6699,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     shell_cmd = launch_shell(flags, gateway=gateway_resolution is not None)
     native_gateway_retry = False
+    gateway_attempts = []
+    if gateway_resolution is not None:
+        from synlynk.gateway import target_key
+
+        gateway_attempts.append(target_key(agent, gateway_resolution.profile_name, model))
 
     proc_env, pytest_shim_dir = _build_subprocess_env(
         agent,
@@ -7064,6 +7069,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                         env=prepare_codex_env(proc_env, None),
                     )
                     native_gateway_retry = True
+                    gateway_attempts.append(target_key(agent, None, native_model))
             if review_started_at:
                 with dconn:
                     record_attempt(
@@ -7534,6 +7540,23 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     log_telemetry = _pkg("log_telemetry_event")
     if log_telemetry:
+        for number, key in enumerate(gateway_attempts, start=1):
+            event = {
+                "type": "dispatch_attempt",
+                "job_id": job_id,
+                "attempt_id": f"{job_id}:{number}",
+                "harness": key[0],
+                "gateway": key[1],
+                "model": key[2],
+                "accounting": {"cost": key, "capability": key, "quota": key},
+            }
+            if number == 1:
+                event["provenance"] = f"gateway={key[1]}"
+                if native_gateway_retry:
+                    event["outcome"] = "gateway_pre_byte_failure"
+            else:
+                event["fallback_reason"] = "gateway_pre_byte_failure"
+            log_telemetry(event)
         log_telemetry({
             "type": "dispatch",
             "agent": agent,

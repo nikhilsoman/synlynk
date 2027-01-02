@@ -120,21 +120,25 @@ def gateway_attempts(child_environments, config, monkeypatch):
     monkeypatch.setattr(dispatch, "_resolve_dispatch_gateway", resolve_with_extra)
     popen = dispatch.subprocess.Popen
     events = []
+    native_exit = 1
 
     def spawn(cmd, *args, **kwargs):
         count = len(child_environments)
         child = popen(cmd, *args, **kwargs)
         if len(child_environments) != count:
             events.append(("spawn", cmd, kwargs["env"]))
-            child.poll = lambda: 1
+            exit_code = 1 if count == 0 else native_exit
+            child.poll = lambda: exit_code
             child.stdout = ""
-            child.stderr = "gateway-key: HTTP 503"
-            child.wait = lambda **kwargs: events.append(("reap",)) or 1
+            child.stderr = "gateway-key at https://192.0.2.1/v1: HTTP 503"
+            child.wait = lambda **kwargs: events.append(("reap",)) or exit_code
         return child
 
     monkeypatch.setattr(dispatch.subprocess, "Popen", spawn)
 
-    def evidence(result, *, cleanup=True):
+    def evidence(result, *, cleanup=True, retry_exit=1):
+        nonlocal native_exit
+        native_exit = retry_exit
         monkeypatch.setattr(
             dispatch, "_gateway_attempt_evidence",
             lambda proc: dispatch.GatewayAttemptEvidence(*result),
@@ -147,6 +151,49 @@ def gateway_attempts(child_environments, config, monkeypatch):
         monkeypatch.setattr(dispatch, "terminate_job_domain", stop)
 
     return events, evidence
+
+
+def test_gateway_and_native_attempts_have_distinct_telemetry(gateway_attempts, project_dir, monkeypatch):
+    import json
+
+    _, evidence = gateway_attempts
+    evidence((True, False, False), retry_exit=0)
+    resolve_model = dispatch.resolve_dispatch_model
+
+    def select(*args, **kwargs):
+        route = resolve_model(*args, **kwargs)
+        return {**route, "resolved_model": "shared"}
+
+    monkeypatch.setattr(dispatch, "resolve_dispatch_model", select)
+    job = dispatch.dispatch_agent("codex", "test attribution", model="shared", skip_preflight=True)
+    telemetry = json.loads((project_dir / ".synlynk/telemetry.json").read_text())
+    attempts = [event for event in telemetry if event["type"] == "dispatch_attempt"]
+    gateway, native = attempts
+    assert gateway["job_id"] == native["job_id"] == job["id"]
+    assert gateway["attempt_id"] != native["attempt_id"]
+    assert gateway["provenance"] == "gateway=second"
+    assert "provenance" not in native
+    assert native["fallback_reason"] == "gateway_pre_byte_failure"
+    for dimension in ("cost", "capability", "quota"):
+        assert gateway["accounting"][dimension] == ["codex", "second", "shared"]
+        assert native["accounting"][dimension] == ["codex", "native", "shared"]
+
+
+def test_gateway_diagnostics_redact_profile_material(gateway_attempts, project_dir, capsys, caplog):
+    from pathlib import Path
+
+    events, _ = gateway_attempts
+    job = dispatch.dispatch_agent("codex", "test diagnostics", skip_preflight=True)
+    assert "> /dev/null 2>&1" in events[0][1][-1]
+    captured = capsys.readouterr()
+    log = Path(job["log_file"])
+    diagnostics = (
+        captured.out, captured.err, caplog.text, log.read_text() if log.exists() else "",
+        (project_dir / ".synlynk/telemetry.json").read_text(),
+    )
+    for output in diagnostics:
+        assert "gateway-key" not in output
+        assert "https://192.0.2.1/v1" not in output
 
 
 def test_pre_byte_gateway_failure_reaps_before_single_native_retry(gateway_attempts, monkeypatch):
