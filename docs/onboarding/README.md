@@ -184,14 +184,19 @@ Synlynk uses **GitHub Issues + Synlynk dispatches** together:
 | Command | Purpose |
 |---|---|
 | `synlynk quickstart` | 10-minute guided setup → first dispatch |
-| `synlynk init --wizard` | Interactive FTUE wizard |
+| `synlynk init --wizard` | Interactive FTUE wizard (or `synlynk init --non-interactive` in scripts) |
 | `synlynk scan` | Build / update static source map |
-| `synlynk dispatch --task "..." --issue N` | Dispatch a task |
+| `synlynk launch --dry-run` | Zero-side-effect task preview in plain/non-TTY shells |
+| `synlynk dispatch auto --task "..." --dry-run` | Preview routing and task digests without creating jobs or worktrees |
+| `synlynk dispatch auto --task "..." --story <id>` | Dispatch a governed task linked to a GOVERNS story |
 | `synlynk jobs` / `synlynk jobs --all` | Inspect jobs |
 | `synlynk logs --job <id>` | Tail a job's output |
 | `synlynk status` / `synlynk team status` | Workspace & team health |
-| `synlynk doctor` | Diagnostic health checks |
+| `synlynk doctor` | Diagnostic health checks (`--readiness`, `--gateway-smoke <profile>`) |
+| `synlynk models discover` | Probe installed harnesses and enabled `gateway_profiles` |
+| `synlynk identity init --role <role>` | Provision role-scoped GitHub App identity |
+| `synlynk report --last` | Preview a redacted diagnostic bundle for the last failed command |
 | `synlynk relay start --daemon` | Start local relay |
 | `synlynk relay status` / `synlynk relay tail` | Relay health / event stream |
 
-Further reading: [10-minute quickstart](../quickstart.md) · [Task-oriented how-tos](../how-to/README.md) · [Command reference](../reference/commands.md) · [Agent vs harness glossary](../glossary-agent-vs-harness.md)
+Further reading: [10-minute quickstart](../quickstart.md) · [Self-service sign-in & route recovery](../guides/self-service-signin-and-routing.md) · [Diagnostics & troubleshooting](../guides/troubleshooting.md) · [Task-oriented how-tos](../how-to/README.md) · [Command reference](../reference/commands.md) · [Agent vs harness glossary](../glossary-agent-vs-harness.md)
