@@ -500,10 +500,17 @@ def _hc_pricing_coverage(conn=None) -> HealthCheck:
     return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
 
 
+def _configured_harnesses(config: dict) -> set[str]:
+    return set(config.get("workgroup_agents") or ()) | set(config.get("agents") or {})
+
+
 def _hc_native_capture() -> HealthCheck:
     """Checks native session cost capture hooks, error log, and pending transcripts."""
     from synlynk import session_hooks as sh
     from synlynk import native_capture as nc
+
+    if "claude" not in _configured_harnesses(_pkg("load_config")()):
+        return HealthCheck("native_capture", "ok", "Claude is not configured; hooks skipped")
 
     # 1. Check settings.json for hook registration
     settings_path = Path(_CLAUDE_SETTINGS_PATH)
@@ -936,7 +943,11 @@ def _hc_agent_profiles() -> HealthCheck:
 def _hc_instruction_files() -> HealthCheck:
     """Checks that per-agent instruction files exist at the repo root."""
     expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md", "muse": "AGENTS.md"}
-    missing = [fname for fname in expected.values() if not os.path.exists(fname)]
+    configured = _configured_harnesses(_pkg("load_config")())
+    missing = sorted({
+        fname for name, fname in expected.items()
+        if name in configured and not os.path.exists(fname)
+    })
     if not missing:
         return HealthCheck("instruction_files", "ok", "Agent instruction files present")
     return HealthCheck(
@@ -1402,10 +1413,11 @@ def _hc_graphify_dependency() -> HealthCheck:
     from synlynk.tool_installer import is_tool_available
 
     fix = "Run 'synlynk doctor --fix graphify'"
+    failure_status = "warn" if _workspace_is_fresh() else "fail"
     if not is_tool_available("graphify"):
         return HealthCheck(
             "graphify_dependency",
-            "warn" if _workspace_is_fresh() else "fail",
+            failure_status,
             "graphify is not on PATH",
             fix=fix,
         )
@@ -1419,7 +1431,7 @@ def _hc_graphify_dependency() -> HealthCheck:
     except (subprocess.SubprocessError, OSError) as exc:
         return HealthCheck(
             "graphify_dependency",
-            "fail",
+            failure_status,
             f"graphify --version failed: {exc}",
             fix=fix,
         )
@@ -1427,7 +1439,7 @@ def _hc_graphify_dependency() -> HealthCheck:
         detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
         return HealthCheck(
             "graphify_dependency",
-            "fail",
+            failure_status,
             f"graphify --version exited {res.returncode}: {detail}",
             fix=fix,
         )
@@ -2434,7 +2446,7 @@ def _print_health_check_report(checks: _List) -> bool:
     warned = [r for r in results if r.status == "warn"]
 
     print(f"\n{_BOLD}synlynk doctor{_RESET}\n")
-    for r in results:
+    for r in [*failed, *(result for result in results if result.status != "fail")]:
         icon = _STATUS_ICON.get(r.status, "?")
         print(f"  {icon}  {r.name}: {r.message}")
         if r.fix and r.status != "ok":
@@ -2569,6 +2581,23 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     agent_filter = getattr(args, "agent", None) if args is not None else None
     health_failed = _print_health_check_report(HEALTH_CHECKS)
     nested_state_dbs = find_nested_product_state_dbs(".")
+    baselines = HARNESS_CAPABILITY_BASELINES
+    if agent_filter:
+        agents = [agent_filter]
+    else:
+        config = _pkg("load_config")()
+        fleet = _pkg("resolve_fleet")(config)
+        configured = _configured_harnesses(config)
+        if not configured and not os.path.isfile(".synlynk/workspace.json"):
+            # Legacy workspaces without a fleet selection use the default baselines.
+            configured = set(baselines)
+        agents = [name for name in baselines if name in configured]
+        missing = sorted(
+            name for name, entry in fleet.items()
+            if name not in configured and entry["availability"] == "unavailable"
+        )
+        if missing:
+            print(f"  ⚠  Harnesses unavailable; checks skipped: {', '.join(missing)}")
     if (
         not agent_filter
         and getattr(args, "live_probe", False) is not True
@@ -2583,8 +2612,6 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     db_conn = _pkg("_get_db")()
     emit_goal_bucket_drift_warnings(db_conn)
     emit_label_eval_line(db_conn, os.getcwd())
-    baselines = HARNESS_CAPABILITY_BASELINES
-    agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False
     # Once per doctor run: nested product state.db under worktrees is a hard fail.
     # Only enforce missing-instruction FAIL when the repo already looks like a
