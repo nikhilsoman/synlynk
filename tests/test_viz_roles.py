@@ -131,14 +131,14 @@ def test_generate_roles_html_renders_ftue_wizard_steps():
     assert "synlynk identity init --role" in rendered
 
 
-def test_generate_roles_html_lists_attachable_capabilities():
+def test_generate_roles_html_keeps_capabilities_out_of_charter_editor():
     data = _roles_data()
     data["capability_registry"] = [
         {"capability_id": "worktree-cleanup", "name": "worktree_cleanup", "source": "native"},
     ]
     rendered = generate_roles_html(data, 8721)
-    assert "worktree-cleanup" in rendered
-    assert "Attach" in rendered
+    assert "worktree-cleanup" not in rendered
+    assert "Preview diff" in rendered
 
 
 def test_maintainer_role_card_includes_operations_panel():
@@ -164,7 +164,7 @@ def test_roles_page_includes_tpm_pm_architect_and_relative_auth_fetches():
     assert 'fetch("/roles/create"' not in rendered
     assert 'fetch("/roles/charter/update"' not in rendered
     assert "vizorAuthHeaders" in rendered
-    assert "capability_id" in rendered
+    assert "capability_id" not in rendered
 
 
 def test_tpm_registers_role_ops_actions():
@@ -177,7 +177,7 @@ def test_tpm_registers_role_ops_actions():
     assert "tpm:sweep_pass" in actions
 
 
-def test_handle_charter_update_attaches_capability_id_and_handles_seeded_empty_charter(monkeypatch):
+def test_handle_charter_update_handles_seeded_empty_charter(monkeypatch):
     from synlynk.viz.server import VizorHandler
 
     saved = {}
@@ -200,11 +200,9 @@ def test_handle_charter_update_attaches_capability_id_and_handles_seeded_empty_c
         "agent_id": "secops-123",
         "parent_revision": 0,
         "mandate": "Updated secops mandate",
-        "capability_id": "worktree-cleanup",
     })
     assert res == {"ok": True, "revision": 1}
     assert "Updated secops mandate" in saved["content"]
-    assert "worktree-cleanup" in saved["content"]
 
 
 
