@@ -2020,6 +2020,8 @@ def _check_agent_functional(cli: str) -> Optional[str]:
 
     Returns version string (stdout stripped) on success, None otherwise.
     """
+    import subprocess
+
     try:
         result = subprocess.run(
             [cli, "--version"],
