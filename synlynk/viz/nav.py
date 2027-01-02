@@ -5,6 +5,8 @@ from __future__ import annotations
 # view_id -> (filename, chrome category, chrome label)
 VIEW_CATALOG = {
     "overview": ("overview.html", "", "Overview"),
+    "status": ("status.html", "STATUS", "Fleet Status"),
+    "jobs": ("jobs.html", "STATUS", "Jobs"),
     "board": ("board.html", "STATUS", "Board"),
     "gantt": ("gantt.html", "STATUS", "Gantt"),
     "activity": ("activity.html", "Personal", "Activity Stream"),
@@ -24,6 +26,8 @@ VIEW_CATALOG = {
 _ALIASES = {"timeline": "gantt"}
 
 _SWITCHER = (
+    ("status", "Fleet Status"),
+    ("jobs", "Jobs"),
     ("tube", "Architect Map"),
     ("logical", "Logical Engine"),
     ("product", "Product Journeys"),
