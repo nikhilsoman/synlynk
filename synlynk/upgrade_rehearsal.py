@@ -3,8 +3,8 @@
 Copy a legacy workspace into a scratch directory, run the upgrade there,
 report differences, and discard the copy. The original is never operated on.
 
-First step inside the scratch copy is always ``git sparse-checkout disable``
-so a sparse legacy checkout rehearses as a full working tree.
+For standalone repositories, disable sparse checkout before the upgrade so
+a sparse legacy checkout rehearses as a full working tree.
 """
 
 from __future__ import annotations
@@ -73,9 +73,8 @@ def _copy_to_scratch(source: Path, scratch_parent: Optional[str] = None) -> Path
 def _disable_sparse_checkout(scratch: Path) -> bool:
     """Run ``git sparse-checkout disable`` inside the scratch copy.
 
-    Always attempted first so a sparse legacy checkout rehearses as a full
-    tree. Returns True when the command succeeds; False when the scratch
-    copy is not a git repo or git is unavailable. Never raises.
+    Returns True when the command succeeds and False when it fails or Git
+    is unavailable.
     """
     try:
         result = subprocess.run(
@@ -87,6 +86,24 @@ def _disable_sparse_checkout(scratch: Path) -> bool:
         return result.returncode == 0
     except OSError:
         return False
+
+
+def _validate_scratch_symlinks(scratch: Path) -> None:
+    """Reject symlinks whose targets cannot be confined to the scratch tree."""
+    root = scratch.resolve()
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        for name in dirnames + filenames:
+            path = Path(dirpath) / name
+            if not path.is_symlink():
+                continue
+            try:
+                target = path.resolve()
+            except (OSError, RuntimeError) as exc:
+                raise ValueError(
+                    f"cannot resolve rehearsal symlink: {path.relative_to(root)}"
+                ) from exc
+            if not target.is_relative_to(root):
+                raise ValueError(f"rehearsal symlink escapes scratch: {path.relative_to(root)}")
 
 
 def _default_upgrade_fn(scratch: Path) -> dict:
@@ -118,12 +135,19 @@ def rehearse_upgrade(
     src = Path(source)
     if not src.is_dir():
         raise FileNotFoundError(f"rehearsal source not found: {src}")
+    git_metadata = src / ".git"
+    if git_metadata.is_symlink() or git_metadata.is_file():
+        raise ValueError("rehearsal requires local Git metadata; linked worktrees are unsupported")
     fn = upgrade_fn or _default_upgrade_fn
 
     original_snapshot = _snapshot_tree(src)
     scratch = _copy_to_scratch(src, scratch_parent=scratch_parent)
     try:
-        _disable_sparse_checkout(scratch)
+        _validate_scratch_symlinks(scratch)
+        if (scratch / ".git").is_dir():
+            _disable_sparse_checkout(scratch)
+            # Expanding a sparse checkout can materialize additional symlinks.
+            _validate_scratch_symlinks(scratch)
         before = _snapshot_tree(scratch)
         result = fn(Path(scratch)) or {}
         after = _snapshot_tree(scratch)
