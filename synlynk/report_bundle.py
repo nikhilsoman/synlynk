@@ -113,9 +113,19 @@ _HOST_NON_NAMES = frozenset(
 )
 
 
+_EXPLICIT_SSH_HOST_CONTEXT_RE = re.compile(
+    r"(?i)\b(?:connect\s+to|could\s+not\s+resolve)\s+$"
+)
+
+
 def _redact_host_label(match: re.Match[str]) -> str:
     prefix, quote, candidate = match.group(1), match.group(2), match.group(3)
-    if not quote and "." not in candidate and candidate.lower() in _HOST_NON_NAMES:
+    if (
+        not quote
+        and "." not in candidate
+        and candidate.lower() in _HOST_NON_NAMES
+        and not _EXPLICIT_SSH_HOST_CONTEXT_RE.search(match.string[: match.start()])
+    ):
         return match.group(0)
     return f"{prefix}{quote}[redacted]{quote}"
 

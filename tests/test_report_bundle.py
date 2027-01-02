@@ -381,3 +381,37 @@ def test_sanitize_report_text_redacts_hosts_emails_and_file_urls(monkeypatch, tm
     ):
         assert leaked not in body
     assert find_secrets(body) == []
+
+
+def test_sanitize_report_text_redacts_explicit_ssh_host_in_non_name_list(
+    monkeypatch, tmp_path
+):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    raw = (
+        "ssh: connect to host unknown: Permission denied for "
+        "alice@example.test; file:///home/other/private.txt"
+    )
+    sanitized = rb.sanitize_report_text(raw)
+    assert "unknown" not in sanitized
+    assert sanitized == "ssh: connect to host [redacted]: Permission denied for [redacted]; [redacted]"
+    assert rb.sanitize_report_text(sanitized) == sanitized
+
+    assert (
+        rb.sanitize_report_text("ssh: connect to host unknown port 22: Connection refused")
+        == "ssh: connect to host [redacted] port 22: Connection refused"
+    )
+    assert (
+        rb.sanitize_report_text(
+            "ssh: Could not resolve hostname unknown: Name or service not known"
+        )
+        == "ssh: Could not resolve hostname [redacted]: Name or service not known"
+    )
+    # Free-floating non-name words remain preserved outside explicit SSH contexts
+    assert rb.sanitize_report_text("host unreachable") == "host unreachable"
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    body = rb.render_body(bundle, description=raw)
+    assert "unknown" not in body
+    assert find_secrets(body) == []

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from synlynk import report_cmd as rc
 
 
@@ -377,15 +379,16 @@ def test_report_last_no_record_cli_exits_one_without_nested_hint(
     assert not (tmp_path / ".synlynk").exists()
 
 
+@pytest.mark.parametrize("destination", ["devbox.example.test", "unknown"])
 def test_last_preview_and_saved_draft_redact_hosts_emails_and_file_urls(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, destination
 ):
     import json
     from types import SimpleNamespace
 
     (tmp_path / ".synlynk").mkdir()
     raw_error = (
-        "ssh: connect to host devbox.example.test: Permission denied for "
+        f"ssh: connect to host {destination}: Permission denied for "
         "alice@example.test; file:///home/other/private.txt"
     )
     (tmp_path / ".synlynk" / "flight.jsonl").write_text(
@@ -423,7 +426,7 @@ def test_last_preview_and_saved_draft_redact_hosts_emails_and_file_urls(
         assert rc.PUBLIC_NOTICE in surface or surface is draft
         assert "fingerprint: " in surface
         for leaked in (
-            "devbox.example.test",
+            destination,
             "alice@example.test",
             "alice",
             "example.test",
