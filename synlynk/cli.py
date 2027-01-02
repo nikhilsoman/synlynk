@@ -606,6 +606,14 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--yes", action="store_true", dest="yes",
         help="With --all, apply the upgrade plan (default is dry-run)",
     )
+    upgrade_parser.add_argument(
+        "--observe", action="store_true", dest="observe",
+        help="Rung 1 observe-only workspace upgrade report (changes nothing, offline)",
+    )
+    upgrade_parser.add_argument(
+        "--repo", default=".", dest="repo",
+        help="Workspace path for --observe (default: .)",
+    )
 
     uninstall_parser = subparsers.add_parser("uninstall", help="Clean teardown, daemon shutdown, and shim removal")
     uninstall_parser.add_argument("--force", action="store_true", help="Force complete uninstall")
@@ -3150,6 +3158,16 @@ def _command_from_argv(argv):
     return None
 
 
+def _is_observe_upgrade_request(cli_tokens) -> bool:
+    """Return whether this invocation asks for the read-only observe report."""
+    if _command_from_argv(cli_tokens) != "upgrade":
+        return False
+    parser = build_parser(selected_command="upgrade")
+    # Let argparse exit on malformed input before startup or recording.
+    args, _unknown = parser.parse_known_args(cli_tokens)
+    return getattr(args, "command", None) == "upgrade" and bool(getattr(args, "observe", False))
+
+
 def _run_fast_observability_command(cli_tokens, selected_command):
     """Run the two read-only observability commands without legacy imports.
 
@@ -3248,6 +3266,16 @@ def _dispatch_command(argv=None) -> None:
         return
 
     selected_command = _command_from_argv(cli_tokens)
+    if _is_observe_upgrade_request(cli_tokens):
+        # Observe mode is read-only: handle it before the update check, job
+        # reconciliation, and staleness probe so the target is never touched.
+        from synlynk.upgrade_observe import observe_workspace_upgrade
+
+        args = build_parser(selected_command).parse_args(cli_tokens)
+        if getattr(args, "observe", False):
+            report = observe_workspace_upgrade(getattr(args, "repo", "."))
+            print(report["report_text"])
+            sys.exit(0)
     if selected_command == "plan":
         from synlynk.planning.cli import run as run_plan
 
@@ -3563,6 +3591,12 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(0)
         sys.exit(cmd_gh(args.role, gh_args))
     elif args.command == "upgrade":
+        if getattr(args, "observe", False):
+            from synlynk.upgrade_observe import observe_workspace_upgrade
+
+            report = observe_workspace_upgrade(getattr(args, "repo", "."))
+            print(report["report_text"])
+            sys.exit(0)
         if getattr(args, "all_workspaces", False):
             from synlynk.upgrade import upgrade_all
 
@@ -5704,6 +5738,11 @@ def run_with_recorder(argv=None) -> int:
         args = build_parser(selected_command).parse_args(cli_tokens)
         return cmd_features(args.out)
     if selected_command == "report":
+        result = _dispatch_command(cli_tokens)
+        return result if isinstance(result, int) else 0
+    if _is_observe_upgrade_request(cli_tokens):
+        # Observe mode is read-only: skip the flight recorder so running the
+        # report from an initialized workspace leaves it unchanged.
         result = _dispatch_command(cli_tokens)
         return result if isinstance(result, int) else 0
 
