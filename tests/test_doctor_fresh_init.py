@@ -93,6 +93,54 @@ def _fresh_init(tmp_path, monkeypatch, *, brownfield: bool = False):
 _REPO_ROOT = Path(synlynk.__file__).resolve().parent.parent
 
 
+def test_headless_cli_bootstraps_canonical_state(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    home.mkdir()
+    registry = home / "registry.json"
+    empty_registry = '{"version": 1, "products": {}}'
+    registry.write_text(empty_registry)
+    repo = tmp_path / "fresh-product"
+    repo.mkdir()
+    _git_init(repo)
+    subprocess.run(
+        ["git", "commit", "--allow-empty", "-m", "initial"],
+        cwd=repo, check=True, capture_output=True,
+    )
+    monkeypatch.chdir(repo)
+    env = {
+        "HOME": str(home),
+        "PATH": os.defpath,
+        "SYNLYNK_REGISTRY_PATH": str(home / "registry.json"),
+    }
+    results = {}
+    for args in (("init", "--non-interactive"), ("doctor",),
+                 ("capability", "report"), ("status",)):
+        results[args[0]] = subprocess.run(
+            [sys.executable, str(_REPO_ROOT / "bin" / "synlynk.py"), *args],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+    init = results["init"]
+    assert init.returncode == 0, init.stdout + init.stderr
+    for result in results.values():
+        output = result.stdout + result.stderr
+        assert "Traceback" not in output and "StateRegistryError" not in output, output
+    from synlynk.doctor import _hc_config_schema
+
+    schema = _hc_config_schema()
+    assert schema.status == "ok", schema
+
+    assert "fresh-product" in json.loads(registry.read_text())["products"]
+    registry.write_text(empty_registry)
+    for args in (("doctor",), ("capability", "report")):
+        result = subprocess.run(
+            [sys.executable, str(_REPO_ROOT / "bin" / "synlynk.py"), *args],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        assert result.returncode == 1
+        assert len(result.stderr.splitlines()) == 1, result.stderr
+        assert "synlynk state register --slug fresh-product" in result.stderr
+
+
 def _install_cli_entrypoint(tmp_path, monkeypatch) -> Path:
     """Install this source tree's `synlynk` CLI into the fixture's isolated HOME.
 
