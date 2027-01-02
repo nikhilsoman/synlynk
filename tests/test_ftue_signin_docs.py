@@ -91,6 +91,28 @@ def test_self_service_signin_guide_covers_required_topics():
     assert find_secrets(text) == [], "Secret-like pattern found in guide"
 
 
+def test_unreachable_gateway_documents_conditional_retry_limits_and_native_recovery():
+    text = GUIDE_PATH.read_text(encoding="utf-8")
+    marker = "### 5.4 Unreachable Gateway"
+    assert marker in text
+    section = text.split(marker, 1)[1].split("\n### ", 1)[0]
+    lower = section.lower()
+
+    for phrase in (
+        "conditional",
+        "classified gateway failure",
+        "zero upstream bytes",
+        "zero job side effects",
+        "cleanup",
+        "coordinated",
+        "containerized",
+        '"enabled": false',
+        "codex_direct",
+        "synlynk doctor",
+    ):
+        assert phrase in lower, f"Section 5.4 missing required detail {phrase!r}"
+
+
 def test_linked_docs_updated_for_ftue_task4():
     quickstart = QUICKSTART_PATH.read_text(encoding="utf-8")
     for token in (

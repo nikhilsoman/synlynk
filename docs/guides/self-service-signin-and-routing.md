@@ -77,8 +77,8 @@ Profile field rules:
 - `api_key_env` (optional): Name of the environment variable holding the Bearer token.
 - `harnesses` (optional, default `["codex"]`): Currently only `codex` supports the `openai_compatible` gateway wire path; other harnesses report `unsupported` until their native protocol and auth contract are verified. An explicit `[]` keeps the list empty.
 - `fallback` (optional, default `"codex_direct"`):
-  - `"codex_direct"`: Falls back to native Codex when the profile is disabled or unconfigured.
-  - `"fail"`: Strict mode — blocks gateway dispatch instead of falling back to native Codex.
+  - `"codex_direct"`: Selects native Codex pre-launch when the selected profile is disabled (`"enabled": false`), unconfigured, or unsupported. During a launched gateway attempt, it only permits a conditional single native retry for non-coordinated, non-containerized runs when dispatch verifies a classified gateway failure, zero upstream bytes, zero job side effects, and successful cleanup of the first attempt (the current CLI has no transport/side-effect observer, so active attempts fail closed).
+  - `"fail"`: Strict mode — blocks gateway dispatch and disables native retry instead of falling back to native Codex.
 
 ### Verify Gateway Discovery and Smoke Readiness
 
@@ -171,7 +171,30 @@ Synlynk separates **binary presence** from **authenticated, task-capable readine
   1. Confirm the gateway server is running and listening at the URL in `base_url_env`.
   2. Verify host/sandbox network egress permits reaching the endpoint (`synlynk doctor --readiness` checks egress).
   3. Re-run `synlynk models discover` and `synlynk doctor --gateway-smoke <profile>`.
-  4. If you want temporary local work to continue on native Codex while the gateway is offline, set `"fallback": "codex_direct"` in the profile (or `"fail"` to keep it strict).
+  4. Understand `"codex_direct"` fallback limits before relying on it for an offline gateway:
+     - Setting `"fallback": "codex_direct"` on an **enabled, configured** profile does **not** guarantee automatic continuation when the gateway is offline. On a launched gateway attempt, `"codex_direct"` only permits a **conditional** single native retry if **all** of the following hold:
+       - the run is **neither coordinated nor containerized** (coordinated and containerized runs are excluded from the retry branch);
+       - dispatch records a **classified gateway failure**;
+       - attempt evidence proves **zero upstream bytes** and **zero job side effects** (ambiguous or post-byte failures never retry, and the current CLI has no transport/side-effect observer, so launched attempts fail closed); and
+       - **cleanup of the first attempt** succeeds (the gateway process domain stops cleanly and exits before native retry starts).
+  5. **Explicit native-route recovery:** To continue work on native Codex while the gateway is offline, disable the gateway profile in `.synlynk/workspace.json` with `"fallback": "codex_direct"` configured (or remove `"gateway_profile"` from `.synlynk/workspace.json`):
+     ```json
+     {
+       "gateway_profile": "primary",
+       "gateway_profiles": {
+         "primary": {
+           "provider_type": "openai_compatible",
+           "base_url_env": "GATEWAY_BASE_URL",
+           "model": "alias-small",
+           "api_key_env": "GATEWAY_API_KEY",
+           "harnesses": ["codex"],
+           "enabled": false,
+           "fallback": "codex_direct"
+         }
+       }
+     }
+     ```
+     Then confirm the active native route with `synlynk doctor` (which reports `config=disabled; codex_direct fallback selects native Codex` under `gateway_readiness`, or `config=absent` if `gateway_profile` was removed). Keep `"fallback": "fail"` if you want strict mode to block dispatch instead of selecting native Codex.
 
 ### 5.5 Unsupported Harness for Gateway Profile (`authenticated` / `unsupported`)
 
