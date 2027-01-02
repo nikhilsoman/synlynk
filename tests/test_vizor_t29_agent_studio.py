@@ -1,10 +1,14 @@
 import json
 import os
+import shutil
 import subprocess
 from contextlib import contextmanager
+from html.parser import HTMLParser
+from http.cookiejar import CookieJar
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from threading import Thread
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+from urllib.request import HTTPCookieProcessor, Request, build_opener
 
 import pytest
 
@@ -94,9 +98,47 @@ def local_server(handler):
             worker.join()
 
 
-def test_offline_browser_app_handoff(studio, tmp_path, monkeypatch):
-    from synlynk import viz
-    from synlynk import github_app_auth
+class _HandoffParser(HTMLParser):
+    """Extract Studio hand-off form inputs and action links from rendered HTML."""
+
+    def __init__(self):
+        super().__init__()
+        self.forms = []
+        self.links = {}
+        self._current_form = None
+        self._current_link = None
+        self._link_text = []
+
+    def handle_starttag(self, tag, attrs):
+        attr_map = dict(attrs)
+        if tag == "form":
+            self._current_form = {"attrs": attr_map, "inputs": {}}
+            self.forms.append(self._current_form)
+        elif tag == "input" and self._current_form is not None and "name" in attr_map:
+            self._current_form["inputs"][attr_map["name"]] = attr_map.get("value", "")
+        elif tag == "a" and "href" in attr_map:
+            self._current_link = attr_map["href"]
+            self._link_text = []
+
+    def handle_data(self, data):
+        if self._current_link is not None:
+            self._link_text.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "form":
+            self._current_form = None
+        elif tag == "a" and self._current_link is not None:
+            label = "".join(self._link_text).strip()
+            if label:
+                self.links[label] = self._current_link
+            self._current_link = None
+            self._link_text = []
+
+
+@contextmanager
+def _handoff_servers(studio, tmp_path, monkeypatch):
+    """Start loopback Vizor and mock GitHub servers for Agent Studio hand-off."""
+    from synlynk import github_app_auth, viz
 
     monkeypatch.setattr(viz, "VIZ_CACHE_DIR", str(tmp_path / "cache"))
     monkeypatch.setattr(github_app_auth, "_sign_jwt", lambda *_: "synthetic-signature")
@@ -105,6 +147,7 @@ def test_offline_browser_app_handoff(studio, tmp_path, monkeypatch):
     (fixture_dir / "roles.yaml").write_text("roles:\n  - qa\n")
     agent = studio._handle_role_create({"role": "sample", "mandate": "Sort samples."})["agent_id"]
     seen = []
+    vizor_url_ref = [""]
 
     class MockGitHub(BaseHTTPRequestHandler):
         def respond_json(self, payload):
@@ -122,7 +165,7 @@ def test_offline_browser_app_handoff(studio, tmp_path, monkeypatch):
                 assert manifest["default_permissions"]["metadata"] == "read"
                 callback = urlsplit(manifest["redirect_url"])
                 assert callback.path == "/auth/callback"
-                assert manifest["redirect_url"].startswith(vizor_url + "/")
+                assert manifest["redirect_url"].startswith(vizor_url_ref[0] + "/")
                 self.send_response(303)
                 self.send_header("Location", manifest["redirect_url"] + "&code=example")
                 self.end_headers()
@@ -140,9 +183,120 @@ def test_offline_browser_app_handoff(studio, tmp_path, monkeypatch):
                 self.end_headers()
 
     with local_server(MockGitHub) as (_, mock_url), local_server(VizorHandler) as (server, vizor_url):
+        vizor_url_ref[0] = vizor_url
         server.github_web_base = mock_url
         server.github_api_base = mock_url
         server.studio_slug = "sample"
+        yield vizor_url, mock_url, seen, fixture_dir, agent
+
+
+def _assert_handoff_persisted(seen, fixture_dir, agent):
+    """Verify App credentials, file modes, role registration, and charter update."""
+    assert seen == ["/settings/apps/new", "/app-manifests/example/conversions",
+                    "/apps/syn-sample-sample/installations/new", "/app/installations"]
+    app_dir = fixture_dir / "github_apps" / "sample"
+    assert (app_dir / "sample.private-key.pem").stat().st_mode & 0o777 == 0o600
+    config = app_dir / "sample.app.json"
+    assert config.stat().st_mode & 0o777 == 0o600
+    assert json.loads(config.read_text())["installation_id"] == 20
+    assert "sample:" in (fixture_dir / "roles.yaml").read_text()
+    charter, revision = agent_store.read_charter(agent)
+    assert revision == 2
+    assert "Group samples." in charter
+
+
+def _require_playwright_browser():
+    """Skip cleanly when node, the playwright module, or Chromium is unavailable."""
+    if not shutil.which("node"):
+        pytest.skip("node executable not available")
+    probe_script = (
+        "const fs = require('fs');"
+        "const { chromium } = require(process.env.SYNLYNK_TEST_PLAYWRIGHT || 'playwright');"
+        "const exe = process.env.SYNLYNK_TEST_CHROMIUM || chromium.executablePath();"
+        "if (!exe || !fs.existsSync(exe)) { console.error('chromium missing'); process.exit(2); }"
+    )
+    probe = subprocess.run(
+        ["node", "-e", probe_script],
+        capture_output=True, text=True, timeout=10, env=os.environ.copy(),
+    )
+    if probe.returncode == 0:
+        return
+    if probe.returncode == 2:
+        pytest.skip("chromium executable not available for playwright")
+    if "MODULE_NOT_FOUND" in probe.stderr or "Cannot find module" in probe.stderr:
+        pytest.skip("playwright node module not available")
+    pytest.skip(f"playwright browser runtime unavailable: {probe.stderr.strip()}")
+
+
+def test_offline_http_app_handoff(studio, tmp_path, monkeypatch):
+    """Exercise charter edit and GitHub App hand-off end-to-end via stdlib HTTP."""
+    with _handoff_servers(studio, tmp_path, monkeypatch) as (vizor_url, mock_url, seen, fixture_dir, agent):
+        opener = build_opener(HTTPCookieProcessor(CookieJar()))
+        with opener.open(f"{vizor_url}/roles.html?role=sample") as resp:
+            assert resp.status == 200
+            initial_html = resp.read().decode("utf-8")
+        assert "Edit Charter" in initial_html
+
+        parser = _HandoffParser()
+        parser.feed(initial_html)
+        manifest_form = next(
+            form for form in parser.forms
+            if form["attrs"].get("target") == "_blank" and "manifest" in form["inputs"]
+        )
+        assert manifest_form["attrs"].get("action") == f"{mock_url}/settings/apps/new"
+        assert manifest_form["attrs"].get("method", "").upper() == "POST"
+
+        studio_headers = {
+            "Content-Type": "application/json",
+            "Origin": vizor_url,
+            "Sec-Fetch-Site": "same-origin",
+            "X-Vizor-Studio": "1",
+        }
+        for preview, expected_key, expected_val in (
+            (True, "diff", "+Group samples."),
+            (False, "revision", 2),
+        ):
+            payload = json.dumps({
+                "agent_id": agent, "parent_revision": 1,
+                "mandate": "Group samples.", "preview": preview,
+            }).encode("utf-8")
+            req = Request(f"{vizor_url}/roles/charter/update", data=payload,
+                          headers=studio_headers, method="POST")
+            with opener.open(req) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            assert data["ok"] is True
+            assert expected_val in data[expected_key] if preview else data[expected_key] == expected_val
+
+        form_body = urlencode({"manifest": manifest_form["inputs"]["manifest"]}).encode("utf-8")
+        manifest_req = Request(
+            manifest_form["attrs"]["action"], data=form_body,
+            headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST",
+        )
+        with opener.open(manifest_req) as resp:
+            assert resp.status == 200
+            pending_html = resp.read().decode("utf-8")
+        assert "Pending Installation" in pending_html
+        assert "synthetic-pem" not in pending_html
+
+        pending_parser = _HandoffParser()
+        pending_parser.feed(pending_html)
+        install_href = pending_parser.links["Install on GitHub"]
+        sync_href = pending_parser.links["Sync Installation"]
+        with opener.open(install_href) as resp:
+            assert resp.status == 200
+
+        sync_req = Request(urljoin(vizor_url, sync_href), headers={"Sec-Fetch-Site": "same-origin"})
+        with opener.open(sync_req) as resp:
+            assert resp.status == 200
+            installed_html = resp.read().decode("utf-8")
+        assert "Installed" in installed_html
+
+    _assert_handoff_persisted(seen, fixture_dir, agent)
+
+
+def test_offline_browser_app_handoff(studio, tmp_path, monkeypatch):
+    _require_playwright_browser()
+    with _handoff_servers(studio, tmp_path, monkeypatch) as (vizor_url, _mock_url, seen, fixture_dir, agent):
         script = """
 const { chromium } = require(process.env.SYNLYNK_TEST_PLAYWRIGHT || 'playwright');
 (async () => {
@@ -179,14 +333,4 @@ const { chromium } = require(process.env.SYNLYNK_TEST_PLAYWRIGHT || 'playwright'
                                 text=True, timeout=25, env=os.environ.copy())
         assert result.returncode == 0, result.stderr
 
-    assert seen == ["/settings/apps/new", "/app-manifests/example/conversions",
-                    "/apps/syn-sample-sample/installations/new", "/app/installations"]
-    app_dir = fixture_dir / "github_apps" / "sample"
-    assert (app_dir / "sample.private-key.pem").stat().st_mode & 0o777 == 0o600
-    config = app_dir / "sample.app.json"
-    assert config.stat().st_mode & 0o777 == 0o600
-    assert json.loads(config.read_text())["installation_id"] == 20
-    assert "sample:" in (fixture_dir / "roles.yaml").read_text()
-    charter, revision = agent_store.read_charter(agent)
-    assert revision == 2
-    assert "Group samples." in charter
+    _assert_handoff_persisted(seen, fixture_dir, agent)
