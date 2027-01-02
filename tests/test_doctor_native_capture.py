@@ -10,6 +10,7 @@ from tests.native_capture_fixtures import assistant, write
 
 @pytest.fixture
 def test_env(tmp_path, monkeypatch):
+    monkeypatch.setattr("synlynk.load_config", lambda: {"workgroup_agents": ["claude"]})
     settings_file = tmp_path / ".claude" / "settings.json"
     settings_file.parent.mkdir(parents=True)
     settings_file.write_text(json.dumps(sh.merge_hooks({})))

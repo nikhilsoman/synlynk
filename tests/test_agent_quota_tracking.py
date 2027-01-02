@@ -1277,7 +1277,8 @@ def test_fix_synlynk_jobs_all_permanently_shows_unknown_shared_exit_marker_race(
     assert os.path.exists(exit_path)
 
 
-def test_wire_health_checks_into_real_synlynk_doc(project_dir, monkeypatch, capsys):
+@pytest.mark.parametrize("config", [{"roles": {}}, {"roles": {}, "workgroup_agents": ["agy"]}])
+def test_wire_health_checks_into_real_synlynk_doc(project_dir, monkeypatch, capsys, config):
     import synlynk as sl
     import synlynk.doctor as doctor_mod
 
@@ -1310,7 +1311,15 @@ def test_wire_health_checks_into_real_synlynk_doc(project_dir, monkeypatch, caps
         "_run_tc7",
         lambda *a, **kw: {"passed": True, "missing": [], "error": ""},
     )
-    monkeypatch.setattr(sl, "load_config", lambda: {"roles": {}})
+    monkeypatch.setattr(sl, "load_config", lambda: config)
+    monkeypatch.setattr(
+        sl,
+        "resolve_fleet",
+        lambda config: {
+            "agy": {"availability": "unavailable"},
+            "claude": {"availability": "unavailable"},
+        },
+    )
 
     exit_code = sl.cmd_doctor()
     out = capsys.readouterr().out
@@ -1319,6 +1328,7 @@ def test_wire_health_checks_into_real_synlynk_doc(project_dir, monkeypatch, caps
     assert "synlynk doctor" in out
     assert "identity_roles" in out
     assert "doctor [agy]" in out
+    assert "Harnesses unavailable; checks skipped: claude" in out
 
 
 def test_synlynk_doctor_tc1tc2tc3tc5_silently_noop_regression_reports_schema_incomplete(tmp_path, monkeypatch, capsys):
