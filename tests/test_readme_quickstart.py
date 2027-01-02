@@ -238,20 +238,19 @@ def test_quickstart_dispatch_preview_runs_on_a_fresh_workspace(
 _FAKE_HARNESS_NAMES = ("claude", "codex", "agy", "grok", "muse")
 
 # Each invocation lands in its own file: first line the backend name, the rest
-# its argv. One file per run keeps multi-line prompts unambiguous.
+# its argv and any redirected prompt. Publish the file only after writing so polling
+# cannot read a partially written prompt.
 _FAKE_HARNESS_SCRIPT = """#!/bin/sh
-record="$(mktemp "@DIR@/invocation.XXXXXXXX")"
+record="$(mktemp "@DIR@/.pending.XXXXXXXX")" || exit 1
 {
   printf '%s\\n' "@NAME@"
   for argument in "$@"; do printf '%s\\n' "$argument"; done
-} > "$record"
+  if [ -f /dev/stdin ]; then cat; fi
+} > "$record" || exit 1
+mv "$record" "@DIR@/invocation.${record##*.}" || exit 1
 printf 'fake harness @NAME@ completed the task\\n'
 exit 0
 """
-
-# Harnesses are probed for availability before any task runs; those calls are
-# not dispatches and must not be mistaken for one.
-_PROBE_ARGV = ("--version", "--help")
 
 
 @pytest.fixture
@@ -308,26 +307,26 @@ def fake_harness_backend(tmp_path, monkeypatch):
 
 
 def _read_invocations(receipts_dir):
-    """Every recorded fake-backend invocation, as (backend, argv_text)."""
+    """Every recorded fake-backend invocation, as (backend, invocation_text)."""
     invocations = []
     for record in sorted(receipts_dir.glob("invocation.*")):
         text = record.read_text(errors="replace")
-        backend, _, argv_text = text.partition("\n")
-        invocations.append((backend.strip(), argv_text.strip("\n")))
+        backend, _, invocation_text = text.partition("\n")
+        invocations.append((backend.strip(), invocation_text.strip("\n")))
     return invocations
 
 
-def _wait_for_dispatched_invocation(receipts_dir, timeout=60.0):
-    """The first non-probe invocation recorded within *timeout*, else None.
+def _wait_for_dispatched_invocation(receipts_dir, job_id, timeout=60.0):
+    """Return the invocation carrying this job's ID, or None on timeout.
 
-    The job is spawned detached, so the dispatch does not reach the backend
-    instantly, and a run of availability probes is recorded ahead of it.
+    The job is detached, and readiness checks can invoke other backends.
+    Look for the job ID in the dispatch prompt so probe order is irrelevant.
     """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
-        for backend, argv_text in _read_invocations(receipts_dir):
-            if argv_text not in _PROBE_ARGV:
-                return backend, argv_text
+        for backend, invocation_text in _read_invocations(receipts_dir):
+            if job_id in invocation_text:
+                return backend, invocation_text
         time.sleep(0.25)
     return None
 
@@ -444,19 +443,16 @@ def test_quickstart_runs_end_to_end_on_a_fresh_repo(
     # a worktree can both exist while the harness is never invoked, so require
     # a real invocation, from the backend this job was routed to, carrying
     # this dispatch's own identity rather than some earlier availability probe.
-    dispatched = _wait_for_dispatched_invocation(fake_harness_backend)
+    dispatched = _wait_for_dispatched_invocation(fake_harness_backend, job_id)
     assert dispatched is not None, (
-        "the dispatch never reached a fake execution backend; only probes were "
-        "recorded: %r" % (_read_invocations(fake_harness_backend),)
+        "no fake execution backend recorded dispatch %s; invocations: %r"
+        % (job_id, _read_invocations(fake_harness_backend))
     )
-    backend, argv_text = dispatched
+    backend, invocation_text = dispatched
     assert backend == job["agent"], (
         "job %s was routed to %r but %r ran" % (job_id, job["agent"], backend)
     )
-    assert job_id in argv_text, (
-        "the backend invocation does not correspond to dispatch %s" % job_id
-    )
-    assert story_id in argv_text, (
+    assert story_id in invocation_text, (
         "the backend invocation does not carry story %s" % story_id
     )
 
