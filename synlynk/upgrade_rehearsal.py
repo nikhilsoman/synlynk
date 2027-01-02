@@ -60,14 +60,14 @@ def _diff_snapshots(before: dict, after: dict) -> list:
     return changes
 
 
-def _copy_to_scratch(source: Path, scratch_parent: Optional[str] = None) -> Path:
-    """Copy ``source`` into a fresh scratch directory. Returns scratch path."""
+def _allocate_scratch(
+    source: Path, scratch_parent: Optional[str | Path] = None
+) -> tuple[Path, Path]:
+    """Allocate a fresh scratch container and return ``(container, copy_path)``."""
     parent = scratch_parent or tempfile.gettempdir()
-    tmp_base = tempfile.mkdtemp(prefix="synlynk-rehearse-", dir=parent)
-    dst = Path(tmp_base) / source.resolve().name
-    # copytree requires a non-existent destination.
-    shutil.copytree(source, dst, symlinks=True, ignore_dangling_symlinks=True)
-    return dst
+    name = source.resolve().name
+    tmp_base = Path(tempfile.mkdtemp(prefix="synlynk-rehearse-", dir=parent))
+    return tmp_base, tmp_base / name
 
 
 def _confined_git_env(scratch: Path) -> dict:
@@ -169,14 +169,14 @@ def _default_upgrade_fn(scratch: Path) -> dict:
 def rehearse_upgrade(
     source: str | Path,
     upgrade_fn: Optional[_UPGRADE_FN] = None,
-    scratch_parent: Optional[str] = None,
+    scratch_parent: Optional[str | Path] = None,
     keep: bool = False,
 ) -> dict:
     """Rehearse an upgrade on a disposable scratch copy of ``source``.
 
     Never writes to ``source``: the upgrade callable only receives the
-    scratch path. The scratch copy is removed before return unless
-    ``keep=True`` (debugging only).
+    scratch path. The scratch container and copy are removed before return
+    unless ``keep=True`` (debugging only).
     """
     src = Path(source)
     if not src.is_dir():
@@ -187,8 +187,10 @@ def rehearse_upgrade(
     fn = upgrade_fn or _default_upgrade_fn
 
     original_snapshot = _snapshot_tree(src)
-    scratch = _copy_to_scratch(src, scratch_parent=scratch_parent)
+    tmp_base, scratch = _allocate_scratch(src, scratch_parent=scratch_parent)
     try:
+        # copytree requires a non-existent destination.
+        shutil.copytree(src, scratch, symlinks=True, ignore_dangling_symlinks=True)
         _validate_scratch_symlinks(scratch)
         if (scratch / ".git").is_dir():
             if not _disable_sparse_checkout(scratch):
@@ -204,19 +206,23 @@ def rehearse_upgrade(
         changes = _diff_snapshots(before, after)
         # Guard: the original must be byte-identical after the rehearsal.
         untouched = _snapshot_tree(src) == original_snapshot
-        report = {
-            "source": str(src),
-            "scratch": str(scratch),
-            "applied": bool(result.get("applied", True)),
-            "changes": changes,
-            "skipped": result.get("skipped", []),
-            "original_untouched": untouched,
-            "discarded": not keep,
-        }
         if not untouched:
             raise RuntimeError(f"rehearsal mutated the original: {src}")
-        return report
-    finally:
-        if not keep and scratch.exists():
-            # Discard the disposable copy; never leave rehearsal state behind.
-            shutil.rmtree(scratch, ignore_errors=True)
+    except BaseException:
+        if not keep and tmp_base.exists():
+            shutil.rmtree(tmp_base, ignore_errors=True)
+        raise
+
+    if not keep and tmp_base.exists():
+        # Discard the disposable container and copy; never leave rehearsal state behind.
+        shutil.rmtree(tmp_base)
+
+    return {
+        "source": str(src),
+        "scratch": str(scratch),
+        "applied": bool(result.get("applied", True)),
+        "changes": changes,
+        "skipped": result.get("skipped", []),
+        "original_untouched": untouched,
+        "discarded": not keep and not tmp_base.exists(),
+    }

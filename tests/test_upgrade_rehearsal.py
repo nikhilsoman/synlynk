@@ -6,6 +6,7 @@ the original.
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -326,3 +327,65 @@ def test_rehearsal_preserves_external_instruction_file(tmp_path):
             rehearse_upgrade(src)
     finally:
         assert external.read_bytes() == original
+
+
+def test_rehearsal_cleans_up_partial_scratch_when_copytree_fails(tmp_path, monkeypatch):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = _make_legacy_workspace(tmp_path / "legacy")
+    scratch_parent = tmp_path / "scratch-parent"
+    scratch_parent.mkdir()
+
+    def failing_copytree(source, dst, *args, **kwargs):
+        dst_path = Path(dst)
+        dst_path.mkdir(parents=True, exist_ok=True)
+        (dst_path / "partial.txt").write_text("copied before failure\n", encoding="utf-8")
+        raise OSError("simulated copy failure")
+
+    monkeypatch.setattr(shutil, "copytree", failing_copytree)
+
+    with pytest.raises(OSError, match="simulated copy failure"):
+        rehearse_upgrade(src, scratch_parent=str(scratch_parent))
+
+    assert list(scratch_parent.iterdir()) == []
+    assert (src / "CLAUDE.md").read_text(encoding="utf-8") == "human prose\n"
+
+
+def test_rehearsal_cleans_up_scratch_container_on_success(tmp_path):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = _make_legacy_workspace(tmp_path / "legacy")
+    scratch_parent = tmp_path / "scratch-parent"
+    scratch_parent.mkdir()
+
+    report = rehearse_upgrade(
+        src,
+        upgrade_fn=lambda _: {"applied": True},
+        scratch_parent=str(scratch_parent),
+    )
+
+    assert report["discarded"] is True
+    assert not Path(report["scratch"]).exists()
+    assert list(scratch_parent.iterdir()) == []
+
+
+def test_rehearsal_surfaces_scratch_cleanup_failure(tmp_path, monkeypatch):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = _make_legacy_workspace(tmp_path / "legacy")
+    scratch_parent = tmp_path / "scratch-parent"
+    scratch_parent.mkdir()
+
+    def failing_rmtree(path, ignore_errors=False, *args, **kwargs):
+        if ignore_errors:
+            return
+        raise PermissionError("simulated cleanup failure")
+
+    monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
+
+    with pytest.raises(PermissionError, match="simulated cleanup failure"):
+        rehearse_upgrade(
+            src,
+            upgrade_fn=lambda _: {"applied": True},
+            scratch_parent=str(scratch_parent),
+        )
