@@ -5089,6 +5089,7 @@ def test_cli_dispatch_auto_dry_run_discloses_governance_and_is_zero_mutation(
 ):
     import json
     import subprocess
+    import time
     import synlynk as sl
     import synlynk.cli as cli_mod
     import synlynk.dispatch as dispatch_mod
@@ -5096,8 +5097,52 @@ def test_cli_dispatch_auto_dry_run_discloses_governance_and_is_zero_mutation(
     db_path = git_worktree_repo / ".synlynk" / "state.db"
     monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
     with closing(sl._get_db(db_path=str(db_path))) as conn:
-        conn.execute("INSERT INTO stories (story_id) VALUES ('story-preview-1')")
+        conn.execute(
+            "INSERT INTO stories "
+            "(story_id, title, engg_domain, discipline, org_domain, industry, phase, estimated_tokens) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            ("story-preview-1", "Preview story", "backend", "backend", "platform", "ott", "build", 10_000),
+        )
+        for agent, quality, model in (
+            ("claude", 9.0, "claude-sonnet-4-6"),
+            ("codex", 8.0, "gpt-5.4"),
+        ):
+            conn.execute(
+                "INSERT INTO capability_ratings "
+                "(story_id, agent, model_version, engg_domain, discipline, org_domain, industry, phase, "
+                " signal_source, quality, quality_auto) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (
+                    "story-preview-1", agent, model, "backend", "backend", "platform", "ott", "build",
+                    "auto", quality, quality,
+                ),
+            )
+        conn.execute(
+            "INSERT INTO harness_quotas "
+            "(harness, gateway, track, model, quota_type, unit, limit_tokens, used_tokens, reset_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            ("agy", "native", "default", "gemini-2.5-pro", "hourly", "tokens", 200_000, 500, "2027-01-02T18:00:00Z", "2027-01-02 16:00:00"),
+        )
         conn.commit()
+
+    (git_worktree_repo / ".synlynk" / "telemetry.json").write_text(
+        json.dumps([
+            {
+                "type": "exec",
+                "command": "claude --print",
+                "_ts": time.time() - 5,
+                "in_tokens": 12_000,
+                "out_tokens": 3_000,
+            },
+            {
+                "type": "exec",
+                "command": "codex exec -",
+                "_ts": time.time() - 5,
+                "in_tokens": 4_000,
+                "out_tokens": 1_000,
+            },
+        ]),
+        encoding="utf-8",
+    )
 
     jobs_json = git_worktree_repo / ".synlynk" / "jobs.json"
     jobs_json.write_text("[]", encoding="utf-8")
@@ -5136,6 +5181,11 @@ def test_cli_dispatch_auto_dry_run_discloses_governance_and_is_zero_mutation(
                 "cost_entries": conn.execute("SELECT COUNT(*) FROM cost_entries").fetchone()[0],
                 "rotation": conn.execute("SELECT COUNT(*) FROM routing_rotation_state").fetchone()[0],
                 "observe": conn.execute("SELECT COUNT(*) FROM routing_observe_log").fetchone()[0],
+                "harness_quotas": conn.execute(
+                    "SELECT harness, gateway, track, model, quota_type, unit, "
+                    "limit_tokens, used_tokens, reset_at, updated_at "
+                    "FROM harness_quotas ORDER BY harness, track, model, quota_type, unit"
+                ).fetchall(),
                 "jobs_json": jobs_json.read_text(encoding="utf-8"),
                 "worktrees": wt,
                 "sentinel_exists": (git_worktree_repo / ".synlynk" / "sentinel.md").exists(),

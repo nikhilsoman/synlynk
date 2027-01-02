@@ -3,6 +3,7 @@
 import hashlib
 import glob
 import hmac
+import inspect
 import json
 import logging
 import math
@@ -2640,7 +2641,7 @@ def _render_dispatch_preview(agent: str, task: str, context_mode: str,
     agent = resolve_dispatch_harness(
         agent, agent_id=agent_id, story_id=story_id,
         force_agent=force_agent, requires_gh_write=requires_gh_write,
-        static_baseline=static_baseline,
+        static_baseline=static_baseline, read_only=True,
     )
     task_sha256 = hashlib.sha256(task.encode("utf-8")).hexdigest()
     context_digest = None
@@ -5252,14 +5253,27 @@ def _story_routing_capabilities(task, task_type, requires, requires_gh_write):
     )
 
 
-def _call_best_agent(best_agent, story_id, required_capabilities):
-    """Call the story router, tolerating test doubles that take only story_id."""
+def _call_best_agent(
+    best_agent, story_id, required_capabilities, *, read_only: bool = False
+):
+    """Call the story router, tolerating test doubles with narrower signatures."""
+    kwargs = {}
     if required_capabilities:
-        try:
-            return best_agent(story_id, required_capabilities=required_capabilities)
-        except TypeError:
-            return best_agent(story_id)
-    return best_agent(story_id)
+        kwargs["required_capabilities"] = required_capabilities
+    if read_only:
+        kwargs["read_only"] = True
+    if not kwargs:
+        return best_agent(story_id)
+    try:
+        sig = inspect.signature(best_agent)
+        accepts_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if not accepts_varkw:
+            kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        pass
+    return best_agent(story_id, **kwargs)
 
 
 def _open_read_only_db():
@@ -5277,7 +5291,8 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
                               static_baseline: bool = False, task_domain: str = None,
                               criticality: float = 1.0, lambda_: float = 1.0,
                               task: str = None, task_type: str = None,
-                              requires: list = None, grants: list = None, revokes: list = None) -> str:
+                              requires: list = None, grants: list = None, revokes: list = None,
+                              read_only: bool = False) -> str:
     """Resolve which harness a dispatch will actually run on.
 
     Side-effect-free (no subprocess spawn, no DB write) so both the live
@@ -5344,7 +5359,9 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     if story_id and not static_baseline and picked is None:
         best_agent = _pkg("_best_agent_for_story")
         if best_agent:
-            best = _call_best_agent(best_agent, story_id, required_capabilities)
+            best = _call_best_agent(
+                best_agent, story_id, required_capabilities, read_only=read_only
+            )
             if best and best in baselines_map:
                 picked = best
     if picked is None and resolved_agent_role and not static_baseline:
@@ -5353,7 +5370,9 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
         synthetic_story_id = _role_dispatch_story_id(resolved_agent_role)
         best_agent = _pkg("_best_agent_for_story")
         if best_agent:
-            best = _call_best_agent(best_agent, synthetic_story_id, required_capabilities)
+            best = _call_best_agent(
+                best_agent, synthetic_story_id, required_capabilities, read_only=read_only
+            )
             if best and best in baselines_map:
                 picked = best
     if picked is None and resolved_agent_role:
