@@ -8,6 +8,9 @@ the original.
 import os
 import subprocess
 import sys
+from pathlib import Path
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -108,3 +111,51 @@ def test_rehearsal_default_upgrade_fn_is_offline_and_nondestructive(tmp_path):
     report = rehearse_upgrade(src)
     assert (src / "CLAUDE.md").read_text(encoding="utf-8") == "human prose\n"
     assert "changes" in report and isinstance(report["changes"], list)
+
+
+def test_rehearsal_preserves_linked_worktree_metadata(tmp_path):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    repo = tmp_path / "repo"
+    src = tmp_path / "linked"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    git = ["git", "-C", str(repo)]
+    subprocess.run(
+        git + ["-c", "user.name=Test", "-c", "user.email=test@example.com",
+               "commit", "-qm", "Initial", "--allow-empty"], check=True
+    )
+    subprocess.run(git + ["worktree", "add", "-q", "--detach", str(src)], check=True)
+    subprocess.run(
+        ["git", "-C", str(src), "sparse-checkout", "init", "--cone"], check=True
+    )
+    metadata = Path(subprocess.check_output(
+        ["git", "-C", str(src), "rev-parse", "--absolute-git-dir"], text=True
+    ).strip())
+
+    def snapshot():
+        return {p.relative_to(metadata): p.read_bytes()
+                for p in metadata.rglob("*") if p.is_file()}
+
+    before = snapshot()
+    try:
+        with pytest.raises(ValueError, match="linked worktree"):
+            rehearse_upgrade(src, upgrade_fn=lambda _: {})
+    finally:
+        assert snapshot() == before
+
+
+def test_rehearsal_preserves_external_instruction_file(tmp_path):
+    from synlynk.upgrade_rehearsal import rehearse_upgrade
+
+    src = tmp_path / "legacy"
+    src.mkdir()
+    external = tmp_path / "external.md"
+    original = b"External instructions\n"
+    external.write_bytes(original)
+    (src / "CLAUDE.md").symlink_to(external)
+
+    try:
+        with pytest.raises(ValueError, match="symlink escapes"):
+            rehearse_upgrade(src)
+    finally:
+        assert external.read_bytes() == original
