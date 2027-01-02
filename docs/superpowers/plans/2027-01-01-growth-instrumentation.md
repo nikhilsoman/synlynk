@@ -39,7 +39,7 @@ Every condition from the `#6473` decide-panel comment, owner "Decisions recorded
 | Gate | Trigger Point | Mandatory Conditions Verified | Blocking Rule |
 |---|---|---|---|
 | **Gate 1: Phase 0 Fail-Closed Core** | After Task 3, before Task 4 (GA4) | Default-deny consent at pipeline boundary; queued retry consent recheck; direct adapter call refused; allow-list field projection + free-text rejection; approved route-template & controlled campaign-identifier enforcement (unapproved path/slug identifier rejection test passes); URL/log PII leak tests pass; deterministic `event_id`; bounded retry + dead-letter; retention + erasure hooks; per-workspace & per-adapter kill switches; payload-free audit log; dry-run mode; day-1 counters (`delivery_failures`, `rejected_events`, `consent_drops`, `queue_lag_seconds`). | Do not merge or enable any external adapter until Gate 1 tests pass and are cross-harness reviewed. |
-| **Gate 2: Synthetic Pilot Readiness** | After Task 5 (Synthetic Pilot Verification), before OpenTelemetry (Task 6), ad pulls (Task 7), and any live workspace pilot | **Stage 2A (Offline CI mock checks):** synthetic acquisition-to-activation funnel in `ws-pilot-1` with injected mock GA4 transport meets explicit thresholds: deduplication rate `100%`, `p95` delivery lag `<= 5.0s`, unexpected rejection rate `0%` on valid synthetic events, `100%` drop on unconsented/revoked/erased/kill-switched events, unapproved path/slug identifiers rejected, zero PII in URLs/logs/payloads, and outbound campaign attribution continuity verified. **Stage 2B (Dedicated test-property run):** `dry-run` inspection + synthetic-only run against `G-TEST000001` verifies delivery (HTTP `200`/`204`, `/debug/mp/collect` zero validation messages, zero `delivery_failures`/DLQ rows, GA4 DebugView/Realtime receipt `<= 5.0s`) and attribution (shared salted `client_id` + `session_id` and controlled `utm_source`/`utm_medium`/`utm_campaign` from `acquisition_attributed` to `activation_completed`), plus kill-switch/revocation halt before requesting owner approval for a narrow live pilot. | Live collection remains off by default (`growth.enabled=false`) until both Stage 2A mock checks and Stage 2B `G-TEST000001` test-property verification pass and workspace owner approves a narrow live pilot. |
+| **Gate 2: Synthetic Pilot Readiness** | After Task 5 (Synthetic Pilot Verification), before OpenTelemetry (Task 6), ad pulls (Task 7), and any live workspace pilot | **Stage 2A (Offline CI mock checks):** synthetic acquisition-to-activation funnel in `ws-pilot-1` with injected mock GA4 transport meets explicit thresholds: deduplication rate `100%`, `p95` delivery lag `<= 5.0s`, unexpected rejection rate `0%` on valid synthetic events, `100%` drop on unconsented/revoked/erased/kill-switched events, unapproved path/slug identifiers rejected, zero PII in URLs/logs/payloads, and outbound campaign attribution continuity verified. **Stage 2B (Dedicated test-property run):** `dry-run` inspection + synthetic-only run against `G-TEST000001` verifies delivery (HTTP `200`/`204`, `/debug/mp/collect` zero validation messages, zero `delivery_failures`/DLQ rows, GA4 DebugView/Realtime receipt `<= 5.0s`) and attribution (shared salted `client_id` + `session_id` and controlled `utm_source`/`utm_medium`/`utm_campaign` from `acquisition_attributed` to `activation_completed`), plus kill-switch/revocation halt before requesting owner approval for a narrow live pilot. | Tasks 6 and 7 require both stages to pass. Live collection remains off by default (`growth.enabled=false`) until both Stage 2A mock checks and Stage 2B `G-TEST000001` test-property verification pass and workspace owner approves a narrow live pilot. |
 | **Gate 3: Telemetry & Read-Only Ad Caps** | After Tasks 6 & 7 | OTel attribute allow-list CI check blocks PII in spans/metrics/logs; ad-pull clients reject write OAuth scopes; query-window and daily cost/request caps fail closed; currency, time zone, and attribution-window reconciliation verified against fixtures; goal metric fields updated only from reconciled read-only snapshots. | No ad-write client, campaign mutation, or audience upload code is permitted. |
 | **Gate 4: Experimentation Precondition** | Follow-on milestone (Task 8 gate check) | Baseline funnel integrity and sufficient traffic verified; separate `synlynk/experiments/` package; pre-registered hypothesis, primary metric, counter-metrics (`churn`, `complaints`), minimum sample size, stopping rule, and owner approval for any user-facing/paid/PII action. | A/B experimentation stays non-implemented in this slice; Task 8 enforces the readiness gate check only. |
 
@@ -98,6 +98,7 @@ Every condition from the `#6473` decide-panel comment, owner "Decisions recorded
   - `class SchemaValidationError(ValueError)`
   - `@dataclass(frozen=True) class GrowthEvent` with fields `event_id: str`, `schema_version: str`, `workspace_id: str`, `event_name: str`, `occurred_at: str`, `subject_hash: str | None`, `session_id: str | None`, `trace_id: str | None`, `properties: dict[str, str | int | float | bool]`
   - `hash_subject_id(workspace_id: str, raw_subject_id: str, *, salt: str) -> str`
+  - `APPROVED_ROUTE_TEMPLATES` and `normalize_route_template(path: str) -> str`
   - `sanitize_url_path(raw_url: str) -> str`
   - `project_event(*, workspace_id: str, event_name: str, properties: dict, schema_version: str = SCHEMA_VERSION, raw_subject_id: str | None = None, salt: str = "", occurred_at: str | None = None, session_id: str | None = None, trace_id: str | None = None, dedupe_key: str = "") -> tuple[GrowthEvent, dict[str, int]]` (returns projected event plus drop counters `{"dropped_unknown_fields": int, "rejected_free_text": int}`, raising `SchemaValidationError` on unknown `event_name`, unknown `schema_version`, or disallowed free-text / PII-like values).
 
@@ -175,6 +176,33 @@ def test_rejects_free_text_and_strips_url_queries():
         )
 
 
+def test_rejects_identifier_shaped_paths_before_projection():
+    path = "/users/synthetic-42"
+    with pytest.raises(SchemaValidationError):
+        sanitize_url_path(path)
+    for event, field in (("page_viewed", "page_slug"),
+                         ("acquisition_attributed", "landing_slug")):
+        with pytest.raises(SchemaValidationError):
+            project_event(workspace_id="ws-pilot-1", event_name=event,
+                          properties={field: path})
+
+
+def test_projects_only_canonical_approved_routes():
+    event, _ = project_event(workspace_id="ws-pilot-1", event_name="page_viewed",
+                             properties={"page_slug": "/docs/quickstart"})
+    assert event.properties == {"page_slug": "/docs/{topic}"}
+
+
+def test_rejects_unregistered_campaign_values_before_projection():
+    for event in ("page_viewed", "acquisition_attributed"):
+        for field, value in (("utm_source", "synthetic-42"),
+                             ("utm_medium", "synthetic-42"),
+                             ("utm_campaign", "cmp_synthetic_42")):
+            with pytest.raises(SchemaValidationError):
+                project_event(workspace_id="ws-pilot-1", event_name=event,
+                              properties={field: value})
+
+
 def test_salted_hash_requires_nonempty_salt_and_isolates_workspaces():
     with pytest.raises(SchemaValidationError, match="salt"):
         hash_subject_id("ws-pilot-1", "subj-1", salt="")
@@ -192,21 +220,22 @@ Expected: FAIL with `ModuleNotFoundError: No module named 'synlynk.growth'`.
 
 Create `synlynk/growth/__init__.py` and `synlynk/growth/schema.py` with:
 1. `SCHEMA_VERSION = "1.0"`.
-2. `FieldRule` and `EventSpec` dataclasses specifying exact allowed keys, value types (`str`, `int`, `float`, `bool`), enum sets or strict slug/URL-path regexes (`^[a-z0-9_./-]{1,64}$`), and numeric bounds. Any `str` value matching spaces, `@`, `://`, query strings, or failing the field's pattern raises `SchemaValidationError("free-text or identifying string rejected")` so arbitrary prose/PII cannot sneak into properties.
+2. `FieldRule` and `EventSpec` dataclasses specifying exact allowed keys, value types (`str`, `int`, `float`, `bool`), enum sets, registered values, approved route templates, or strict internal slug regexes (`^[a-z0-9_./-]{1,64}$`), and numeric bounds. Any `str` value matching spaces, `@`, `://`, query strings, or failing the field's pattern raises `SchemaValidationError("free-text or identifying string rejected")` so arbitrary prose/PII cannot sneak into properties.
 3. Initial `ALLOWED_EVENTS`:
-   - `page_viewed`: `page_slug` (slug pattern), `utm_source` (slug), `utm_medium` (slug), `utm_campaign` (slug). Default providers: `("local", "ga4")`.
-   - `acquisition_attributed`: `utm_source`, `utm_medium`, `utm_campaign`, `landing_slug` (all strict slugs). Default providers: `("local", "ga4")`.
+   - `page_viewed`: `page_slug` (canonical approved route), plus controlled campaign fields. Default providers: `("local", "ga4")`.
+   - `acquisition_attributed`: `landing_slug` (canonical approved route), plus controlled campaign fields. Default providers: `("local", "ga4")`.
    - `activation_completed`: `funnel_step` (`{"install", "init", "scan", "first_dispatch", "pr_merged"}`), `duration_ms` (`int >= 0`). Default providers: `("local", "ga4")`.
    - `retention_active`: `active_window` (`{"d1", "d7", "d30"}`), `action_kind` (`{"cli", "daemon", "review"}`). Default providers: `("local", "ga4")`.
    - `internal_funnel_sensitive`: `stage` (slug), `count` (`int >= 0`). Default providers: `("local",)` (demonstrates selective routing keeping internal-only events off third-party adapters).
-4. `sanitize_url_path(raw_url)`: parses with `urllib.parse.urlsplit`, drops scheme/host/query/fragment, validates path against `^/[a-zA-Z0-9_./-]{0,120}$` (raising `SchemaValidationError` on invalid characters or empty path).
+4. Define `APPROVED_ROUTE_TEMPLATES` with exact static routes (including `/docs` and `/quickstart`) and explicit parameterized routes (for example, `/docs/{topic}`). `normalize_route_template` full-matches only approved route shapes, rejects ambiguous or malformed paths (including encoded separators and dot segments), and returns the registered template literal without any captured segment. Reject unmatched paths with a payload-free `SchemaValidationError`. `sanitize_url_path` uses `urllib.parse.urlsplit` to discard scheme, host, query, and fragment, then calls the same normalizer. Apply route normalization to both path fields before creating a projected event.
+   - Define controlled `utm_source` and `utm_medium` enums (include `ads` and `cpc` for the synthetic funnel) and an explicit `utm_campaign` registry (include `cmp_pilot` for synthetic fixtures). Require exact membership before projection. A `cmp_` prefix or regex match alone grants no membership. Reject unknown values with a payload-free error before queueing, dry-run output, or provider export.
 5. `hash_subject_id`: HMAC-SHA256 using `f"{workspace_id}:{salt}".encode("utf-8")` as key and `raw_subject_id.encode("utf-8")` as message, returning a 32-hex-char prefixed digest `"sub_" + digest[:32]`. Requires non-empty `salt`.
 6. `project_event`: validates `schema_version == SCHEMA_VERSION` and `event_name in ALLOWED_EVENTS`; iterates keys in sorted order, dropping unknown keys (incrementing `dropped_unknown_fields`, never storing their names/values), validating every allowed key against its `FieldRule`, and computing deterministic `event_id = "gev_" + sha256(... )[:24]` over `(schema_version, workspace_id, event_name, occurred_at, subject_hash or "", dedupe_key, canonical_properties_json)`.
 
 - [ ] **Step 4: Run test to verify it passes**
 
 Run: `pytest -q tests/test_growth_schema.py`
-Expected: PASS (4 passed).
+Expected: PASS (7 passed).
 
 - [ ] **Step 5: Commit**
 
@@ -218,6 +247,7 @@ git commit -m "feat(growth): add versioned event schema and allow-list field pro
 **Acceptance Criteria:**
 - Unknown fields are silently dropped with count-only telemetry; no rejected field names or values are returned or logged.
 - Unknown `schema_version`, unknown `event_name`, empty hash salt, and free-text/email strings fail closed with `SchemaValidationError`.
+- Route and campaign rejection tests run offline. Approved paths project to canonical template literals and only registered campaign values reach the providers.
 - `event_id` is deterministic across identical inputs and `hash_subject_id` isolates workspaces.
 
 ---
@@ -569,7 +599,7 @@ git commit -m "feat(growth): add provider-neutral pipeline, selective routing, d
 
 ---
 
-### Task 4: Google Analytics 4 Adapter (Behind Opt-In Flag) & Growth CLI (Gate 2)
+### Task 4: Google Analytics 4 Adapter (Behind Opt-In Flag) & Growth CLI
 
 **Files:**
 - Create: `synlynk/growth/adapters/__init__.py`
@@ -710,7 +740,84 @@ git commit -m "feat(growth): add GA4 measurement protocol adapter and growth CLI
 
 ---
 
-### Task 5: OpenTelemetry Operational Telemetry & PII Attribute Guard
+### Task 5: Synthetic Pilot Verification Harness (Gate 2)
+
+**Files:**
+- Create: `synlynk/growth/pilot.py`
+- Modify: `synlynk/growth/cli.py`, `synlynk/cli.py`, `synlynk/taxonomy.py` and regenerate command docs for `pilot-check`
+- Test: `tests/test_growth_pilot.py`
+
+**Interfaces:**
+- Consumes: `synlynk.growth.pipeline.GrowthPipeline`, `synlynk.growth.adapters.ga4.GA4Adapter`
+- Produces:
+  - `PILOT_THRESHOLDS = {"min_dedup_rate": 1.0, "max_p95_lag_seconds": 5.0, "max_valid_rejection_rate": 0.0, "min_blocked_unconsented_rate": 1.0}`
+  - `run_synthetic_pilot(conn, *, workspace_id: str = "ws-pilot-1", measurement_id: str = "G-TEST000001") -> PilotReport` (runs synthetic acquisition -> activation funnel with duplicates, unconsented events, free-text PII probe, revocation mid-queue, erasure, and kill switch using mock GA4 transport; asserts all `PILOT_THRESHOLDS`)
+
+- [ ] **Step 1: Write the failing tests**
+
+Create `tests/test_growth_pilot.py`:
+
+```python
+import sqlite3
+from synlynk.growth.pilot import (
+    run_synthetic_pilot,
+)
+from synlynk.migrations.runner import run_pending_migrations
+
+
+def test_synthetic_pilot_passes_all_gate2_thresholds(tmp_path, monkeypatch):
+    monkeypatch.setenv("TEST_GA4_API_SECRET", "synthetic-secret")
+    conn = sqlite3.connect(tmp_path / "state.db")
+    run_pending_migrations(conn)
+
+    report = run_synthetic_pilot(conn, workspace_id="ws-pilot-1", measurement_id="G-TEST000001")
+    assert report.passed is True
+    assert report.dedup_rate == 1.0
+    assert report.p95_lag_seconds <= 5.0
+    assert report.valid_rejection_rate == 0.0
+    assert report.blocked_unconsented_rate == 1.0
+    assert report.kill_switch_verified is True
+
+
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `pytest -q tests/test_growth_pilot.py`
+Expected: FAIL with `ModuleNotFoundError: No module named 'synlynk.growth.pilot'`.
+
+- [ ] **Step 3: Write minimal implementation**
+
+1. Create `synlynk/growth/pilot.py` with:
+   - `run_synthetic_pilot()` exercising end-to-end acquisition -> activation synthetic events, duplicate suppression, consent denial, mid-queue revocation, erasure, free-text PII rejection, and adapter kill switch against an injected mock GA4 transport.
+2. Hook `synlynk growth pilot-check` in `synlynk/growth/cli.py` to call `run_synthetic_pilot()` and exit non-zero if `report.passed` is False.
+
+- [ ] **Step 4: Run test to verify it passes**
+
+Run: `pytest -q tests/test_growth_pilot.py tests/test_docs_sync.py`
+Expected: PASS.
+
+- [ ] **Step 5: Verify both Gate 2 stages**
+
+  - **2A (offline):** Run the synthetic funnel with injected transport. Assert the gate-table thresholds, rejected route and campaign identifiers, zero PII in captured URLs/logs/payloads, and attribution continuity across the acquisition and activation events.
+  - **2B (dedicated test property):** Inspect dry-run payloads and use an explicit synthetic-only CLI mode locked to the dedicated test property. Validate both events via `/debug/mp/collect`, then submit them to the collection endpoint and confirm HTTP `200`/`204`, zero validation messages, zero delivery failures and DLQ rows, and receipt within 5 seconds in DebugView/Realtime. Confirm matching salted `client_id`, `session_id`, and controlled campaign values across the funnel. Verify revocation and the kill switch each stop subsequent delivery. Record only aggregate results and pass/fail evidence.
+  - Block Tasks 6 and 7 until both stages pass. Keep live workspace collection disabled until both stages pass and the workspace owner approves the narrow live pilot.
+
+- [ ] **Step 6: Commit**
+
+```bash
+git add synlynk/growth/pilot.py synlynk/growth/cli.py synlynk/cli.py synlynk/taxonomy.py docs/reference/commands.md README.md tests/test_growth_pilot.py
+git commit -m "feat(growth): add synthetic pilot verification gate"
+```
+
+**Acceptance Criteria (Gate 2):**
+- Synthetic pilot verifies 100% deduplication, bounded delivery lag, 0% unexpected rejection, 100% unconsented drop, and immediate kill-switch halt offline. Dedicated test-property delivery and attribution evidence is recorded before starting Task 6.
+
+---
+
+### Task 6: OpenTelemetry Operational Telemetry & PII Attribute Guard
+
+**Prerequisite:** Both Gate 2 stages pass in Task 5.
 
 **Files:**
 - Create: `synlynk/growth/telemetry.py`
@@ -809,7 +916,9 @@ git commit -m "feat(growth): add zero-dep OpenTelemetry operational telemetry an
 
 ---
 
-### Task 6: Goals-with-Metrics (#6472 Approach A) & Read-Only Ad-Platform Pulls (Gate 3)
+### Task 7: Goals-with-Metrics (#6472 Approach A) & Read-Only Ad-Platform Pulls (Gate 3)
+
+**Prerequisites:** Both Gate 2 stages pass in Task 5 and Task 6 is complete.
 
 **Files:**
 - Create: `synlynk/migrations/m0070_goals_metrics_and_ad_pulls.py`
@@ -964,48 +1073,27 @@ git commit -m "feat(growth): add goals-with-metrics fields and capped read-only 
 
 ---
 
-### Task 7: Synthetic Pilot Verification Harness, Opt-In Daemon Sync & Experimentation Gate (Gates 2 & 4)
+### Task 8: Opt-In Daemon Sync & Experimentation Readiness (Gate 4)
+
+**Prerequisites:** Task 7 is complete and Gate 3 passes.
 
 **Files:**
-- Create: `synlynk/growth/pilot.py`
-- Modify: `synlynk/daemon_tick.py` (invoke optional, opt-in `run_growth_sync_tick` only when `growth.enabled` and `growth.daemon_sync.enabled` are both true)
-- Test: `tests/test_growth_pilot.py`
-
-**Interfaces:**
-- Consumes: `synlynk.growth.pipeline.GrowthPipeline`, `synlynk.growth.adapters.ga4.GA4Adapter`, `synlynk.growth.pulls.ads.pull_ad_metrics`, `synlynk.daemon_tick`
-- Produces:
-  - `PILOT_THRESHOLDS = {"min_dedup_rate": 1.0, "max_p95_lag_seconds": 5.0, "max_valid_rejection_rate": 0.0, "min_blocked_unconsented_rate": 1.0}`
-  - `run_synthetic_pilot(conn, *, workspace_id: str = "ws-pilot-1", measurement_id: str = "G-TEST000001") -> PilotReport` (runs synthetic acquisition -> activation funnel with duplicates, unconsented events, free-text PII probe, revocation mid-queue, erasure, and kill switch using mock GA4 transport; asserts all `PILOT_THRESHOLDS`)
-  - `evaluate_experiment_milestone_readiness(conn, *, workspace_id: str, min_baseline_events: int = 500, min_days_stable: int = 14) -> dict[str, Any]` (Gate 4 readiness check; returns `ready=False` with shortfalls until baseline funnel integrity and traffic floor are met)
-  - `FUTURE_TOOLS_CATALOG: tuple[dict[str, str], ...]` (structured reference for #6473 Item 3 candidates: self-hosted product analytics, warehouse/BI metrics layer, privacy-gated error/perf monitoring, consent-capped email/push, MMP attribution, feature-flag assignment service, CMP, support/app-store review intake).
+- Create: `synlynk/growth/experiments_gate.py`
+- Modify: `synlynk/daemon_tick.py`
+- Test: `tests/test_growth_experiment_gate.py`
 
 - [ ] **Step 1: Write the failing tests**
 
-Create `tests/test_growth_pilot.py`:
+Create `tests/test_growth_experiment_gate.py` with the following readiness test and a daemon test using an enabled daemon and injected growth callbacks. Assert neither callback runs unless both growth flags are explicitly true. With both flags true, assert an exhausted ad cap prevents dispatch of any ad request.
 
 ```python
 import sqlite3
-from synlynk.daemon_tick import run_daemon_tick
-from synlynk.growth.pilot import (
+
+from synlynk.growth.experiments_gate import (
     FUTURE_TOOLS_CATALOG,
     evaluate_experiment_milestone_readiness,
-    run_synthetic_pilot,
 )
 from synlynk.migrations.runner import run_pending_migrations
-
-
-def test_synthetic_pilot_passes_all_gate2_thresholds(tmp_path, monkeypatch):
-    monkeypatch.setenv("TEST_GA4_API_SECRET", "synthetic-secret")
-    conn = sqlite3.connect(tmp_path / "state.db")
-    run_pending_migrations(conn)
-
-    report = run_synthetic_pilot(conn, workspace_id="ws-pilot-1", measurement_id="G-TEST000001")
-    assert report.passed is True
-    assert report.dedup_rate == 1.0
-    assert report.p95_lag_seconds <= 5.0
-    assert report.valid_rejection_rate == 0.0
-    assert report.blocked_unconsented_rate == 1.0
-    assert report.kill_switch_verified is True
 
 
 def test_experiment_gate_blocks_until_baseline_traffic_is_sufficient(tmp_path):
@@ -1016,50 +1104,38 @@ def test_experiment_gate_blocks_until_baseline_traffic_is_sufficient(tmp_path):
     assert "insufficient_baseline_events" in gate["shortfalls"]
     assert any(item["category"] == "feature_flags" for item in FUTURE_TOOLS_CATALOG)
 
-
-def test_daemon_tick_skips_growth_when_not_opted_in(tmp_path):
-    conn = sqlite3.connect(tmp_path / "state.db")
-    run_pending_migrations(conn)
-    result = run_daemon_tick(conn=conn, config={"daemon_tick": {"enabled": False}}, repo_root=str(tmp_path))
-    assert result["status"] in {"disabled", "skipped", "ok"}
 ```
 
-- [ ] **Step 2: Run test to verify it fails**
+- [ ] **Step 2: Run the tests before implementation**
 
-Run: `pytest -q tests/test_growth_pilot.py`
-Expected: FAIL with `ModuleNotFoundError: No module named 'synlynk.growth.pilot'`.
+Run: `pytest -q tests/test_growth_experiment_gate.py`
+Expected: FAIL because `synlynk.growth.experiments_gate` does not exist.
 
-- [ ] **Step 3: Write minimal implementation**
+- [ ] **Step 3: Implement the readiness check and daemon hook**
 
-1. Create `synlynk/growth/pilot.py` with:
-   - `run_synthetic_pilot()` exercising end-to-end acquisition -> activation synthetic events, duplicate suppression, consent denial, mid-queue revocation, erasure, free-text PII rejection, and adapter kill switch against an injected mock GA4 transport.
-   - `evaluate_experiment_milestone_readiness()` enforcing Gate 4 (`min_baseline_events`, `min_days_stable`, zero unresolved DLQ failures).
-   - `FUTURE_TOOLS_CATALOG` documenting #6473 Item 3 candidate integrations as structured metadata (zero runtime dependencies).
-2. Hook `synlynk growth pilot-check` in `synlynk/growth/cli.py` to call `run_synthetic_pilot()` and exit non-zero if `report.passed` is False.
-3. Add an opt-in, fail-closed `growth_sync` call inside `synlynk/daemon_tick.py` that only runs when `config["growth"]["enabled"]` and `config["growth"]["daemon_sync"]["enabled"]` are explicitly `True`.
+1. Implement `evaluate_experiment_milestone_readiness(conn, *, workspace_id, min_baseline_events=500, min_days_stable=14)`. Return `ready=False` and shortfall codes unless baseline volume, funnel integrity and stability meet the thresholds and there are zero unresolved dead-letter failures. Record the deferred #6473 Item 3 integrations in `FUTURE_TOOLS_CATALOG` as structured metadata.
+2. Wire bounded growth retry flushing and the Task 7 read-only ad pull into the existing daemon tick only when `growth.enabled` and `growth.daemon_sync.enabled` are explicitly true. Reuse the Task 7 query and cost caps before every scheduled ad pull.
 
-- [ ] **Step 4: Run test to verify it passes**
+- [ ] **Step 4: Verify and commit**
 
-Run: `pytest -q tests/test_growth_pilot.py tests/test_daemon_tick.py`
+Run: `pytest -q tests/test_growth_experiment_gate.py tests/test_daemon_tick.py`
 Expected: PASS.
 
-- [ ] **Step 5: Commit**
-
 ```bash
-git add synlynk/growth/pilot.py synlynk/growth/cli.py synlynk/daemon_tick.py tests/test_growth_pilot.py
-git commit -m "feat(growth): add synthetic pilot gate, daemon opt-in sync, and experiment readiness check"
+git add synlynk/growth/experiments_gate.py synlynk/daemon_tick.py tests/test_growth_experiment_gate.py
+git commit -m "feat(growth): gate experiment readiness and opt-in daemon sync"
 ```
 
-**Acceptance Criteria (Gates 2 & 4):**
-- Synthetic pilot verifies 100% deduplication, bounded delivery lag, 0% unexpected rejection, 100% unconsented drop, and immediate kill-switch halt offline.
-- `evaluate_experiment_milestone_readiness` fails closed until baseline event volume and stability thresholds are met.
-- `daemon_tick` performs zero growth work unless explicitly opted in.
+**Acceptance Criteria (Gate 4):**
+- Readiness fails closed when baseline integrity, traffic, or stability is insufficient.
+- Daemon growth work requires explicit opt-in and scheduled ad pulls enforce Task 7 caps.
+- Task 8 delivers a readiness check. Experiment execution remains in the follow-on milestone.
 
 ---
 
 ## Follow-On Milestone Scope (Deferred Beyond This Plan)
 
-The following items from `#6473` and `#6472` stay outside implementation in Tasks 1–7 and require their own approved spec/plan once Gates 1–4 pass:
+The following items from `#6473` and `#6472` stay outside implementation in Tasks 1–8 and require their own approved spec/plan once Gates 1–4 pass:
 1. **A/B Experimentation (`synlynk/experiments/`):** Separate package from `synlynk/growth/` analytics delivery. Requires deterministic variant assignment, exposure + outcome events emitted through `GrowthPipeline`, pre-registered hypothesis, primary metric, mandatory counter-metrics (`churn`, `complaints`), minimum sample size, stopping rule, and per-action owner approval for any user-facing, paid, or personal-data change.
 2. **Ad-Platform Write Actions:** Campaign creation, budget edits, and audience uploads (each requiring a named human owner, hard budget cap, test-mode campaign first, consent/lawful-basis verification, and per-action owner approval).
 3. **Future Tools Evaluation (#6473 Item 3):** Self-hosted product analytics (funnels/cohorts), warehouse + BI metrics layer, privacy-gated error/performance monitoring, consent- and frequency-capped email/push delivery, mobile measurement/attribution, feature-flag service, consent management platform, and support/app-store review intake.
@@ -1068,6 +1144,6 @@ The following items from `#6473` and `#6472` stay outside implementation in Task
 
 ## Self-Review Checklist
 
-- [x] **Spec coverage (#6473 A/A/A & #6472 A):** Build order A (Tasks 1–3 core -> Task 4 GA4 -> Task 5 OTel -> Task 6 goals-with-metrics + read-only ad pulls -> Task 7 pilot gate + deferred experimentation gate); Module A (`synlynk/growth/` + per-workspace opt-in config); Pilot A (`ws-pilot-1` synthetic funnel + test property).
+- [x] **Spec coverage (#6473 A/A/A & #6472 A):** Build order A (Tasks 1–3 core -> Task 4 GA4 -> Task 5 synthetic pilot (both Gate 2 stages) -> Task 6 OTel -> Task 7 goals-with-metrics + read-only ad pulls -> Task 8 daemon sync + experimentation readiness); Module A (`synlynk/growth/` + per-workspace opt-in config); Pilot A (`ws-pilot-1` synthetic funnel + test property).
 - [x] **Panel conditions as gates:** Default-deny consent at boundary + retry recheck, allow-list field projection + free-text rejection, URL/log/OTel PII tests, read-only ad credentials + query/cost caps + currency/TZ/attribution reconciliation, per-workspace & per-adapter kill switches, deterministic event IDs, dry-run mode, schema versioning, dead-letter & retention/erasure hooks, day-1 delivery/lag/rejection counters, and deferred experiments.
 - [x] **No placeholders / offline-testable:** Every task provides concrete file paths, interfaces, tests, `pytest -q` commands, and synthetic placeholders with zero customer/host/key/personal details.
