@@ -521,21 +521,27 @@ def cmd_status(
     config = load_config()
     from synlynk.cycle_sla import format_sweep_health, sweep_health
 
-    first_run = (
-        db_conn is not None
-        and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
-    )
+    try:
+        first_run = (
+            db_conn is not None
+            and db_conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is None
+        )
+    except sqlite3.OperationalError:
+        first_run = False
     sweeps = sweep_health(db_conn, config) if db_conn is not None and not first_run else []
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
-    live_fleet = resolve_fleet(config)
+    live_fleet = resolve_fleet(config, probe_versions=include_worktree_hint)
     stored_rows = {row["harness_name"]: row for row in harness_rows}
     harness_rows = [
         {
             **stored_rows.get(name, {}),
             "harness_name": name,
             "availability": entry["availability"],
-            "installed_version": entry["version"],
+            "installed_version": (
+                entry["version"] or stored_rows.get(name, {}).get("installed_version")
+                if entry["availability"] != "unavailable" else None
+            ),
             "attach_point_in_time": int(entry["availability"] != "unavailable"),
         }
         for name, entry in live_fleet.items()
