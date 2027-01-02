@@ -3375,7 +3375,7 @@ def _dispatch_command(argv=None) -> None:
         and _cmd_name != "report"
         and (_repo_initialized or _cmd_name != "init")
     ):
-        if _cmd_name not in {"jobs", "status"}:
+        if _cmd_name not in {"jobs", "status", "start"}:
             _reconcile_jobs()
         try:
             from synlynk.capability_watch import spawn_staleness_check_thread
@@ -4883,24 +4883,26 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(code)
         else:
             help_parsers.get("ops", parser).print_help()
-    elif args.command in {"quickstart", "start"}:
-        if args.command == "start":
-            try:
-                git_check = subprocess.run(
-                    ["git", "rev-parse", "--is-inside-work-tree"],
-                    capture_output=True,
-                    text=True,
-                    check=False,
-                )
-                in_worktree = git_check.returncode == 0 and git_check.stdout.strip() == "true"
-            except FileNotFoundError:
-                print("Install Git, then retry `synlynk start` in a Git worktree.", file=sys.stderr)
-                return
-            if not in_worktree:
-                print("Run `git init` here or switch to a Git worktree, then retry `synlynk start`.", file=sys.stderr)
-                return
+    elif args.command == "quickstart":
         from synlynk.coldstart import cmd_quickstart
         cmd_quickstart()
+    elif args.command == "start":
+        try:
+            git_check = subprocess.run(
+                ["git", "rev-parse", "--is-inside-work-tree"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            in_worktree = git_check.returncode == 0 and git_check.stdout.strip() == "true"
+        except FileNotFoundError:
+            print("Install Git, then retry `synlynk start` in a Git worktree.", file=sys.stderr)
+            return
+        if not in_worktree:
+            print("Run `git init` here or switch to a Git worktree, then retry `synlynk start`.", file=sys.stderr)
+            return
+        from synlynk.coldstart import cmd_start
+        cmd_start()
     elif args.command == "join":
         cmd_join(getattr(args, "invite", None))
     elif args.command == "team":

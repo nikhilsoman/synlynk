@@ -257,11 +257,77 @@ jobs:
         run: |
           pytest tests/test_testbed_*.py -v
 
+  test-clean-install-matrix:
+    name: test-clean-install-matrix (${{ matrix.python-version }})
+    needs: matrix-plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: true
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - *test-checkout
+      - *test-scope
+
+      - name: Stage candidate artifacts and build offline container cell
+        if: steps.diff.outputs.bookkeeping_only != 'true'
+        run: |
+          mkdir -p /tmp/t21-build /tmp/t21-out
+          cp -R synlynk install.sh pyproject.toml VERSION README.md /tmp/t21-build/
+          cat > /tmp/t21-build/Dockerfile <<'DOCKER'
+          ARG PY_VER=3.12
+          FROM python:${PY_VER}-slim
+          RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
+          RUN python -m pip install --no-cache-dir build uv pipx
+          COPY . /opt/stage-src
+          RUN mkdir -p /opt/stage/wheelhouse /opt/stage/dist && \
+              python -m pip download --no-deps -d /opt/stage/wheelhouse pip setuptools wheel && \
+              python -m build --wheel -o /opt/stage/dist /opt/stage-src && \
+              cp /opt/stage/dist/*.whl /opt/stage/wheelhouse/ && \
+              cp /opt/stage-src/install.sh /opt/stage/install.sh && \
+              cp /opt/stage-src/VERSION /opt/stage/VERSION && \
+              python -m venv /opt/runner-venv && \
+              /opt/runner-venv/bin/pip install --no-index --find-links /opt/stage/wheelhouse /opt/stage/dist/*.whl && \
+              rm -rf /opt/stage-src
+          WORKDIR /tmp
+          DOCKER
+          docker build --build-arg PY_VER=${{ matrix.python-version }} -t synlynk-t21-cell:${{ matrix.python-version }} /tmp/t21-build
+
+      - name: Run offline clean-environment install matrix
+        if: steps.diff.outputs.bookkeeping_only != 'true'
+        env:
+          CANDIDATE_REV: ${{ github.sha }}
+        run: |
+          docker run --rm --network none \
+            -v /tmp/t21-out:/tmp/t21-out \
+            synlynk-t21-cell:${{ matrix.python-version }} \
+            /bin/sh -ec '
+              SPEC=$(ls /opt/stage/dist/synlynk-*.whl | head -n 1)
+              VER=$(cat /opt/stage/VERSION)
+              /opt/runner-venv/bin/python -m synlynk.install_matrix \
+                --spec "$SPEC" \
+                --version "$VER" \
+                --work-root /tmp/t21-cells \
+                --wheelhouse /opt/stage/wheelhouse \
+                --installer-sh /opt/stage/install.sh \
+                --revision "'"$CANDIDATE_REV"'" \
+                --timeout 60 \
+                --output-json /tmp/t21-out/matrix-evidence-py${{ matrix.python-version }}.json
+            '
+
+      - name: Upload sanitized install matrix evidence
+        if: always() && steps.diff.outputs.bookkeeping_only != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-install-matrix-py${{ matrix.python-version }}
+          path: /tmp/t21-out/matrix-evidence-py${{ matrix.python-version }}.json
+          if-no-files-found: ignore
+
   # Same-workflow needs: is required — separate workflow files run in
   # parallel with no cross-file ordering, so a standalone qa-gate.yml
   # almost always saw the test matrix as pending and fail-closed.
   qa-gate:
-    needs: [test, test-slow, test-package-e2e, test-acceptance-testbed]
+    needs: [test, test-slow, test-package-e2e, test-acceptance-testbed, test-clean-install-matrix]
     if: >-
       always() && (github.event_name == 'pull_request' ||
       github.event_name == 'workflow_dispatch')
@@ -273,8 +339,9 @@ jobs:
           TEST_RESULT: ${{ needs.test.result }}
           PACKAGE_RESULT: ${{ needs.test-package-e2e.result }}
           TESTBED_RESULT: ${{ needs.test-acceptance-testbed.result }}
+          CLEAN_INSTALL_RESULT: ${{ needs.test-clean-install-matrix.result }}
         run: |
-          for result in "$SLOW_RESULT" "$TEST_RESULT" "$PACKAGE_RESULT" "$TESTBED_RESULT"; do
+          for result in "$SLOW_RESULT" "$TEST_RESULT" "$PACKAGE_RESULT" "$TESTBED_RESULT" "$CLEAN_INSTALL_RESULT"; do
             if [ "$result" != success ]; then
               echo "::error::A required test job did not succeed."
               exit 1
