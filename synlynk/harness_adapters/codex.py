@@ -1,10 +1,23 @@
 """Codex HarnessAdapter -- pilot harness for the strangler migration (gh:#1924)."""
-from typing import Optional
+from typing import Mapping, Optional
 
 from synlynk.harness_adapters.base import DispatchEvent, FailureKind
 from synlynk.harness_adapters.request import DispatchRequest
+from synlynk.providers import HarnessEnvResolution
 
 _CODEX_NETWORK_PERMISSION = "network:*"
+
+
+def prepare_codex_env(
+    baseline: Mapping[str, str], resolution: HarnessEnvResolution | None,
+) -> dict[str, str]:
+    """Build one attempt's environment from the independent native baseline."""
+    env = dict(baseline)
+    if resolution is not None:
+        for key in resolution.clear_env:
+            env.pop(key, None)
+        env.update(resolution.env_overrides)
+    return env
 
 
 class CodexAdapter:
