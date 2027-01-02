@@ -3189,6 +3189,10 @@ def _run_fast_observability_command(cli_tokens, selected_command):
 
 
 
+class _RepositoryPrerequisiteError(SystemExit):
+    """An expected CLI failure that the user can fix locally."""
+
+
 def _dispatch_command(argv=None) -> None:
     import synlynk as _package
 
@@ -3211,7 +3215,14 @@ def _dispatch_command(argv=None) -> None:
             ensure_safe_init_cwd()
         except RuntimeError as exc:
             print(f"error: {exc}", file=sys.stderr)
-            raise SystemExit(2) from exc
+            raise _RepositoryPrerequisiteError(2) from exc
+    if selected_command == "doctor" and not any(flag in cli_tokens for flag in ("-h", "--help")):
+        repo = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False
+        )
+        if repo.returncode:
+            print("error: synlynk doctor requires a Git repository. Run git init first.", file=sys.stderr)
+            raise _RepositoryPrerequisiteError(2)
 
     # Reporting is read-only until the user explicitly files or saves a draft.
     if not cli_tokens or cli_tokens[0] != "report":
@@ -5582,6 +5593,7 @@ def run_with_recorder(argv=None) -> int:
     stdout_capture = _StderrTee(sys.stdout)
     exit_code = 0
     error = ""
+    prerequisite_failure = False
     try:
         with contextlib.redirect_stderr(stderr_capture), contextlib.redirect_stdout(stdout_capture):
             result = _dispatch_command(cli_tokens)
@@ -5589,6 +5601,7 @@ def run_with_recorder(argv=None) -> int:
         return exit_code
     except SystemExit as exc:
         exit_code = _system_exit_code(exc)
+        prerequisite_failure = isinstance(exc, _RepositoryPrerequisiteError)
         raise
     except BaseException as exc:
         exit_code = 1
@@ -5616,7 +5629,7 @@ def run_with_recorder(argv=None) -> int:
             or "unrecognized arguments" in error
         )
         benign_empty = stdout_capture.first_line == "no captured session"
-        if exit_code != 0 and not usage_mistake and not benign_empty:
+        if exit_code != 0 and not usage_mistake and not benign_empty and not prerequisite_failure:
             from synlynk.report_cmd import report_hint
 
             print(report_hint(), file=sys.stderr)

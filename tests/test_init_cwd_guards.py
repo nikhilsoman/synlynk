@@ -48,5 +48,20 @@ def test_cli_init_rejects_non_git_directory_before_docs_dir_write(tmp_path, monk
         cli.main(["init", "--yes", "--docs-dir", "custom-docs"])
 
     assert exc_info.value.code == 2
-    assert "valid Git repository root" in capsys.readouterr().err
+    err = capsys.readouterr().err
+    assert "valid Git repository root" in err
+    assert "git init" in err
+    assert len(err.splitlines()) == 1
     assert not (tmp_path / ".synlynk").exists()
+
+
+def test_cli_doctor_suggests_git_init_outside_repo(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+
+    with pytest.raises(SystemExit) as exc_info:
+        cli.main(["doctor"])
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "git init" in err
+    assert len(err.splitlines()) == 1
