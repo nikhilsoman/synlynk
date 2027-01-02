@@ -1,6 +1,9 @@
 import json
+import os
 import subprocess
+import sys
 from importlib import import_module
+from pathlib import Path
 
 import pytest
 
@@ -24,6 +27,21 @@ def test_commands_outside_git(tmp_path, monkeypatch, capsys, command):
     lines = (captured.out + captured.err).splitlines()
     assert len(lines) == 1
     assert "git init" in lines[0]
+
+
+@pytest.mark.parametrize("args", [("status", "--json"), ("doctor",), ("launch",)])
+def test_module_entrypoint_outside_git(tmp_path, args):
+    env = os.environ.copy()
+    env.pop("SYNLYNK_ALLOW_CWD_FALLBACK", None)
+    env["PYTHONPATH"] = str(Path(synlynk.__file__).resolve().parent.parent)
+    result = subprocess.run(
+        [sys.executable, "-m", "synlynk", *args],
+        cwd=tmp_path, env=env, capture_output=True, text=True, check=False,
+    )
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert len(result.stderr.splitlines()) == 1
+    assert "git init" in result.stderr
 
 
 @pytest.fixture
