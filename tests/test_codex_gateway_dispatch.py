@@ -102,6 +102,105 @@ def child_environments(project_dir, monkeypatch, config):
     return children
 
 
+@pytest.fixture
+def gateway_attempts(child_environments, config, monkeypatch):
+    from dataclasses import replace
+    from types import SimpleNamespace
+
+    config["gateway_profiles"]["second"]["api_key_env"] = "TEST_GATEWAY_KEY"
+    monkeypatch.setenv("TEST_GATEWAY_KEY", "gateway-key")
+    resolve = dispatch._resolve_dispatch_gateway
+
+    def resolve_with_extra(*args):
+        harness, model, resolution = resolve(*args)
+        return harness, model, replace(
+            resolution, env_overrides={**resolution.env_overrides, "TEST_GATEWAY_EXTRA": "extra"},
+        )
+
+    monkeypatch.setattr(dispatch, "_resolve_dispatch_gateway", resolve_with_extra)
+    popen = dispatch.subprocess.Popen
+    events = []
+
+    def spawn(cmd, *args, **kwargs):
+        count = len(child_environments)
+        child = popen(cmd, *args, **kwargs)
+        if len(child_environments) != count:
+            events.append(("spawn", cmd, kwargs["env"]))
+            child.poll = lambda: 1
+            child.stdout = ""
+            child.stderr = "gateway-key: HTTP 503"
+            child.wait = lambda **kwargs: events.append(("reap",)) or 1
+        return child
+
+    monkeypatch.setattr(dispatch.subprocess, "Popen", spawn)
+
+    def evidence(result, *, cleanup=True):
+        monkeypatch.setattr(
+            dispatch, "_gateway_attempt_evidence",
+            lambda proc: dispatch.GatewayAttemptEvidence(*result),
+        )
+
+        def stop(domain):
+            events.append(("stop",))
+            return SimpleNamespace(process_state="stopped_verified" if cleanup else "cleanup_unverified")
+
+        monkeypatch.setattr(dispatch, "terminate_job_domain", stop)
+
+    return events, evidence
+
+
+def test_pre_byte_gateway_failure_reaps_before_single_native_retry(gateway_attempts, monkeypatch):
+    events, evidence = gateway_attempts
+    evidence((True, False, False))
+    resolve_model = dispatch.resolve_dispatch_model
+
+    def select(*args, **kwargs):
+        route = resolve_model(*args, **kwargs)
+        if kwargs["model"] is None:
+            route["resolved_model"] = "native-model"
+        return route
+
+    monkeypatch.setattr(dispatch, "resolve_dispatch_model", select)
+    job = dispatch.dispatch_agent("codex", "test retry", skip_preflight=True)
+    assert [event[0] for event in events[:4]] == ["spawn", "stop", "reap", "spawn"]
+    assert sum(event[0] == "spawn" for event in events) == 2
+    _, command, native = events[3]
+    assert "--model native-model" in command[-1]
+    assert "OPENAI_BASE_URL" not in native
+    assert "TEST_GATEWAY_EXTRA" not in native
+    assert native["OPENAI_API_KEY"] == "native-key"
+    assert native["CODEX_API_KEY"] == "native-codex"
+    assert native["TEST_SETTING"] == "keep"
+    assert job["status"] == "failed"
+    assert job["reason"] == "native_retry_failed"
+
+
+def test_unknown_byte_failure_never_retries(gateway_attempts):
+    events, _ = gateway_attempts
+    job = dispatch.dispatch_agent("codex", "test unknown", skip_preflight=True)
+    assert sum(event[0] == "spawn" for event in events) == 1
+    assert job["status"] == "failed"
+    assert job["reason"] == "gateway_attempt_failed"
+
+
+@pytest.mark.parametrize(("observations", "policy", "cleanup"), [
+    ((True, True, False), "codex_direct", True),
+    ((True, False, True), "codex_direct", True),
+    ((True, False, None), "codex_direct", True),
+    ((False, False, False), "codex_direct", True),
+    ((True, False, False), "fail", True),
+    ((True, False, False), "codex_direct", False),
+])
+def test_unsafe_gateway_failure_never_retries(gateway_attempts, config, observations, policy, cleanup):
+    events, evidence = gateway_attempts
+    evidence(observations, cleanup=cleanup)
+    config["gateway_profiles"]["second"]["fallback"] = policy
+    job = dispatch.dispatch_agent("codex", "test unsafe", skip_preflight=True)
+    assert sum(event[0] == "spawn" for event in events) == 1
+    assert job["status"] == "failed"
+    assert job["reason"] == "gateway_attempt_failed"
+
+
 def test_unauthenticated_gateway_clears_inherited_auth(child_environments):
     dispatch.dispatch_agent("codex", "test gateway", skip_preflight=True)
     child, = child_environments
