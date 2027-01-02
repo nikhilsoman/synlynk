@@ -178,6 +178,52 @@ def test_verify_profile_detects_installed_version_drift():
     assert any("drift" in reason.lower() for reason in verification.reasons)
 
 
+def test_public_summary_redacts_drift_diagnostics_and_keeps_restricted_evidence():
+    profile = load_profile(PROFILES_DIR / "agy.json")
+    expected_marker = "SYNTHETIC_EXPECTED_VERSION_MARKER_9911"
+    probe_marker = "SYNTHETIC_PROBE_OUTPUT_MARKER_8822 /Users/secret/bin"
+
+    installed = _installed_for(profile, version=expected_marker)
+    drifted = InstalledHarness(
+        harness=installed.harness,
+        installed_version=probe_marker,
+        available_flags=installed.available_flags,
+        resolved_references=installed.resolved_references,
+        supported_loading_routes=installed.supported_loading_routes,
+    )
+
+    verification = verify_profile(profile, drifted)
+    assert verification.valid is False
+    assert verification.drift_detected is True
+    assert verification.reasons == ("installed_version_drift",)
+
+    assert verification.restricted_evidence is not None
+    evidence_json = json.dumps(verification.restricted_evidence)
+    assert expected_marker in evidence_json
+    assert probe_marker in evidence_json
+
+    summary = public_summary(profile, verification)
+    summary_json = json.dumps(summary)
+    assert summary["reasons"] == ["installed_version_drift"]
+    assert expected_marker not in summary_json
+    assert probe_marker not in summary_json
+
+    # Defense-in-depth: public_summary must not copy arbitrary raw reasons verbatim.
+    raw_verification = ProfileVerification(
+        valid=False,
+        profile_id=profile.profile_id,
+        revision_digest=profile.revision_digest,
+        harness=profile.harness,
+        drift_detected=True,
+        reasons=(f"installed version drift: expected '{expected_marker}', got '{probe_marker}'",),
+    )
+    sanitized_summary = public_summary(profile, raw_verification)
+    sanitized_json = json.dumps(sanitized_summary)
+    assert sanitized_summary["reasons"] == ["installed_version_drift"]
+    assert expected_marker not in sanitized_json
+    assert probe_marker not in sanitized_json
+
+
 def test_verify_profile_rejects_unverified_and_invalid_flags():
     profile = load_profile(PROFILES_DIR / "grok.json")
     installed = _installed_for(profile)
@@ -263,6 +309,47 @@ def test_resolve_execution_argv_blocks_failed_profile_verification():
     exec_id = next(c.combination_id for c in profile.combinations if c.verified)
     with pytest.raises(UnverifiedProfileError):
         resolve_execution_argv(profile, verification, exec_id, drifted)
+
+
+def test_resolve_execution_argv_rejects_snapshot_drift_after_verification():
+    profile = load_profile(PROFILES_DIR / "codex.json")
+    installed_v1 = _installed_for(profile, version="1.0.0")
+    verification = verify_profile(profile, installed_v1)
+    assert verification.valid is True
+
+    exec_id = verification.executable_combinations[0]
+    argv = resolve_execution_argv(
+        profile, verification, exec_id, installed_v1, extra_vars={"prompt": "ok"}
+    )
+    assert isinstance(argv, tuple) and len(argv) >= 2
+
+    # Different installed_version with cached verification must be rejected.
+    drifted_v2 = InstalledHarness(
+        harness=installed_v1.harness,
+        installed_version="2.0.0",
+        available_flags=installed_v1.available_flags,
+        resolved_references=installed_v1.resolved_references,
+        supported_loading_routes=installed_v1.supported_loading_routes,
+    )
+    with pytest.raises(UnverifiedProfileError):
+        resolve_execution_argv(profile, verification, exec_id, drifted_v2)
+
+    # Even if version_ref matches the new version, cached verification is bound to v1 snapshot.
+    retargeted_v2 = _installed_for(profile, version="2.0.0")
+    with pytest.raises(UnverifiedProfileError):
+        resolve_execution_argv(profile, verification, exec_id, retargeted_v2)
+
+    # Dropping binary availability or flags after verification must also fail closed.
+    unavailable_v1 = InstalledHarness(
+        harness=installed_v1.harness,
+        installed_version=installed_v1.installed_version,
+        available_flags=installed_v1.available_flags,
+        resolved_references=installed_v1.resolved_references,
+        binary_available=False,
+        supported_loading_routes=installed_v1.supported_loading_routes,
+    )
+    with pytest.raises(UnverifiedProfileError):
+        resolve_execution_argv(profile, verification, exec_id, unavailable_v1)
 
 
 def test_load_profile_requires_references_and_updates_digest_on_change(tmp_path: Path):

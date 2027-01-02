@@ -111,6 +111,7 @@ class ProfileVerification:
     profile_id: str
     revision_digest: str
     harness: str
+    snapshot_digest: str = ""
     drift_detected: bool = False
     unresolved_references: tuple[str, ...] = ()
     unverified_flags: tuple[str, ...] = ()
@@ -119,6 +120,55 @@ class ProfileVerification:
     blocked_combinations: tuple[str, ...] = ()
     reasons: tuple[str, ...] = ()
     restricted_evidence: Optional[Mapping[str, Any]] = None
+
+
+_PUBLIC_REASON_CODES: frozenset[str] = frozenset(
+    {
+        "harness_mismatch",
+        "binary_unavailable",
+        "unresolved_references",
+        "installed_version_drift",
+        "invalid_flags_used",
+        "unverified_flags",
+        "verification_failed",
+    }
+)
+
+
+def _installed_snapshot_digest(installed: InstalledHarness) -> str:
+    """Compute a canonical digest binding verification to an installed harness snapshot."""
+    payload = {
+        "harness": installed.harness,
+        "installed_version": installed.installed_version,
+        "available_flags": sorted(installed.available_flags),
+        "resolved_references": dict(
+            sorted((str(k), str(v)) for k, v in installed.resolved_references.items())
+        ),
+        "unsupported_flags": sorted(installed.unsupported_flags),
+        "binary_available": installed.binary_available,
+        "supported_loading_routes": sorted(installed.supported_loading_routes),
+    }
+    return _canonical_digest(payload)
+
+
+def _sanitize_public_reason(reason: str) -> str:
+    """Map verification reason strings to allowlisted public reason codes."""
+    if reason in _PUBLIC_REASON_CODES:
+        return reason
+    lowered = reason.lower()
+    if "drift" in lowered:
+        return "installed_version_drift"
+    if "harness mismatch" in lowered:
+        return "harness_mismatch"
+    if "binary unavailable" in lowered:
+        return "binary_unavailable"
+    if "unresolved reference" in lowered:
+        return "unresolved_references"
+    if "invalid" in lowered or "unsupported" in lowered:
+        return "invalid_flags_used"
+    if "unverified" in lowered:
+        return "unverified_flags"
+    return "verification_failed"
 
 
 def _canonical_digest(data: Mapping[str, Any]) -> str:
@@ -402,15 +452,19 @@ def verify_profile(
 ) -> ProfileVerification:
     """Verify a capability profile against an installed harness snapshot."""
     reasons: list[str] = []
+    diagnostics: list[str] = []
     drift_detected = False
+    snapshot_digest = _installed_snapshot_digest(installed)
 
     if installed.harness != profile.harness:
-        reasons.append(
+        reasons.append("harness_mismatch")
+        diagnostics.append(
             f"harness mismatch: profile requires '{profile.harness}', got '{installed.harness}'"
         )
 
     if not installed.binary_available:
-        reasons.append(f"installed binary unavailable for '{profile.harness}'")
+        reasons.append("binary_unavailable")
+        diagnostics.append(f"installed binary unavailable for '{profile.harness}'")
 
     required_refs = _collect_required_references(profile)
     unresolved = tuple(
@@ -420,7 +474,8 @@ def verify_profile(
         or not installed.resolved_references[ref].strip()
     )
     if unresolved:
-        reasons.append(f"unresolved references: {', '.join(unresolved)}")
+        reasons.append("unresolved_references")
+        diagnostics.append(f"unresolved references: {', '.join(unresolved)}")
 
     version_ref = str(profile.harness_version["version_ref"])
     expected_version = installed.resolved_references.get(
@@ -430,7 +485,8 @@ def verify_profile(
     if expected_version is not None:
         if not installed.installed_version or installed.installed_version != str(expected_version):
             drift_detected = True
-            reasons.append(
+            reasons.append("installed_version_drift")
+            diagnostics.append(
                 f"installed version drift: expected '{expected_version}', "
                 f"got '{installed.installed_version}'"
             )
@@ -471,15 +527,30 @@ def verify_profile(
             blocked_combos.append(combo.combination_id)
 
     if invalid_used:
-        reasons.append(f"invalid or unsupported flags used: {', '.join(invalid_used)}")
+        reasons.append("invalid_flags_used")
+        diagnostics.append(f"invalid or unsupported flags used: {', '.join(invalid_used)}")
     if unverified_flags:
-        reasons.append(f"unverified flags not present in installed harness: {', '.join(unverified_flags)}")
+        reasons.append("unverified_flags")
+        diagnostics.append(
+            f"unverified flags not present in installed harness: {', '.join(unverified_flags)}"
+        )
 
     valid = len(reasons) == 0
-    restricted_evidence: Optional[dict[str, Any]] = None
+    model_ref = str(profile.model_version["model_ref"])
+    restricted_evidence: dict[str, Any] = {
+        "profile_id": profile.profile_id,
+        "revision_digest": profile.revision_digest,
+        "harness": profile.harness,
+        "snapshot_digest": snapshot_digest,
+        "expected_harness_version": str(expected_version) if expected_version is not None else None,
+        "resolved_harness_version": installed.installed_version,
+        "resolved_model_id": installed.resolved_references.get(model_ref),
+        "resolved_references": dict(installed.resolved_references),
+        "diagnostics": list(diagnostics),
+    }
     if valid:
         combo_by_id = {combo.combination_id: combo for combo in profile.combinations}
-        resolved_argvs = {
+        restricted_evidence["resolved_argv_templates"] = {
             cid: list(
                 _expand_argv(
                     profile,
@@ -490,22 +561,13 @@ def verify_profile(
             )
             for cid in executable_combos
         }
-        model_ref = str(profile.model_version["model_ref"])
-        restricted_evidence = {
-            "profile_id": profile.profile_id,
-            "revision_digest": profile.revision_digest,
-            "harness": profile.harness,
-            "resolved_harness_version": installed.installed_version,
-            "resolved_model_id": installed.resolved_references[model_ref],
-            "resolved_argv_templates": resolved_argvs,
-            "resolved_references": dict(installed.resolved_references),
-        }
 
     return ProfileVerification(
         valid=valid,
         profile_id=profile.profile_id,
         revision_digest=profile.revision_digest,
         harness=profile.harness,
+        snapshot_digest=snapshot_digest,
         drift_detected=drift_detected,
         unresolved_references=unresolved,
         unverified_flags=tuple(unverified_flags),
@@ -530,10 +592,29 @@ def resolve_execution_argv(
         not verification.valid
         or verification.profile_id != profile.profile_id
         or verification.revision_digest != profile.revision_digest
+        or verification.harness != profile.harness
     ):
         raise UnverifiedProfileError(
             f"Refusing execution for unverified profile '{profile.profile_id}': "
             f"{'; '.join(verification.reasons) or 'digest/id mismatch'}"
+        )
+
+    current_snapshot_digest = _installed_snapshot_digest(installed)
+    revalidated = verify_profile(profile, installed)
+    if (
+        not verification.snapshot_digest
+        or verification.snapshot_digest != current_snapshot_digest
+    ):
+        detail = "; ".join(revalidated.reasons) or "installed snapshot mismatch"
+        raise UnverifiedProfileError(
+            f"Refusing execution for unverified profile '{profile.profile_id}': "
+            f"installed snapshot changed since verification ({detail})"
+        )
+
+    if not revalidated.valid:
+        raise UnverifiedProfileError(
+            f"Refusing execution for unverified profile '{profile.profile_id}': "
+            f"{'; '.join(revalidated.reasons) or 'revalidation failed'}"
         )
 
     combo_map = {combo.combination_id: combo for combo in profile.combinations}
@@ -542,6 +623,7 @@ def resolve_execution_argv(
         combo is None
         or not combo.verified
         or combination_id not in verification.executable_combinations
+        or combination_id not in revalidated.executable_combinations
     ):
         reason = combo.reason if combo and combo.reason else "combination is not verified"
         raise UnverifiedCombinationError(
@@ -562,6 +644,9 @@ def public_summary(
     verification: ProfileVerification,
 ) -> dict[str, Any]:
     """Render allowlisted public fields only, omitting machine-local evidence."""
+    public_reasons = list(
+        dict.fromkeys(_sanitize_public_reason(reason) for reason in verification.reasons)
+    )
     return {
         "profile_id": profile.profile_id,
         "revision_digest": profile.revision_digest,
@@ -570,5 +655,5 @@ def public_summary(
         "drift_detected": verification.drift_detected,
         "executable_combinations": list(verification.executable_combinations),
         "blocked_combinations": list(verification.blocked_combinations),
-        "reasons": list(verification.reasons),
+        "reasons": public_reasons,
     }
