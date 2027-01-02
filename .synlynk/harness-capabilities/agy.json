@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "profile_id": "trial-profile-agy-v1",
+  "harness": "agy",
+  "harness_version": {
+    "version_ref": "ref:harness_version/agy/verified",
+    "probe_argv": ["ref:cli/agy", "--version"]
+  },
+  "model_version": {
+    "model_ref": "ref:model/agy/default",
+    "tier": "pro",
+    "model_flag": "--model"
+  },
+  "argv_template": [
+    "ref:cli/agy",
+    "--model",
+    "ref:model/agy/default",
+    "{sandbox_flags}",
+    "-p",
+    "{prompt}"
+  ],
+  "prompt_delivery": "arg",
+  "instruction_loading": {
+    "instruction_file": "GEMINI.md",
+    "shared_protocol_file": "AI_INSTRUCTIONS.md",
+    "reload_tier": "per-turn",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"]
+  },
+  "skill_loading": {
+    "native_skill_dir_ref": "ref:skills/agy/native",
+    "supported_routes": ["instruction_file", "native_skill", "hybrid"],
+    "hybrid_supported": true
+  },
+  "sandbox_approval": {
+    "approval_mode": "mode_plan_or_sandbox",
+    "read_only_flags": ["--mode", "plan"],
+    "workspace_write_flags": ["--sandbox"],
+    "gh_write_flags": ["--sandbox"],
+    "bypass_opt_in_flag": "--dangerously-skip-permissions"
+  },
+  "mcp_api_setup": {
+    "auth_probe_argv": ["ref:cli/agy", "--version"],
+    "credential_refs": ["ref:credential/agy_auth"],
+    "endpoint_refs": [
+      "ref:endpoint/agy_generativelanguage",
+      "ref:endpoint/agy_oauth2"
+    ],
+    "optional_mcp_refs": ["ref:mcp/agy/stitch"],
+    "required_env_refs": ["PYTHONUNBUFFERED=1"]
+  },
+  "role_repo_requirements": {
+    "role_identity_ref": "ref:role/trial-executor",
+    "gh_write_actor_ref": "ref:github_app/role-dev",
+    "review_actor_ref": "ref:github_app/role-qa",
+    "trial_repo_ref": "ref:repo/trial-target",
+    "worktree_isolation": "git_worktree",
+    "read_only_review_enforced": true
+  },
+  "known_failure_modes": [
+    "quota_exhausted",
+    "auth_expired",
+    "timeout_waiting_for_response",
+    "empty_permission_auto_denial"
+  ],
+  "invalid_flags": [
+    "--always-approve",
+    "--non-interactive"
+  ],
+  "combinations": [
+    {
+      "combination_id": "agy-implement-instruction-headless",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox"]
+    },
+    {
+      "combination_id": "agy-test-instruction-headless",
+      "task_type": "test",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox"]
+    },
+    {
+      "combination_id": "agy-review-instruction-headless",
+      "task_type": "review",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--mode", "plan"]
+    },
+    {
+      "combination_id": "agy-pm-docs-instruction-headless",
+      "task_type": "pm/docs",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox"]
+    },
+    {
+      "combination_id": "agy-gh-write-instruction-headless",
+      "task_type": "gh-write",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": true,
+      "flags": ["--sandbox"]
+    },
+    {
+      "combination_id": "agy-headless-empty-permissions",
+      "task_type": "implement",
+      "loading_route": "instruction_file",
+      "session_mode": "headless",
+      "verified": false,
+      "flags": [],
+      "reason": "Headless agy with empty permissions auto-denies command/write tool calls"
+    }
+  ]
+}
