@@ -88,7 +88,7 @@ def ensure_safe_init_cwd(target_dir: str = None, require_git: bool = True) -> st
         if not git_root:
             raise RuntimeError(
                 "synlynk init requires a valid Git repository root; "
-                "run it from the top level of the repository you want to initialize"
+                "run git init first or switch to the root of an existing repository"
             )
 
         if cwd != git_root and not os.path.isdir(os.path.join(cwd, ".git")):
