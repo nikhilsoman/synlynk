@@ -91,6 +91,26 @@ def test_observe_report_mentions_sparse_checkout_disable_first(tmp_path):
     assert "git sparse-checkout disable" in report["report_text"]
 
 
+def test_observe_invalid_workspace_mode_uses_runtime_precedence(tmp_path):
+    """Regression: invalid workspace.json must not fall through to config.json.
+
+    Runtime (synlynk.autonomy.get_autonomy_mode) selects workspace.json
+    whenever it exists and defaults to supervised for an invalid value.
+    """
+    from synlynk import upgrade_observe
+
+    repo = tmp_path / "ws"
+    repo.mkdir()
+    syn = repo / ".synlynk"
+    syn.mkdir()
+    (syn / "workspace.json").write_text(json.dumps({"autonomy_mode": "bogus-invalid"}))
+    (syn / "config.json").write_text(json.dumps({"autonomy_mode": "manual"}))
+
+    report = upgrade_observe.observe_workspace_upgrade(str(repo))
+    assert report["autonomy_mode"] == "supervised"
+    assert report["autonomy_disabled"] is False
+
+
 def _snapshot_tree(root):
     snap = {}
     for path in sorted(Path(root).rglob("*")):

@@ -34,18 +34,27 @@ _PROTECTED_BRANCHES = {"main", "master"}
 
 
 def _read_autonomy_mode(repo_root: str | Path) -> str:
+    """Mirror runtime precedence (synlynk.autonomy.get_autonomy_mode).
+
+    The runtime selects workspace.json whenever it exists and defaults to
+    supervised for an invalid/unreadable value; it never falls through to
+    config.json in that case.
+    """
     repo = Path(repo_root)
-    for name in ("workspace.json", "config.json"):
-        path = repo / ".synlynk" / name
-        if path.is_file():
-            try:
-                data = json.loads(path.read_text(encoding="utf-8"))
-            except (OSError, ValueError):
-                continue
-            if isinstance(data, dict):
-                mode = str(data.get("autonomy_mode", "supervised")).lower()
-                if mode in ("manual", "supervised", "autonomous"):
-                    return mode
+    workspace_path = repo / ".synlynk" / "workspace.json"
+    config_path = repo / ".synlynk" / "config.json"
+    path = workspace_path if workspace_path.exists() else config_path
+    if not path.is_file():
+        return "supervised"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return "supervised"
+    if not isinstance(data, dict):
+        return "supervised"
+    mode = str(data.get("autonomy_mode", "supervised")).lower()
+    if mode in ("manual", "supervised", "autonomous"):
+        return mode
     return "supervised"
 
 
