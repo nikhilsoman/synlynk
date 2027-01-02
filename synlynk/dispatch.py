@@ -29,6 +29,7 @@ from synlynk.providers import HarnessEnvResolution, resolve_gateway_profile
 
 from synlynk import _constants as _synlynk_constants
 from synlynk._constants import (
+    DISPATCH_PASS_ENV_ALLOWLIST,
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
     HARNESS_CAPABILITY_BASELINES,
     _CODEX_NETWORK_PERMISSION,
@@ -1966,6 +1967,21 @@ def _isolated_gh_config_dir(kind: str = "dispatch") -> str:
     return path
 
 
+def _resolve_pass_env(names, *, task: str = "") -> dict[str, str]:
+    values = {}
+    for name in names:
+        if name not in DISPATCH_PASS_ENV_ALLOWLIST:
+            allowed = ", ".join(sorted(DISPATCH_PASS_ENV_ALLOWLIST))
+            raise ValueError(f"--pass-env name not allowlisted. Allowed names: {allowed}")
+        value = os.environ.get(name)
+        if not value:
+            raise ValueError(f"--pass-env {name} is not set or is empty")
+        if value in (task or ""):
+            raise ValueError("--pass-env credentials must be supplied through the environment only")
+        values[name] = value
+    return values
+
+
 def _build_subprocess_env(
     agent: str,
     overrides: dict,
@@ -1973,6 +1989,7 @@ def _build_subprocess_env(
     story_id: str,
     agent_role: str = None,
     worktree_path: str = None,
+    pass_env: tuple[str, ...] = (),
 ) -> Tuple[dict, tempfile.TemporaryDirectory]:
     """Build a minimal, allowlisted environment for a dispatched subprocess.
 
@@ -1987,6 +2004,7 @@ def _build_subprocess_env(
     - Token missing → **fail closed** (raise RuntimeError) unless
       SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH is truthy.
     """
+    explicit_env = _resolve_pass_env(pass_env)
     baseline = HARNESS_CAPABILITY_BASELINES.get(agent, {})
     allowed = set(_ENV_ALLOWLIST_BASE) | set(baseline.get("env_passthrough", []))
     proc_env = {k: v for k, v in os.environ.items() if k in allowed}
@@ -2058,6 +2076,7 @@ def _build_subprocess_env(
     )
     if pythonpath:
         proc_env["PYTHONPATH"] = pythonpath
+    proc_env.update(explicit_env)
     return proc_env, shim_dir
 
 
@@ -5504,7 +5523,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    review_head: Optional[str] = None,
                    override_wip: Optional[str] = None,
                    admission: Optional[dict] = None,
-                   create_story: bool = False) -> dict:
+                   create_story: bool = False,
+                   pass_env: tuple[str, ...] = ()) -> dict:
+    pass_env = tuple(_resolve_pass_env(pass_env, task=task))
+    if pass_env and (container_image is not None or local_pilot_requested or local_pilot_receipt):
+        raise ValueError("--pass-env requires a direct host dispatch")
     if task_type == "shadow-review":
         from synlynk.dispatch_pipeline import (
             refuse_unisolated_shadow_worker,
@@ -5818,6 +5841,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     if agent not in baselines_map:
         raise ValueError(f"Unknown agent: '{agent}'. Known: {list(baselines_map)}")
+    if pass_env and (agent == "local" or resolve_container_image(container_image, baselines_map[agent])):
+        raise ValueError("--pass-env requires a direct, non-queued host dispatch")
 
     requested_model_input = model if agent == initial_agent else None
     load_config = _pkg("load_config")
@@ -6038,6 +6063,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             raise
 
         if qstatus.get("status") == "exhausted":
+            if pass_env:
+                if owns_dconn:
+                    dconn.close()
+                raise RuntimeError("--pass-env dispatch cannot be queued when harness quota is exhausted")
             reset_at = None
             rows_fn = _pkg("_read_agent_quota_rows")
             if rows_fn:
@@ -6514,6 +6543,9 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     os.makedirs(contexts_dir, exist_ok=True)
 
     log_file = os.path.abspath(os.path.join(logs_dir, f"{job_id}.log"))
+    if pass_env:
+        with open(log_file, "w", encoding="utf-8") as log:
+            log.write("Dispatch environment passthrough: " + ", ".join(pass_env) + "\n")
     prompt_file = os.path.abspath(os.path.join(prompts_dir, f"{job_id}.md"))
     context_file = os.path.abspath(os.path.join(contexts_dir, f"{job_id}.md"))
 
@@ -6742,7 +6774,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         marker = exit_marker
         if gateway and not coordination_token:
             marker = f"; code=$?; echo \"$code\" > {_shlex.quote(log_file)}.exit; exit \"$code\""
-        return f"{prefix}{_shlex.join(command)}{prompt_input} > {output} 2>&1{marker}"
+        if pass_env:
+            from synlynk import dispatch_secret_output
+
+            command = [sys.executable, dispatch_secret_output.__file__, *pass_env, "--", *command]
+        redirect = ">>" if pass_env else ">"
+        return f"{prefix}{_shlex.join(command)}{prompt_input} {redirect} {output} 2>&1{marker}"
 
     shell_cmd = launch_shell(flags, gateway=gateway_resolution is not None)
     native_gateway_retry = False
@@ -6759,6 +6796,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         story_id,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
+        **({"pass_env": pass_env} if pass_env else {}),
     )
     if task_type == "review":
         # Review children run in a read-only sandbox.  Their own synlynk CLI
@@ -7189,7 +7227,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 f"(exit {startup_exit}); a forced harness is binding and will "
                 f"not be substituted. requested={agent} exit={startup_exit}"
             )
-        secondary = _secondary_harness(agent, baselines_map) if _startup_failover else None
+        secondary = _secondary_harness(agent, baselines_map) if _startup_failover and not pass_env else None
         touched = (
             _worktree_files_touched(worktree_path)
             if (_startup_failover and worktree_path)
@@ -7265,6 +7303,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         "story_id": story_id or "",
         "task": task,
         "cycle": cycle,
+        **({"pass_env": list(pass_env)} if pass_env else {}),
         "pid": proc.pid,
         "pid_identity": pid_identity,
         "termination_domain": termination_domain,
