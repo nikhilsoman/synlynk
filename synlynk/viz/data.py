@@ -1209,13 +1209,18 @@ def _scorecard_canonical_harnesses() -> tuple:
         return ("claude", "codex", "agy", "grok")
 
 
-def reconcile_harness_key(agent) -> Optional[str]:
+def reconcile_harness_key(agent, *, canonical_harnesses=None) -> Optional[str]:
     """Normalize a ``capability_ratings.agent`` value to a canonical harness.
 
     Returns the canonical harness key (``claude``, ``codex``, ``agy``,
-    ``grok``) or ``None`` when the value matches no known harness.
+    ``grok``, or a key present in ``canonical_harnesses``) or ``None`` when
+    the value matches no known harness.
     """
-    canonical = _scorecard_canonical_harnesses()
+    canonical = (
+        tuple(canonical_harnesses)
+        if canonical_harnesses is not None
+        else _scorecard_canonical_harnesses()
+    )
     if not isinstance(agent, str):
         return None
     text = agent.strip().lower()
@@ -1252,12 +1257,22 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
     suppressed medians. Zero samples overall render an actionable empty
     state naming the filling command.
     """
+    canonical = tuple(
+        dict.fromkeys(
+            [
+                str(agent).strip().lower()
+                for agent in (status_agents or [])
+                if isinstance(agent, str) and agent.strip()
+            ]
+            + list(_scorecard_canonical_harnesses())
+        )
+    )
     groups: dict = {}
     encounter_order: list = []
     for row in rows or []:
         if not isinstance(row, dict):
             continue
-        key = reconcile_harness_key(row.get("agent"))
+        key = reconcile_harness_key(row.get("agent"), canonical_harnesses=canonical)
         if key is None:
             continue
         if key not in groups:
@@ -1266,7 +1281,7 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
         groups[key].append(row)
     wanted: list = []
     for agent in status_agents or []:
-        key = reconcile_harness_key(agent)
+        key = reconcile_harness_key(agent, canonical_harnesses=canonical)
         if key is not None and key not in wanted:
             wanted.append(key)
     harnesses = wanted + [key for key in encounter_order if key not in wanted]
@@ -1301,10 +1316,11 @@ def scorecard_view(rows, *, status_agents=None) -> dict:
                     if measured
                     else None
                 ),
-                "rework_total": sum(
-                    (sample.get("dispatch_rework") or 0)
-                    + (sample.get("micro_rework") or 0)
-                    for sample in samples
+                "dispatch_rework": sum(
+                    (sample.get("dispatch_rework") or 0) for sample in samples
+                ),
+                "micro_rework": sum(
+                    (sample.get("micro_rework") or 0) for sample in samples
                 ),
                 "test_pass_avg": (
                     sum(test_rates) / len(test_rates) if test_rates else None
@@ -1339,22 +1355,28 @@ def scorecard_rows_from_conn(conn) -> list:
     return [dict(zip(columns, row)) for row in cursor.fetchall()]
 
 
-def scorecard_data(repo_path: str = ".") -> dict:
+def scorecard_data(repo_path: str = ".", *, workspace=None) -> dict:
     """Scorecard payload for one workspace product ledger (read-only)."""
+    snapshot = _load_ecosystem(workspace) or {}
+    agents = snapshot.get("agents")
+    status_agents = list(agents.keys()) if isinstance(agents, dict) else []
+    rows = []
     try:
-        from synlynk.board import _open_product_db
+        if workspace is not None or str(repo_path) == ".":
+            with _pilot_db(workspace) as conn:
+                rows = scorecard_rows_from_conn(conn)
+        else:
+            from synlynk.board import _open_product_db
 
-        conn, _slug = _open_product_db(repo_path, read_only=True)
+            conn, _slug = _open_product_db(str(repo_path), read_only=True)
+            try:
+                rows = scorecard_rows_from_conn(conn)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
     except Exception:
-        return scorecard_view([], status_agents=[])
-    try:
-        rows = scorecard_rows_from_conn(conn)
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-    return scorecard_view(
-        rows, status_agents=list(_scorecard_canonical_harnesses())
-    )
+        rows = []
+    return scorecard_view(rows, status_agents=status_agents)
 

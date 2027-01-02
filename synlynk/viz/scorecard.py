@@ -37,7 +37,8 @@ def generate_scorecard_html(view: dict) -> str:
         "<table><thead><tr>"
         "<th>Harness</th><th>Samples</th><th>Status</th>"
         "<th>Quality median</th><th>Review-cycle median</th>"
-        "<th>Rework total</th><th>Test-pass avg</th><th>Last sample</th>"
+        "<th>Dispatch rework</th><th>Micro rework</th>"
+        "<th>Test-pass avg</th><th>Last sample</th>"
         "</tr></thead><tbody>"
     )
     for row in rows:
@@ -48,7 +49,8 @@ def generate_scorecard_html(view: dict) -> str:
             f"<td>{html.escape(str(row.get('status', '')))}</td>"
             f"<td>{_cell(row.get('quality_median'))}</td>"
             f"<td>{_cell(row.get('review_cycle_median'))}</td>"
-            f"<td>{_cell(row.get('rework_total'))}</td>"
+            f"<td>{_cell(row.get('dispatch_rework'))}</td>"
+            f"<td>{_cell(row.get('micro_rework'))}</td>"
             f"<td>{_cell(row.get('test_pass_avg'))}</td>"
             f"<td>{_cell(row.get('last_sample'))}</td>"
             "</tr>"
