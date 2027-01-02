@@ -6,13 +6,16 @@ branch state, active task claims/attempts, and GitHub pull request evidence.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import sqlite3
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Optional
+from uuid import uuid4
 
 from synlynk import db as db_mod
 from synlynk import jobs as jobs_mod
@@ -1397,3 +1400,561 @@ def _select_unknown_reason_code(
     if not evidence.jobs:
         return "no_job_evidence"
     return "insufficient_evidence"
+
+
+@dataclass(frozen=True)
+class ReconcileMove:
+    """Outcome record for one proposed reconciliation transition."""
+
+    story_id: str
+    previous_status: str
+    proposed_status: Optional[str]
+    classification: str
+    outcome: str
+    reason: str
+    transition_key: str
+    job_ids: tuple[str, ...] = ()
+    branch_refs: tuple[str, ...] = ()
+    pr_numbers: tuple[int, ...] = ()
+    pr_identifiers: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ReconcileReport:
+    """Deterministic report returned by :func:`reconcile_stories`."""
+
+    apply: bool
+    scanned: int
+    counts: dict[str, int]
+    decisions: tuple[StoryDecision, ...] = ()
+    proposals: tuple[StoryDecision, ...] = ()
+    human_review: tuple[StoryDecision, ...] = ()
+    applied: tuple[ReconcileMove, ...] = ()
+    skipped: tuple[ReconcileMove, ...] = ()
+    failed: tuple[ReconcileMove, ...] = ()
+    events: tuple[dict[str, Any], ...] = ()
+
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_SECRET_KV_RE = re.compile(
+    r"(?i)\b(api[_-]?key|token|secret|password|authorization)\s*[:=]\s*\S+"
+)
+_KNOWN_TOKEN_RE = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9_]+|github_pat_[A-Za-z0-9_]+|sk-[A-Za-z0-9_-]{8,})\b")
+_URL_USERINFO_RE = re.compile(r"(https?://)([^/@\s]+)@")
+
+
+def sanitize_reason(reason: Optional[str]) -> str:
+    """Normalize and redact sensitive tokens from an audit reason string."""
+    text = _ANSI_RE.sub("", str(reason or ""))
+    text = re.sub(r"[\r\n\t]+", " ", text).strip()
+    text = re.sub(r"(?i)\bbearer\s+\S+", "Bearer [redacted]", text)
+    text = _SECRET_KV_RE.sub(r"\1=[redacted]", text)
+    text = _KNOWN_TOKEN_RE.sub("[redacted]", text)
+    text = _URL_USERINFO_RE.sub(r"\1[redacted]@", text)
+    text = re.sub(r"\s{2,}", " ", text).strip()
+    if not text:
+        return "unspecified"
+    return text[:240]
+
+
+def _compute_transition_key(
+    story_id: str,
+    previous_status: str,
+    proposed_status: Optional[str],
+    decision: StoryDecision,
+) -> str:
+    payload = {
+        "story_id": story_id,
+        "previous_status": previous_status,
+        "proposed_status": proposed_status,
+        "classification": decision.classification,
+        "reason_code": decision.reason_code,
+        "job_ids": list(decision.job_ids),
+        "branch_refs": list(decision.branch_refs),
+        "pr_identifiers": list(decision.pr_identifiers),
+    }
+    digest = hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()[:16]
+    return f"reconcile:{story_id}:{digest}"
+
+
+def _build_audit_event(
+    *,
+    story_id: str,
+    previous_status: str,
+    proposed_status: Optional[str],
+    classification: str,
+    reason: str,
+    job_ids: tuple[str, ...],
+    branch_refs: tuple[str, ...],
+    pr_numbers: tuple[int, ...],
+    pr_identifiers: tuple[str, ...],
+    transition_key: Optional[str],
+    outcome: str,
+    needs_human_review: bool = False,
+    review_reasons: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "check": "story_reconcile",
+        "story_id": story_id,
+        "previous_status": previous_status,
+        "proposed_status": proposed_status,
+        "classification": classification,
+        "reason": sanitize_reason(reason),
+        "job_ids": list(job_ids),
+        "branch_refs": list(branch_refs),
+        "pr_numbers": list(pr_numbers),
+        "pr_identifiers": list(pr_identifiers),
+        "outcome": outcome,
+    }
+    if transition_key is not None:
+        event["transition_key"] = transition_key
+    if needs_human_review or review_reasons:
+        event["needs_human_review"] = bool(needs_human_review)
+        event["review_reasons"] = list(review_reasons)
+    return event
+
+
+def _recover_pending_audits(conn, recorder) -> tuple[list[dict[str, Any]], list[ReconcileMove]]:
+    """Recover transitions committed before their sweep audit finished."""
+    recovered_events: list[dict[str, Any]] = []
+    failed_moves: list[ReconcileMove] = []
+    if not db_mod._db_table_exists(conn, "story_reconcile_transitions"):
+        return recovered_events, failed_moves
+
+    rows = conn.execute(
+        """SELECT transition_key, story_id, previous_status, proposed_status,
+                  classification, reason, job_ids_json, branch_refs_json,
+                  pr_numbers_json, pr_ids_json
+           FROM story_reconcile_transitions
+           WHERE audit_status = 'applied_pending_audit'
+           ORDER BY story_id ASC, created_at ASC, transition_key ASC"""
+    ).fetchall()
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for (
+        tkey,
+        sid,
+        prev_status,
+        prop_status,
+        classification,
+        reason,
+        jobs_raw,
+        branches_raw,
+        prs_raw,
+        pr_ids_raw,
+    ) in rows:
+        job_ids = tuple(_parse_json_list(jobs_raw))
+        branch_refs = tuple(_parse_json_list(branches_raw))
+        pr_numbers = tuple(int(x) for x in (json.loads(prs_raw) if prs_raw else ()))
+        pr_identifiers = tuple(_parse_json_list(pr_ids_raw))
+        story_row = conn.execute(
+            "SELECT status FROM stories WHERE story_id=?",
+            (sid,),
+        ).fetchone()
+        if story_row is None or story_row[0] != prop_status:
+            continue
+
+        event = _build_audit_event(
+            story_id=sid,
+            previous_status=prev_status,
+            proposed_status=prop_status,
+            classification=classification,
+            reason=reason,
+            job_ids=job_ids,
+            branch_refs=branch_refs,
+            pr_numbers=pr_numbers,
+            pr_identifiers=pr_identifiers,
+            transition_key=tkey,
+            outcome="audit_recovered",
+        )
+        try:
+            recorder.add_findings([event])
+            recorder.checkpoint()
+            conn.execute(
+                "UPDATE story_reconcile_transitions SET audit_status='audited', audited_at=? WHERE transition_key=?",
+                (now_iso, tkey),
+            )
+            conn.commit()
+            recovered_events.append(event)
+        except Exception:
+            failed_moves.append(
+                ReconcileMove(
+                    story_id=sid,
+                    previous_status=prev_status,
+                    proposed_status=prop_status,
+                    classification=classification,
+                    outcome="failed",
+                    reason="audit_unavailable",
+                    transition_key=tkey,
+                    job_ids=job_ids,
+                    branch_refs=branch_refs,
+                    pr_numbers=pr_numbers,
+                    pr_identifiers=pr_identifiers,
+                )
+            )
+    return recovered_events, failed_moves
+
+
+def _transition_key_recorded(conn, transition_key: str) -> bool:
+    if not db_mod._db_table_exists(conn, "story_reconcile_transitions"):
+        return False
+    row = conn.execute(
+        "SELECT 1 FROM story_reconcile_transitions WHERE transition_key=?",
+        (transition_key,),
+    ).fetchone()
+    return row is not None
+
+
+def _run_reconcile(
+    conn,
+    *,
+    apply: bool,
+    recorder,
+    repo_root: str,
+) -> ReconcileReport:
+    audit_events: list[dict[str, Any]] = []
+    applied_moves: list[ReconcileMove] = []
+    skipped_moves: list[ReconcileMove] = []
+    failed_moves: list[ReconcileMove] = []
+
+    if apply:
+        try:
+            db_mod.ensure_reconcile_transitions_schema(conn)
+            if not conn.in_transaction:
+                conn.commit()
+        except sqlite3.Error:
+            pass
+        if recorder is not None:
+            rec_events, rec_failed = _recover_pending_audits(conn, recorder)
+            audit_events.extend(rec_events)
+            failed_moves.extend(rec_failed)
+
+    story_rows = conn.execute(
+        "SELECT story_id FROM stories WHERE status = 'in_progress' ORDER BY story_id ASC"
+    ).fetchall()
+    story_ids = [str(row[0]) for row in story_rows]
+
+    counts = {
+        CLASS_DELIVERED: 0,
+        CLASS_LIVE: 0,
+        CLASS_FAILED_OR_STRANDED: 0,
+        CLASS_UNKNOWN: 0,
+    }
+    decisions: list[StoryDecision] = []
+    for story_id in story_ids:
+        evidence = collect_story_evidence(story_id, conn=conn, repo_root=repo_root)
+        decision = classify_story(evidence)
+        counts[decision.classification] = counts.get(decision.classification, 0) + 1
+        decisions.append(decision)
+
+    decisions.sort(key=lambda d: d.story_id)
+    proposals = tuple(d for d in decisions if d.proposed_status is not None)
+    human_review = tuple(d for d in decisions if d.needs_human_review)
+
+    if recorder is not None:
+        observe_events = [
+            _build_audit_event(
+                story_id=d.story_id,
+                previous_status="in_progress",
+                proposed_status=d.proposed_status,
+                classification=d.classification,
+                reason=d.reason_code,
+                job_ids=d.job_ids,
+                branch_refs=d.branch_refs,
+                pr_numbers=d.pr_numbers,
+                pr_identifiers=d.pr_identifiers,
+                transition_key=(
+                    _compute_transition_key(d.story_id, "in_progress", d.proposed_status, d)
+                    if d.proposed_status is not None
+                    else None
+                ),
+                outcome="proposed" if d.proposed_status is not None else "observed",
+                needs_human_review=d.needs_human_review,
+                review_reasons=d.review_reasons,
+            )
+            for d in decisions
+            if not apply or d.proposed_status is None
+        ]
+        if observe_events:
+            recorder.add_findings(observe_events)
+            audit_events.extend(observe_events)
+
+    if apply:
+        for decision in proposals:
+            previous_status = "in_progress"
+            proposed_status = decision.proposed_status
+            sanitized_reason = sanitize_reason(decision.reason_code)
+            transition_key = _compute_transition_key(
+                decision.story_id, previous_status, proposed_status, decision
+            )
+
+            def _record_non_applied(target_list: list[ReconcileMove], outcome_name: str, reason_val: str) -> None:
+                clean_reason = sanitize_reason(reason_val)
+                move = ReconcileMove(
+                    story_id=decision.story_id,
+                    previous_status=previous_status,
+                    proposed_status=proposed_status,
+                    classification=decision.classification,
+                    outcome=outcome_name,
+                    reason=clean_reason,
+                    transition_key=transition_key,
+                    job_ids=decision.job_ids,
+                    branch_refs=decision.branch_refs,
+                    pr_numbers=decision.pr_numbers,
+                    pr_identifiers=decision.pr_identifiers,
+                )
+                target_list.append(move)
+                ev = _build_audit_event(
+                    story_id=decision.story_id,
+                    previous_status=previous_status,
+                    proposed_status=proposed_status,
+                    classification=decision.classification,
+                    reason=clean_reason,
+                    job_ids=decision.job_ids,
+                    branch_refs=decision.branch_refs,
+                    pr_numbers=decision.pr_numbers,
+                    pr_identifiers=decision.pr_identifiers,
+                    transition_key=transition_key,
+                    outcome=outcome_name,
+                )
+                audit_events.append(ev)
+                if recorder is not None:
+                    try:
+                        recorder.add_findings([ev])
+                    except Exception:
+                        pass
+
+            refreshed_ev = collect_story_evidence(decision.story_id, conn=conn, repo_root=repo_root)
+            refreshed_dec = classify_story(refreshed_ev)
+
+            if not refreshed_ev.story_exists or refreshed_ev.story_status != "in_progress":
+                _record_non_applied(skipped_moves, "skipped", "stale_snapshot")
+                continue
+            if any(c.is_live for c in refreshed_ev.claims):
+                _record_non_applied(skipped_moves, "skipped", "competing_claim")
+                continue
+            if any(j.is_live for j in refreshed_ev.jobs):
+                _record_non_applied(skipped_moves, "skipped", "newer_work")
+                continue
+            if (
+                refreshed_dec.classification != decision.classification
+                or refreshed_dec.proposed_status != decision.proposed_status
+                or refreshed_dec.reason_code != decision.reason_code
+                or refreshed_dec.job_ids != decision.job_ids
+                or refreshed_dec.branch_refs != decision.branch_refs
+                or refreshed_dec.pr_identifiers != decision.pr_identifiers
+            ):
+                _record_non_applied(skipped_moves, "skipped", "evidence_changed")
+                continue
+            if proposed_status == "done" and not refreshed_dec.pr_numbers:
+                _record_non_applied(skipped_moves, "skipped", "missing_pr_evidence")
+                continue
+            if _transition_key_recorded(conn, transition_key):
+                _record_non_applied(skipped_moves, "skipped", "duplicate_transition")
+                continue
+
+            pending_event = _build_audit_event(
+                story_id=decision.story_id,
+                previous_status=previous_status,
+                proposed_status=proposed_status,
+                classification=decision.classification,
+                reason=sanitized_reason,
+                job_ids=refreshed_dec.job_ids,
+                branch_refs=refreshed_dec.branch_refs,
+                pr_numbers=refreshed_dec.pr_numbers,
+                pr_identifiers=refreshed_dec.pr_identifiers,
+                transition_key=transition_key,
+                outcome="pending",
+            )
+            try:
+                if recorder is None:
+                    raise RuntimeError("sweep audit recorder unavailable")
+                recorder.add_findings([pending_event])
+                recorder.checkpoint()
+            except Exception:
+                _record_non_applied(failed_moves, "failed", "audit_unavailable")
+                continue
+
+            outcome_out: dict[str, Any] = {}
+            try:
+                rc = db_mod.cmd_story_update(
+                    decision.story_id,
+                    status=proposed_status,
+                    conn=conn,
+                    expected_status="in_progress",
+                    reject_active_claim=True,
+                    known_job_ids=refreshed_dec.job_ids,
+                    known_claim_ids=tuple(c.claim_id for c in refreshed_ev.claims),
+                    transition_key=transition_key,
+                    transition_reason=sanitized_reason,
+                    transition_evidence={
+                        "classification": decision.classification,
+                        "job_ids": list(refreshed_dec.job_ids),
+                        "branch_refs": list(refreshed_dec.branch_refs),
+                        "pr_numbers": list(refreshed_dec.pr_numbers),
+                        "pr_identifiers": list(refreshed_dec.pr_identifiers),
+                        "cycle_id": getattr(recorder, "cycle_id", None),
+                    },
+                    sync_github=False,
+                    outcome_out=outcome_out,
+                )
+            except Exception as exc:
+                rc = 1
+                outcome_out = {
+                    "outcome": "failed",
+                    "reason": f"transition_error:{type(exc).__name__}",
+                }
+
+            out_kind = outcome_out.get("outcome") or ("applied" if rc == 0 else "failed")
+            out_reason = sanitize_reason(
+                outcome_out.get("reason") or (sanitized_reason if rc == 0 else "transition_failed")
+            )
+            if rc == 0 and out_kind == "applied":
+                applied_event = _build_audit_event(
+                    story_id=decision.story_id,
+                    previous_status=previous_status,
+                    proposed_status=proposed_status,
+                    classification=decision.classification,
+                    reason=sanitized_reason,
+                    job_ids=refreshed_dec.job_ids,
+                    branch_refs=refreshed_dec.branch_refs,
+                    pr_numbers=refreshed_dec.pr_numbers,
+                    pr_identifiers=refreshed_dec.pr_identifiers,
+                    transition_key=transition_key,
+                    outcome="applied",
+                )
+                recorder.add_findings([applied_event])
+                recorder.add_effects(1)
+                recorder.checkpoint()
+
+                if db_mod._db_table_exists(conn, "story_reconcile_transitions"):
+                    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+                    conn.execute(
+                        "UPDATE story_reconcile_transitions SET audit_status='audited', audited_at=? "
+                        "WHERE transition_key=?",
+                        (now_iso, transition_key),
+                    )
+                    conn.commit()
+
+                applied_moves.append(
+                    ReconcileMove(
+                        story_id=decision.story_id,
+                        previous_status=previous_status,
+                        proposed_status=proposed_status,
+                        classification=decision.classification,
+                        outcome="applied",
+                        reason=sanitized_reason,
+                        transition_key=transition_key,
+                        job_ids=refreshed_dec.job_ids,
+                        branch_refs=refreshed_dec.branch_refs,
+                        pr_numbers=refreshed_dec.pr_numbers,
+                        pr_identifiers=refreshed_dec.pr_identifiers,
+                    )
+                )
+                audit_events.append(applied_event)
+            elif out_kind == "skipped":
+                _record_non_applied(skipped_moves, "skipped", out_reason)
+            else:
+                _record_non_applied(failed_moves, "failed", out_reason)
+
+    return ReconcileReport(
+        apply=bool(apply),
+        scanned=len(decisions),
+        counts=counts,
+        decisions=tuple(decisions),
+        proposals=proposals,
+        human_review=human_review,
+        applied=tuple(sorted(applied_moves, key=lambda m: (m.story_id, m.transition_key))),
+        skipped=tuple(sorted(skipped_moves, key=lambda m: (m.story_id, m.transition_key))),
+        failed=tuple(sorted(failed_moves, key=lambda m: (m.story_id, m.transition_key))),
+        events=tuple(audit_events),
+    )
+
+
+def reconcile_stories(
+    *,
+    apply: bool = False,
+    recorder=None,
+    conn=None,
+    repo_root: str = ".",
+) -> ReconcileReport:
+    """Reconcile all in-progress stories and optionally apply verified transitions."""
+    owns_conn = conn is None
+    if owns_conn:
+        conn = db_mod._get_db()
+    try:
+        if apply and recorder is None:
+            from synlynk.cycle_sla import sweep_cycle
+
+            with sweep_cycle(conn, role="tpm", cycle_id=f"reconcile-{uuid4().hex[:12]}") as cycle_recorder:
+                return _run_reconcile(
+                    conn,
+                    apply=True,
+                    recorder=cycle_recorder,
+                    repo_root=repo_root,
+                )
+        return _run_reconcile(
+            conn,
+            apply=bool(apply),
+            recorder=recorder,
+            repo_root=repo_root,
+        )
+    finally:
+        if owns_conn and conn is not None:
+            conn.close()
+
+
+def format_reconcile_report(report: ReconcileReport) -> str:
+    """Render a stable human-readable summary of a :class:`ReconcileReport`."""
+    mode = "apply" if report.apply else "report"
+    lines = [
+        f"Story reconciliation (mode={mode}, scanned={report.scanned}):",
+        f"  {CLASS_DELIVERED}: {report.counts.get(CLASS_DELIVERED, 0)}",
+        f"  {CLASS_LIVE}: {report.counts.get(CLASS_LIVE, 0)}",
+        f"  {CLASS_FAILED_OR_STRANDED}: {report.counts.get(CLASS_FAILED_OR_STRANDED, 0)}",
+        f"  {CLASS_UNKNOWN}: {report.counts.get(CLASS_UNKNOWN, 0)}",
+    ]
+
+    if report.proposals:
+        lines.append(f"Proposed changes ({len(report.proposals)}):")
+        for d in report.proposals:
+            prs = ",".join(d.pr_identifiers) if d.pr_identifiers else "none"
+            jobs = ",".join(d.job_ids) if d.job_ids else "none"
+            branches = ",".join(d.branch_refs) if d.branch_refs else "none"
+            lines.append(
+                f"  - {d.story_id}: in_progress -> {d.proposed_status} "
+                f"[{d.classification}] reason={d.reason_code} jobs={jobs} branches={branches} prs={prs}"
+            )
+
+    if report.human_review:
+        lines.append(f"Human review required ({len(report.human_review)}):")
+        for d in report.human_review:
+            reasons = ",".join(d.review_reasons) if d.review_reasons else d.reason_code
+            lines.append(
+                f"  - {d.story_id}: [{d.classification}] reason={d.reason_code} review={reasons}"
+            )
+
+    if report.apply or report.applied or report.skipped or report.failed:
+        lines.append(f"Applied ({len(report.applied)}):")
+        for m in report.applied:
+            prs = ",".join(m.pr_identifiers) if m.pr_identifiers else "none"
+            lines.append(
+                f"  - {m.story_id}: {m.previous_status} -> {m.proposed_status} "
+                f"reason={m.reason} key={m.transition_key} prs={prs}"
+            )
+        lines.append(f"Skipped ({len(report.skipped)}):")
+        for m in report.skipped:
+            lines.append(
+                f"  - {m.story_id}: {m.previous_status} -> {m.proposed_status} "
+                f"reason={m.reason} key={m.transition_key}"
+            )
+        lines.append(f"Failed ({len(report.failed)}):")
+        for m in report.failed:
+            lines.append(
+                f"  - {m.story_id}: {m.previous_status} -> {m.proposed_status} "
+                f"reason={m.reason} key={m.transition_key}"
+            )
+
+    return "\n".join(lines)

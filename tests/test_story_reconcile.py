@@ -1249,3 +1249,600 @@ def test_collect_story_evidence_default_db_entrypoint(project_dir, monkeypatch):
     assert decision.classification == CLASS_LIVE
     assert decision.proposed_status is None
     assert decision.reason_code == "running_job"
+
+
+def _seed_full_reconcile_db(
+    db_path: Path,
+    repo_root: Path,
+    base_sha: str,
+    *,
+    reverse_insert: bool = False,
+):
+    from synlynk import _get_db
+
+    conn = _get_db(db_path=str(db_path))
+    stories = [
+        ("story-a-deliv", "Delivered story", "in_progress", "in_progress", "201", ["AC one", "AC two"]),
+        ("story-b-live", "Live story", "in_progress", "in_progress", "202", ["AC live"]),
+        ("story-c-strand", "Stranded story", "in_progress", "in_progress", "203", ["AC strand"]),
+        ("story-d-unk", "Unknown story", "in_progress", "in_progress", "204", ["AC unk"]),
+        ("story-e-ready", "Already ready", "ready", "ready", "205", ["AC skip"]),
+    ]
+    if reverse_insert:
+        stories = list(reversed(stories))
+
+    for sid, title, status, readiness, issue, criteria in stories:
+        conn.execute(
+            "INSERT INTO stories (story_id, title, status, readiness, gh_issue) VALUES (?, ?, ?, ?, ?)",
+            (sid, title, status, readiness, issue),
+        )
+        conn.execute(
+            "INSERT INTO backlog_items (item_id, title, issue_number, acceptance_criteria, story_id) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (f"item-{sid}", title, int(issue), json.dumps(criteria), sid),
+        )
+
+    jobs = [
+        ("job-a1", "codex", "Delivered", "story-a-deliv", "completed", None, "dispatch/codex/job-a1", "2027-01-02T00:00:00Z"),
+        ("job-b1", "codex", "Live", "story-b-live", "running", os.getpid(), "dispatch/codex/job-b1", "2027-01-02T00:00:00Z"),
+        ("job-c1", "codex", "Stranded", "story-c-strand", "failed", None, "dispatch/codex/job-c1", "2027-01-02T00:00:00Z"),
+        ("job-d1", "codex", "Unknown", "story-d-unk", "completed", None, "dispatch/codex/job-d1", "2027-01-02T00:00:00Z"),
+    ]
+    if reverse_insert:
+        jobs = list(reversed(jobs))
+    for jid, agent, task, sid, jstatus, pid, branch, enqueued in jobs:
+        conn.execute(
+            "INSERT INTO daemon_jobs (job_id, agent, task, story_id, status, pid, worktree_branch, enqueued_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (jid, agent, task, sid, jstatus, pid, branch, enqueued),
+        )
+
+    # Expired lease on stranded story should be cleaned up on transition, not treated as live.
+    conn.execute(
+        "INSERT INTO task_leases (lease_id, story_id, leased_by, pid, expires_at, status) "
+        "VALUES ('lease-c-old', 'story-c-strand', 'codex:host:99999', 99999, '2020-01-01T00:00:00Z', 'active')"
+    )
+    conn.commit()
+    conn.close()
+
+
+def _make_standard_gh_fake(*, reverse_prs: bool = False):
+    def fake_gh(args, **kwargs):
+        if "dispatch/codex/job-a1" in args:
+            prs = [
+                {
+                    "number": 901,
+                    "state": "MERGED",
+                    "title": "Delivered story",
+                    "body": "Closes #201\n- [x] AC one\n- [x] AC two",
+                    "covered_criteria": ["AC one", "AC two"],
+                    "url": "https://github.com/owner/repo/pull/901",
+                    "headRefName": "dispatch/codex/job-a1",
+                    "headRefOid": "sha901",
+                    "headRepository": {"name": "repo"},
+                    "headRepositoryOwner": {"login": "owner"},
+                    "isCrossRepository": False,
+                    "closingIssuesReferences": [{"number": 201}],
+                },
+                {
+                    "number": 900,
+                    "state": "CLOSED",
+                    "title": "Earlier closed attempt",
+                    "body": "",
+                    "url": "https://github.com/owner/repo/pull/900",
+                    "headRefName": "dispatch/codex/job-a1",
+                    "headRefOid": "sha900",
+                    "headRepository": {"name": "repo"},
+                    "headRepositoryOwner": {"login": "owner"},
+                    "isCrossRepository": False,
+                },
+            ]
+            if reverse_prs:
+                prs = list(reversed(prs))
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(prs), stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout="[]", stderr="")
+
+    return fake_gh
+
+
+def test_reconcile_stories_counts_zero_buckets_and_no_writes_by_default(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.story_reconcile import ReconcileReport, format_reconcile_report, reconcile_stories
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+
+    conn = _get_db(db_path=str(db_path))
+    conn.execute(
+        "INSERT INTO stories (story_id, title, status, readiness, gh_issue) "
+        "VALUES ('story-only-deliv', 'Delivered only', 'in_progress', 'in_progress', '301')"
+    )
+    conn.execute(
+        "INSERT INTO backlog_items (item_id, title, issue_number, acceptance_criteria, story_id) "
+        "VALUES ('item-301', 'Delivered only', 301, ?, 'story-only-deliv')",
+        (json.dumps(["AC A"]),),
+    )
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, story_id, status, worktree_branch, enqueued_at) "
+        "VALUES ('job-301', 'codex', 'Delivered only', 'story-only-deliv', 'completed', 'dispatch/codex/job-301', '2027-01-02T00:00:00Z')",
+    )
+    conn.commit()
+    conn.close()
+
+    monkeypatch.setattr(
+        "synlynk.story_reconcile._gh_runner",
+        lambda args, **kwargs: subprocess.CompletedProcess(
+            args,
+            0,
+            stdout=json.dumps([
+                {
+                    "number": 301,
+                    "state": "MERGED",
+                    "title": "Delivered only",
+                    "body": "Closes #301",
+                    "covered_criteria": ["AC A"],
+                    "url": "https://github.com/owner/repo/pull/301",
+                    "headRefName": "dispatch/codex/job-301",
+                    "headRefOid": "sha301",
+                    "headRepository": {"name": "repo"},
+                    "headRepositoryOwner": {"login": "owner"},
+                    "isCrossRepository": False,
+                    "closingIssuesReferences": [{"number": 301}],
+                }
+            ]),
+            stderr="",
+        ),
+    )
+
+    report = reconcile_stories()
+    assert isinstance(report, ReconcileReport)
+    assert report.apply is False
+    assert report.scanned == 1
+    assert report.counts == {
+        CLASS_DELIVERED: 1,
+        CLASS_LIVE: 0,
+        CLASS_FAILED_OR_STRANDED: 0,
+        CLASS_UNKNOWN: 0,
+    }
+    assert len(report.proposals) == 1
+    assert report.proposals[0].story_id == "story-only-deliv"
+    assert report.proposals[0].proposed_status == "done"
+    assert report.applied == ()
+    assert report.skipped == ()
+    assert report.failed == ()
+
+    rendered = format_reconcile_report(report)
+    assert "delivered: 1" in rendered
+    assert "live: 0" in rendered
+    assert "failed_or_stranded: 0" in rendered
+    assert "unknown: 0" in rendered
+    assert "story-only-deliv" in rendered
+
+    check_conn = _get_db(db_path=str(db_path))
+    status_row = check_conn.execute(
+        "SELECT status, readiness FROM stories WHERE story_id='story-only-deliv'"
+    ).fetchone()
+    events_count = check_conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    sweep_count = check_conn.execute("SELECT COUNT(*) FROM sweep_runs").fetchone()[0]
+    check_conn.close()
+
+    assert status_row == ("in_progress", "in_progress")
+    assert events_count == 0
+    assert sweep_count == 0
+
+
+def test_reconcile_stories_stable_output_under_reordered_input(tmp_path, monkeypatch):
+    from synlynk.story_reconcile import format_reconcile_report, reconcile_stories
+
+    repo1, _, base1 = _init_local_git_repo(tmp_path / "run1")
+    db1 = repo1 / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db1, repo1, base1, reverse_insert=False)
+
+    repo2, _, base2 = _init_local_git_repo(tmp_path / "run2")
+    db2 = repo2 / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db2, repo2, base2, reverse_insert=True)
+
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db1))
+    monkeypatch.chdir(repo1)
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake(reverse_prs=False))
+    report1 = reconcile_stories()
+    text1 = format_reconcile_report(report1)
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db2))
+    monkeypatch.chdir(repo2)
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake(reverse_prs=True))
+    report2 = reconcile_stories()
+    text2 = format_reconcile_report(report2)
+
+    assert report1.counts == {
+        CLASS_DELIVERED: 1,
+        CLASS_LIVE: 1,
+        CLASS_FAILED_OR_STRANDED: 1,
+        CLASS_UNKNOWN: 1,
+    }
+    assert report1.counts == report2.counts
+    assert report1.decisions == report2.decisions
+    assert report1.proposals == report2.proposals
+    assert report1.human_review == report2.human_review
+    assert text1 == text2
+    assert "terminal_success_without_delivery" in text1
+
+
+def test_reconcile_stories_apply_transitions_and_ledger_events(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.cycle_sla import latest_sweep_run
+    from synlynk.story_reconcile import reconcile_stories
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db_path, repo, base_sha)
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake())
+
+    report = reconcile_stories(apply=True)
+
+    assert [m.story_id for m in report.applied] == ["story-a-deliv", "story-c-strand"]
+    assert report.applied[0].previous_status == "in_progress"
+    assert report.applied[0].proposed_status == "done"
+    assert report.applied[0].pr_numbers == (901,)
+    assert report.applied[0].pr_identifiers == ("owner/repo#901",)
+    assert report.applied[1].previous_status == "in_progress"
+    assert report.applied[1].proposed_status == "ready"
+    assert report.skipped == ()
+    assert report.failed == ()
+
+    conn = _get_db(db_path=str(db_path))
+    conn.row_factory = sqlite3.Row
+    statuses = dict(conn.execute("SELECT story_id, status FROM stories").fetchall())
+    assert statuses["story-a-deliv"] == "done"
+    assert statuses["story-b-live"] == "in_progress"
+    assert statuses["story-c-strand"] == "ready"
+    assert statuses["story-d-unk"] == "in_progress"
+    assert statuses["story-e-ready"] == "ready"
+
+    lease_status = conn.execute(
+        "SELECT status FROM task_leases WHERE lease_id='lease-c-old'"
+    ).fetchone()[0]
+    assert lease_status == "released"
+
+    sweep_row = latest_sweep_run(conn, role="tpm")
+    assert sweep_row is not None
+    assert sweep_row["outcome"] == "completed"
+    assert sweep_row["effect_count"] == 2
+    findings = json.loads(sweep_row["findings"])
+    applied_findings = [f for f in findings if f.get("outcome") == "applied"]
+    assert len(applied_findings) == 2
+    done_finding = next(f for f in applied_findings if f["story_id"] == "story-a-deliv")
+    assert done_finding["previous_status"] == "in_progress"
+    assert done_finding["proposed_status"] == "done"
+    assert done_finding["pr_numbers"] == [901]
+    assert done_finding["job_ids"] == ["job-a1"]
+    assert done_finding["branch_refs"] == ["dispatch/codex/job-a1"]
+    assert done_finding["transition_key"] == report.applied[0].transition_key
+
+    event_rows = conn.execute(
+        "SELECT event_type, payload_json FROM events ORDER BY id ASC"
+    ).fetchall()
+    conn.close()
+
+    done_events = [json.loads(p) for t, p in event_rows if t == "story_done"]
+    reconcile_events = [json.loads(p) for t, p in event_rows if t == "story_reconciled"]
+    assert len(done_events) == 1
+    assert done_events[0]["story_id"] == "story-a-deliv"
+    assert done_events[0]["pr_number"] == 901
+    assert len(reconcile_events) == 2
+
+
+def test_reconcile_stories_aborts_when_transition_or_audit_fails(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.cycle_sla import SweepRunRecorder
+    from synlynk.story_reconcile import reconcile_stories
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db_path, repo, base_sha)
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake())
+
+    # 1) Unpersisted recorder (checkpoint raises RuntimeError) -> audit path unavailable
+    unpersisted = SweepRunRecorder(role="tpm", cycle_id="no-checkpoint")
+    report_no_audit = reconcile_stories(apply=True, recorder=unpersisted)
+    assert report_no_audit.applied == ()
+    assert len(report_no_audit.failed) == 2
+    assert all(m.reason == "audit_unavailable" for m in report_no_audit.failed)
+
+    conn = _get_db(db_path=str(db_path))
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "in_progress"
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-c-strand'").fetchone()[0] == "in_progress"
+    assert conn.execute("SELECT status FROM task_leases WHERE lease_id='lease-c-old'").fetchone()[0] == "active"
+
+    # 2) Story API transition failure -> story and lease stay untouched, failure surfaced
+    monkeypatch.setattr("synlynk.db.cmd_story_update", lambda *a, **kw: 1)
+    report_fail_api = reconcile_stories(apply=True)
+    assert report_fail_api.applied == ()
+    assert [m.story_id for m in report_fail_api.failed] == ["story-a-deliv", "story-c-strand"]
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "in_progress"
+    assert conn.execute("SELECT status FROM task_leases WHERE lease_id='lease-c-old'").fetchone()[0] == "active"
+    conn.close()
+
+
+def test_reconcile_stories_skips_stale_snapshot_and_competing_claim(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.cycle_sla import latest_sweep_run
+    from synlynk.story_reconcile import reconcile_stories
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db_path, repo, base_sha)
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+
+    gh_calls = {"count": 0}
+    base_fake = _make_standard_gh_fake()
+
+    def mutating_gh(args, **kwargs):
+        gh_calls["count"] += 1
+        # During the pre-move refresh calls (after initial scan of 4 stories):
+        # 1. story-a-deliv moved externally to 'ready' (stale snapshot)
+        # 2. story-c-strand gained a live competing claim (competing claim)
+        if gh_calls["count"] > 4 and "dispatch/codex/job-a1" in args:
+            conn_m = _get_db(db_path=str(db_path))
+            conn_m.execute("UPDATE stories SET status='ready', readiness='ready' WHERE story_id='story-a-deliv'")
+            conn_m.commit()
+            conn_m.close()
+        if gh_calls["count"] > 4 and "dispatch/codex/job-c1" in args:
+            conn_m = _get_db(db_path=str(db_path))
+            conn_m.execute(
+                "INSERT INTO task_leases (lease_id, story_id, leased_by, pid, expires_at, status) "
+                "VALUES ('lease-c-new', 'story-c-strand', 'claude:host:1', ?, '2099-01-01T00:00:00Z', 'active')",
+                (os.getpid(),),
+            )
+            conn_m.commit()
+            conn_m.close()
+        return base_fake(args, **kwargs)
+
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", mutating_gh)
+
+    report = reconcile_stories(apply=True)
+    assert report.applied == ()
+    assert report.failed == ()
+    assert [(m.story_id, m.reason) for m in report.skipped] == [
+        ("story-a-deliv", "stale_snapshot"),
+        ("story-c-strand", "competing_claim"),
+    ]
+
+    conn = _get_db(db_path=str(db_path))
+    conn.row_factory = sqlite3.Row
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "ready"
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-c-strand'").fetchone()[0] == "in_progress"
+    sweep_row = latest_sweep_run(conn, role="tpm")
+    assert sweep_row["outcome"] == "completed_without_changes"
+    assert sweep_row["effect_count"] == 0
+    conn.close()
+
+
+def test_reconcile_stories_duplicate_apply_and_interrupted_audit_recovery(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.cycle_sla import SweepRunRecorder, latest_sweep_run, sweep_cycle
+    from synlynk.story_reconcile import reconcile_stories
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db_path, repo, base_sha)
+
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake())
+
+    # Simulate interruption right after DB transition commits (checkpoint fails on post-commit audit)
+    conn = _get_db(db_path=str(db_path))
+    conn.row_factory = sqlite3.Row
+    checkpoints = {"calls": 0}
+
+    def flaky_checkpoint():
+        checkpoints["calls"] += 1
+        # 1st checkpoint (before story-a-deliv) succeeds; 2nd checkpoint (post-commit audit) crashes
+        if checkpoints["calls"] == 2:
+            raise RuntimeError("simulated audit crash after commit")
+
+    flaky_recorder = SweepRunRecorder(role="tpm", cycle_id="interrupted-1", checkpoint=flaky_checkpoint)
+    with pytest.raises(RuntimeError, match="simulated audit crash after commit"):
+        reconcile_stories(apply=True, recorder=flaky_recorder)
+
+    # story-a-deliv committed to 'done', receipt is pending audit
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "done"
+    receipt = conn.execute(
+        "SELECT audit_status, pr_numbers_json FROM story_reconcile_transitions WHERE story_id='story-a-deliv'"
+    ).fetchone()
+    assert receipt[0] == "applied_pending_audit"
+    assert json.loads(receipt[1]) == [901]
+
+    # Next apply run recovers interrupted audit for story-a-deliv without reapplying story_done,
+    # and applies story-c-strand.
+    with sweep_cycle(conn, role="tpm", cycle_id="recovery-2") as rec:
+        report2 = reconcile_stories(apply=True, recorder=rec, conn=conn, repo_root=str(repo))
+
+    assert [m.story_id for m in report2.applied] == ["story-c-strand"]
+    assert any(
+        ev.get("story_id") == "story-a-deliv" and ev.get("outcome") == "audit_recovered"
+        for ev in report2.events
+    )
+    assert conn.execute(
+        "SELECT audit_status FROM story_reconcile_transitions WHERE story_id='story-a-deliv'"
+    ).fetchone()[0] == "audited"
+    done_event_count = conn.execute(
+        "SELECT COUNT(*) FROM events WHERE event_type='story_done'"
+    ).fetchone()[0]
+    assert done_event_count == 1
+
+    # Duplicate apply run does nothing and does not duplicate transitions
+    with sweep_cycle(conn, role="tpm", cycle_id="duplicate-3") as rec3:
+        report3 = reconcile_stories(apply=True, recorder=rec3, conn=conn, repo_root=str(repo))
+
+    assert report3.applied == ()
+    assert report3.skipped == ()
+    assert report3.failed == ()
+    assert latest_sweep_run(conn, role="tpm")["cycle_id"] == "duplicate-3"
+    assert latest_sweep_run(conn, role="tpm")["effect_count"] == 0
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE event_type='story_done'").fetchone()[0] == 1
+
+    # Even if story-a-deliv is manually forced back to in_progress with identical evidence,
+    # the stable transition_key prevents duplicate apply.
+    conn.execute("UPDATE stories SET status='in_progress', readiness='in_progress' WHERE story_id='story-a-deliv'")
+    conn.commit()
+    with sweep_cycle(conn, role="tpm", cycle_id="replay-4") as rec4:
+        report4 = reconcile_stories(apply=True, recorder=rec4, conn=conn, repo_root=str(repo))
+    assert report4.applied == ()
+    assert [(m.story_id, m.reason) for m in report4.skipped] == [("story-a-deliv", "duplicate_transition")]
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "in_progress"
+    conn.close()
+
+
+def test_story_api_conditional_transition_rolls_back_atomically(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.db import cmd_story_update
+
+    db_path = str(tmp_path / "atomic.db")
+    conn = _get_db(db_path=db_path)
+    conn.execute(
+        "INSERT INTO stories (story_id, title, status, readiness) "
+        "VALUES ('story-atom', 'Atomic', 'in_progress', 'in_progress')"
+    )
+    conn.execute(
+        "INSERT INTO task_leases (lease_id, story_id, leased_by, pid, expires_at, status) "
+        "VALUES ('lease-atom', 'story-atom', 'codex:host:1', 1, '2020-01-01T00:00:00Z', 'active')"
+    )
+    # Trigger a failure when writing the transition receipt to prove story + lease roll back together
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS story_reconcile_transitions ("
+        "transition_key TEXT PRIMARY KEY, story_id TEXT NOT NULL, previous_status TEXT NOT NULL, "
+        "proposed_status TEXT NOT NULL, classification TEXT NOT NULL, reason TEXT NOT NULL, "
+        "job_ids_json TEXT NOT NULL DEFAULT '[]', branch_refs_json TEXT NOT NULL DEFAULT '[]', "
+        "pr_numbers_json TEXT NOT NULL DEFAULT '[]', pr_ids_json TEXT NOT NULL DEFAULT '[]', "
+        "audit_status TEXT NOT NULL DEFAULT 'pending', cycle_id TEXT, created_at TEXT NOT NULL, "
+        "applied_at TEXT, audited_at TEXT)"
+    )
+    conn.execute(
+        "CREATE TRIGGER fail_receipt BEFORE INSERT ON story_reconcile_transitions "
+        "BEGIN SELECT RAISE(ABORT, 'receipt failure'); END;"
+    )
+    conn.commit()
+
+    outcome = {}
+    rc = cmd_story_update(
+        "story-atom",
+        status="done",
+        conn=conn,
+        expected_status="in_progress",
+        reject_active_claim=True,
+        transition_key="reconcile:story-atom:test",
+        transition_reason="verified_full_scope_merge",
+        sync_github=False,
+        outcome_out=outcome,
+    )
+    assert rc == 1
+    assert outcome["outcome"] == "failed"
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-atom'").fetchone()[0] == "in_progress"
+    assert conn.execute("SELECT status FROM task_leases WHERE lease_id='lease-atom'").fetchone()[0] == "active"
+    conn.close()
+
+
+def test_reconcile_stories_with_caller_recorder_observe_and_sanitized_reason(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.cycle_sla import latest_sweep_run, sweep_cycle
+    from synlynk.story_reconcile import reconcile_stories, sanitize_reason
+
+    assert "Bearer [redacted]" in sanitize_reason("Bearer secret-token-123\napi_key=mysecret")
+    assert "api_key=[redacted]" in sanitize_reason("Bearer secret-token-123\napi_key=mysecret")
+
+    repo, _, base_sha = _init_local_git_repo(tmp_path)
+    db_path = repo / ".synlynk" / "state.db"
+    _seed_full_reconcile_db(db_path, repo, base_sha)
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(db_path))
+    monkeypatch.chdir(repo)
+    monkeypatch.setattr("synlynk.jobs._pid_is_alive", lambda pid: pid == os.getpid())
+    monkeypatch.setattr("synlynk.story_reconcile._gh_runner", _make_standard_gh_fake())
+
+    conn = _get_db(db_path=str(db_path))
+    conn.row_factory = sqlite3.Row
+    with sweep_cycle(conn, role="tpm", cycle_id="tpm-observe-1") as run:
+        report = reconcile_stories(apply=False, recorder=run, conn=conn, repo_root=str(repo))
+
+    assert report.applied == ()
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-a-deliv'").fetchone()[0] == "in_progress"
+    sweep_row = latest_sweep_run(conn, role="tpm")
+    assert sweep_row["cycle_id"] == "tpm-observe-1"
+    assert sweep_row["effect_count"] == 0
+    assert sweep_row["outcome"] == "completed_without_changes"
+    findings = json.loads(sweep_row["findings"])
+    assert len(findings) >= 4
+    conn.close()
+
+
+def test_story_api_guards_against_stale_status_competing_claim_and_newer_job(tmp_path, monkeypatch):
+    from synlynk import _get_db
+    from synlynk.db import cmd_story_update
+
+    db_path = str(tmp_path / "guards.db")
+    conn = _get_db(db_path=db_path)
+    conn.execute(
+        "INSERT INTO stories (story_id, title, status, readiness) "
+        "VALUES ('story-g1', 'Guard 1', 'ready', 'ready')"
+    )
+    conn.execute(
+        "INSERT INTO stories (story_id, title, status, readiness) "
+        "VALUES ('story-g2', 'Guard 2', 'in_progress', 'in_progress')"
+    )
+    conn.execute(
+        "INSERT INTO task_leases (lease_id, story_id, leased_by, pid, expires_at, status) "
+        "VALUES ('lease-live', 'story-g2', 'claude:host:1', ?, '2099-01-01T00:00:00Z', 'active')",
+        (os.getpid(),),
+    )
+    conn.execute(
+        "INSERT INTO stories (story_id, title, status, readiness) "
+        "VALUES ('story-g3', 'Guard 3', 'in_progress', 'in_progress')"
+    )
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, story_id, status, enqueued_at) "
+        "VALUES ('job-old', 'codex', 'Task', 'story-g3', 'failed', '2027-01-02T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO daemon_jobs (job_id, agent, task, story_id, status, enqueued_at) "
+        "VALUES ('job-newer', 'codex', 'Task', 'story-g3', 'failed', '2027-01-02T01:00:00Z')"
+    )
+    conn.commit()
+
+    out1 = {}
+    assert cmd_story_update(
+        "story-g1", status="done", conn=conn, expected_status="in_progress", outcome_out=out1
+    ) == 1
+    assert out1["reason"] == "stale_snapshot"
+
+    out2 = {}
+    assert cmd_story_update(
+        "story-g2", status="done", conn=conn, expected_status="in_progress",
+        reject_active_claim=True, outcome_out=out2,
+    ) == 1
+    assert out2["reason"] == "competing_claim"
+
+    out3 = {}
+    assert cmd_story_update(
+        "story-g3", status="ready", conn=conn, expected_status="in_progress",
+        known_job_ids=("job-old",), outcome_out=out3,
+    ) == 1
+    assert out3["reason"] == "newer_work"
+    assert conn.execute("SELECT status FROM stories WHERE story_id='story-g3'").fetchone()[0] == "in_progress"
+    conn.close()
