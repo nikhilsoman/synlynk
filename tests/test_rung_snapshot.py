@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -145,3 +146,41 @@ def test_restore_dry_run_writes_nothing_and_apply_restores(tmp_path):
     finally:
         conn.close()
     verify_backup(backup_dir)
+
+
+def test_restore_refuses_open_wal_database_before_writing(tmp_path):
+    target = _make_target(tmp_path)
+    backup_dir = tmp_path / "backup"
+    create_backup(target, backup_dir)
+    config = target / ".synlynk" / "config.json"
+    config.write_text("{}\n", encoding="utf-8")
+    db = target / ".synlynk" / "state.db"
+
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("DELETE FROM stories")
+        conn.commit()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            restore_backup(backup_dir, target, apply=True)
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 0
+    assert config.read_text(encoding="utf-8") == "{}\n"
+
+
+def test_restore_preserves_wal_over_existing_database(tmp_path):
+    target = _make_target(tmp_path)
+    backup_dir = tmp_path / "backup"
+    db = target / ".synlynk" / "state.db"
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    create_backup(target, backup_dir)
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("DELETE FROM stories")
+        conn.commit()
+
+    restore_backup(backup_dir, target, apply=True)
+
+    with closing(sqlite3.connect(db)) as conn:
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2

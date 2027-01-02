@@ -15,6 +15,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -221,12 +222,16 @@ def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") 
             continue
         dest = destination / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
+        metadata = {}
         if source.suffix == ".db":
             src_conn = sqlite3.connect(
                 f"file:{source.resolve()}?mode=ro", uri=True, timeout=30.0
             )
             dst_conn = sqlite3.connect(str(dest), timeout=30.0)
             try:
+                metadata["journal_mode"] = src_conn.execute(
+                    "PRAGMA journal_mode"
+                ).fetchone()[0]
                 src_conn.backup(dst_conn)
                 dst_conn.commit()
                 integrity = dst_conn.execute("PRAGMA integrity_check").fetchone()[0]
@@ -250,6 +255,7 @@ def create_backup(target: str | Path = ".", backup_dir: str | Path = "backups") 
                 "rel": rel.as_posix(),
                 "sha256": _sha256(dest),
                 "size_bytes": dest.stat().st_size,
+                **metadata,
             }
         )
     if not files:
@@ -327,28 +333,46 @@ def restore_backup(
     if not resolved_target.is_dir():
         raise FileNotFoundError(f"workspace target not found: {resolved_target}")
     restored: list[str] = []
-    for entry in manifest.get("files", []):
-        source = destination / entry["rel"]
-        dest = resolved_target / entry["rel"]
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        if source.suffix == ".db":
-            src_conn = sqlite3.connect(
-                f"file:{source.resolve()}?mode=ro", uri=True, timeout=30.0
-            )
-            dst_conn = sqlite3.connect(str(dest), timeout=30.0)
-            try:
-                src_conn.backup(dst_conn)
-                dst_conn.commit()
+    with ExitStack() as connections:
+        existing = {}
+        for rel in would_restore:
+            dest = resolved_target / rel
+            if dest.suffix == ".db" and dest.is_file():
+                conn = connections.enter_context(closing(sqlite3.connect(dest, timeout=0)))
+                # Keep the exclusive lock after COMMIT so a daemon cannot
+                # reopen the database between the check and the backup.
+                conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+                conn.execute("BEGIN EXCLUSIVE")
+                conn.commit()
+                existing[dest] = conn
+
+        for entry in manifest.get("files", []):
+            source = destination / entry["rel"]
+            dest = resolved_target / entry["rel"]
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if source.suffix == ".db":
+                dst_conn = existing.get(dest)
+                if dst_conn is None:
+                    dst_conn = connections.enter_context(closing(sqlite3.connect(dest)))
+                with closing(sqlite3.connect(
+                    source.as_uri() + "?mode=ro", uri=True, timeout=30.0
+                )) as src_conn:
+                    mode = entry.get("journal_mode")
+                    if mode is None:
+                        mode = src_conn.execute("PRAGMA journal_mode").fetchone()[0]
+                    if mode not in {"delete", "wal", "truncate", "persist", "memory", "off"}:
+                        raise ValueError(f"unsupported SQLite journal mode: {mode}")
+                    actual_mode = dst_conn.execute(
+                        f"PRAGMA journal_mode={mode}"
+                    ).fetchone()[0]
+                    if actual_mode != mode:
+                        raise sqlite3.OperationalError(f"could not set journal mode on {dest}")
+                    src_conn.backup(dst_conn)
                 if dst_conn.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
                     raise sqlite3.DatabaseError(f"restore failed integrity_check: {dest}")
-                dst_conn.execute("PRAGMA journal_mode=DELETE")
-                dst_conn.commit()
-            finally:
-                dst_conn.close()
-                src_conn.close()
-        else:
-            shutil.copy2(source, dest)
-        restored.append(entry["rel"])
+            else:
+                shutil.copy2(source, dest)
+            restored.append(entry["rel"])
     final: list[dict] = []
     for rel in restored:
         dest = resolved_target / rel
