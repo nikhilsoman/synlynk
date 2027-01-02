@@ -838,6 +838,16 @@ def build_workspace_routing_handler():
 
             parsed = urlparse(self.path)
             path = parsed.path
+            if path in ("/auth/callback", "/auth/sync"):
+                scope = parse_qs(parsed.query).get("workspace", [""])[0]
+                if scope:
+                    ctx = resolve_workspace_context(scope)
+                    if ctx is None:
+                        self.send_error(404, "Unknown workspace")
+                        return False
+                    self._workspace_repo_path = ctx.repo_path
+                    self._studio_scope = scope
+                return True
             if path == "/" or path == "":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -858,6 +868,21 @@ def build_workspace_routing_handler():
                     return False
 
                 self._workspace_repo_path = ctx.repo_path
+                if subpath in ("roles.html", "roles/status", "roles/create", "roles/charter/update"):
+                    from synlynk.agent_store import workspace_repo
+
+                    self._studio_scope = slug
+                    if self.command == "POST" and not self._authorize_write():
+                        return False
+                    self.path = "/" + subpath + (("?" + parsed.query) if parsed.query else "")
+                    with workspace_repo(ctx.repo_path):
+                        if self.command == "GET":
+                            super().do_GET()
+                        elif self.command == "POST":
+                            super().do_POST()
+                        else:
+                            self.send_error(405)
+                    return False
 
                 if subpath == "board":
                     from synlynk.autonomy import get_autonomy_mode
@@ -1192,7 +1217,7 @@ def build_workspace_routing_handler():
             from synlynk.local_http_auth import authorize_local_request
 
             ok, code, message = authorize_local_request(self.headers)
-            if not ok:
+            if not ok and not self._studio_browser_write():
                 self.send_error(code, message)
                 return
             if self._route_path():

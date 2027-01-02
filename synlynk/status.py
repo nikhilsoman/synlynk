@@ -367,7 +367,8 @@ def _format_status_terminal(
     host_auth_events: Optional[list] = None,
 ) -> str:
     """Format status output for terminal or JSON consumers."""
-    agents = [r["harness_name"] for r in harness_rows] or sorted(HARNESS_CAPABILITY_BASELINES)
+    agents = [row["harness_name"] for row in harness_rows] or sorted(HARNESS_CAPABILITY_BASELINES)
+    total = sum(row.get("configured", True) for row in harness_rows)
     attached = sum(1 for r in harness_rows if int(r.get("attach_point_in_time", 0) or 0))
 
     if json_output:
@@ -375,7 +376,7 @@ def _format_status_terminal(
             "headless_efficiency": efficiency_ratio,
             "fleet": {
                 "attached": attached,
-                "total": len(agents),
+                "total": total,
                 "dispatch_mode": dispatch_mode,
             },
             "agents": {r["harness_name"]: r for r in harness_rows},
@@ -397,7 +398,7 @@ def _format_status_terminal(
         "",
         f"HEADLESS EFFICIENCY  {efficiency_ratio}×   headless dispatch baseline",
         "",
-        f"FLEET   {attached}/{len(agents)} attached   mode: {dispatch_mode}",
+        f"FLEET   {attached}/{total} attached   mode: {dispatch_mode}",
     ]
     if worktree_hint and worktree_hint.get("stale_hint", 0) > 0:
         lines.append(
@@ -419,7 +420,7 @@ def _format_status_terminal(
         tier = row.get("fleet_tier") or "—"
         lines.append(
             f"  {row['harness_name']:<12} {tier:>10}  {attach:>8}  {complete:>9}  {ver}{drift}"
-            f"  {row.get('availability', 'unknown')}"
+            f"  {row.get('readiness', {}).get('state', row.get('availability', 'unknown'))}"
         )
 
     lines += ["", f"{'CAPACITY':<14} {'R(read)':>8}  {'W(write)':>9}  {'T(tools)':>8}  {'CTX':>8}"]
@@ -532,20 +533,28 @@ def cmd_status(
     dispatch_mode = config.get("dispatch_mode", "daily-grind")
     harness_rows = _load_harness_status_rows(db_conn) if db_conn is not None else []
     live_fleet = resolve_fleet(config, probe_versions=include_worktree_hint)
+    from synlynk.readiness import _evaluate_route_readiness
+
+    for profile in config.get("gateway_profiles") or {}:
+        live_fleet.setdefault(profile, {
+            "configured": True, "availability": "configured", "version": None,
+        })
     stored_rows = {row["harness_name"]: row for row in harness_rows}
-    harness_rows = [
-        {
+    harness_rows = []
+    for name, entry in live_fleet.items():
+        readiness = _evaluate_route_readiness(name, config, live_fleet)
+        harness_rows.append({
             **stored_rows.get(name, {}),
             "harness_name": name,
             "availability": entry["availability"],
+            "configured": entry["configured"],
+            "readiness": readiness,
             "installed_version": (
                 entry["version"] or stored_rows.get(name, {}).get("installed_version")
                 if entry["availability"] != "unavailable" else None
             ),
-            "attach_point_in_time": int(entry["availability"] != "unavailable"),
-        }
-        for name, entry in live_fleet.items()
-    ]
+            "attach_point_in_time": int(entry["configured"] and readiness["usable"]),
+        })
     # Annotate fleet operability tier (Supported / Proven / Experimental / …)
     if include_worktree_hint:
         try:

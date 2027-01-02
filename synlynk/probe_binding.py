@@ -116,7 +116,9 @@ def _auth_config_path(harness_name: str) -> Path | None:
     return auth_paths.get(harness_name)
 
 
-def probe_harness_live(harness_name: str) -> Dict[str, Any]:
+def probe_harness_live(
+    harness_name: str, *, allow_session_config: bool = True,
+) -> Dict[str, Any]:
     augmented_path = augment_path_for_harnesses()
     path = shutil.which(harness_name) or shutil.which(harness_name, path=augmented_path)
     if not path:
@@ -171,11 +173,11 @@ def probe_harness_live(harness_name: str) -> Dict[str, Any]:
 
     if not auth_verified:
         keys = _ENV_KEYS.get(harness_name, [])
-        if any(k in os.environ for k in keys):
+        if any(os.environ.get(key, "").strip() for key in keys):
             auth_verified = True
             status = "verified"
             message = "Authentication verified via environment"
-        else:
+        elif allow_session_config:
             cand = _auth_config_path(harness_name)
             if cand and cand.exists():
                 auth_verified = True

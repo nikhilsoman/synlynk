@@ -32,6 +32,8 @@ def test_wizard_prints_real_job_id(capsys):
         return None
 
     with patch.dict(wizard.__dict__, {"_pkg": mock_pkg}), \
+         patch("sys.stdin.isatty", return_value=True), \
+         patch("sys.stdout.isatty", return_value=True), \
          patch("synlynk.wizard._launch_screen_tasks", return_value=chosen_task), \
          patch("synlynk.wizard._launch_screen_preview", return_value=(True, "Test prompt")):
 

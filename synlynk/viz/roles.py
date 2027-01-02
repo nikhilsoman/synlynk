@@ -1,9 +1,108 @@
 """Workspace role canvas."""
 import html
+import json
 import re
 
-from synlynk.charter_schema import split_frontmatter
+from synlynk.charter_schema import parse_frontmatter, split_frontmatter
 from synlynk.viz.chrome import _live_js
+from synlynk.viz.onboarding import ROLE_SLUG
+from synlynk.viz.write_routes import public_charter_text
+
+
+def studio_roles(repo_root=".", *, include_editor=False):
+    """Reconcile configured Apps and registered charters into public role metadata."""
+    from synlynk import agent_store
+    from synlynk.identity_roles import load_declared_roles
+    from synlynk.product_store import resolve_github_apps_dir
+
+    inventory = {role: {} for role in load_declared_roles(repo_root) if ROLE_SLUG.fullmatch(role)}
+    for agent in agent_store.list_agents():
+        if agent.get("disabled"):
+            continue
+        for alias in agent.get("aliases", []):
+            role = alias["value"]
+            if alias["kind"] == "role_slug" and ROLE_SLUG.fullmatch(role):
+                inventory[role] = agent
+
+    apps = resolve_github_apps_dir(repo_root)
+    for config in (*apps.glob("*.json"), *apps.glob("*/*.app.json")):
+        role = config.name.removesuffix(".app.json").removesuffix(".json")
+        if ROLE_SLUG.fullmatch(role):
+            inventory.setdefault(role, {})
+    result = []
+    for role, agent in sorted(inventory.items()):
+        agent_id = agent.get("agent_id", "")
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", agent_id):
+            agent_id = ""
+        charter, revision = agent_store.read_charter(agent_id) if agent_id else ("", 0)
+        metadata, body = split_frontmatter(charter)
+        fields = parse_frontmatter(metadata or "")
+        app = {}
+        for path in (apps / f"{role}.json", apps / role / f"{role}.app.json"):
+            try:
+                candidate = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(candidate, dict) and (candidate.get("app_id") or candidate.get("id")):
+                app = candidate
+                break
+        status = (
+            "Installed" if app.get("installation_id")
+            else "Pending Installation" if app
+            else "Pending App Setup" if agent_id
+            else "Not Configured"
+        )
+        harnesses = fields.get("target_harnesses") or fields.get("harnesses") or []
+        if isinstance(harnesses, str):
+            harnesses = harnesses.split(",")
+        row = {
+            "role": role, "agent_id": agent_id, "charter_revision": revision,
+            "durability": fields.get("durability") if fields.get("durability") in
+            ("durable", "session-only", "dispatch-only") else "dispatch-only",
+            "target_harnesses": [h for h in harnesses if h in ("claude", "codex", "agy", "grok", "local")]
+            if isinstance(harnesses, list) else [],
+            "app_status": status,
+            "app_slug": app.get("app_slug") or app.get("slug") or role,
+        }
+        if include_editor:
+            instructions = re.search(r"^## Instructions[ \t]*\r?\n(.*?)(?=^## |\Z)", body, re.M | re.S)
+            if instructions and public_charter_text(instructions[1]) == instructions[1]:
+                row["charter"] = "## Instructions\n" + instructions[1]
+            for field in ("display_name", "description"):
+                value = fields.get(field, "")
+                if isinstance(value, str) and public_charter_text(value) == value:
+                    row[field] = value
+            sla = fields.get("cycle_sla_hours", {})
+            if isinstance(sla, dict):
+                from synlynk.hud import CYCLES
+                row["cycle_sla_hours"] = {
+                    cycle: hours for cycle, hours in sla.items()
+                    if cycle in CYCLES and type(hours) is int and hours > 0
+                }
+        result.append(row)
+    return result
+
+
+def studio_page(roles, role, handoff, port):
+    """Render inventory, charter controls and the interactive App hand-off."""
+    rows = "".join(
+        f'<tr><td><a href="?role={row["role"]}">{row["role"]}</a></td>'
+        f'<td>{row["durability"]}</td><td>{", ".join(row["target_harnesses"]) or "Unassigned"}</td>'
+        f'<td>{row["charter_revision"]}</td><td>{row["app_status"]}</td></tr>'
+        for row in roles
+    )
+    selected = next((row for row in roles if row["role"] == role), None)
+    panels = (
+        '<section class="summary"><div><h2>Role inventory</h2>'
+        '<table><thead><tr><th>Role</th><th>Durability</th><th>Target harness</th>'
+        f'<th>Revision</th><th>App status</th></tr></thead><tbody>{rows}</tbody></table>'
+        f'</div></section><section class="summary"><div><h2>GitHub App Creation Hand-Off</h2>'
+        f'{handoff}</div></section>'
+    )
+    return generate_roles_html({
+        "workspace_agents": [selected] if selected and selected["agent_id"] else [],
+        "studio_panels": panels,
+    }, port)
 
 
 def generate_roles_html(data: dict, port: int) -> str:
@@ -50,13 +149,15 @@ def generate_roles_html(data: dict, port: int) -> str:
               <label>Mandate (Instructions section)
                 <textarea name="mandate" rows="4">{html.escape(mandate)}</textarea>
               </label>
-              <label>Attach existing capability
-                <select name="capability_id">
-                  <option value="">— none —</option>
-                  {"".join(f'<option value="{html.escape(c.get("capability_id",""))}">{html.escape(c.get("capability_id",""))} ({html.escape(c.get("source",""))})</option>' for c in (data.get("capability_registry") or []))}
-                </select>
-              </label>
-              <button type="submit" class="primary">Save revision</button>
+              <label>Display name <input name="display_name" value="{html.escape(agent.get('display_name', ''))}"></label>
+              <label>Description <input name="description" value="{html.escape(agent.get('description', ''))}"></label>
+              <label>GOVERNS cycle SLA hours <input name="cycle_sla_hours"
+                value="{html.escape(json.dumps(agent.get('cycle_sla_hours', {})) if agent.get('cycle_sla_hours') else '')}"
+                placeholder='{{"visualize": 4}}'></label>
+              <p>Policy, credentials and merge authority are read-only.</p>
+              <button type="submit" name="preview" value="yes">Preview diff</button>
+              <button type="submit" class="primary" name="confirm" disabled>Confirm and save</button>
+              <pre class="charter-diff"></pre>
               <span class="save-status" aria-live="polite"></span>
             </form>
           </details>
@@ -69,7 +170,11 @@ def generate_roles_html(data: dict, port: int) -> str:
         for goal in goals[:3] if isinstance(goal, dict)
     ) or "No active goals recorded"
     workspace_name = html.escape(str(workspace.get("name") or "workspace"))
-    live = _live_js(port)
+    studio_panels = data.get("studio_panels", "")
+    live = (
+        '<script>window.vizorAuthHeaders = headers => ({...headers, "X-Vizor-Studio": "1"});</script>'
+        if studio_panels else _live_js(port)
+    )
     return f"""<!DOCTYPE html>
 <html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>synlynk Vizor — Agent Studio</title>
@@ -111,6 +216,7 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
 </style></head><body><main>
 <div class="eyebrow">Vizor / Agent Studio</div><h1>Agent Studio</h1>
 <p class="subtitle">Workspace <strong>{workspace_name}</strong> — durable identities with visible ownership.</p>
+{studio_panels}
 <section class="summary"><div><strong>Workspace Persona &amp; Goals</strong><span>{len(agents)} active role(s) · governed by living charters</span></div><div class="goals"><strong>Active goals</strong><span>{goal_summary}</span></div></section>
 <section><div class="section-head"><h2>Roles</h2><span>{len(agents)} active</span></div><div class="grid">{cards_html}</div></section>
 <section class="drawer" id="provision"><h2>Add a role</h2>
@@ -154,9 +260,7 @@ h1{{font-size:34px;margin:8px 0}}.subtitle{{color:var(--muted);margin:0 0 24px}}
       <button type="button" onclick="window.__ftueNext(3)">Next</button>
     </div>
     <div data-panel="4" hidden>
-      <p>After activation, provision this role's GitHub App identity from a
-         terminal (requires a browser for GitHub's manifest flow — cannot run
-         inside Vizor):</p>
+      <p>After activation, select the role in Agent Studio to provision its GitHub App.</p>
       <pre id="ftue-identity-cmd">synlynk identity init --role &lt;role&gt;</pre>
       <button type="button" onclick="window.__ftueNext(4)">Next</button>
     </div>
@@ -211,10 +315,23 @@ window.__submitCharterEdit = function(ev) {{
   const body = {{
     agent_id: form.dataset.agentId,
     parent_revision: parseInt(form.dataset.revision, 10),
-    mandate: form.mandate.value,
-    capability_id: form.capability_id ? form.capability_id.value : "",
+    preview: ev.submitter?.name === "preview",
   }};
-  status.textContent = "saving...";
+  for (const field of ["mandate", "display_name", "description", "cycle_sla_hours"]) {{
+    const value = form.elements[field].value.trim();
+    if (!value) continue;
+    try {{
+      body[field] = field === "cycle_sla_hours" ? JSON.parse(value) : value;
+    }} catch {{
+      status.textContent = "Enter cycle SLA hours as a JSON object";
+      return false;
+    }}
+  }}
+  const confirm = form.elements.confirm;
+  const diff = form.querySelector(".charter-diff");
+  confirm.disabled = true;
+  if (!body.preview && form.dataset.preview !== JSON.stringify({{...body, preview: true}})) return false;
+  status.textContent = body.preview ? "Preparing preview..." : "Saving...";
   const headers = window.vizorAuthHeaders
     ? window.vizorAuthHeaders({{"Content-Type": "application/json"}})
     : {{"Content-Type": "application/json"}};
@@ -224,6 +341,12 @@ window.__submitCharterEdit = function(ev) {{
     body: JSON.stringify(body),
   }}).then(r => r.json()).then(result => {{
     if (result.ok) {{
+      if (body.preview) {{
+        diff.textContent = result.diff || "No changes";
+        form.dataset.preview = JSON.stringify(body);
+        confirm.disabled = !result.diff;
+        return;
+      }}
       status.textContent = "saved (rev " + result.revision + ") — reload to see it live";
       form.dataset.revision = result.revision;
     }} else {{
@@ -232,6 +355,12 @@ window.__submitCharterEdit = function(ev) {{
   }}).catch(() => {{ status.textContent = "network error"; }});
   return false;
 }};
+document.querySelectorAll(".charter-edit-form").forEach(form => {{
+  form.addEventListener("input", () => {{
+    form.elements.confirm.disabled = true;
+    form.querySelector(".charter-diff").textContent = "";
+  }});
+}});
 window.__submitRoleOpsUpdate = function(ev) {{
   ev.preventDefault();
   const form = ev.target;

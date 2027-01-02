@@ -202,7 +202,10 @@ DEFAULT_ROLE_CHARTERS: Dict[str, dict] = {
             "3. Verification Gate: Check out PR into a dedicated review worktree and execute synlynk pr check.",
             "4. Test Execution: Run automated test suite and effect verification contracts.",
             "5. Formal Review: If green, submit formal approval via gh pr review --approve.",
-            "6. Merge Execution: Under merge_authority.can_merge: ['qa'], execute gh pr merge --squash --delete-branch.",
+            "6. Merge Execution: Run synlynk pr merge <n> --head-sha <reviewed-sha>. "
+            "The command runs both merge gates and squash-merges via the QA role token. "
+            "If GitHub requires its asynchronous merge API for a stacked PR, the command "
+            "submits the same head SHA through that API and waits for merge confirmation.",
             "7. Post-Merge Update: Mark story done in state.db and trigger maintainer sweep."
         ],
     },
