@@ -20,7 +20,8 @@ def test_terminal_label_eval(conn, status, expected):
         """INSERT INTO daemon_jobs
            (job_id, agent, task, status, enqueued_at, completed_at, worktree_branch,
             process_state)
-           VALUES ('job-1', 'worker', 'task', ?, '2026-12-25', '2026-12-26',
+           VALUES ('job-1', 'worker', 'task', ?, datetime('now', '-2 days'),
+                   datetime('now', '-1 day'),
                    'feature', 'stopped_verified')""",
         (status,),
     )
@@ -69,7 +70,8 @@ def test_failed_probes_do_not_create_mismatch(conn):
     conn.execute(
         """INSERT INTO daemon_jobs
            (job_id, agent, task, status, enqueued_at, worktree_branch)
-           VALUES ('job-1', 'worker', 'task', 'unpushed_branch', '2026-12-25', 'feature')"""
+           VALUES ('job-1', 'worker', 'task', 'unpushed_branch',
+                   datetime('now', '-1 day'), 'feature')"""
     )
     conn.commit()
     result, = evaluate_terminal_jobs(conn, ".", read=lambda *args, cwd: None)
