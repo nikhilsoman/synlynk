@@ -222,7 +222,9 @@ def _aggregate_usage_from_telemetry(
         is_request = etype == "exec" or total_tok > 0 or event.get("command")
         if not is_request and total_tok <= 0:
             continue
-        agent_usage = usage.setdefault(agent, {
+        route = event.get("accounting_route")
+        usage_key = tuple(route) if route else agent
+        agent_usage = usage.setdefault(usage_key, {
             q: {"tokens": 0, "requests": 0} for q in QUOTA_TYPES
         })
         for qtype, window_s in _QUOTA_WINDOW_SECONDS.items():
@@ -239,29 +241,44 @@ def refresh_agent_quotas_from_telemetry(
     telemetry_path: Optional[str] = None,
     now: Optional[float] = None,
 ) -> int:
-    """Populate harness_quotas from .synlynk/telemetry.json usage proxy (#291).
+    """Populate harness_quotas from exec telemetry and attributed dispatch costs.
 
     Provider CLIs rarely expose a durable usage/limits API, so synlynk uses its
-    own exec telemetry as the usage signal and config/default ceilings as
-    limits. Upserts tokens + requests rows for every plan window for each
-    agent seen in telemetry.
+    own recorded usage with config/default ceilings. Attributed dispatches
+    use the effective cost row so reconciliation retries do not double-count.
 
     Returns the number of harness_quotas rows written/updated.
     """
     events = _load_telemetry_events(telemetry_path)
-    if not events:
-        return 0
     now_ts = float(now if now is not None else time.time())
-    usage = _aggregate_usage_from_telemetry(events, now=now_ts)
-    if not usage:
-        return 0
     limits = _quota_limits_from_config()
     own_conn = conn is None
     if own_conn:
         conn = _pkg("_get_db")()
     written = 0
     try:
-        for agent, windows in usage.items():
+        if "accounting_route" in {
+            row[1] for row in conn.execute("PRAGMA table_info(daemon_jobs)")
+        }:
+            for route, timestamp, input_tokens, output_tokens in conn.execute(
+                """SELECT dj.accounting_route, strftime('%s', ce.recorded_at),
+                          ce.input_tokens, ce.output_tokens
+                   FROM cost_entries_effective ce JOIN daemon_jobs dj USING (job_id)
+                   WHERE dj.accounting_route IS NOT NULL
+                     AND ce.cost_source IN ('actual', 'estimated_token_rate')
+                     AND ce.recorded_at >= datetime(?, 'unixepoch')""",
+                (now_ts - max(_QUOTA_WINDOW_SECONDS.values()),),
+            ):
+                key = json.loads(route)
+                events.append({
+                    "agent": key[0], "accounting_route": key, "_ts": timestamp,
+                    "in_tokens": input_tokens, "out_tokens": output_tokens,
+                })
+        usage = _aggregate_usage_from_telemetry(events, now=now_ts)
+        for key, windows in usage.items():
+            agent, gateway, model = key if isinstance(key, tuple) else (key, "native", "unknown")
+            track = f"gateway:{gateway}" if gateway != "native" else "default"
+            route_fields = {"gateway": gateway, "track": track} if isinstance(key, tuple) else {}
             for qtype in QUOTA_TYPES:
                 w = windows.get(qtype) or {"tokens": 0, "requests": 0}
                 window_s = _QUOTA_WINDOW_SECONDS[qtype]
@@ -275,10 +292,11 @@ def refresh_agent_quotas_from_telemetry(
                         qtype,
                         limit_tokens=token_limit,
                         used_tokens=int(w.get("tokens") or 0),
-                        model="unknown",
+                        model=model,
                         unit="tokens",
                         reset_at=reset_at,
                         conn=conn,
+                        **route_fields,
                     )
                     written += 1
                 if req_limit > 0:
@@ -287,10 +305,11 @@ def refresh_agent_quotas_from_telemetry(
                         qtype,
                         limit_tokens=req_limit,
                         used_tokens=int(w.get("requests") or 0),
-                        model="unknown",
+                        model=model,
                         unit="requests",
                         reset_at=reset_at,
                         conn=conn,
+                        **route_fields,
                     )
                     written += 1
         # Always commit quota rows so stage-2 / CLI see durable headroom even when
@@ -563,6 +582,7 @@ def _upsert_agent_quota(
     used_tokens: int = 0,
     *,
     track: str = "default",
+    gateway: str = "native",
     model: str = "unknown",
     unit: str = "tokens",
     reset_at: Optional[str] = None,
@@ -584,7 +604,23 @@ def _upsert_agent_quota(
         cols = {row[1] for row in conn.execute("PRAGMA table_info(harness_quotas)")}
         has_track = "track" in cols
 
-        if has_track:
+        if has_track and gateway != "native":
+            conn.execute(
+                """
+                INSERT INTO harness_quotas
+                    (harness, gateway, track, model, quota_type, unit, limit_tokens,
+                     used_tokens, reset_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                ON CONFLICT(harness, track, model, quota_type, unit) DO UPDATE SET
+                    limit_tokens = excluded.limit_tokens,
+                    used_tokens = excluded.used_tokens,
+                    reset_at = excluded.reset_at,
+                    updated_at = CURRENT_TIMESTAMP
+                """,
+                (agent, gateway, track, model, quota_type, unit, int(limit_tokens),
+                 int(used_tokens or 0), reset_at),
+            )
+        elif has_track:
             conn.execute(
                 """
                 INSERT INTO harness_quotas
