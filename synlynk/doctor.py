@@ -500,10 +500,17 @@ def _hc_pricing_coverage(conn=None) -> HealthCheck:
     return HealthCheck("pricing_coverage", "ok", "all cost rows have a known model rate")
 
 
+def _configured_harnesses(config: dict) -> set[str]:
+    return set(config.get("workgroup_agents") or ()) | set(config.get("agents") or {})
+
+
 def _hc_native_capture() -> HealthCheck:
     """Checks native session cost capture hooks, error log, and pending transcripts."""
     from synlynk import session_hooks as sh
     from synlynk import native_capture as nc
+
+    if "claude" not in _configured_harnesses(_pkg("load_config")()):
+        return HealthCheck("native_capture", "ok", "Claude is not configured; hooks skipped")
 
     # 1. Check settings.json for hook registration
     settings_path = Path(_CLAUDE_SETTINGS_PATH)
@@ -936,7 +943,11 @@ def _hc_agent_profiles() -> HealthCheck:
 def _hc_instruction_files() -> HealthCheck:
     """Checks that per-agent instruction files exist at the repo root."""
     expected = {"claude": "CLAUDE.md", "agy": "GEMINI.md", "codex": "AGENTS.md", "grok": "GROK.md", "muse": "AGENTS.md"}
-    missing = [fname for fname in expected.values() if not os.path.exists(fname)]
+    configured = _configured_harnesses(_pkg("load_config")())
+    missing = sorted({
+        fname for name, fname in expected.items()
+        if name in configured and not os.path.exists(fname)
+    })
     if not missing:
         return HealthCheck("instruction_files", "ok", "Agent instruction files present")
     return HealthCheck(
@@ -1402,10 +1413,11 @@ def _hc_graphify_dependency() -> HealthCheck:
     from synlynk.tool_installer import is_tool_available
 
     fix = "Run 'synlynk doctor --fix graphify'"
+    failure_status = "warn" if _workspace_is_fresh() else "fail"
     if not is_tool_available("graphify"):
         return HealthCheck(
             "graphify_dependency",
-            "warn" if _workspace_is_fresh() else "fail",
+            failure_status,
             "graphify is not on PATH",
             fix=fix,
         )
@@ -1419,7 +1431,7 @@ def _hc_graphify_dependency() -> HealthCheck:
     except (subprocess.SubprocessError, OSError) as exc:
         return HealthCheck(
             "graphify_dependency",
-            "fail",
+            failure_status,
             f"graphify --version failed: {exc}",
             fix=fix,
         )
@@ -1427,7 +1439,7 @@ def _hc_graphify_dependency() -> HealthCheck:
         detail = (res.stderr or res.stdout or "").strip() or f"exit {res.returncode}"
         return HealthCheck(
             "graphify_dependency",
-            "fail",
+            failure_status,
             f"graphify --version exited {res.returncode}: {detail}",
             fix=fix,
         )
@@ -2142,6 +2154,221 @@ def _hc_docgraph_freshness(repo_root: str = ".") -> HealthCheck:
     )
 
 
+def classify_gateway_retry_eligibility(
+    fallback: str,
+    evidence=None,
+    *,
+    cleanup_verified: bool = True,
+) -> tuple[bool, str]:
+    """Describe T19 native retry policy or evaluate one attempt's evidence."""
+    if fallback != "codex_direct":
+        return False, "no native retry (fallback=fail blocks native fallback)"
+    if evidence is None:
+        return (
+            False,
+            "native retry conditional on verified pre-byte failure with no possible side effects; "
+            "no native retry for ambiguous or post-byte failures",
+        )
+    if getattr(evidence, "upstream_bytes_seen", None) is True or getattr(evidence, "job_side_effects_seen", None) is True:
+        return False, "no native retry (post-byte or side-effect failure)"
+    if (
+        getattr(evidence, "classified_gateway_failure", False) is True
+        and getattr(evidence, "upstream_bytes_seen", None) is False
+        and getattr(evidence, "job_side_effects_seen", None) is False
+        and cleanup_verified
+    ):
+        return True, "eligible for native retry (verified pre-byte failure, no side effects)"
+    return False, "no native retry (ambiguous failure or unverified cleanup)"
+
+
+def _read_t19_gateway_evidence(telemetry_path: Path | None = None) -> dict:
+    """Read local T19 launch-gate and attempt telemetry without network calls."""
+    from synlynk import dispatch
+
+    gate_open = bool(getattr(dispatch, "_CODEX_GATEWAY_LAUNCH_ENABLED", False))
+    path = telemetry_path or Path(".synlynk") / "telemetry.json"
+    gateway_attempts = 0
+    pre_byte_retries = 0
+    telemetry_error = False
+
+    if path.exists():
+        try:
+            events = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(events, list):
+                for event in events:
+                    if not isinstance(event, dict) or event.get("type") != "dispatch_attempt":
+                        continue
+                    provenance = event.get("provenance")
+                    if isinstance(provenance, str) and provenance.startswith("gateway="):
+                        gateway_attempts += 1
+                    if event.get("fallback_reason") == "gateway_pre_byte_failure":
+                        pre_byte_retries += 1
+            else:
+                telemetry_error = True
+        except (OSError, ValueError):
+            telemetry_error = True
+
+    return {
+        "launch_gate_open": gate_open,
+        "gateway_attempts": gateway_attempts,
+        "pre_byte_retries": pre_byte_retries,
+        "telemetry_error": telemetry_error,
+    }
+
+
+def _hc_gateway_readiness() -> HealthCheck:
+    """Report offline gateway configuration validity, fallback policy, and T19 release status."""
+    from synlynk.providers import resolve_gateway_profile
+
+    evidence = _read_t19_gateway_evidence()
+    release_state = (
+        "launch gate open"
+        if evidence["launch_gate_open"]
+        else "Offline-verified, live-unverified (launch gate closed)"
+    )
+
+    if evidence["telemetry_error"]:
+        attempts_note = "attempts=unreadable telemetry"
+    elif evidence["gateway_attempts"] > 0 or evidence["pre_byte_retries"] > 0:
+        attempts_note = (
+            f"attempts={evidence['gateway_attempts']} gateway, "
+            f"{evidence['pre_byte_retries']} pre-byte native retry"
+        )
+    else:
+        attempts_note = "attempts=none (no T19 attempt evidence recorded)"
+
+    # Inspect raw local config files first so malformed JSON is surfaced as fail
+    # rather than silently masked by load_workspace() defaults.
+    workspace_file = Path(".synlynk") / "workspace.json"
+    legacy_file = Path(".synlynk") / "config.json"
+    raw_file = workspace_file if workspace_file.exists() else (legacy_file if legacy_file.exists() else None)
+    if raw_file is not None:
+        try:
+            raw_data = json.loads(raw_file.read_text(encoding="utf-8"))
+            if not isinstance(raw_data, dict):
+                raise ValueError("expected JSON object")
+        except (OSError, ValueError):
+            return HealthCheck(
+                "gateway_readiness",
+                "fail",
+                f"config=invalid (unreadable workspace config); policy=codex_direct fallback; "
+                f"{attempts_note}; release={release_state}",
+                fix="Fix invalid JSON in .synlynk/workspace.json",
+            )
+
+    try:
+        config = _pkg("load_config")()
+    except Exception:
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid (could not load config); policy=codex_direct fallback; "
+            f"{attempts_note}; release={release_state}",
+            fix="Inspect .synlynk/workspace.json",
+        )
+
+    if not isinstance(config, dict):
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid; policy=codex_direct fallback; {attempts_note}; release={release_state}",
+            fix="Fix gateway_profile and gateway_profiles in .synlynk/workspace.json",
+        )
+
+    profile_name = config.get("gateway_profile")
+    profiles = config.get("gateway_profiles")
+
+    if profiles is not None and not isinstance(profiles, dict):
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid (gateway_profiles must be a mapping); policy=codex_direct fallback; "
+            f"{attempts_note}; release={release_state}",
+            fix="Fix gateway_profiles in .synlynk/workspace.json",
+        )
+
+    if profile_name is not None and not isinstance(profile_name, str):
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid (gateway_profile must be a string); policy=codex_direct fallback; "
+            f"{attempts_note}; release={release_state}",
+            fix="Set gateway_profile to a string profile name in .synlynk/workspace.json",
+        )
+
+    if not isinstance(profile_name, str) or not profile_name.strip():
+        return HealthCheck(
+            "gateway_readiness",
+            "info",
+            f"config=absent (no active gateway profile; codex_direct fallback uses native Codex); "
+            f"{attempts_note}; release={release_state}",
+        )
+
+    selected_name = profile_name.strip()
+    if not isinstance(profiles, dict) or selected_name not in profiles:
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid (selected gateway profile missing from gateway_profiles); "
+            f"policy=codex_direct fallback; {attempts_note}; release={release_state}",
+            fix="Select an existing profile in .synlynk/workspace.json or remove gateway_profile",
+        )
+
+    raw_profile = profiles.get(selected_name)
+    provider = resolve_gateway_profile(config, selected_name)
+    resolution = provider.resolve_harness_env("codex")
+    fallback = resolution.fallback
+    is_disabled = isinstance(raw_profile, dict) and raw_profile.get("enabled") is False
+
+    if provider.validation_failed or resolution.status == "unsupported":
+        _, retry_note = classify_gateway_retry_eligibility(fallback)
+        return HealthCheck(
+            "gateway_readiness",
+            "fail",
+            f"config=invalid (profile validation or harness compatibility failed); "
+            f"policy={fallback} ({retry_note}); {attempts_note}; release={release_state}",
+            fix="Fix the gateway profile fields in .synlynk/workspace.json",
+        )
+
+    if is_disabled:
+        if fallback == "codex_direct":
+            return HealthCheck(
+                "gateway_readiness",
+                "info",
+                f"config=disabled; codex_direct fallback selects native Codex; "
+                f"{attempts_note}; release={release_state}",
+            )
+        return HealthCheck(
+            "gateway_readiness",
+            "warn",
+            f"config=disabled; fail fallback blocks gateway dispatch (no native fallback); "
+            f"{attempts_note}; release={release_state}",
+            fix="Enable the gateway profile or set fallback to codex_direct",
+        )
+
+    if resolution.status == "unconfigured":
+        fallback_note = (
+            "codex_direct fallback selects native Codex"
+            if fallback == "codex_direct"
+            else "fail fallback blocks gateway dispatch"
+        )
+        return HealthCheck(
+            "gateway_readiness",
+            "warn",
+            f"config=incomplete (missing local gateway environment input); "
+            f"{fallback_note}; {attempts_note}; release={release_state}",
+            fix="Set the referenced gateway environment variable(s) or disable the profile",
+        )
+
+    _, retry_note = classify_gateway_retry_eligibility(fallback)
+    return HealthCheck(
+        "gateway_readiness",
+        "ok",
+        f"config=valid (route={resolution.status}); policy={fallback} ({retry_note}); "
+        f"{attempts_note}; release={release_state}",
+    )
+
+
 def _hc_docs_links():
     from pathlib import Path
 
@@ -2168,6 +2395,7 @@ HEALTH_CHECKS = [
     _hc_codex_model_catalog,
     _hc_docs_dir,
     _hc_docs_links,
+    _hc_gateway_readiness,
     _hc_docgraph_freshness,
     _hc_todo_drift,
     _hc_native_capture,
@@ -2218,7 +2446,7 @@ def _print_health_check_report(checks: _List) -> bool:
     warned = [r for r in results if r.status == "warn"]
 
     print(f"\n{_BOLD}synlynk doctor{_RESET}\n")
-    for r in results:
+    for r in [*failed, *(result for result in results if result.status != "fail")]:
         icon = _STATUS_ICON.get(r.status, "?")
         print(f"  {icon}  {r.name}: {r.message}")
         if r.fix and r.status != "ok":
@@ -2353,6 +2581,23 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     agent_filter = getattr(args, "agent", None) if args is not None else None
     health_failed = _print_health_check_report(HEALTH_CHECKS)
     nested_state_dbs = find_nested_product_state_dbs(".")
+    baselines = HARNESS_CAPABILITY_BASELINES
+    if agent_filter:
+        agents = [agent_filter]
+    else:
+        config = _pkg("load_config")()
+        fleet = _pkg("resolve_fleet")(config)
+        configured = _configured_harnesses(config)
+        if not configured and not os.path.isfile(".synlynk/workspace.json"):
+            # Legacy workspaces without a fleet selection use the default baselines.
+            configured = set(baselines)
+        agents = [name for name in baselines if name in configured]
+        missing = sorted(
+            name for name, entry in fleet.items()
+            if name not in configured and entry["availability"] == "unavailable"
+        )
+        if missing:
+            print(f"  ⚠  Harnesses unavailable; checks skipped: {', '.join(missing)}")
     if (
         not agent_filter
         and getattr(args, "live_probe", False) is not True
@@ -2367,8 +2612,6 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
     db_conn = _pkg("_get_db")()
     emit_goal_bucket_drift_warnings(db_conn)
     emit_label_eval_line(db_conn, os.getcwd())
-    baselines = HARNESS_CAPABILITY_BASELINES
-    agents = [agent_filter] if agent_filter else list(baselines.keys())
     any_failed = False
     # Once per doctor run: nested product state.db under worktrees is a hard fail.
     # Only enforce missing-instruction FAIL when the repo already looks like a
