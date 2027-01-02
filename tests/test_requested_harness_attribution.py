@@ -13,7 +13,7 @@ _COST_ENTRIES_SCHEMA = """
         pr_number INTEGER, harness TEXT, agent_role TEXT, decision_revision INTEGER,
         turn_usage_json TEXT, estimated_input_tokens INTEGER, estimated_output_tokens INTEGER,
         estimated_cost_usd REAL, compaction_event_type TEXT,
-        requested_harness TEXT
+        requested_harness TEXT, gateway TEXT NOT NULL DEFAULT 'native'
     )
 """
 _VIEW_SCHEMA = "CREATE VIEW IF NOT EXISTS cost_entries_effective AS SELECT * FROM cost_entries"

@@ -4,6 +4,31 @@ import synlynk
 from synlynk import db
 
 
+def test_cost_gateway_migration_preserves_legacy_rows(tmp_path):
+    db_path = str(tmp_path / "state.db")
+    conn = synlynk._get_db(db_path)
+    with conn:
+        conn.execute("DROP INDEX idx_cost_entries_gateway")
+        conn.execute("ALTER TABLE cost_entries DROP COLUMN gateway")
+        conn.execute(
+            "INSERT INTO cost_entries (session_date, cost_source) VALUES (?, ?)",
+            ("2027-01-01", "actual"),
+        )
+    conn.close()
+
+    db._insert_cost_row(
+        session_date="2027-01-02", agent="codex", cost_source="actual",
+        total_cost_usd=1.0, gateway="test-profile", db_path=db_path,
+    )
+    conn = synlynk._get_db(db_path)
+    try:
+        assert conn.execute("SELECT gateway FROM cost_entries ORDER BY id").fetchall() == [
+            ("native",), ("test-profile",),
+        ]
+    finally:
+        conn.close()
+
+
 def _create_cost_test_db(db_path):
     conn = sqlite3.connect(db_path)
     conn.execute(
@@ -27,7 +52,8 @@ def _create_cost_test_db(db_path):
             decision_revision INTEGER, recorded_at TEXT, dispatch_context TEXT,
             context_mode TEXT, turn_usage_json TEXT, session_id TEXT, pr_number INTEGER,
             estimated_input_tokens INTEGER, estimated_output_tokens INTEGER, estimated_cost_usd REAL,
-            compaction_event_type TEXT
+            compaction_event_type TEXT, requested_harness TEXT,
+            gateway TEXT NOT NULL DEFAULT 'native'
         )"""
     )
     conn.execute(

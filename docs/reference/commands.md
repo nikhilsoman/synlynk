@@ -98,6 +98,7 @@ See [safe-caller-construction.md](safe-caller-construction.md) for guidance on b
 - `story update` (secondary) — goal
 - `story depend` (secondary) — goal
 - `story sync` (secondary) — goal
+- `story reconcile` (secondary) — goal
 - `backlog capture` (secondary) — open
 - `backlog list` (secondary) — open
 - `backlog sync` (secondary) — open
