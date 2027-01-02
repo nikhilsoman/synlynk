@@ -202,7 +202,7 @@ def _inflight(target: Path) -> dict:
         "is_git_repo": is_repo,
         "dirty_files": sorted(dirty_files),
         "dirty_count": len(dirty_files),
-        "worktrees": worktrees,
+        "worktrees": sorted(worktrees),
         "worktree_count": len(worktrees),
         "open_stories": open_stories,
     }

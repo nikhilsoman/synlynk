@@ -35,6 +35,24 @@ def _make_state_db(path: Path, stories: int = 2) -> None:
     conn.close()
 
 
+def _tree_snapshot(target: Path) -> list[str]:
+    """Sorted workspace tree excluding volatile git internals.
+
+    Git background maintenance creates transient files (e.g.
+    ``.git/objects/maintenance.lock``) that appear/disappear between two
+    ``rglob`` calls, so a raw ``rglob("*")`` comparison is flaky. The
+    read-only contract covers user-visible files; ``.git/index`` bytes are
+    asserted separately by the index regression test.
+    """
+    entries: list[str] = []
+    for path in target.rglob("*"):
+        rel = path.relative_to(target).as_posix()
+        if rel == ".git" or rel.startswith(".git/"):
+            continue
+        entries.append(rel)
+    return sorted(entries)
+
+
 def _make_target(root: Path) -> Path:
     target = root / "workspace"
     (target / ".synlynk").mkdir(parents=True)
@@ -63,12 +81,12 @@ def test_inventory_is_read_only_and_records_versions_state_and_inflight(tmp_path
     target = _make_target(tmp_path)
     db = target / ".synlynk" / "state.db"
     before = db.read_bytes()
-    before_tree = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+    before_tree = _tree_snapshot(target)
 
     snap = collect_snapshot(target)
 
     assert db.read_bytes() == before
-    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == before_tree
+    assert _tree_snapshot(target) == before_tree
     assert snap["target"] == str(target.resolve())
     assert snap["versions"]["synlynk"]
     assert snap["versions"]["python"]
@@ -114,12 +132,12 @@ def test_inventory_missing_state_db_reports_absent_without_writing(tmp_path):
 
 def test_backup_lives_outside_target_and_verifies(tmp_path):
     target = _make_target(tmp_path)
-    before = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+    before = _tree_snapshot(target)
     backup_dir = tmp_path / "backups" / "rung0"
 
     manifest = create_backup(target, backup_dir)
 
-    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == before
+    assert _tree_snapshot(target) == before
     assert Path(manifest["manifest"]).is_file()
     assert Path(manifest["backup_dir"]).resolve() == backup_dir.resolve()
     evidence = verify_backup(backup_dir)
@@ -325,12 +343,12 @@ def test_inventory_quiescent_wal_writes_nothing(tmp_path):
     for suffix in ("-wal", "-shm"):
         assert not Path(f"{db}{suffix}").exists()
     before = db.read_bytes()
-    before_tree = sorted(p.relative_to(target).as_posix() for p in target.rglob("*"))
+    before_tree = _tree_snapshot(target)
 
     snap = collect_snapshot(target)
 
     assert db.read_bytes() == before
-    assert sorted(p.relative_to(target).as_posix() for p in target.rglob("*")) == before_tree
+    assert _tree_snapshot(target) == before_tree
     assert snap["state"][0]["row_counts"]["stories"] == 2
 
 
