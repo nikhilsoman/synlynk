@@ -7,6 +7,7 @@ import logging
 import os
 import time
 from collections.abc import Sequence
+from dataclasses import asdict
 from typing import Any, Dict, Optional
 
 from synlynk.approval_gate import raise_approval_ticket
@@ -580,6 +581,7 @@ def run_tpm_wake_cycle() -> dict:
 
 def _run_tpm_wake(run) -> dict:
     from synlynk.db import _get_db
+    from synlynk.story_reconcile import reconcile_stories
 
     routed = {
         "needs_architect_input": 0,
@@ -637,6 +639,22 @@ def _run_tpm_wake(run) -> dict:
     from synlynk.maintainer import run_backlog_burndown_sweep
     burndown_result = run_backlog_burndown_sweep(dry_run=True)
 
+    try:
+        reconciliation = asdict(reconcile_stories(apply=False, recorder=run))
+    except Exception:
+        logger.warning("Story reconciliation unavailable during TPM wake")
+        finding = {"reason_code": "reconciliation_unavailable"}
+        run.add_findings([{
+            **finding,
+            "kind": "story_reconciliation",
+            "needs_human_review": True,
+        }])
+        reconciliation = {
+            "apply": False,
+            "status": "unavailable",
+            "human_review": [finding],
+        }
+
     if autonomy_level == AutonomyLevel.L1_ADVISORY:
         # In L1 Advisory: check if an operator approval just occurred or approved stories are ready to sweep
         has_approved_ready = False
@@ -670,6 +688,7 @@ def _run_tpm_wake(run) -> dict:
         "triaged": len(triaged_items),
         "routed": routed,
         "sweep": sweep_result,
+        "reconciliation": reconciliation,
         "intent_capture": intent_result,
         "proposal_comment_verdict": comment_result.get("verdict") if comment_result else None,
         "post_release": post_release_result,

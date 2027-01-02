@@ -767,6 +767,46 @@ def test_wake_cycle_includes_comment_verdict(monkeypatch, tmp_path):
     assert result["proposal_comment_verdict"] == "approved"
 
 
+def test_advisory_only_wake_observes_stories(isolated_db, monkeypatch):
+    import synlynk.tpm_sweep as tpm
+    from synlynk.story_reconcile import StoryEvidence
+
+    with sl._get_db() as conn:
+        conn.execute(
+            "INSERT INTO stories (story_id, title, role, status) "
+            "VALUES ('story-observe', 'Observe delivery', 'dev', 'in_progress')"
+        )
+
+    for name in (
+        "archive_superseded_stories", "ingest_backlog",
+        "poll_and_process_proposal_comments", "poll_and_capture_github_intents",
+        "check_and_trigger_post_release", "dispatch_tpm_advisory_proposal",
+    ):
+        monkeypatch.setattr(tpm, name, MagicMock(return_value=None))
+    monkeypatch.setattr(tpm, "triage_backlog", lambda **kwargs: [])
+    monkeypatch.setattr(tpm, "_ready_stories", lambda: [])
+    monkeypatch.setattr(tpm, "get_agent_autonomy_level", lambda role: tpm.AutonomyLevel.L1_ADVISORY)
+    monkeypatch.setattr("synlynk.maintainer.run_backlog_burndown_sweep", lambda **kwargs: {})
+    recorder = MagicMock()
+    with patch("synlynk.story_reconcile.collect_story_evidence",
+               return_value=StoryEvidence(story_id="story-observe")) as collect:
+        result = tpm._run_tpm_wake(recorder)
+
+    assert result["sweep"]["status"] == "advisory_only"
+    collect.assert_called_once()
+    report = result["reconciliation"]
+    assert report["apply"] is False
+    assert report["counts"]["unknown"] == 1
+    assert report["human_review"][0]["story_id"] == "story-observe"
+    assert report["human_review"][0]["needs_human_review"]
+    recorder.add_findings.assert_called_once()
+    assert all(call.args == (0,) for call in recorder.add_effects.call_args_list)
+    with sl._get_db() as conn:
+        assert conn.execute(
+            "SELECT status FROM stories WHERE story_id = 'story-observe'"
+        ).fetchone()[0] == "in_progress"
+
+
 def test_approve_promotes_snapshotted_stories_not_live_requery(monkeypatch, tmp_path):
     """A mutation in stories table between proposal filing and human /approve
     must NOT affect which stories get promoted. /approve must promote the

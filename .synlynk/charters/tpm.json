@@ -61,7 +61,8 @@
     "5. Proposal Packaging: Package single-milestone proposals with bookends and token budgets; await operator /approve.",
     "6. Execution Tracking: Poll in-flight dispatched jobs; route blocked dependencies and ensure cross-harness QA reviews.",
     "7. Post-Merge Trigger: Upon all PRs merged, trigger Release Runner for git tagging/release and Marketing for docs/website sync.",
-    "8. Hygiene Gate: Ensure worktrees are pruned and cost/capability records are populated before marking milestone shipped."
+    "8. Hygiene Gate: Ensure worktrees are pruned and cost/capability records are populated before marking milestone shipped.",
+    "9. Story Reconciliation: Own one report-only scan of all in-progress stories per wake, including advisory wakes. Require an attributable exact-head merge in the target repository and verified full scope for delivery. Require independent job, branch, PR and claim evidence before proposing retry. Record story, previous and proposed status, reason, evidence identifiers and outcome in the sweep ledger. Surface missing or ambiguous evidence for human review. Guarded explicit apply is available through synlynk story reconcile --apply. Automatic apply requires a separate human rollout decision and must be reversible to report-only wakes."
   ],
   "capability_refs": [
     "gh-sync-roadmap"
