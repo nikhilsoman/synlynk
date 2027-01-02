@@ -483,6 +483,16 @@ def test_grok_shell_denial_is_detected_even_when_wrapper_exits_zero():
     ) is True
 
 
+def test_cli_dispatch_preview_preserves_flight_log(project_dir, monkeypatch):
+    import synlynk.cli as cli_mod
+
+    flight = project_dir / ".synlynk" / "flight.jsonl"
+    flight.write_text('existing record\n')
+    before = flight.read_bytes()
+    cli_mod.main(["dispatch", "auto", "--task", "preview routing", "--dry-run"])
+    assert flight.read_bytes() == before
+
+
 def test_cli_dispatch_dry_run_prints_preview_and_creates_no_job(project_dir, monkeypatch, capsys):
     import synlynk as sl
     import synlynk.cli as cli_mod

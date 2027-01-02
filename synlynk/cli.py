@@ -5674,19 +5674,20 @@ def run_with_recorder(argv=None) -> int:
     finally:
         if stderr_capture.first_line:
             error = stderr_capture.first_line
-        try:
-            from synlynk import flight_recorder
+        if not (selected_command == "dispatch" and "--dry-run" in cli_tokens):
+            try:
+                from synlynk import flight_recorder
 
-            flight_recorder.record(
-                os.getcwd(),
-                command=selected_command or "",
-                flags=cli_tokens,
-                exit_code=exit_code,
-                duration=time.monotonic() - started,
-                error=error,
-            )
-        except Exception:
-            pass
+                flight_recorder.record(
+                    os.getcwd(),
+                    command=selected_command or "",
+                    flags=cli_tokens,
+                    exit_code=exit_code,
+                    duration=time.monotonic() - started,
+                    error=error,
+                )
+            except Exception:
+                pass
         usage_mistake = exit_code == 2 and (
             error.startswith("usage:")
             or "invalid choice" in error
