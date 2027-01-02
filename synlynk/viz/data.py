@@ -6,16 +6,177 @@ a second status API."""
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlsplit
 from synlynk.observatory import build_job_observatory_snapshot
 from synlynk.viz_views import build_workspace_views_snapshot
 from synlynk.scan import _query_repo_file_tree
+
+
+@dataclass
+class FleetStatus:
+    summary: tuple
+    harnesses: list[tuple]
+    sessions: list[tuple]
+
+
+@dataclass
+class JobList:
+    rows: list[tuple]
+    has_jobs: bool
+
+
+def _load_ecosystem(workspace=None):
+    try:
+        result = subprocess.run(
+            [sys.executable or "python3", "-m", "synlynk.cli", "status", "--json"],
+            capture_output=True, text=True, timeout=5.0,
+            cwd=workspace.repo_path if workspace else None,
+            env={**os.environ, "SYNLYNK_STATE_DB_PATH": str(workspace.db_path)} if workspace else None,
+        )
+        if result.returncode == 0:
+            return json.loads(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        pass
+    return {}
+
+
+def _pilot_db(workspace=None):
+    from synlynk import open_state_db
+
+    if workspace:
+        return closing(sqlite3.connect(f"{workspace.db_path.as_uri()}?mode=ro", uri=True))
+    return closing(open_state_db(read_only=True))
+
+
+def _pilot_label(value):
+    """Accept identifiers, excluding paths, domains and free text."""
+    return value if isinstance(value, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,64}", value) else None
+
+
+def _pilot_number(value):
+    return value if type(value) in (int, float) else None
+
+
+def _pilot_timestamp(value):
+    try:
+        if isinstance(value, str):
+            stamp = datetime.fromisoformat(value)
+            return stamp.replace(tzinfo=stamp.tzinfo or timezone.utc)
+        if _pilot_number(value) is not None:
+            return datetime.fromtimestamp(value, timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        pass
+    return None
+
+
+def _resident_sessions(conn):
+    return conn.execute("""
+        SELECT s.session_id, l.node_id, s.status, l.access_route, l.harness,
+               s.role, l.last_heartbeat, s.weekly_spend,
+               CASE WHEN l.cost_window = 'weekly' THEN l.cost_cap END
+        FROM sessions AS s
+        JOIN lane_registry AS l USING (node_id, identity_id)
+        WHERE s.status != 'closed'
+        ORDER BY l.node_id, s.session_id
+    """)
+
+
+def status_view(*, workspace=None) -> FleetStatus:
+    from synlynk.hud import CYCLES
+
+    snapshot = _load_ecosystem(workspace)
+    fleet = snapshot.get("fleet", {})
+    worktrees = snapshot.get("worktrees", {})
+    summary = (
+        _pilot_number(fleet.get("attached")), _pilot_number(fleet.get("total")),
+        _pilot_label(fleet.get("dispatch_mode")), _pilot_number(snapshot.get("sentinels_active")),
+        _pilot_number(worktrees.get("local")), _pilot_number(worktrees.get("stale_hint")),
+    )
+    harnesses = []
+    for harness, record in snapshot.get("agents", {}).items():
+        capability = snapshot.get("cycle_capability", {}).get(harness, {})
+        support = [capability.get(cycle) for cycle in CYCLES]
+        version = record.get("installed_version") or ""
+        harnesses.append((
+            _pilot_label(harness),
+            "attached" if record.get("attach_point_in_time") else "unattached",
+            _pilot_label(record.get("plan_tier")),
+            version if re.fullmatch(r"\d+(?:\.\d+){1,3}", version) else None,
+            _pilot_number(record.get("attach_rate_24h")),
+            _pilot_number(record.get("completion_rate_24h")),
+            _pilot_number(record.get("adherence_score")),
+            *(level if level in ("full", "partial") else "none" for level in support),
+        ))
+    sessions = []
+    try:
+        with _pilot_db(workspace) as conn:
+            now = datetime.now(timezone.utc)
+            for session, lane, state, route, harness, role, heartbeat, spend, cap in _resident_sessions(conn):
+                stamp = _pilot_timestamp(heartbeat)
+                age = max(0, int((now - stamp).total_seconds())) if stamp else None
+                sessions.append((
+                    *map(_pilot_label, (lane, session, state, route, harness, role)),
+                    age, _pilot_number(spend), _pilot_number(cap),
+                ))
+    except (sqlite3.OperationalError, FileNotFoundError):
+        pass
+    return FleetStatus(summary, harnesses, sessions)
+
+
+def jobs_view(lane=None, harness=None, agent=None, status=None, limit=20, *, workspace=None) -> JobList:
+    rows = []
+    has_jobs = False
+    try:
+        with _pilot_db(workspace) as conn:
+            has_jobs = conn.execute("SELECT 1 FROM daemon_jobs LIMIT 1").fetchone() is not None
+            try:
+                conn.execute("SELECT node_id, identity_id FROM lane_registry LIMIT 0")
+                conn.execute("SELECT node_id, identity_id FROM sessions LIMIT 0")
+            except sqlite3.OperationalError:
+                lane_source = "'central-direct'"
+                joins = ""
+            else:
+                lane_source = "COALESCE(l.node_id, 'central-direct')"
+                joins = """
+                    LEFT JOIN sessions AS s ON s.session_id = j.session_id
+                    LEFT JOIN lane_registry AS l
+                        ON l.node_id = s.node_id AND l.identity_id = s.identity_id
+                """
+            filters = ((lane_source, lane), ("j.harness", harness),
+                       ("j.agent", agent), ("j.status", status))
+            active = [(column, value) for column, value in filters if value]
+            where = " AND ".join(f"{column} = ?" for column, _ in active) or "1"
+            result = conn.execute(f"""
+                SELECT j.job_id, j.status, {lane_source}, j.session_id,
+                       j.harness, j.role, j.agent, j.task_type, j.purpose,
+                       j.story_id, j.enqueued_at, j.completed_at, j.exit_code, j.handoff_count
+                FROM daemon_jobs AS j {joins}
+                WHERE {where}
+                ORDER BY julianday(j.enqueued_at) DESC, j.job_id DESC
+                LIMIT ?
+            """, [*(value for _, value in active), max(0, limit)])
+            for row in result:
+                stamps = [_pilot_timestamp(value) for value in row[10:12]]
+                rows.append((
+                    *map(_pilot_label, row[:10]),
+                    *(stamp.isoformat() if stamp else None for stamp in stamps),
+                    *map(_pilot_number, row[12:]),
+                ))
+    except (sqlite3.OperationalError, FileNotFoundError):
+        pass
+    return JobList(rows, has_jobs)
+
+
 def _pkg():
     """Package namespace tests and the Vizor daemon rebind."""
     import synlynk.viz as viz
@@ -1011,23 +1172,7 @@ def generate_viz_data(db_path: Optional[str] = None) -> dict:
     ]
     data["dreams"] = data["releases"]
 
-    ecosystem = {}
-    try:
-        import subprocess
-        import sys
-
-        python_bin = sys.executable or "python3"
-        res = subprocess.run(
-            [python_bin, "-m", "synlynk.cli", "status", "--json"],
-            capture_output=True,
-            text=True,
-            timeout=5.0,
-        )
-        if res.returncode == 0:
-            ecosystem = json.loads(res.stdout)
-    except Exception:
-        pass
-    data["ecosystem"] = ecosystem
+    data["ecosystem"] = _load_ecosystem()
 
     try:
         conn.close()
