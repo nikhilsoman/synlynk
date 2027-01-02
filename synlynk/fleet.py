@@ -41,7 +41,7 @@ _LIVE_SMOKE_TIMEOUT_S = 90
 _LIVE_SMOKE_COST_USD = 0.25
 
 
-def resolve_fleet(config: dict = None) -> dict:
+def resolve_fleet(config: dict = None, *, probe_versions: bool = True) -> dict:
     """Resolve current CLI availability and workspace configuration by harness."""
     from synlynk import AGENT_DISCOVERY_DEFAULTS, _check_agent_functional, load_config
     from synlynk.gateway import _read_gateway_config
@@ -61,12 +61,14 @@ def resolve_fleet(config: dict = None) -> dict:
         path = discovery_paths.get(name)
         cli = defaults["cli"]
         gateway = name == "openrouter"
-        version = None if gateway else _check_agent_functional(cli)
+        cli_path = None if gateway else shutil.which(cli)
+        version = _check_agent_functional(cli) if probe_versions and not gateway else None
+        installed = bool(version) if probe_versions else cli_path is not None
         configured = name in configured_agents or bool(path and os.path.exists(path))
         if gateway:
             configured = isinstance(openrouter, dict) and bool(openrouter.get("enabled"))
         availability = "unavailable"
-        if version:
+        if installed:
             availability = "configured" if configured else "installed"
         elif gateway and configured:
             availability = "configured"
@@ -76,7 +78,7 @@ def resolve_fleet(config: dict = None) -> dict:
             "version": version,
             "functional": version is not None,
             "availability": availability,
-            "path": None if gateway else shutil.which(cli),
+            "path": cli_path,
             "roles": defaults["roles"],
             "capabilities": defaults["strengths"],
             "non_interactive_flags": defaults["non_interactive_flags"],
