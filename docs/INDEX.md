@@ -20,6 +20,10 @@
 
 - [docs/superpowers/specs/2026-10-29-roadmap-state-db-github-authority-design.md](superpowers/specs/2026-10-29-roadmap-state-db-github-authority-design.md)
 
+### implemented
+
+- [docs/superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md](superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md)
+
 ## goal-9ef9a965
 
 ### approved
@@ -31,6 +35,10 @@
 - [docs/superpowers/specs/2026-10-24-calibration-results-quality-verified-migration-gap-design.md](superpowers/specs/2026-10-24-calibration-results-quality-verified-migration-gap-design.md)
 - [docs/superpowers/specs/2026-10-24-v0.25.4-job-status-and-velocity-evidence-design.md](superpowers/specs/2026-10-24-v0.25.4-job-status-and-velocity-evidence-design.md)
 - [docs/superpowers/specs/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock-design.md](superpowers/specs/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock-design.md)
+
+### implemented
+
+- [docs/superpowers/plans/2026-10-24-v0.25.5-ci-and-release-integrity-stabilization.md](superpowers/plans/2026-10-24-v0.25.5-ci-and-release-integrity-stabilization.md)
 
 ## goal-a222b393
 
@@ -47,6 +55,11 @@
 - [docs/superpowers/specs/2026-10-27-supervised-mode-execute-gate-design.md](superpowers/specs/2026-10-27-supervised-mode-execute-gate-design.md)
 
 ## goal-e3840370
+
+### implemented
+
+- [docs/superpowers/plans/2026-10-28-v0265-graphify-mesh.md](superpowers/plans/2026-10-28-v0265-graphify-mesh.md)
+- [docs/superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md](superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md)
 
 ### proposed
 
@@ -94,9 +107,324 @@
 - [project-docs/decisions/2026-11-11-authoritative-platform-roadmap-cadence-and-drift-governance.md](../project-docs/decisions/2026-11-11-authoritative-platform-roadmap-cadence-and-drift-governance.md)
 - [project-docs/decisions/2026-11-11-decide-panel-roadmap-prioritization-and-backlog-sweep.md](../project-docs/decisions/2026-11-11-decide-panel-roadmap-prioritization-and-backlog-sweep.md)
 
+### future-intent
+
+- [docs/superpowers/plans/2026-06-27-dev-preview-launch-checklist.md](superpowers/plans/2026-06-27-dev-preview-launch-checklist.md)
+- [docs/superpowers/plans/2026-10-02-autonomous-platform-board-governance-and-concierge.md](superpowers/plans/2026-10-02-autonomous-platform-board-governance-and-concierge.md)
+- [docs/superpowers/plans/2026-10-31-configurability-framework.md](superpowers/plans/2026-10-31-configurability-framework.md)
+- [docs/superpowers/plans/2026-10-31-herdr-customizations.md](superpowers/plans/2026-10-31-herdr-customizations.md)
+
+### implemented
+
+- [docs/superpowers/plans/2026-05-17-synlynk-lite-tier-redesign.md](superpowers/plans/2026-05-17-synlynk-lite-tier-redesign.md)
+- [docs/superpowers/plans/2026-06-03-synlynk-v0.3.0-multi-agent-foundation.md](superpowers/plans/2026-06-03-synlynk-v0.3.0-multi-agent-foundation.md)
+- [docs/superpowers/plans/2026-06-09-features-page.md](superpowers/plans/2026-06-09-features-page.md)
+- [docs/superpowers/plans/2026-06-09-v0.3.1-sentinel-observability.md](superpowers/plans/2026-06-09-v0.3.1-sentinel-observability.md)
+- [docs/superpowers/plans/2026-06-14-hybrid-workgroup-bootstrap.md](superpowers/plans/2026-06-14-hybrid-workgroup-bootstrap.md)
+- [docs/superpowers/plans/2026-06-14-model-aware-capability-scoring.md](superpowers/plans/2026-06-14-model-aware-capability-scoring.md)
+- [docs/superpowers/plans/2026-06-17-instruction-reach.md](superpowers/plans/2026-06-17-instruction-reach.md)
+- [docs/superpowers/plans/2026-06-17-static-scan-quality.md](superpowers/plans/2026-06-17-static-scan-quality.md)
+- [docs/superpowers/plans/2026-06-21-support-engineer-agent.md](superpowers/plans/2026-06-21-support-engineer-agent.md)
+- [docs/superpowers/plans/2026-06-21-v0.9.0-kernel-features.md](superpowers/plans/2026-06-21-v0.9.0-kernel-features.md)
+- [docs/superpowers/plans/2026-06-22-v0.9.2-team-onboarding-consensus.md](superpowers/plans/2026-06-22-v0.9.2-team-onboarding-consensus.md)
+- [docs/superpowers/plans/2026-06-23-v0.9.3-async-daemon.md](superpowers/plans/2026-06-23-v0.9.3-async-daemon.md)
+- [docs/superpowers/plans/2026-06-24-v0.9.4-context-dispatch-relay.md](superpowers/plans/2026-06-24-v0.9.4-context-dispatch-relay.md)
+- [docs/superpowers/plans/2026-06-26-grok-agent-support.md](superpowers/plans/2026-06-26-grok-agent-support.md)
+- [docs/superpowers/plans/2026-06-28-bs5-website-implementation-plan.md](superpowers/plans/2026-06-28-bs5-website-implementation-plan.md)
+- [docs/superpowers/plans/2026-06-30-bs14-harness-compatibility.md](superpowers/plans/2026-06-30-bs14-harness-compatibility.md)
+- [docs/superpowers/plans/2026-07-01-bs17-scan-wizard.md](superpowers/plans/2026-07-01-bs17-scan-wizard.md)
+- [docs/superpowers/plans/2026-07-01-bs18-migrate.md](superpowers/plans/2026-07-01-bs18-migrate.md)
+- [docs/superpowers/plans/2026-07-01-bs19-launch-extended-ftue.md](superpowers/plans/2026-07-01-bs19-launch-extended-ftue.md)
+- [docs/superpowers/plans/2026-07-03-bs13-workspace-hud.md](superpowers/plans/2026-07-03-bs13-workspace-hud.md)
+- [docs/superpowers/plans/2026-07-03-bs20-deep-scan.md](superpowers/plans/2026-07-03-bs20-deep-scan.md)
+- [docs/superpowers/plans/2026-07-03-bs21-vizor-implementation.md](superpowers/plans/2026-07-03-bs21-vizor-implementation.md)
+- [docs/superpowers/plans/2026-07-04-bs16-ecosystem-status.md](superpowers/plans/2026-07-04-bs16-ecosystem-status.md)
+- [docs/superpowers/plans/2026-07-04-modularise-init.md](superpowers/plans/2026-07-04-modularise-init.md)
+- [docs/superpowers/plans/2026-07-05-bs12-agent-autonomy-bridge.md](superpowers/plans/2026-07-05-bs12-agent-autonomy-bridge.md)
+- [docs/superpowers/plans/2026-07-11-codex-worktree-git-refs.md](superpowers/plans/2026-07-11-codex-worktree-git-refs.md)
+- [docs/superpowers/plans/2026-07-11-dispatch-help-agent-list.md](superpowers/plans/2026-07-11-dispatch-help-agent-list.md)
+- [docs/superpowers/plans/2026-07-11-fleet-dispatch-scheduler.md](superpowers/plans/2026-07-11-fleet-dispatch-scheduler.md)
+- [docs/superpowers/plans/2026-07-11-vizor-architect-map-v2.md](superpowers/plans/2026-07-11-vizor-architect-map-v2.md)
+- [docs/superpowers/plans/2026-07-12-init-remodularization.md](superpowers/plans/2026-07-12-init-remodularization.md)
+- [docs/superpowers/plans/2026-07-12-local-agent-mlx-driver.md](superpowers/plans/2026-07-12-local-agent-mlx-driver.md)
+- [docs/superpowers/plans/2026-07-13-measurement-ledger-hardening-phase1.md](superpowers/plans/2026-07-13-measurement-ledger-hardening-phase1.md)
+- [docs/superpowers/plans/2026-07-14-measurement-ledger-phase2-codex-adapter.md](superpowers/plans/2026-07-14-measurement-ledger-phase2-codex-adapter.md)
+- [docs/superpowers/plans/2026-07-15-measurement-ledger-phase2-claude-adapter-plan.md](superpowers/plans/2026-07-15-measurement-ledger-phase2-claude-adapter-plan.md)
+- [docs/superpowers/plans/2026-07-15-measurement-ledger-phase2-grok-adapter-plan.md](superpowers/plans/2026-07-15-measurement-ledger-phase2-grok-adapter-plan.md)
+- [docs/superpowers/plans/2026-07-15-status-rates-updated-at-plan.md](superpowers/plans/2026-07-15-status-rates-updated-at-plan.md)
+- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan1-readme.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan1-readme.md)
+- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan2-html-pdf-docs.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan2-html-pdf-docs.md)
+- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan3-website.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan3-website.md)
+- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan4-blog-post.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan4-blog-post.md)
+- [docs/superpowers/plans/2026-07-15-vizor-cost-flagging-plan.md](superpowers/plans/2026-07-15-vizor-cost-flagging-plan.md)
+- [docs/superpowers/plans/2026-07-16-measurement-ledger-phase2-agy-adapter-plan.md](superpowers/plans/2026-07-16-measurement-ledger-phase2-agy-adapter-plan.md)
+- [docs/superpowers/plans/2026-07-17-command-taxonomy-and-trigger-registry.md](superpowers/plans/2026-07-17-command-taxonomy-and-trigger-registry.md)
+- [docs/superpowers/plans/2026-07-17-dispatch-job-comms-fence.md](superpowers/plans/2026-07-17-dispatch-job-comms-fence.md)
+- [docs/superpowers/plans/2026-07-17-live-command-selftest.md](superpowers/plans/2026-07-17-live-command-selftest.md)
+- [docs/superpowers/plans/2026-07-18-capability-sweep-taxonomy.md](superpowers/plans/2026-07-18-capability-sweep-taxonomy.md)
+- [docs/superpowers/plans/2026-07-18-payment-model-accounting.md](superpowers/plans/2026-07-18-payment-model-accounting.md)
+- [docs/superpowers/plans/2026-07-19-story-id-auto-provisioning.md](superpowers/plans/2026-07-19-story-id-auto-provisioning.md)
+- [docs/superpowers/plans/2026-07-21-gh-write-capability-routing.md](superpowers/plans/2026-07-21-gh-write-capability-routing.md)
+- [docs/superpowers/plans/2026-07-22-rollback-mechanism.md](superpowers/plans/2026-07-22-rollback-mechanism.md)
+- [docs/superpowers/plans/2026-07-23-dispatch-stacking-ground-truth-gate.md](superpowers/plans/2026-07-23-dispatch-stacking-ground-truth-gate.md)
+- [docs/superpowers/plans/2026-07-23-governs-lifecycle-engagement-design.md](superpowers/plans/2026-07-23-governs-lifecycle-engagement-design.md)
+- [docs/superpowers/plans/2026-07-24-agent-github-identity-design.md](superpowers/plans/2026-07-24-agent-github-identity-design.md)
+- [docs/superpowers/plans/2026-07-25-state-engine-pr1.md](superpowers/plans/2026-07-25-state-engine-pr1.md)
+- [docs/superpowers/plans/2026-07-29-worktree-audit.md](superpowers/plans/2026-07-29-worktree-audit.md)
+- [docs/superpowers/plans/2026-07-30-harness-compatibility-capability.md](superpowers/plans/2026-07-30-harness-compatibility-capability.md)
+- [docs/superpowers/plans/2026-07-31-harness-capability-drift-regression-classification.md](superpowers/plans/2026-07-31-harness-capability-drift-regression-classification.md)
+- [docs/superpowers/plans/2026-08-01-fleet-parity-security-cluster.md](superpowers/plans/2026-08-01-fleet-parity-security-cluster.md)
+- [docs/superpowers/plans/2026-08-02-fleet-operability.md](superpowers/plans/2026-08-02-fleet-operability.md)
+- [docs/superpowers/plans/2026-08-03-local-agent-parity-config.md](superpowers/plans/2026-08-03-local-agent-parity-config.md)
+- [docs/superpowers/plans/2026-08-03-state-db-path-override.md](superpowers/plans/2026-08-03-state-db-path-override.md)
+- [docs/superpowers/plans/2026-08-05-synlynk-ux-1.0.md](superpowers/plans/2026-08-05-synlynk-ux-1.0.md)
+- [docs/superpowers/plans/2026-08-06-ux-1.0-field-trial-readiness.md](superpowers/plans/2026-08-06-ux-1.0-field-trial-readiness.md)
+- [docs/superpowers/plans/2026-08-07-dispatch-fail-closed-task-validation.md](superpowers/plans/2026-08-07-dispatch-fail-closed-task-validation.md)
+- [docs/superpowers/plans/2026-08-07-receipt-protocol.md](superpowers/plans/2026-08-07-receipt-protocol.md)
+- [docs/superpowers/plans/2026-08-07-scope-violation-enforcement.md](superpowers/plans/2026-08-07-scope-violation-enforcement.md)
+- [docs/superpowers/plans/2026-08-08-governs-lifecycle-workspace-agent-pilot.md](superpowers/plans/2026-08-08-governs-lifecycle-workspace-agent-pilot.md)
+- [docs/superpowers/plans/2026-08-08-quota-aware-dispatch-reservation.md](superpowers/plans/2026-08-08-quota-aware-dispatch-reservation.md)
+- [docs/superpowers/plans/2026-08-08-safe-caller-construction.md](superpowers/plans/2026-08-08-safe-caller-construction.md)
+- [docs/superpowers/plans/2026-08-09-agent-vs-harness-phase0-terminology.md](superpowers/plans/2026-08-09-agent-vs-harness-phase0-terminology.md)
+- [docs/superpowers/plans/2026-08-09-cold-start-phase1-detection-and-start.md](superpowers/plans/2026-08-09-cold-start-phase1-detection-and-start.md)
+- [docs/superpowers/plans/2026-08-09-cold-start-phase2-canon-baseline.md](superpowers/plans/2026-08-09-cold-start-phase2-canon-baseline.md)
+- [docs/superpowers/plans/2026-08-09-cold-start-phase3-release-tag-signal.md](superpowers/plans/2026-08-09-cold-start-phase3-release-tag-signal.md)
+- [docs/superpowers/plans/2026-08-09-job-truth-and-gh-write-epics.md](superpowers/plans/2026-08-09-job-truth-and-gh-write-epics.md)
+- [docs/superpowers/plans/2026-08-11-identity-slug-override.md](superpowers/plans/2026-08-11-identity-slug-override.md)
+- [docs/superpowers/plans/2026-08-12-governs-event-contract-extension.md](superpowers/plans/2026-08-12-governs-event-contract-extension.md)
+- [docs/superpowers/plans/2026-08-12-identity-init-resume-confirm.md](superpowers/plans/2026-08-12-identity-init-resume-confirm.md)
+- [docs/superpowers/plans/2026-08-13-tpm-session-mvp.md](superpowers/plans/2026-08-13-tpm-session-mvp.md)
+- [docs/superpowers/plans/2026-08-14-devlog-identity-registry.md](superpowers/plans/2026-08-14-devlog-identity-registry.md)
+- [docs/superpowers/plans/2026-08-15-job-truth-gh-write-consolidation.md](superpowers/plans/2026-08-15-job-truth-gh-write-consolidation.md)
+- [docs/superpowers/plans/2026-08-15-workspace-agent-artifact-storage.md](superpowers/plans/2026-08-15-workspace-agent-artifact-storage.md)
+- [docs/superpowers/plans/2026-08-16-agent-dispatch-integration.md](superpowers/plans/2026-08-16-agent-dispatch-integration.md)
+- [docs/superpowers/plans/2026-08-16-agent-roles-phase1-followups.md](superpowers/plans/2026-08-16-agent-roles-phase1-followups.md)
+- [docs/superpowers/plans/2026-08-16-rename-agent-cli-to-harness.md](superpowers/plans/2026-08-16-rename-agent-cli-to-harness.md)
+- [docs/superpowers/plans/2026-08-17-agent-roles-phase2-memory-gated-learning.md](superpowers/plans/2026-08-17-agent-roles-phase2-memory-gated-learning.md)
+- [docs/superpowers/plans/2026-08-18-gh-write-delivery-verification-round2.md](superpowers/plans/2026-08-18-gh-write-delivery-verification-round2.md)
+- [docs/superpowers/plans/2026-08-18-harness-capability-registry-v2-plan-b-786.md](superpowers/plans/2026-08-18-harness-capability-registry-v2-plan-b-786.md)
+- [docs/superpowers/plans/2026-08-18-harness-rename-plan-a-786.md](superpowers/plans/2026-08-18-harness-rename-plan-a-786.md)
+- [docs/superpowers/plans/2026-08-18-phantom-pr-guard-1058.md](superpowers/plans/2026-08-18-phantom-pr-guard-1058.md)
+- [docs/superpowers/plans/2026-08-18-workspace-context-write-through-936.md](superpowers/plans/2026-08-18-workspace-context-write-through-936.md)
+- [docs/superpowers/plans/2026-08-20-qa-merge-gate-authority.md](superpowers/plans/2026-08-20-qa-merge-gate-authority.md)
+- [docs/superpowers/plans/2026-08-22-qa-completion-tracker.md](superpowers/plans/2026-08-22-qa-completion-tracker.md)
+- [docs/superpowers/plans/2026-08-22-qa-merge-restricted-classes.md](superpowers/plans/2026-08-22-qa-merge-restricted-classes.md)
+- [docs/superpowers/plans/2026-08-23-gh-write-identity-hardening.md](superpowers/plans/2026-08-23-gh-write-identity-hardening.md)
+- [docs/superpowers/plans/2026-08-23-workspace-policy-and-autonomous-loop.md](superpowers/plans/2026-08-23-workspace-policy-and-autonomous-loop.md)
+- [docs/superpowers/plans/2026-08-24-pm-competitive-intelligence-sweep.md](superpowers/plans/2026-08-24-pm-competitive-intelligence-sweep.md)
+- [docs/superpowers/plans/2026-08-24-ticket-driven-approval-auto-resume.md](superpowers/plans/2026-08-24-ticket-driven-approval-auto-resume.md)
+- [docs/superpowers/plans/2026-08-25-live6-gh-token-daemon-broker.md](superpowers/plans/2026-08-25-live6-gh-token-daemon-broker.md)
+- [docs/superpowers/plans/2026-08-27-charter-content-structure.md](superpowers/plans/2026-08-27-charter-content-structure.md)
+- [docs/superpowers/plans/2026-08-29-book-multiauthor-part0-part1-slice.md](superpowers/plans/2026-08-29-book-multiauthor-part0-part1-slice.md)
+- [docs/superpowers/plans/2026-08-29-charter-authority-injection.md](superpowers/plans/2026-08-29-charter-authority-injection.md)
+- [docs/superpowers/plans/2026-08-29-charter-corpus-references.md](superpowers/plans/2026-08-29-charter-corpus-references.md)
+- [docs/superpowers/plans/2026-08-29-codex-direct-gh-write-network-access.md](superpowers/plans/2026-08-29-codex-direct-gh-write-network-access.md)
+- [docs/superpowers/plans/2026-08-29-daemon-reexec-fork-safety.md](superpowers/plans/2026-08-29-daemon-reexec-fork-safety.md)
+- [docs/superpowers/plans/2026-08-29-doctor-pr-review-cycles-check.md](superpowers/plans/2026-08-29-doctor-pr-review-cycles-check.md)
+- [docs/superpowers/plans/2026-08-29-harness-agent-terminology-sweep.md](superpowers/plans/2026-08-29-harness-agent-terminology-sweep.md)
+- [docs/superpowers/plans/2026-08-29-readme-named-release-sync.md](superpowers/plans/2026-08-29-readme-named-release-sync.md)
+- [docs/superpowers/plans/2026-08-30-agy-headless-parity.md](superpowers/plans/2026-08-30-agy-headless-parity.md)
+- [docs/superpowers/plans/2026-08-30-book-multiauthor-part2-onboarding-slice.md](superpowers/plans/2026-08-30-book-multiauthor-part2-onboarding-slice.md)
+- [docs/superpowers/plans/2026-08-30-claude-harness-alignment.md](superpowers/plans/2026-08-30-claude-harness-alignment.md)
+- [docs/superpowers/plans/2026-08-30-codex-full-harness-parity.md](superpowers/plans/2026-08-30-codex-full-harness-parity.md)
+- [docs/superpowers/plans/2026-08-30-grok-codex-cwd-protection.md](superpowers/plans/2026-08-30-grok-codex-cwd-protection.md)
+- [docs/superpowers/plans/2026-08-30-grok-headless-permission-mode.md](superpowers/plans/2026-08-30-grok-headless-permission-mode.md)
+- [docs/superpowers/plans/2026-08-30-harness-agent-separation.md](superpowers/plans/2026-08-30-harness-agent-separation.md)
+- [docs/superpowers/plans/2026-08-30-instruction-file-preflight-verification.md](superpowers/plans/2026-08-30-instruction-file-preflight-verification.md)
+- [docs/superpowers/plans/2026-08-30-marketing-goal-ownership-plan.md](superpowers/plans/2026-08-30-marketing-goal-ownership-plan.md)
+- [docs/superpowers/plans/2026-08-31-agy-stitch-mcp-integration.md](superpowers/plans/2026-08-31-agy-stitch-mcp-integration.md)
+- [docs/superpowers/plans/2026-08-31-governs-backlog-automation.md](superpowers/plans/2026-08-31-governs-backlog-automation.md)
+- [docs/superpowers/plans/2026-08-31-phase4-db-schema-dual-read-write.md](superpowers/plans/2026-08-31-phase4-db-schema-dual-read-write.md)
+- [docs/superpowers/plans/2026-08-31-wire-charter-into-dispatch-context.md](superpowers/plans/2026-08-31-wire-charter-into-dispatch-context.md)
+- [docs/superpowers/plans/2026-09-01-dispatch-gh-write-false-positives.md](superpowers/plans/2026-09-01-dispatch-gh-write-false-positives.md)
+- [docs/superpowers/plans/2026-09-01-harden-harness-instructions-todo-state-db.md](superpowers/plans/2026-09-01-harden-harness-instructions-todo-state-db.md)
+- [docs/superpowers/plans/2026-09-01-qa-app-admin-permission.md](superpowers/plans/2026-09-01-qa-app-admin-permission.md)
+- [docs/superpowers/plans/2026-09-01-readme-sync-test-synthetic-fixture.md](superpowers/plans/2026-09-01-readme-sync-test-synthetic-fixture.md)
+- [docs/superpowers/plans/2026-09-01-roles-fix-repairs-sops.md](superpowers/plans/2026-09-01-roles-fix-repairs-sops.md)
+- [docs/superpowers/plans/2026-09-02-agent-slots-grok.md](superpowers/plans/2026-09-02-agent-slots-grok.md)
+- [docs/superpowers/plans/2026-09-02-autonomous-cadence-breaker-resilience.md](superpowers/plans/2026-09-02-autonomous-cadence-breaker-resilience.md)
+- [docs/superpowers/plans/2026-09-02-autonomous-growth-and-marketing-engine.md](superpowers/plans/2026-09-02-autonomous-growth-and-marketing-engine.md)
+- [docs/superpowers/plans/2026-09-02-book-multiauthor-part3-field-notebook-slice.md](superpowers/plans/2026-09-02-book-multiauthor-part3-field-notebook-slice.md)
+- [docs/superpowers/plans/2026-09-02-cli-version-drift-warning.md](superpowers/plans/2026-09-02-cli-version-drift-warning.md)
+- [docs/superpowers/plans/2026-09-02-cross-harness-inter-agent-event-relay.md](superpowers/plans/2026-09-02-cross-harness-inter-agent-event-relay.md)
+- [docs/superpowers/plans/2026-09-02-ephemeral-swarm-cloud-runners.md](superpowers/plans/2026-09-02-ephemeral-swarm-cloud-runners.md)
+- [docs/superpowers/plans/2026-09-02-first-class-model-registry-and-dispatch.md](superpowers/plans/2026-09-02-first-class-model-registry-and-dispatch.md)
+- [docs/superpowers/plans/2026-09-02-fix-blog-post-103-frontmatter.md](superpowers/plans/2026-09-02-fix-blog-post-103-frontmatter.md)
+- [docs/superpowers/plans/2026-09-02-grok-always-approve-dedup.md](superpowers/plans/2026-09-02-grok-always-approve-dedup.md)
+- [docs/superpowers/plans/2026-09-02-living-charter-evolution-and-adaptive-routing.md](superpowers/plans/2026-09-02-living-charter-evolution-and-adaptive-routing.md)
+- [docs/superpowers/plans/2026-09-02-manifest-callback-concurrency.md](superpowers/plans/2026-09-02-manifest-callback-concurrency.md)
+- [docs/superpowers/plans/2026-09-02-pm-backlog-triaging-and-story-formation.md](superpowers/plans/2026-09-02-pm-backlog-triaging-and-story-formation.md)
+- [docs/superpowers/plans/2026-09-02-review-dispatch-readonly-scope.md](superpowers/plans/2026-09-02-review-dispatch-readonly-scope.md)
+- [docs/superpowers/plans/2026-09-02-subscription-cost-amortization-and-true-up.md](superpowers/plans/2026-09-02-subscription-cost-amortization-and-true-up.md)
+- [docs/superpowers/plans/2026-09-02-token-bloat-sentinel-guard.md](superpowers/plans/2026-09-02-token-bloat-sentinel-guard.md)
+- [docs/superpowers/plans/2026-09-03-autonomous-heal-and-strategic-advisory.md](superpowers/plans/2026-09-03-autonomous-heal-and-strategic-advisory.md)
+- [docs/superpowers/plans/2026-09-03-book-strategic-review-integration.md](superpowers/plans/2026-09-03-book-strategic-review-integration.md)
+- [docs/superpowers/plans/2026-09-03-zero-risk-onboarding-and-first-win.md](superpowers/plans/2026-09-03-zero-risk-onboarding-and-first-win.md)
+- [docs/superpowers/plans/2026-09-05-dynamic-home-harness-orchestrator-parity.md](superpowers/plans/2026-09-05-dynamic-home-harness-orchestrator-parity.md)
+- [docs/superpowers/plans/2026-09-08-ci-supported-python.md](superpowers/plans/2026-09-08-ci-supported-python.md)
+- [docs/superpowers/plans/2026-09-08-dispatch-zombie-worker-termination.md](superpowers/plans/2026-09-08-dispatch-zombie-worker-termination.md)
+- [docs/superpowers/plans/2026-09-08-selftest-probe-metadata.md](superpowers/plans/2026-09-08-selftest-probe-metadata.md)
+- [docs/superpowers/plans/2026-09-08-sentinel-lifecycle.md](superpowers/plans/2026-09-08-sentinel-lifecycle.md)
+- [docs/superpowers/plans/2026-09-09-pytest-xdist-evaluation.md](superpowers/plans/2026-09-09-pytest-xdist-evaluation.md)
+- [docs/superpowers/plans/2026-09-11-cluster-b-worktree-lifecycle-concurrency.md](superpowers/plans/2026-09-11-cluster-b-worktree-lifecycle-concurrency.md)
+- [docs/superpowers/plans/2026-09-11-cluster-c-fleet-diagnostic-truth-concurrency.md](superpowers/plans/2026-09-11-cluster-c-fleet-diagnostic-truth-concurrency.md)
+- [docs/superpowers/plans/2026-09-11-cluster-d-muse-harness-onboarding.md](superpowers/plans/2026-09-11-cluster-d-muse-harness-onboarding.md)
+- [docs/superpowers/plans/2026-09-11-marketing-release-ceremony-automation.md](superpowers/plans/2026-09-11-marketing-release-ceremony-automation.md)
+- [docs/superpowers/plans/2026-09-11-v0-20-0-sprint1-vizor-enhancement.md](superpowers/plans/2026-09-11-v0-20-0-sprint1-vizor-enhancement.md)
+- [docs/superpowers/plans/2026-09-12-safe-fleet-parity-migration-engine.md](superpowers/plans/2026-09-12-safe-fleet-parity-migration-engine.md)
+- [docs/superpowers/plans/2026-09-13-v0-21-0-ftue-onboarding-journey.md](superpowers/plans/2026-09-13-v0-21-0-ftue-onboarding-journey.md)
+- [docs/superpowers/plans/2026-09-15-graphify-knowledge-graph-and-spike-harness.md](superpowers/plans/2026-09-15-graphify-knowledge-graph-and-spike-harness.md)
+- [docs/superpowers/plans/2026-09-17-workspace-identity-program.md](superpowers/plans/2026-09-17-workspace-identity-program.md)
+- [docs/superpowers/plans/2026-09-17-workspace-identity-wave1-product-store.md](superpowers/plans/2026-09-17-workspace-identity-wave1-product-store.md)
+- [docs/superpowers/plans/2026-09-18-dispatch-lineage-concurrency.md](superpowers/plans/2026-09-18-dispatch-lineage-concurrency.md)
+- [docs/superpowers/plans/2026-09-18-dr-keychain-restore.md](superpowers/plans/2026-09-18-dr-keychain-restore.md)
+- [docs/superpowers/plans/2026-09-18-encrypted-state-db-dr.md](superpowers/plans/2026-09-18-encrypted-state-db-dr.md)
+- [docs/superpowers/plans/2026-09-18-harness-parity-preflight.md](superpowers/plans/2026-09-18-harness-parity-preflight.md)
+- [docs/superpowers/plans/2026-09-18-panel-auth-path-parity.md](superpowers/plans/2026-09-18-panel-auth-path-parity.md)
+- [docs/superpowers/plans/2026-09-18-state-db-idempotency-hardening.md](superpowers/plans/2026-09-18-state-db-idempotency-hardening.md)
+- [docs/superpowers/plans/2026-09-18-workspace-identity-wave5-board.md](superpowers/plans/2026-09-18-workspace-identity-wave5-board.md)
+- [docs/superpowers/plans/2026-09-18-workspace-identity-wave6.md](superpowers/plans/2026-09-18-workspace-identity-wave6.md)
+- [docs/superpowers/plans/2026-09-19-master-4-wave-roadmap-and-autonomous-execution.md](superpowers/plans/2026-09-19-master-4-wave-roadmap-and-autonomous-execution.md)
+- [docs/superpowers/plans/2026-09-19-workspace-identity-w8-packs-onboarding.md](superpowers/plans/2026-09-19-workspace-identity-w8-packs-onboarding.md)
+- [docs/superpowers/plans/2026-09-20-automated-acceptance-testbed.md](superpowers/plans/2026-09-20-automated-acceptance-testbed.md)
+- [docs/superpowers/plans/2026-09-20-first-class-model-catalog-and-quota-calibration.md](superpowers/plans/2026-09-20-first-class-model-catalog-and-quota-calibration.md)
+- [docs/superpowers/plans/2026-09-23-vizor-cross-workspace-daemon.md](superpowers/plans/2026-09-23-vizor-cross-workspace-daemon.md)
+- [docs/superpowers/plans/2026-09-24-vizor-nav-ia-restructure.md](superpowers/plans/2026-09-24-vizor-nav-ia-restructure.md)
+- [docs/superpowers/plans/2026-09-25-graphify-vizor-unified-canvas.md](superpowers/plans/2026-09-25-graphify-vizor-unified-canvas.md)
+- [docs/superpowers/plans/2026-09-26-ast-knowledge-graph-lifecycle-context-pack-and-kg-ux.md](superpowers/plans/2026-09-26-ast-knowledge-graph-lifecycle-context-pack-and-kg-ux.md)
+- [docs/superpowers/plans/2026-09-26-universal-governs-auto-association-and-reconciliation.md](superpowers/plans/2026-09-26-universal-governs-auto-association-and-reconciliation.md)
+- [docs/superpowers/plans/2026-09-27-invariant-1-effect-verified-completion.md](superpowers/plans/2026-09-27-invariant-1-effect-verified-completion.md)
+- [docs/superpowers/plans/2026-09-27-invariant-2-hard-token-circuit-breaker.md](superpowers/plans/2026-09-27-invariant-2-hard-token-circuit-breaker.md)
+- [docs/superpowers/plans/2026-09-27-invariant-3-fail-closed-capability-probed-routing.md](superpowers/plans/2026-09-27-invariant-3-fail-closed-capability-probed-routing.md)
+- [docs/superpowers/plans/2026-09-27-invariant-4-single-writer-sqlite-wal-leased-locks.md](superpowers/plans/2026-09-27-invariant-4-single-writer-sqlite-wal-leased-locks.md)
+- [docs/superpowers/plans/2026-09-27-invariant-5-compressed-default-surface.md](superpowers/plans/2026-09-27-invariant-5-compressed-default-surface.md)
+- [docs/superpowers/plans/2026-09-27-vizor-bs6-generalized-views-and-deep-ux.md](superpowers/plans/2026-09-27-vizor-bs6-generalized-views-and-deep-ux.md)
+- [docs/superpowers/plans/2026-09-29-r12-init-god-module-decomposition.md](superpowers/plans/2026-09-29-r12-init-god-module-decomposition.md)
+- [docs/superpowers/plans/2026-09-30-vizor-governs-goal-resolution-engine.md](superpowers/plans/2026-09-30-vizor-governs-goal-resolution-engine.md)
+- [docs/superpowers/plans/2026-09-30-vizor-repo-truth-purge-and-native-hud-shells.md](superpowers/plans/2026-09-30-vizor-repo-truth-purge-and-native-hud-shells.md)
+- [docs/superpowers/plans/2026-09-30-vizor-workspace-scoped-routing.md](superpowers/plans/2026-09-30-vizor-workspace-scoped-routing.md)
+- [docs/superpowers/plans/2026-10-01-unified-onboarding-journeys-and-lifecycle.md](superpowers/plans/2026-10-01-unified-onboarding-journeys-and-lifecycle.md)
+- [docs/superpowers/plans/2026-10-01-zero-risk-packaging-and-standalone-distribution.md](superpowers/plans/2026-10-01-zero-risk-packaging-and-standalone-distribution.md)
+- [docs/superpowers/plans/2026-10-02-autonomous-repo-intelligence-and-goal-forming.md](superpowers/plans/2026-10-02-autonomous-repo-intelligence-and-goal-forming.md)
+- [docs/superpowers/plans/2026-10-02-live-19-live-20-circuit-breaker-and-dual-ledger-remediation.md](superpowers/plans/2026-10-02-live-19-live-20-circuit-breaker-and-dual-ledger-remediation.md)
+- [docs/superpowers/plans/2026-10-02-parallel-swarm-tech-debt-and-vizor-visual-remediation.md](superpowers/plans/2026-10-02-parallel-swarm-tech-debt-and-vizor-visual-remediation.md)
+- [docs/superpowers/plans/2026-10-02-sovereign-silicon-local-omlx-fleet.md](superpowers/plans/2026-10-02-sovereign-silicon-local-omlx-fleet.md)
+- [docs/superpowers/plans/2026-10-03-cost-audit-terminal-decision.md](superpowers/plans/2026-10-03-cost-audit-terminal-decision.md)
+- [docs/superpowers/plans/2026-10-03-harness-adapter-dispatch-decomposition.md](superpowers/plans/2026-10-03-harness-adapter-dispatch-decomposition.md)
+- [docs/superpowers/plans/2026-10-03-job-status-truth-pilot.md](superpowers/plans/2026-10-03-job-status-truth-pilot.md)
+- [docs/superpowers/plans/2026-10-04-containerized-dispatch.md](superpowers/plans/2026-10-04-containerized-dispatch.md)
+- [docs/superpowers/plans/2026-10-04-grok-failclosed-permission-enforcement.md](superpowers/plans/2026-10-04-grok-failclosed-permission-enforcement.md)
+- [docs/superpowers/plans/2026-10-04-openrouter-dispatch.md](superpowers/plans/2026-10-04-openrouter-dispatch.md)
+- [docs/superpowers/plans/2026-10-04-pr-check-linked-story-provenance.md](superpowers/plans/2026-10-04-pr-check-linked-story-provenance.md)
+- [docs/superpowers/plans/2026-10-06-governs-velocity-unblock-plan.md](superpowers/plans/2026-10-06-governs-velocity-unblock-plan.md)
+- [docs/superpowers/plans/2026-10-06-state-db-consolidation-plan.md](superpowers/plans/2026-10-06-state-db-consolidation-plan.md)
+- [docs/superpowers/plans/2026-10-07-legacy-provenance-human-attestation.md](superpowers/plans/2026-10-07-legacy-provenance-human-attestation.md)
+- [docs/superpowers/plans/2026-10-07-policy-enforcement-maturity.md](superpowers/plans/2026-10-07-policy-enforcement-maturity.md)
+- [docs/superpowers/plans/2026-10-07-pr-provenance-completion.md](superpowers/plans/2026-10-07-pr-provenance-completion.md)
+- [docs/superpowers/plans/2026-10-09-config-decomposition-plan.md](superpowers/plans/2026-10-09-config-decomposition-plan.md)
+- [docs/superpowers/plans/2026-10-09-state-shard-reconciliation-plan.md](superpowers/plans/2026-10-09-state-shard-reconciliation-plan.md)
+- [docs/superpowers/plans/2026-10-10-capability-sweep-quality-signal.md](superpowers/plans/2026-10-10-capability-sweep-quality-signal.md)
+- [docs/superpowers/plans/2026-10-10-federated-quota-capture-plan.md](superpowers/plans/2026-10-10-federated-quota-capture-plan.md)
+- [docs/superpowers/plans/2026-10-10-unpushed-branch-verification-retry.md](superpowers/plans/2026-10-10-unpushed-branch-verification-retry.md)
+- [docs/superpowers/plans/2026-10-11-cost-inflation-circuit-breaker-visibility.md](superpowers/plans/2026-10-11-cost-inflation-circuit-breaker-visibility.md)
+- [docs/superpowers/plans/2026-10-11-generic-api-adapter.md](superpowers/plans/2026-10-11-generic-api-adapter.md)
+- [docs/superpowers/plans/2026-10-11-muse-harness-config-fix.md](superpowers/plans/2026-10-11-muse-harness-config-fix.md)
+- [docs/superpowers/plans/2026-10-11-sqlite-wal-soak-test.md](superpowers/plans/2026-10-11-sqlite-wal-soak-test.md)
+- [docs/superpowers/plans/2026-10-11-synlynk-capability-report.md](superpowers/plans/2026-10-11-synlynk-capability-report.md)
+- [docs/superpowers/plans/2026-10-12-config-decomposition-followup-plan.md](superpowers/plans/2026-10-12-config-decomposition-followup-plan.md)
+- [docs/superpowers/plans/2026-10-12-personal-hosted-relay.md](superpowers/plans/2026-10-12-personal-hosted-relay.md)
+- [docs/superpowers/plans/2026-10-14-charter-superpowers-binding.md](superpowers/plans/2026-10-14-charter-superpowers-binding.md)
+- [docs/superpowers/plans/2026-10-14-model-catalog-discovery.md](superpowers/plans/2026-10-14-model-catalog-discovery.md)
+- [docs/superpowers/plans/2026-10-14-onboarding-engine-wiring.md](superpowers/plans/2026-10-14-onboarding-engine-wiring.md)
+- [docs/superpowers/plans/2026-10-14-pytest-verbosity-shim.md](superpowers/plans/2026-10-14-pytest-verbosity-shim.md)
+- [docs/superpowers/plans/2026-10-15-autonomy-pass-daemon-wiring.md](superpowers/plans/2026-10-15-autonomy-pass-daemon-wiring.md)
+- [docs/superpowers/plans/2026-10-15-daemon-cwd-health-fix.md](superpowers/plans/2026-10-15-daemon-cwd-health-fix.md)
+- [docs/superpowers/plans/2026-10-16-local-harness-operationalization.md](superpowers/plans/2026-10-16-local-harness-operationalization.md)
+- [docs/superpowers/plans/2026-10-17-job-status-truth-reconciliation.md](superpowers/plans/2026-10-17-job-status-truth-reconciliation.md)
+- [docs/superpowers/plans/2026-10-17-remaining-p0-fixes.md](superpowers/plans/2026-10-17-remaining-p0-fixes.md)
+- [docs/superpowers/plans/2026-10-18-local-pilot-prompt-contract.md](superpowers/plans/2026-10-18-local-pilot-prompt-contract.md)
+- [docs/superpowers/plans/2026-10-18-vscode-extension.md](superpowers/plans/2026-10-18-vscode-extension.md)
+- [docs/superpowers/plans/2026-10-19-phase-2a-historical-capability-backfill.md](superpowers/plans/2026-10-19-phase-2a-historical-capability-backfill.md)
+- [docs/superpowers/plans/2026-10-19-synaptic-ai-capability-index-gtm.md](superpowers/plans/2026-10-19-synaptic-ai-capability-index-gtm.md)
+- [docs/superpowers/plans/2026-10-20-local-pilot-rebaseline.md](superpowers/plans/2026-10-20-local-pilot-rebaseline.md)
+- [docs/superpowers/plans/2026-10-20-roadmap-reconciliation.md](superpowers/plans/2026-10-20-roadmap-reconciliation.md)
+- [docs/superpowers/plans/2026-10-20-version-authority.md](superpowers/plans/2026-10-20-version-authority.md)
+- [docs/superpowers/plans/2026-10-21-local-pilot-operational-resume.md](superpowers/plans/2026-10-21-local-pilot-operational-resume.md)
+- [docs/superpowers/plans/2026-10-21-story-home-claims-design.md](superpowers/plans/2026-10-21-story-home-claims-design.md)
+- [docs/superpowers/plans/2026-10-22-job-terminal-process-truth.md](superpowers/plans/2026-10-22-job-terminal-process-truth.md)
+- [docs/superpowers/plans/2026-10-23-daemon-status-pidfile-health.md](superpowers/plans/2026-10-23-daemon-status-pidfile-health.md)
+- [docs/superpowers/plans/2026-10-23-muse-capability-readiness.md](superpowers/plans/2026-10-23-muse-capability-readiness.md)
+- [docs/superpowers/plans/2026-10-23-rework-rate-routing-metric.md](superpowers/plans/2026-10-23-rework-rate-routing-metric.md)
+- [docs/superpowers/plans/2026-10-23-watch-missing-pidfile-health.md](superpowers/plans/2026-10-23-watch-missing-pidfile-health.md)
+- [docs/superpowers/plans/2026-10-31-companion-v2.md](superpowers/plans/2026-10-31-companion-v2.md)
+- [docs/superpowers/plans/2026-10-31-harness-context-compaction-protocol.md](superpowers/plans/2026-10-31-harness-context-compaction-protocol.md)
+- [docs/superpowers/plans/2026-10-31-quota-model-burn-rate-and-drift-tracking.md](superpowers/plans/2026-10-31-quota-model-burn-rate-and-drift-tracking.md)
+- [docs/superpowers/plans/2026-10-31-v0.26.7-vizor-interactive-write-path.md](superpowers/plans/2026-10-31-v0.26.7-vizor-interactive-write-path.md)
+- [docs/superpowers/plans/2026-10-31-vizor-sentinel-hud.md](superpowers/plans/2026-10-31-vizor-sentinel-hud.md)
+- [docs/superpowers/plans/2026-11-01-governs-goal-phase-enforcement.md](superpowers/plans/2026-11-01-governs-goal-phase-enforcement.md)
+- [docs/superpowers/plans/2026-11-02-autonomous-workspace-agent-roles-github-approvals.md](superpowers/plans/2026-11-02-autonomous-workspace-agent-roles-github-approvals.md)
+- [docs/superpowers/plans/2026-11-02-v0.27.x-developer-preview-milestone-operationalization.md](superpowers/plans/2026-11-02-v0.27.x-developer-preview-milestone-operationalization.md)
+- [docs/superpowers/plans/2026-11-07-dev-preview-final-sprint-master-plan.md](superpowers/plans/2026-11-07-dev-preview-final-sprint-master-plan.md)
+- [docs/superpowers/plans/2026-11-09-vizor-agent-role-management.md](superpowers/plans/2026-11-09-vizor-agent-role-management.md)
+- [docs/superpowers/plans/2026-11-10-autonomous-fleet-orchestrator-and-organogram.md](superpowers/plans/2026-11-10-autonomous-fleet-orchestrator-and-organogram.md)
+- [docs/superpowers/plans/2026-11-10-sub-3k-context-packager.md](superpowers/plans/2026-11-10-sub-3k-context-packager.md)
+- [docs/superpowers/plans/2026-11-13-roadmap-drift-governance.md](superpowers/plans/2026-11-13-roadmap-drift-governance.md)
+- [docs/superpowers/plans/2026-11-14-synlynk-approach-c-roadmap.md](superpowers/plans/2026-11-14-synlynk-approach-c-roadmap.md)
+- [docs/superpowers/plans/2026-11-14-synlynk-constitution.md](superpowers/plans/2026-11-14-synlynk-constitution.md)
+- [docs/superpowers/plans/2026-11-14-synlynk-editions.md](superpowers/plans/2026-11-14-synlynk-editions.md)
+- [docs/superpowers/plans/2026-11-14-synlynk-ibpd.md](superpowers/plans/2026-11-14-synlynk-ibpd.md)
+- [docs/superpowers/plans/2026-11-15-ftue-onboarding-vm-testbed-and-discovery.md](superpowers/plans/2026-11-15-ftue-onboarding-vm-testbed-and-discovery.md)
+- [docs/superpowers/plans/2026-11-15-roadmap-studio-visual-proposal.md](superpowers/plans/2026-11-15-roadmap-studio-visual-proposal.md)
+- [docs/superpowers/plans/2026-11-15-sfia-charter-archetypes-and-wingman.md](superpowers/plans/2026-11-15-sfia-charter-archetypes-and-wingman.md)
+- [docs/superpowers/plans/2026-11-16-roadmap-studio-v2-theming-provisional-ux.md](superpowers/plans/2026-11-16-roadmap-studio-v2-theming-provisional-ux.md)
+- [docs/superpowers/plans/2026-11-16-tpm-proposal-pipeline-reconciliation-and-perf-refresh.md](superpowers/plans/2026-11-16-tpm-proposal-pipeline-reconciliation-and-perf-refresh.md)
+- [docs/superpowers/plans/2026-11-16-universal-governs-enforcement.md](superpowers/plans/2026-11-16-universal-governs-enforcement.md)
+- [docs/superpowers/plans/2026-11-18-harness-routing-manifest-mechanics.md](superpowers/plans/2026-11-18-harness-routing-manifest-mechanics.md)
+- [docs/superpowers/plans/2026-11-18-personal-relay-hardening.md](superpowers/plans/2026-11-18-personal-relay-hardening.md)
+- [docs/superpowers/plans/2026-11-18-swarm-execution-infrastructure-and-hetzner-runner.md](superpowers/plans/2026-11-18-swarm-execution-infrastructure-and-hetzner-runner.md)
+- [docs/superpowers/plans/2026-11-18-synlynk-native-skill.md](superpowers/plans/2026-11-18-synlynk-native-skill.md)
+- [docs/superpowers/plans/2026-11-19-intent-capture.md](superpowers/plans/2026-11-19-intent-capture.md)
+- [docs/superpowers/plans/2026-11-20-bug-report-intake.md](superpowers/plans/2026-11-20-bug-report-intake.md)
+- [docs/superpowers/plans/2026-11-20-v0-39-0-hardened-ftue-and-vizor.md](superpowers/plans/2026-11-20-v0-39-0-hardened-ftue-and-vizor.md)
+- [docs/superpowers/plans/2026-11-21-ftue-review-gate-identity-matrix.md](superpowers/plans/2026-11-21-ftue-review-gate-identity-matrix.md)
+- [docs/superpowers/plans/2026-11-21-stable-roadmap-arc-phase-identity.md](superpowers/plans/2026-11-21-stable-roadmap-arc-phase-identity.md)
+- [docs/superpowers/plans/2026-11-23-synlynk-modular-ecosystem-standalone-packages.md](superpowers/plans/2026-11-23-synlynk-modular-ecosystem-standalone-packages.md)
+- [docs/superpowers/plans/2026-11-24-charter-v3-schema-unification.md](superpowers/plans/2026-11-24-charter-v3-schema-unification.md)
+- [docs/superpowers/plans/2026-11-24-maintainer-full-autonomy.md](superpowers/plans/2026-11-24-maintainer-full-autonomy.md)
+- [docs/superpowers/plans/2026-11-24-native-session-cost-capture.md](superpowers/plans/2026-11-24-native-session-cost-capture.md)
+- [docs/superpowers/plans/2026-11-25-goal-cohesive-release-packaging.md](superpowers/plans/2026-11-25-goal-cohesive-release-packaging.md)
+- [docs/superpowers/plans/2026-11-29-domain-pack-framework-v2.md](superpowers/plans/2026-11-29-domain-pack-framework-v2.md)
+- [docs/superpowers/plans/2026-11-30-ci-db-isolation-guard.md](superpowers/plans/2026-11-30-ci-db-isolation-guard.md)
+- [docs/superpowers/plans/2026-11-30-dispatch-capacity.md](superpowers/plans/2026-11-30-dispatch-capacity.md)
+- [docs/superpowers/plans/2026-12-01-code-graph-release-fidelity.md](superpowers/plans/2026-12-01-code-graph-release-fidelity.md)
+- [docs/superpowers/plans/2026-12-02-preflight-gate-split.md](superpowers/plans/2026-12-02-preflight-gate-split.md)
+- [docs/superpowers/plans/2026-12-02-release-pipeline-ci-guards.md](superpowers/plans/2026-12-02-release-pipeline-ci-guards.md)
+- [docs/superpowers/plans/2026-12-02-roadmap-arc-relabeling.md](superpowers/plans/2026-12-02-roadmap-arc-relabeling.md)
+- [docs/superpowers/plans/2026-12-03-goal-anti-bucketing-guardrails.md](superpowers/plans/2026-12-03-goal-anti-bucketing-guardrails.md)
+- [docs/superpowers/plans/2026-12-04-release-phase1-local-foundation.md](superpowers/plans/2026-12-04-release-phase1-local-foundation.md)
+- [docs/superpowers/plans/2026-12-04-release-safety-phase-0.md](superpowers/plans/2026-12-04-release-safety-phase-0.md)
+- [docs/superpowers/plans/2026-12-04-structured-receipt-evidence.md](superpowers/plans/2026-12-04-structured-receipt-evidence.md)
+- [docs/superpowers/plans/2026-12-05-pm-session-cost-pricing.md](superpowers/plans/2026-12-05-pm-session-cost-pricing.md)
+- [docs/superpowers/plans/2026-12-08-maintainer-node-health-sparse-worktree.md](superpowers/plans/2026-12-08-maintainer-node-health-sparse-worktree.md)
+- [docs/superpowers/plans/2026-12-12-pipeline-flow-control.md](superpowers/plans/2026-12-12-pipeline-flow-control.md)
+- [docs/superpowers/plans/2026-12-13-pm-sweep-work-coordination.md](superpowers/plans/2026-12-13-pm-sweep-work-coordination.md)
+- [docs/superpowers/plans/2026-12-15-governed-release-approval-gate.md](superpowers/plans/2026-12-15-governed-release-approval-gate.md)
+- [docs/superpowers/plans/2026-12-17-domain-pack-creator-updater.md](superpowers/plans/2026-12-17-domain-pack-creator-updater.md)
+- [docs/superpowers/plans/2026-12-19-goals-v2-audit.md](superpowers/plans/2026-12-19-goals-v2-audit.md)
+- [docs/superpowers/plans/2026-12-21-issue-first-planning-workflow.md](superpowers/plans/2026-12-21-issue-first-planning-workflow.md)
+- [docs/superpowers/plans/2026-12-24-roadmap-drop-and-post-launch.md](superpowers/plans/2026-12-24-roadmap-drop-and-post-launch.md)
+- [docs/superpowers/plans/2026-12-25-sweeps-operational.md](superpowers/plans/2026-12-25-sweeps-operational.md)
+
 ### proposed
 
 - [docs/superpowers/specs/2026-11-30-ci-db-isolation-guard-design.md](superpowers/specs/2026-11-30-ci-db-isolation-guard-design.md)
+
+### superseded
+
+- [docs/superpowers/plans/2026-06-04-synlynk-v0.4.0-autonomy-driver.md](superpowers/plans/2026-06-04-synlynk-v0.4.0-autonomy-driver.md)
+- [docs/superpowers/plans/2026-06-21-v0.9.0-package-split.md](superpowers/plans/2026-06-21-v0.9.0-package-split.md)
+- [docs/superpowers/plans/2026-08-29-governs-backlog-automation.md](superpowers/plans/2026-08-29-governs-backlog-automation.md)
+- [docs/superpowers/plans/2026-09-25-ast-knowledge-graph-lifecycle-packager-sparse-worktrees.md](superpowers/plans/2026-09-25-ast-knowledge-graph-lifecycle-packager-sparse-worktrees.md)
 
 ## Invalid or missing headers
 
@@ -135,328 +463,30 @@
 - [docs/strategy/2026-12-19-external-lanes-node-setup-checklist.md](strategy/2026-12-19-external-lanes-node-setup-checklist.md): Missing status
 - [docs/strategy/2026-12-19-external-lanes-separate-packages-strategy.md](strategy/2026-12-19-external-lanes-separate-packages-strategy.md): Missing status
 - [docs/strategy/2026-12-19-release-sequence-revision.md](strategy/2026-12-19-release-sequence-revision.md): Missing status
+- [docs/strategy/2026-12-23-maintainer-measurement-baseline.md](strategy/2026-12-23-maintainer-measurement-baseline.md): Missing status
+- [docs/strategy/2026-12-23-synlynk-bifrost-gateway-strategy.md](strategy/2026-12-23-synlynk-bifrost-gateway-strategy.md): Missing status
+- [docs/strategy/2026-12-24-control-plane-reconcile-audit.md](strategy/2026-12-24-control-plane-reconcile-audit.md): Missing status
 - [docs/strategy/competitive-landscape.md](strategy/competitive-landscape.md): Missing status
 - [docs/strategy/deepseek-harness-and-over-the-horizon-expansion.md](strategy/deepseek-harness-and-over-the-horizon-expansion.md): Missing status
 - [docs/strategy/editions-inventory.md](strategy/editions-inventory.md): Missing status
 - [docs/strategy/road-to-autonomous-ops.md](strategy/road-to-autonomous-ops.md): Missing status
 - [docs/strategy/synlynk-as-a-harness.md](strategy/synlynk-as-a-harness.md): Missing status
-- [docs/superpowers/plans/2026-05-17-synlynk-lite-tier-redesign.md](superpowers/plans/2026-05-17-synlynk-lite-tier-redesign.md): Missing status
-- [docs/superpowers/plans/2026-06-03-synlynk-v0.3.0-multi-agent-foundation.md](superpowers/plans/2026-06-03-synlynk-v0.3.0-multi-agent-foundation.md): Missing status
-- [docs/superpowers/plans/2026-06-04-synlynk-v0.4.0-autonomy-driver.md](superpowers/plans/2026-06-04-synlynk-v0.4.0-autonomy-driver.md): Missing status
-- [docs/superpowers/plans/2026-06-09-features-page.md](superpowers/plans/2026-06-09-features-page.md): Missing status
-- [docs/superpowers/plans/2026-06-09-v0.3.1-sentinel-observability.md](superpowers/plans/2026-06-09-v0.3.1-sentinel-observability.md): Missing status
-- [docs/superpowers/plans/2026-06-14-hybrid-workgroup-bootstrap.md](superpowers/plans/2026-06-14-hybrid-workgroup-bootstrap.md): Missing status
-- [docs/superpowers/plans/2026-06-14-model-aware-capability-scoring.md](superpowers/plans/2026-06-14-model-aware-capability-scoring.md): Missing status
-- [docs/superpowers/plans/2026-06-17-instruction-reach.md](superpowers/plans/2026-06-17-instruction-reach.md): Missing status
-- [docs/superpowers/plans/2026-06-17-static-scan-quality.md](superpowers/plans/2026-06-17-static-scan-quality.md): Missing status
-- [docs/superpowers/plans/2026-06-21-support-engineer-agent.md](superpowers/plans/2026-06-21-support-engineer-agent.md): Missing status
-- [docs/superpowers/plans/2026-06-21-v0.9.0-kernel-features.md](superpowers/plans/2026-06-21-v0.9.0-kernel-features.md): Missing status
-- [docs/superpowers/plans/2026-06-21-v0.9.0-package-split.md](superpowers/plans/2026-06-21-v0.9.0-package-split.md): Missing status
-- [docs/superpowers/plans/2026-06-22-v0.9.2-team-onboarding-consensus.md](superpowers/plans/2026-06-22-v0.9.2-team-onboarding-consensus.md): Missing status
-- [docs/superpowers/plans/2026-06-23-v0.9.3-async-daemon.md](superpowers/plans/2026-06-23-v0.9.3-async-daemon.md): Missing status
-- [docs/superpowers/plans/2026-06-24-v0.9.4-context-dispatch-relay.md](superpowers/plans/2026-06-24-v0.9.4-context-dispatch-relay.md): Missing status
-- [docs/superpowers/plans/2026-06-26-grok-agent-support.md](superpowers/plans/2026-06-26-grok-agent-support.md): Missing status
-- [docs/superpowers/plans/2026-06-27-dev-preview-launch-checklist.md](superpowers/plans/2026-06-27-dev-preview-launch-checklist.md): Missing status
-- [docs/superpowers/plans/2026-06-28-bs5-website-implementation-plan.md](superpowers/plans/2026-06-28-bs5-website-implementation-plan.md): Missing status
-- [docs/superpowers/plans/2026-06-30-bs14-harness-compatibility.md](superpowers/plans/2026-06-30-bs14-harness-compatibility.md): Missing status
-- [docs/superpowers/plans/2026-07-01-bs17-scan-wizard.md](superpowers/plans/2026-07-01-bs17-scan-wizard.md): Missing status
-- [docs/superpowers/plans/2026-07-01-bs18-migrate.md](superpowers/plans/2026-07-01-bs18-migrate.md): Missing status
-- [docs/superpowers/plans/2026-07-01-bs19-launch-extended-ftue.md](superpowers/plans/2026-07-01-bs19-launch-extended-ftue.md): Missing status
-- [docs/superpowers/plans/2026-07-03-bs13-workspace-hud.md](superpowers/plans/2026-07-03-bs13-workspace-hud.md): Missing status
-- [docs/superpowers/plans/2026-07-03-bs20-deep-scan.md](superpowers/plans/2026-07-03-bs20-deep-scan.md): Missing status
-- [docs/superpowers/plans/2026-07-03-bs21-vizor-implementation.md](superpowers/plans/2026-07-03-bs21-vizor-implementation.md): Missing status
-- [docs/superpowers/plans/2026-07-04-bs16-ecosystem-status.md](superpowers/plans/2026-07-04-bs16-ecosystem-status.md): Missing status
-- [docs/superpowers/plans/2026-07-04-modularise-init.md](superpowers/plans/2026-07-04-modularise-init.md): Missing status
-- [docs/superpowers/plans/2026-07-05-bs12-agent-autonomy-bridge.md](superpowers/plans/2026-07-05-bs12-agent-autonomy-bridge.md): Missing status
-- [docs/superpowers/plans/2026-07-11-codex-worktree-git-refs.md](superpowers/plans/2026-07-11-codex-worktree-git-refs.md): Missing status
-- [docs/superpowers/plans/2026-07-11-dispatch-help-agent-list.md](superpowers/plans/2026-07-11-dispatch-help-agent-list.md): Missing status
-- [docs/superpowers/plans/2026-07-11-fleet-dispatch-scheduler.md](superpowers/plans/2026-07-11-fleet-dispatch-scheduler.md): Missing status
-- [docs/superpowers/plans/2026-07-11-vizor-architect-map-v2.md](superpowers/plans/2026-07-11-vizor-architect-map-v2.md): Missing status
-- [docs/superpowers/plans/2026-07-12-init-remodularization.md](superpowers/plans/2026-07-12-init-remodularization.md): Missing status
-- [docs/superpowers/plans/2026-07-12-local-agent-mlx-driver.md](superpowers/plans/2026-07-12-local-agent-mlx-driver.md): Missing status
-- [docs/superpowers/plans/2026-07-13-measurement-ledger-hardening-phase1.md](superpowers/plans/2026-07-13-measurement-ledger-hardening-phase1.md): Missing status
-- [docs/superpowers/plans/2026-07-14-measurement-ledger-phase2-codex-adapter.md](superpowers/plans/2026-07-14-measurement-ledger-phase2-codex-adapter.md): Missing status
-- [docs/superpowers/plans/2026-07-15-measurement-ledger-phase2-claude-adapter-plan.md](superpowers/plans/2026-07-15-measurement-ledger-phase2-claude-adapter-plan.md): Missing status
-- [docs/superpowers/plans/2026-07-15-measurement-ledger-phase2-grok-adapter-plan.md](superpowers/plans/2026-07-15-measurement-ledger-phase2-grok-adapter-plan.md): Missing status
-- [docs/superpowers/plans/2026-07-15-status-rates-updated-at-plan.md](superpowers/plans/2026-07-15-status-rates-updated-at-plan.md): Missing status
-- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan1-readme.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan1-readme.md): Missing status
-- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan2-html-pdf-docs.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan2-html-pdf-docs.md): Missing status
-- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan3-website.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan3-website.md): Missing status
-- [docs/superpowers/plans/2026-07-15-v012-docs-refresh-plan4-blog-post.md](superpowers/plans/2026-07-15-v012-docs-refresh-plan4-blog-post.md): Missing status
-- [docs/superpowers/plans/2026-07-15-vizor-cost-flagging-plan.md](superpowers/plans/2026-07-15-vizor-cost-flagging-plan.md): Missing status
-- [docs/superpowers/plans/2026-07-16-measurement-ledger-phase2-agy-adapter-plan.md](superpowers/plans/2026-07-16-measurement-ledger-phase2-agy-adapter-plan.md): Missing status
-- [docs/superpowers/plans/2026-07-17-command-taxonomy-and-trigger-registry.md](superpowers/plans/2026-07-17-command-taxonomy-and-trigger-registry.md): Missing status
-- [docs/superpowers/plans/2026-07-17-dispatch-job-comms-fence.md](superpowers/plans/2026-07-17-dispatch-job-comms-fence.md): Missing status
-- [docs/superpowers/plans/2026-07-17-live-command-selftest.md](superpowers/plans/2026-07-17-live-command-selftest.md): Missing status
-- [docs/superpowers/plans/2026-07-18-capability-sweep-taxonomy.md](superpowers/plans/2026-07-18-capability-sweep-taxonomy.md): Missing status
-- [docs/superpowers/plans/2026-07-18-payment-model-accounting.md](superpowers/plans/2026-07-18-payment-model-accounting.md): Missing status
-- [docs/superpowers/plans/2026-07-19-story-id-auto-provisioning.md](superpowers/plans/2026-07-19-story-id-auto-provisioning.md): Missing status
-- [docs/superpowers/plans/2026-07-21-gh-write-capability-routing.md](superpowers/plans/2026-07-21-gh-write-capability-routing.md): Missing status
-- [docs/superpowers/plans/2026-07-22-rollback-mechanism.md](superpowers/plans/2026-07-22-rollback-mechanism.md): Missing status
-- [docs/superpowers/plans/2026-07-23-dispatch-stacking-ground-truth-gate.md](superpowers/plans/2026-07-23-dispatch-stacking-ground-truth-gate.md): Missing status
-- [docs/superpowers/plans/2026-07-23-governs-lifecycle-engagement-design.md](superpowers/plans/2026-07-23-governs-lifecycle-engagement-design.md): Missing status
-- [docs/superpowers/plans/2026-07-24-agent-github-identity-design.md](superpowers/plans/2026-07-24-agent-github-identity-design.md): Missing status
-- [docs/superpowers/plans/2026-07-25-state-engine-pr1.md](superpowers/plans/2026-07-25-state-engine-pr1.md): Missing status
-- [docs/superpowers/plans/2026-07-29-worktree-audit.md](superpowers/plans/2026-07-29-worktree-audit.md): Missing status
-- [docs/superpowers/plans/2026-07-30-harness-compatibility-capability.md](superpowers/plans/2026-07-30-harness-compatibility-capability.md): Missing status
-- [docs/superpowers/plans/2026-07-31-harness-capability-drift-regression-classification.md](superpowers/plans/2026-07-31-harness-capability-drift-regression-classification.md): Missing status
-- [docs/superpowers/plans/2026-08-01-fleet-parity-security-cluster.md](superpowers/plans/2026-08-01-fleet-parity-security-cluster.md): Missing status
-- [docs/superpowers/plans/2026-08-02-fleet-operability.md](superpowers/plans/2026-08-02-fleet-operability.md): Missing status
-- [docs/superpowers/plans/2026-08-03-local-agent-parity-config.md](superpowers/plans/2026-08-03-local-agent-parity-config.md): Missing status
-- [docs/superpowers/plans/2026-08-03-state-db-path-override.md](superpowers/plans/2026-08-03-state-db-path-override.md): Missing status
-- [docs/superpowers/plans/2026-08-05-synlynk-ux-1.0.md](superpowers/plans/2026-08-05-synlynk-ux-1.0.md): Missing status
-- [docs/superpowers/plans/2026-08-06-ux-1.0-field-trial-readiness.md](superpowers/plans/2026-08-06-ux-1.0-field-trial-readiness.md): Missing status
-- [docs/superpowers/plans/2026-08-07-dispatch-fail-closed-task-validation.md](superpowers/plans/2026-08-07-dispatch-fail-closed-task-validation.md): Missing status
-- [docs/superpowers/plans/2026-08-07-receipt-protocol.md](superpowers/plans/2026-08-07-receipt-protocol.md): Missing status
-- [docs/superpowers/plans/2026-08-07-scope-violation-enforcement.md](superpowers/plans/2026-08-07-scope-violation-enforcement.md): Missing status
-- [docs/superpowers/plans/2026-08-08-governs-lifecycle-workspace-agent-pilot.md](superpowers/plans/2026-08-08-governs-lifecycle-workspace-agent-pilot.md): Missing status
-- [docs/superpowers/plans/2026-08-08-quota-aware-dispatch-reservation.md](superpowers/plans/2026-08-08-quota-aware-dispatch-reservation.md): Missing status
-- [docs/superpowers/plans/2026-08-08-safe-caller-construction.md](superpowers/plans/2026-08-08-safe-caller-construction.md): Missing status
-- [docs/superpowers/plans/2026-08-09-agent-vs-harness-phase0-terminology.md](superpowers/plans/2026-08-09-agent-vs-harness-phase0-terminology.md): Missing status
-- [docs/superpowers/plans/2026-08-09-cold-start-phase1-detection-and-start.md](superpowers/plans/2026-08-09-cold-start-phase1-detection-and-start.md): Missing status
-- [docs/superpowers/plans/2026-08-09-cold-start-phase2-canon-baseline.md](superpowers/plans/2026-08-09-cold-start-phase2-canon-baseline.md): Missing status
-- [docs/superpowers/plans/2026-08-09-cold-start-phase3-release-tag-signal.md](superpowers/plans/2026-08-09-cold-start-phase3-release-tag-signal.md): Missing status
-- [docs/superpowers/plans/2026-08-09-job-truth-and-gh-write-epics.md](superpowers/plans/2026-08-09-job-truth-and-gh-write-epics.md): Missing status
-- [docs/superpowers/plans/2026-08-11-identity-slug-override.md](superpowers/plans/2026-08-11-identity-slug-override.md): Missing status
-- [docs/superpowers/plans/2026-08-12-governs-event-contract-extension.md](superpowers/plans/2026-08-12-governs-event-contract-extension.md): Missing status
-- [docs/superpowers/plans/2026-08-12-identity-init-resume-confirm.md](superpowers/plans/2026-08-12-identity-init-resume-confirm.md): Missing status
-- [docs/superpowers/plans/2026-08-13-tpm-session-mvp.md](superpowers/plans/2026-08-13-tpm-session-mvp.md): Missing status
-- [docs/superpowers/plans/2026-08-14-devlog-identity-registry.md](superpowers/plans/2026-08-14-devlog-identity-registry.md): Missing status
-- [docs/superpowers/plans/2026-08-15-job-truth-gh-write-consolidation.md](superpowers/plans/2026-08-15-job-truth-gh-write-consolidation.md): Missing status
-- [docs/superpowers/plans/2026-08-15-workspace-agent-artifact-storage.md](superpowers/plans/2026-08-15-workspace-agent-artifact-storage.md): Missing status
-- [docs/superpowers/plans/2026-08-16-agent-dispatch-integration.md](superpowers/plans/2026-08-16-agent-dispatch-integration.md): Missing status
-- [docs/superpowers/plans/2026-08-16-agent-roles-phase1-followups.md](superpowers/plans/2026-08-16-agent-roles-phase1-followups.md): Missing status
-- [docs/superpowers/plans/2026-08-16-rename-agent-cli-to-harness.md](superpowers/plans/2026-08-16-rename-agent-cli-to-harness.md): Missing status
-- [docs/superpowers/plans/2026-08-17-agent-roles-phase2-memory-gated-learning.md](superpowers/plans/2026-08-17-agent-roles-phase2-memory-gated-learning.md): Missing status
-- [docs/superpowers/plans/2026-08-18-gh-write-delivery-verification-round2.md](superpowers/plans/2026-08-18-gh-write-delivery-verification-round2.md): Missing status
-- [docs/superpowers/plans/2026-08-18-harness-capability-registry-v2-plan-b-786.md](superpowers/plans/2026-08-18-harness-capability-registry-v2-plan-b-786.md): Missing status
-- [docs/superpowers/plans/2026-08-18-harness-rename-plan-a-786.md](superpowers/plans/2026-08-18-harness-rename-plan-a-786.md): Missing status
-- [docs/superpowers/plans/2026-08-18-phantom-pr-guard-1058.md](superpowers/plans/2026-08-18-phantom-pr-guard-1058.md): Missing status
-- [docs/superpowers/plans/2026-08-18-workspace-context-write-through-936.md](superpowers/plans/2026-08-18-workspace-context-write-through-936.md): Missing status
-- [docs/superpowers/plans/2026-08-20-qa-merge-gate-authority.md](superpowers/plans/2026-08-20-qa-merge-gate-authority.md): Missing status
-- [docs/superpowers/plans/2026-08-22-qa-completion-tracker.md](superpowers/plans/2026-08-22-qa-completion-tracker.md): Missing status
-- [docs/superpowers/plans/2026-08-22-qa-merge-restricted-classes.md](superpowers/plans/2026-08-22-qa-merge-restricted-classes.md): Missing status
-- [docs/superpowers/plans/2026-08-23-gh-write-identity-hardening.md](superpowers/plans/2026-08-23-gh-write-identity-hardening.md): Missing status
-- [docs/superpowers/plans/2026-08-23-workspace-policy-and-autonomous-loop.md](superpowers/plans/2026-08-23-workspace-policy-and-autonomous-loop.md): Missing status
-- [docs/superpowers/plans/2026-08-24-pm-competitive-intelligence-sweep.md](superpowers/plans/2026-08-24-pm-competitive-intelligence-sweep.md): Missing status
-- [docs/superpowers/plans/2026-08-24-ticket-driven-approval-auto-resume.md](superpowers/plans/2026-08-24-ticket-driven-approval-auto-resume.md): Missing status
-- [docs/superpowers/plans/2026-08-25-live6-gh-token-daemon-broker.md](superpowers/plans/2026-08-25-live6-gh-token-daemon-broker.md): Missing status
-- [docs/superpowers/plans/2026-08-27-charter-content-structure.md](superpowers/plans/2026-08-27-charter-content-structure.md): Missing status
-- [docs/superpowers/plans/2026-08-29-book-multiauthor-part0-part1-slice.md](superpowers/plans/2026-08-29-book-multiauthor-part0-part1-slice.md): Missing status
-- [docs/superpowers/plans/2026-08-29-charter-authority-injection.md](superpowers/plans/2026-08-29-charter-authority-injection.md): Missing status
-- [docs/superpowers/plans/2026-08-29-charter-corpus-references.md](superpowers/plans/2026-08-29-charter-corpus-references.md): Missing status
-- [docs/superpowers/plans/2026-08-29-codex-direct-gh-write-network-access.md](superpowers/plans/2026-08-29-codex-direct-gh-write-network-access.md): Missing status
-- [docs/superpowers/plans/2026-08-29-daemon-reexec-fork-safety.md](superpowers/plans/2026-08-29-daemon-reexec-fork-safety.md): Missing status
-- [docs/superpowers/plans/2026-08-29-doctor-pr-review-cycles-check.md](superpowers/plans/2026-08-29-doctor-pr-review-cycles-check.md): Missing status
-- [docs/superpowers/plans/2026-08-29-governs-backlog-automation.md](superpowers/plans/2026-08-29-governs-backlog-automation.md): Missing status
-- [docs/superpowers/plans/2026-08-29-harness-agent-terminology-sweep.md](superpowers/plans/2026-08-29-harness-agent-terminology-sweep.md): Missing status
-- [docs/superpowers/plans/2026-08-29-readme-named-release-sync.md](superpowers/plans/2026-08-29-readme-named-release-sync.md): Missing status
-- [docs/superpowers/plans/2026-08-30-agy-headless-parity.md](superpowers/plans/2026-08-30-agy-headless-parity.md): Missing status
-- [docs/superpowers/plans/2026-08-30-book-multiauthor-part2-onboarding-slice.md](superpowers/plans/2026-08-30-book-multiauthor-part2-onboarding-slice.md): Missing status
-- [docs/superpowers/plans/2026-08-30-claude-harness-alignment.md](superpowers/plans/2026-08-30-claude-harness-alignment.md): Missing status
-- [docs/superpowers/plans/2026-08-30-codex-full-harness-parity.md](superpowers/plans/2026-08-30-codex-full-harness-parity.md): Missing status
-- [docs/superpowers/plans/2026-08-30-grok-codex-cwd-protection.md](superpowers/plans/2026-08-30-grok-codex-cwd-protection.md): Missing status
-- [docs/superpowers/plans/2026-08-30-grok-headless-permission-mode.md](superpowers/plans/2026-08-30-grok-headless-permission-mode.md): Missing status
-- [docs/superpowers/plans/2026-08-30-harness-agent-separation.md](superpowers/plans/2026-08-30-harness-agent-separation.md): Missing status
-- [docs/superpowers/plans/2026-08-30-instruction-file-preflight-verification.md](superpowers/plans/2026-08-30-instruction-file-preflight-verification.md): Missing status
-- [docs/superpowers/plans/2026-08-30-marketing-goal-ownership-plan.md](superpowers/plans/2026-08-30-marketing-goal-ownership-plan.md): Missing status
-- [docs/superpowers/plans/2026-08-31-agy-stitch-mcp-integration.md](superpowers/plans/2026-08-31-agy-stitch-mcp-integration.md): Missing status
-- [docs/superpowers/plans/2026-08-31-governs-backlog-automation.md](superpowers/plans/2026-08-31-governs-backlog-automation.md): Missing status
-- [docs/superpowers/plans/2026-08-31-phase4-db-schema-dual-read-write.md](superpowers/plans/2026-08-31-phase4-db-schema-dual-read-write.md): Missing status
-- [docs/superpowers/plans/2026-08-31-wire-charter-into-dispatch-context.md](superpowers/plans/2026-08-31-wire-charter-into-dispatch-context.md): Missing status
-- [docs/superpowers/plans/2026-09-01-dispatch-gh-write-false-positives.md](superpowers/plans/2026-09-01-dispatch-gh-write-false-positives.md): Missing status
-- [docs/superpowers/plans/2026-09-01-harden-harness-instructions-todo-state-db.md](superpowers/plans/2026-09-01-harden-harness-instructions-todo-state-db.md): Missing status
-- [docs/superpowers/plans/2026-09-01-qa-app-admin-permission.md](superpowers/plans/2026-09-01-qa-app-admin-permission.md): Missing status
-- [docs/superpowers/plans/2026-09-01-readme-sync-test-synthetic-fixture.md](superpowers/plans/2026-09-01-readme-sync-test-synthetic-fixture.md): Missing status
-- [docs/superpowers/plans/2026-09-01-roles-fix-repairs-sops.md](superpowers/plans/2026-09-01-roles-fix-repairs-sops.md): Missing status
-- [docs/superpowers/plans/2026-09-02-agent-slots-grok.md](superpowers/plans/2026-09-02-agent-slots-grok.md): Missing status
-- [docs/superpowers/plans/2026-09-02-autonomous-cadence-breaker-resilience.md](superpowers/plans/2026-09-02-autonomous-cadence-breaker-resilience.md): Missing status
-- [docs/superpowers/plans/2026-09-02-autonomous-growth-and-marketing-engine.md](superpowers/plans/2026-09-02-autonomous-growth-and-marketing-engine.md): Missing status
-- [docs/superpowers/plans/2026-09-02-book-multiauthor-part3-field-notebook-slice.md](superpowers/plans/2026-09-02-book-multiauthor-part3-field-notebook-slice.md): Missing status
-- [docs/superpowers/plans/2026-09-02-cli-version-drift-warning.md](superpowers/plans/2026-09-02-cli-version-drift-warning.md): Missing status
-- [docs/superpowers/plans/2026-09-02-cross-harness-inter-agent-event-relay.md](superpowers/plans/2026-09-02-cross-harness-inter-agent-event-relay.md): Missing status
-- [docs/superpowers/plans/2026-09-02-ephemeral-swarm-cloud-runners.md](superpowers/plans/2026-09-02-ephemeral-swarm-cloud-runners.md): Missing status
-- [docs/superpowers/plans/2026-09-02-first-class-model-registry-and-dispatch.md](superpowers/plans/2026-09-02-first-class-model-registry-and-dispatch.md): Missing status
-- [docs/superpowers/plans/2026-09-02-fix-blog-post-103-frontmatter.md](superpowers/plans/2026-09-02-fix-blog-post-103-frontmatter.md): Missing status
-- [docs/superpowers/plans/2026-09-02-grok-always-approve-dedup.md](superpowers/plans/2026-09-02-grok-always-approve-dedup.md): Missing status
-- [docs/superpowers/plans/2026-09-02-living-charter-evolution-and-adaptive-routing.md](superpowers/plans/2026-09-02-living-charter-evolution-and-adaptive-routing.md): Missing status
-- [docs/superpowers/plans/2026-09-02-manifest-callback-concurrency.md](superpowers/plans/2026-09-02-manifest-callback-concurrency.md): Missing status
-- [docs/superpowers/plans/2026-09-02-pm-backlog-triaging-and-story-formation.md](superpowers/plans/2026-09-02-pm-backlog-triaging-and-story-formation.md): Missing status
-- [docs/superpowers/plans/2026-09-02-review-dispatch-readonly-scope.md](superpowers/plans/2026-09-02-review-dispatch-readonly-scope.md): Missing status
-- [docs/superpowers/plans/2026-09-02-subscription-cost-amortization-and-true-up.md](superpowers/plans/2026-09-02-subscription-cost-amortization-and-true-up.md): Missing status
-- [docs/superpowers/plans/2026-09-02-token-bloat-sentinel-guard.md](superpowers/plans/2026-09-02-token-bloat-sentinel-guard.md): Missing status
-- [docs/superpowers/plans/2026-09-03-autonomous-heal-and-strategic-advisory.md](superpowers/plans/2026-09-03-autonomous-heal-and-strategic-advisory.md): Missing status
-- [docs/superpowers/plans/2026-09-03-book-strategic-review-integration.md](superpowers/plans/2026-09-03-book-strategic-review-integration.md): Missing status
-- [docs/superpowers/plans/2026-09-03-zero-risk-onboarding-and-first-win.md](superpowers/plans/2026-09-03-zero-risk-onboarding-and-first-win.md): Missing status
-- [docs/superpowers/plans/2026-09-05-dynamic-home-harness-orchestrator-parity.md](superpowers/plans/2026-09-05-dynamic-home-harness-orchestrator-parity.md): Missing status
-- [docs/superpowers/plans/2026-09-08-ci-supported-python.md](superpowers/plans/2026-09-08-ci-supported-python.md): Missing status
-- [docs/superpowers/plans/2026-09-08-dispatch-zombie-worker-termination.md](superpowers/plans/2026-09-08-dispatch-zombie-worker-termination.md): Missing status
-- [docs/superpowers/plans/2026-09-08-selftest-probe-metadata.md](superpowers/plans/2026-09-08-selftest-probe-metadata.md): Missing status
-- [docs/superpowers/plans/2026-09-08-sentinel-lifecycle.md](superpowers/plans/2026-09-08-sentinel-lifecycle.md): Missing status
-- [docs/superpowers/plans/2026-09-09-pytest-xdist-evaluation.md](superpowers/plans/2026-09-09-pytest-xdist-evaluation.md): Missing status
-- [docs/superpowers/plans/2026-09-11-cluster-b-worktree-lifecycle-concurrency.md](superpowers/plans/2026-09-11-cluster-b-worktree-lifecycle-concurrency.md): Missing status
-- [docs/superpowers/plans/2026-09-11-cluster-c-fleet-diagnostic-truth-concurrency.md](superpowers/plans/2026-09-11-cluster-c-fleet-diagnostic-truth-concurrency.md): Missing status
-- [docs/superpowers/plans/2026-09-11-cluster-d-muse-harness-onboarding.md](superpowers/plans/2026-09-11-cluster-d-muse-harness-onboarding.md): Missing status
-- [docs/superpowers/plans/2026-09-11-marketing-release-ceremony-automation.md](superpowers/plans/2026-09-11-marketing-release-ceremony-automation.md): Missing status
-- [docs/superpowers/plans/2026-09-11-v0-20-0-sprint1-vizor-enhancement.md](superpowers/plans/2026-09-11-v0-20-0-sprint1-vizor-enhancement.md): Missing status
-- [docs/superpowers/plans/2026-09-12-safe-fleet-parity-migration-engine.md](superpowers/plans/2026-09-12-safe-fleet-parity-migration-engine.md): Missing status
-- [docs/superpowers/plans/2026-09-13-v0-21-0-ftue-onboarding-journey.md](superpowers/plans/2026-09-13-v0-21-0-ftue-onboarding-journey.md): Missing status
-- [docs/superpowers/plans/2026-09-15-graphify-knowledge-graph-and-spike-harness.md](superpowers/plans/2026-09-15-graphify-knowledge-graph-and-spike-harness.md): Missing status
-- [docs/superpowers/plans/2026-09-17-workspace-identity-program.md](superpowers/plans/2026-09-17-workspace-identity-program.md): Missing status
-- [docs/superpowers/plans/2026-09-17-workspace-identity-wave1-product-store.md](superpowers/plans/2026-09-17-workspace-identity-wave1-product-store.md): Missing status
-- [docs/superpowers/plans/2026-09-18-dispatch-lineage-concurrency.md](superpowers/plans/2026-09-18-dispatch-lineage-concurrency.md): Missing status
-- [docs/superpowers/plans/2026-09-18-dr-keychain-restore.md](superpowers/plans/2026-09-18-dr-keychain-restore.md): Missing status
-- [docs/superpowers/plans/2026-09-18-encrypted-state-db-dr.md](superpowers/plans/2026-09-18-encrypted-state-db-dr.md): Missing status
-- [docs/superpowers/plans/2026-09-18-harness-parity-preflight.md](superpowers/plans/2026-09-18-harness-parity-preflight.md): Missing status
-- [docs/superpowers/plans/2026-09-18-panel-auth-path-parity.md](superpowers/plans/2026-09-18-panel-auth-path-parity.md): Missing status
-- [docs/superpowers/plans/2026-09-18-state-db-idempotency-hardening.md](superpowers/plans/2026-09-18-state-db-idempotency-hardening.md): Missing status
-- [docs/superpowers/plans/2026-09-18-workspace-identity-wave5-board.md](superpowers/plans/2026-09-18-workspace-identity-wave5-board.md): Missing status
-- [docs/superpowers/plans/2026-09-18-workspace-identity-wave6.md](superpowers/plans/2026-09-18-workspace-identity-wave6.md): Missing status
-- [docs/superpowers/plans/2026-09-19-master-4-wave-roadmap-and-autonomous-execution.md](superpowers/plans/2026-09-19-master-4-wave-roadmap-and-autonomous-execution.md): Missing status
-- [docs/superpowers/plans/2026-09-19-workspace-identity-w8-packs-onboarding.md](superpowers/plans/2026-09-19-workspace-identity-w8-packs-onboarding.md): Missing status
-- [docs/superpowers/plans/2026-09-20-automated-acceptance-testbed.md](superpowers/plans/2026-09-20-automated-acceptance-testbed.md): Missing status
-- [docs/superpowers/plans/2026-09-20-first-class-model-catalog-and-quota-calibration.md](superpowers/plans/2026-09-20-first-class-model-catalog-and-quota-calibration.md): Missing status
-- [docs/superpowers/plans/2026-09-23-vizor-cross-workspace-daemon.md](superpowers/plans/2026-09-23-vizor-cross-workspace-daemon.md): Missing status
-- [docs/superpowers/plans/2026-09-24-vizor-nav-ia-restructure.md](superpowers/plans/2026-09-24-vizor-nav-ia-restructure.md): Missing status
-- [docs/superpowers/plans/2026-09-25-ast-knowledge-graph-lifecycle-packager-sparse-worktrees.md](superpowers/plans/2026-09-25-ast-knowledge-graph-lifecycle-packager-sparse-worktrees.md): Missing status
-- [docs/superpowers/plans/2026-09-25-graphify-vizor-unified-canvas.md](superpowers/plans/2026-09-25-graphify-vizor-unified-canvas.md): Missing status
-- [docs/superpowers/plans/2026-09-26-ast-knowledge-graph-lifecycle-context-pack-and-kg-ux.md](superpowers/plans/2026-09-26-ast-knowledge-graph-lifecycle-context-pack-and-kg-ux.md): Missing status
-- [docs/superpowers/plans/2026-09-26-universal-governs-auto-association-and-reconciliation.md](superpowers/plans/2026-09-26-universal-governs-auto-association-and-reconciliation.md): Missing status
-- [docs/superpowers/plans/2026-09-27-invariant-1-effect-verified-completion.md](superpowers/plans/2026-09-27-invariant-1-effect-verified-completion.md): Missing status
-- [docs/superpowers/plans/2026-09-27-invariant-2-hard-token-circuit-breaker.md](superpowers/plans/2026-09-27-invariant-2-hard-token-circuit-breaker.md): Missing status
-- [docs/superpowers/plans/2026-09-27-invariant-3-fail-closed-capability-probed-routing.md](superpowers/plans/2026-09-27-invariant-3-fail-closed-capability-probed-routing.md): Missing status
-- [docs/superpowers/plans/2026-09-27-invariant-4-single-writer-sqlite-wal-leased-locks.md](superpowers/plans/2026-09-27-invariant-4-single-writer-sqlite-wal-leased-locks.md): Missing status
-- [docs/superpowers/plans/2026-09-27-invariant-5-compressed-default-surface.md](superpowers/plans/2026-09-27-invariant-5-compressed-default-surface.md): Missing status
-- [docs/superpowers/plans/2026-09-27-vizor-bs6-generalized-views-and-deep-ux.md](superpowers/plans/2026-09-27-vizor-bs6-generalized-views-and-deep-ux.md): Missing status
-- [docs/superpowers/plans/2026-09-29-r12-init-god-module-decomposition.md](superpowers/plans/2026-09-29-r12-init-god-module-decomposition.md): Missing status
-- [docs/superpowers/plans/2026-09-30-vizor-governs-goal-resolution-engine.md](superpowers/plans/2026-09-30-vizor-governs-goal-resolution-engine.md): Missing status
-- [docs/superpowers/plans/2026-09-30-vizor-repo-truth-purge-and-native-hud-shells.md](superpowers/plans/2026-09-30-vizor-repo-truth-purge-and-native-hud-shells.md): Missing status
-- [docs/superpowers/plans/2026-09-30-vizor-workspace-scoped-routing.md](superpowers/plans/2026-09-30-vizor-workspace-scoped-routing.md): Missing status
-- [docs/superpowers/plans/2026-10-01-unified-onboarding-journeys-and-lifecycle.md](superpowers/plans/2026-10-01-unified-onboarding-journeys-and-lifecycle.md): Missing status
-- [docs/superpowers/plans/2026-10-01-zero-risk-packaging-and-standalone-distribution.md](superpowers/plans/2026-10-01-zero-risk-packaging-and-standalone-distribution.md): Missing status
-- [docs/superpowers/plans/2026-10-02-autonomous-platform-board-governance-and-concierge.md](superpowers/plans/2026-10-02-autonomous-platform-board-governance-and-concierge.md): Missing status
-- [docs/superpowers/plans/2026-10-02-autonomous-repo-intelligence-and-goal-forming.md](superpowers/plans/2026-10-02-autonomous-repo-intelligence-and-goal-forming.md): Missing status
-- [docs/superpowers/plans/2026-10-02-live-19-live-20-circuit-breaker-and-dual-ledger-remediation.md](superpowers/plans/2026-10-02-live-19-live-20-circuit-breaker-and-dual-ledger-remediation.md): Missing status
-- [docs/superpowers/plans/2026-10-02-parallel-swarm-tech-debt-and-vizor-visual-remediation.md](superpowers/plans/2026-10-02-parallel-swarm-tech-debt-and-vizor-visual-remediation.md): Missing status
-- [docs/superpowers/plans/2026-10-02-sovereign-silicon-local-omlx-fleet.md](superpowers/plans/2026-10-02-sovereign-silicon-local-omlx-fleet.md): Missing status
-- [docs/superpowers/plans/2026-10-03-cost-audit-terminal-decision.md](superpowers/plans/2026-10-03-cost-audit-terminal-decision.md): Missing status
-- [docs/superpowers/plans/2026-10-03-harness-adapter-dispatch-decomposition.md](superpowers/plans/2026-10-03-harness-adapter-dispatch-decomposition.md): Missing status
-- [docs/superpowers/plans/2026-10-03-job-status-truth-pilot.md](superpowers/plans/2026-10-03-job-status-truth-pilot.md): Missing status
-- [docs/superpowers/plans/2026-10-04-containerized-dispatch.md](superpowers/plans/2026-10-04-containerized-dispatch.md): Missing status
-- [docs/superpowers/plans/2026-10-04-five-track-code-adjacency-plan.md](superpowers/plans/2026-10-04-five-track-code-adjacency-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-04-grok-failclosed-permission-enforcement.md](superpowers/plans/2026-10-04-grok-failclosed-permission-enforcement.md): Missing status
-- [docs/superpowers/plans/2026-10-04-openrouter-dispatch.md](superpowers/plans/2026-10-04-openrouter-dispatch.md): Missing status
-- [docs/superpowers/plans/2026-10-04-pr-check-linked-story-provenance.md](superpowers/plans/2026-10-04-pr-check-linked-story-provenance.md): Missing status
-- [docs/superpowers/plans/2026-10-06-governs-velocity-unblock-plan.md](superpowers/plans/2026-10-06-governs-velocity-unblock-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-06-state-db-consolidation-plan.md](superpowers/plans/2026-10-06-state-db-consolidation-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-07-legacy-provenance-human-attestation.md](superpowers/plans/2026-10-07-legacy-provenance-human-attestation.md): Missing status
-- [docs/superpowers/plans/2026-10-07-policy-enforcement-maturity.md](superpowers/plans/2026-10-07-policy-enforcement-maturity.md): Missing status
-- [docs/superpowers/plans/2026-10-07-pr-provenance-completion.md](superpowers/plans/2026-10-07-pr-provenance-completion.md): Missing status
-- [docs/superpowers/plans/2026-10-07-readme-capability-evidence-copy.md](superpowers/plans/2026-10-07-readme-capability-evidence-copy.md): Missing status
-- [docs/superpowers/plans/2026-10-09-config-decomposition-plan.md](superpowers/plans/2026-10-09-config-decomposition-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-09-state-shard-reconciliation-plan.md](superpowers/plans/2026-10-09-state-shard-reconciliation-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-10-capability-sweep-quality-signal.md](superpowers/plans/2026-10-10-capability-sweep-quality-signal.md): Missing status
-- [docs/superpowers/plans/2026-10-10-federated-quota-capture-plan.md](superpowers/plans/2026-10-10-federated-quota-capture-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-10-unpushed-branch-verification-retry.md](superpowers/plans/2026-10-10-unpushed-branch-verification-retry.md): Missing status
-- [docs/superpowers/plans/2026-10-11-cost-inflation-circuit-breaker-visibility.md](superpowers/plans/2026-10-11-cost-inflation-circuit-breaker-visibility.md): Missing status
-- [docs/superpowers/plans/2026-10-11-generic-api-adapter.md](superpowers/plans/2026-10-11-generic-api-adapter.md): Missing status
-- [docs/superpowers/plans/2026-10-11-muse-harness-config-fix.md](superpowers/plans/2026-10-11-muse-harness-config-fix.md): Missing status
-- [docs/superpowers/plans/2026-10-11-sqlite-wal-soak-test.md](superpowers/plans/2026-10-11-sqlite-wal-soak-test.md): Missing status
-- [docs/superpowers/plans/2026-10-11-synlynk-capability-report.md](superpowers/plans/2026-10-11-synlynk-capability-report.md): Missing status
-- [docs/superpowers/plans/2026-10-12-config-decomposition-followup-plan.md](superpowers/plans/2026-10-12-config-decomposition-followup-plan.md): Missing status
-- [docs/superpowers/plans/2026-10-12-personal-hosted-relay.md](superpowers/plans/2026-10-12-personal-hosted-relay.md): Missing status
-- [docs/superpowers/plans/2026-10-14-charter-superpowers-binding.md](superpowers/plans/2026-10-14-charter-superpowers-binding.md): Missing status
-- [docs/superpowers/plans/2026-10-14-model-catalog-discovery.md](superpowers/plans/2026-10-14-model-catalog-discovery.md): Missing status
-- [docs/superpowers/plans/2026-10-14-onboarding-engine-wiring.md](superpowers/plans/2026-10-14-onboarding-engine-wiring.md): Missing status
-- [docs/superpowers/plans/2026-10-14-pytest-verbosity-shim.md](superpowers/plans/2026-10-14-pytest-verbosity-shim.md): Missing status
-- [docs/superpowers/plans/2026-10-15-autonomy-pass-daemon-wiring.md](superpowers/plans/2026-10-15-autonomy-pass-daemon-wiring.md): Missing status
-- [docs/superpowers/plans/2026-10-15-daemon-cwd-health-fix.md](superpowers/plans/2026-10-15-daemon-cwd-health-fix.md): Missing status
-- [docs/superpowers/plans/2026-10-16-local-harness-operationalization.md](superpowers/plans/2026-10-16-local-harness-operationalization.md): Missing status
-- [docs/superpowers/plans/2026-10-17-job-status-truth-reconciliation.md](superpowers/plans/2026-10-17-job-status-truth-reconciliation.md): Missing status
-- [docs/superpowers/plans/2026-10-17-remaining-p0-fixes.md](superpowers/plans/2026-10-17-remaining-p0-fixes.md): Missing status
-- [docs/superpowers/plans/2026-10-18-local-pilot-prompt-contract.md](superpowers/plans/2026-10-18-local-pilot-prompt-contract.md): Missing status
-- [docs/superpowers/plans/2026-10-18-vscode-extension.md](superpowers/plans/2026-10-18-vscode-extension.md): Missing status
-- [docs/superpowers/plans/2026-10-19-phase-2a-historical-capability-backfill.md](superpowers/plans/2026-10-19-phase-2a-historical-capability-backfill.md): Missing status
-- [docs/superpowers/plans/2026-10-19-synaptic-ai-capability-index-gtm.md](superpowers/plans/2026-10-19-synaptic-ai-capability-index-gtm.md): Missing status
-- [docs/superpowers/plans/2026-10-20-local-pilot-rebaseline.md](superpowers/plans/2026-10-20-local-pilot-rebaseline.md): Missing status
-- [docs/superpowers/plans/2026-10-20-roadmap-reconciliation.md](superpowers/plans/2026-10-20-roadmap-reconciliation.md): Missing status
-- [docs/superpowers/plans/2026-10-20-version-authority.md](superpowers/plans/2026-10-20-version-authority.md): Missing status
-- [docs/superpowers/plans/2026-10-21-local-pilot-operational-resume.md](superpowers/plans/2026-10-21-local-pilot-operational-resume.md): Missing status
-- [docs/superpowers/plans/2026-10-21-story-home-claims-design.md](superpowers/plans/2026-10-21-story-home-claims-design.md): Missing status
-- [docs/superpowers/plans/2026-10-22-job-terminal-process-truth.md](superpowers/plans/2026-10-22-job-terminal-process-truth.md): Missing status
-- [docs/superpowers/plans/2026-10-23-daemon-status-pidfile-health.md](superpowers/plans/2026-10-23-daemon-status-pidfile-health.md): Missing status
-- [docs/superpowers/plans/2026-10-23-muse-capability-readiness.md](superpowers/plans/2026-10-23-muse-capability-readiness.md): Missing status
-- [docs/superpowers/plans/2026-10-23-rework-rate-routing-metric.md](superpowers/plans/2026-10-23-rework-rate-routing-metric.md): Missing status
-- [docs/superpowers/plans/2026-10-23-watch-missing-pidfile-health.md](superpowers/plans/2026-10-23-watch-missing-pidfile-health.md): Missing status
-- [docs/superpowers/plans/2026-10-24-v0.25.5-ci-and-release-integrity-stabilization.md](superpowers/plans/2026-10-24-v0.25.5-ci-and-release-integrity-stabilization.md): Missing status
+- [docs/superpowers/plans/2026-10-04-five-track-code-adjacency-plan.md](superpowers/plans/2026-10-04-five-track-code-adjacency-plan.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-10-07-readme-capability-evidence-copy.md](superpowers/plans/2026-10-07-readme-capability-evidence-copy.md): Invalid status: 'in-progress'
 - [docs/superpowers/plans/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock.md](superpowers/plans/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock.md): Invalid status: 'draft'
 - [docs/superpowers/plans/2026-10-28-v0.26.0-daemon-reliability.md](superpowers/plans/2026-10-28-v0.26.0-daemon-reliability.md): Invalid status: 'draft'
-- [docs/superpowers/plans/2026-10-28-v0265-graphify-mesh.md](superpowers/plans/2026-10-28-v0265-graphify-mesh.md): Missing status
 - [docs/superpowers/plans/2026-10-28-vizor-always-on.md](superpowers/plans/2026-10-28-vizor-always-on.md): Invalid status: 'Accepted'
-- [docs/superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md](superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md): Missing status
 - [docs/superpowers/plans/2026-10-29-v0.26.1-workspace-agent-operations.md](superpowers/plans/2026-10-29-v0.26.1-workspace-agent-operations.md): Invalid status: 'draft'
-- [docs/superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md](superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md): Missing status
-- [docs/superpowers/plans/2026-10-31-companion-v2.md](superpowers/plans/2026-10-31-companion-v2.md): Missing status
-- [docs/superpowers/plans/2026-10-31-configurability-framework.md](superpowers/plans/2026-10-31-configurability-framework.md): Missing status
-- [docs/superpowers/plans/2026-10-31-harness-context-compaction-protocol.md](superpowers/plans/2026-10-31-harness-context-compaction-protocol.md): Missing status
-- [docs/superpowers/plans/2026-10-31-herdr-customizations.md](superpowers/plans/2026-10-31-herdr-customizations.md): Missing status
-- [docs/superpowers/plans/2026-10-31-quota-model-burn-rate-and-drift-tracking.md](superpowers/plans/2026-10-31-quota-model-burn-rate-and-drift-tracking.md): Missing status
-- [docs/superpowers/plans/2026-10-31-v0.26.7-vizor-interactive-write-path.md](superpowers/plans/2026-10-31-v0.26.7-vizor-interactive-write-path.md): Missing status
-- [docs/superpowers/plans/2026-10-31-vizor-sentinel-hud.md](superpowers/plans/2026-10-31-vizor-sentinel-hud.md): Missing status
-- [docs/superpowers/plans/2026-11-01-governs-goal-phase-enforcement.md](superpowers/plans/2026-11-01-governs-goal-phase-enforcement.md): Missing status
-- [docs/superpowers/plans/2026-11-02-autonomous-workspace-agent-roles-github-approvals.md](superpowers/plans/2026-11-02-autonomous-workspace-agent-roles-github-approvals.md): Missing status
-- [docs/superpowers/plans/2026-11-02-v0.27.x-developer-preview-milestone-operationalization.md](superpowers/plans/2026-11-02-v0.27.x-developer-preview-milestone-operationalization.md): Missing status
-- [docs/superpowers/plans/2026-11-07-dev-preview-final-sprint-master-plan.md](superpowers/plans/2026-11-07-dev-preview-final-sprint-master-plan.md): Missing status
-- [docs/superpowers/plans/2026-11-09-vizor-agent-role-management.md](superpowers/plans/2026-11-09-vizor-agent-role-management.md): Missing status
-- [docs/superpowers/plans/2026-11-10-autonomous-fleet-orchestrator-and-organogram.md](superpowers/plans/2026-11-10-autonomous-fleet-orchestrator-and-organogram.md): Missing status
-- [docs/superpowers/plans/2026-11-10-sub-3k-context-packager.md](superpowers/plans/2026-11-10-sub-3k-context-packager.md): Missing status
-- [docs/superpowers/plans/2026-11-13-roadmap-drift-governance.md](superpowers/plans/2026-11-13-roadmap-drift-governance.md): Missing status
-- [docs/superpowers/plans/2026-11-14-synlynk-approach-c-roadmap.md](superpowers/plans/2026-11-14-synlynk-approach-c-roadmap.md): Missing status
-- [docs/superpowers/plans/2026-11-14-synlynk-constitution.md](superpowers/plans/2026-11-14-synlynk-constitution.md): Missing status
-- [docs/superpowers/plans/2026-11-14-synlynk-editions.md](superpowers/plans/2026-11-14-synlynk-editions.md): Missing status
-- [docs/superpowers/plans/2026-11-14-synlynk-ibpd.md](superpowers/plans/2026-11-14-synlynk-ibpd.md): Missing status
-- [docs/superpowers/plans/2026-11-15-ftue-onboarding-vm-testbed-and-discovery.md](superpowers/plans/2026-11-15-ftue-onboarding-vm-testbed-and-discovery.md): Missing status
-- [docs/superpowers/plans/2026-11-15-roadmap-studio-visual-proposal.md](superpowers/plans/2026-11-15-roadmap-studio-visual-proposal.md): Missing status
-- [docs/superpowers/plans/2026-11-15-sfia-charter-archetypes-and-wingman.md](superpowers/plans/2026-11-15-sfia-charter-archetypes-and-wingman.md): Missing status
-- [docs/superpowers/plans/2026-11-16-roadmap-studio-v2-theming-provisional-ux.md](superpowers/plans/2026-11-16-roadmap-studio-v2-theming-provisional-ux.md): Missing status
-- [docs/superpowers/plans/2026-11-16-tpm-proposal-pipeline-reconciliation-and-perf-refresh.md](superpowers/plans/2026-11-16-tpm-proposal-pipeline-reconciliation-and-perf-refresh.md): Missing status
-- [docs/superpowers/plans/2026-11-16-universal-governs-enforcement.md](superpowers/plans/2026-11-16-universal-governs-enforcement.md): Missing status
-- [docs/superpowers/plans/2026-11-18-harness-routing-manifest-mechanics.md](superpowers/plans/2026-11-18-harness-routing-manifest-mechanics.md): Missing status
-- [docs/superpowers/plans/2026-11-18-personal-relay-hardening.md](superpowers/plans/2026-11-18-personal-relay-hardening.md): Missing status
-- [docs/superpowers/plans/2026-11-18-swarm-execution-infrastructure-and-hetzner-runner.md](superpowers/plans/2026-11-18-swarm-execution-infrastructure-and-hetzner-runner.md): Missing status
-- [docs/superpowers/plans/2026-11-18-synlynk-native-skill.md](superpowers/plans/2026-11-18-synlynk-native-skill.md): Missing status
-- [docs/superpowers/plans/2026-11-19-intent-capture.md](superpowers/plans/2026-11-19-intent-capture.md): Missing status
-- [docs/superpowers/plans/2026-11-20-bug-report-intake.md](superpowers/plans/2026-11-20-bug-report-intake.md): Missing status
-- [docs/superpowers/plans/2026-11-20-v0-39-0-hardened-ftue-and-vizor.md](superpowers/plans/2026-11-20-v0-39-0-hardened-ftue-and-vizor.md): Missing status
-- [docs/superpowers/plans/2026-11-21-ftue-review-gate-identity-matrix.md](superpowers/plans/2026-11-21-ftue-review-gate-identity-matrix.md): Missing status
-- [docs/superpowers/plans/2026-11-21-stable-roadmap-arc-phase-identity.md](superpowers/plans/2026-11-21-stable-roadmap-arc-phase-identity.md): Missing status
-- [docs/superpowers/plans/2026-11-23-synlynk-modular-ecosystem-standalone-packages.md](superpowers/plans/2026-11-23-synlynk-modular-ecosystem-standalone-packages.md): Missing status
-- [docs/superpowers/plans/2026-11-24-charter-v3-schema-unification.md](superpowers/plans/2026-11-24-charter-v3-schema-unification.md): Missing status
-- [docs/superpowers/plans/2026-11-24-maintainer-full-autonomy.md](superpowers/plans/2026-11-24-maintainer-full-autonomy.md): Missing status
-- [docs/superpowers/plans/2026-11-24-native-session-cost-capture.md](superpowers/plans/2026-11-24-native-session-cost-capture.md): Missing status
-- [docs/superpowers/plans/2026-11-25-goal-cohesive-release-packaging.md](superpowers/plans/2026-11-25-goal-cohesive-release-packaging.md): Missing status
-- [docs/superpowers/plans/2026-11-29-domain-pack-framework-v2.md](superpowers/plans/2026-11-29-domain-pack-framework-v2.md): Missing status
-- [docs/superpowers/plans/2026-11-30-ci-db-isolation-guard.md](superpowers/plans/2026-11-30-ci-db-isolation-guard.md): Missing status
-- [docs/superpowers/plans/2026-11-30-dispatch-capacity.md](superpowers/plans/2026-11-30-dispatch-capacity.md): Missing status
-- [docs/superpowers/plans/2026-12-01-code-graph-release-fidelity.md](superpowers/plans/2026-12-01-code-graph-release-fidelity.md): Missing status
-- [docs/superpowers/plans/2026-12-02-preflight-gate-split.md](superpowers/plans/2026-12-02-preflight-gate-split.md): Missing status
-- [docs/superpowers/plans/2026-12-02-release-pipeline-ci-guards.md](superpowers/plans/2026-12-02-release-pipeline-ci-guards.md): Missing status
-- [docs/superpowers/plans/2026-12-02-roadmap-arc-relabeling.md](superpowers/plans/2026-12-02-roadmap-arc-relabeling.md): Missing status
-- [docs/superpowers/plans/2026-12-03-goal-anti-bucketing-guardrails.md](superpowers/plans/2026-12-03-goal-anti-bucketing-guardrails.md): Missing status
-- [docs/superpowers/plans/2026-12-04-release-phase1-local-foundation.md](superpowers/plans/2026-12-04-release-phase1-local-foundation.md): Missing status
-- [docs/superpowers/plans/2026-12-04-release-safety-phase-0.md](superpowers/plans/2026-12-04-release-safety-phase-0.md): Missing status
-- [docs/superpowers/plans/2026-12-05-pm-session-cost-pricing.md](superpowers/plans/2026-12-05-pm-session-cost-pricing.md): Missing status
-- [docs/superpowers/plans/2026-12-08-maintainer-node-health-sparse-worktree.md](superpowers/plans/2026-12-08-maintainer-node-health-sparse-worktree.md): Missing status
-- [docs/superpowers/plans/2026-12-12-pipeline-flow-control.md](superpowers/plans/2026-12-12-pipeline-flow-control.md): Missing status
-- [docs/superpowers/plans/2026-12-13-pm-sweep-work-coordination.md](superpowers/plans/2026-12-13-pm-sweep-work-coordination.md): Missing status
-- [docs/superpowers/plans/2026-12-15-governed-release-approval-gate.md](superpowers/plans/2026-12-15-governed-release-approval-gate.md): Missing status
-- [docs/superpowers/plans/2026-12-16-archive-lookup.md](superpowers/plans/2026-12-16-archive-lookup.md): Missing status
-- [docs/superpowers/plans/2026-12-16-shadow-review-wiring.md](superpowers/plans/2026-12-16-shadow-review-wiring.md): Missing status
-- [docs/superpowers/plans/2026-12-17-domain-pack-creator-updater.md](superpowers/plans/2026-12-17-domain-pack-creator-updater.md): Missing status
-- [docs/superpowers/plans/2026-12-17-native-skill-plan-reconciliation.md](superpowers/plans/2026-12-17-native-skill-plan-reconciliation.md): Missing status
-- [docs/superpowers/plans/2026-12-19-goals-v2-audit.md](superpowers/plans/2026-12-19-goals-v2-audit.md): Missing status
-- [docs/superpowers/plans/2026-12-19-goals-v2.md](superpowers/plans/2026-12-19-goals-v2.md): Missing status
-- [docs/superpowers/plans/2026-12-21-issue-first-planning-workflow.md](superpowers/plans/2026-12-21-issue-first-planning-workflow.md): Missing status
+- [docs/superpowers/plans/2026-12-16-archive-lookup.md](superpowers/plans/2026-12-16-archive-lookup.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-16-shadow-review-wiring.md](superpowers/plans/2026-12-16-shadow-review-wiring.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-17-native-skill-plan-reconciliation.md](superpowers/plans/2026-12-17-native-skill-plan-reconciliation.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-19-goals-v2.md](superpowers/plans/2026-12-19-goals-v2.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-25-wingman-activation.md](superpowers/plans/2026-12-25-wingman-activation.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-26-ga-autonomy-ladder.md](superpowers/plans/2026-12-26-ga-autonomy-ladder.md): Invalid status: 'in-progress'
+- [docs/superpowers/plans/2026-12-29-continuous-eval-framework-phase1.md](superpowers/plans/2026-12-29-continuous-eval-framework-phase1.md): Missing status
+- [docs/superpowers/plans/2026-12-29-quota-aware-scheduler.md](superpowers/plans/2026-12-29-quota-aware-scheduler.md): Missing status
+- [docs/superpowers/plans/2026-12-31-quota-awareness-p0.md](superpowers/plans/2026-12-31-quota-awareness-p0.md): Missing status
+- [docs/superpowers/plans/2027-01-01-ga-t19-codex-gateway-dispatch.md](superpowers/plans/2027-01-01-ga-t19-codex-gateway-dispatch.md): Missing status
 - [docs/superpowers/specs/2026-05-17-synlynk-lite-tier-redesign.md](superpowers/specs/2026-05-17-synlynk-lite-tier-redesign.md): Missing status
 - [docs/superpowers/specs/2026-05-17-synlynk-website-design.md](superpowers/specs/2026-05-17-synlynk-website-design.md): Missing status
 - [docs/superpowers/specs/2026-06-01-github-projects-v2-board-integration-design.md](superpowers/specs/2026-06-01-github-projects-v2-board-integration-design.md): Missing status
@@ -795,6 +825,7 @@
 - [docs/superpowers/specs/2026-11-28-domain-pack-framework-v2.md](superpowers/specs/2026-11-28-domain-pack-framework-v2.md): Missing status
 - [docs/superpowers/specs/2026-11-30-dispatch-capacity-design.md](superpowers/specs/2026-11-30-dispatch-capacity-design.md): Missing status
 - [docs/superpowers/specs/2026-11-30-domain-pack-framework-v2-1-multimodal-and-multi-layer.md](superpowers/specs/2026-11-30-domain-pack-framework-v2-1-multimodal-and-multi-layer.md): Missing status
+- [docs/superpowers/specs/2026-11-30-release-conductor-reference-ceremony-design.md](superpowers/specs/2026-11-30-release-conductor-reference-ceremony-design.md): Missing status
 - [docs/superpowers/specs/2026-12-01-code-graph-release-fidelity-design.md](superpowers/specs/2026-12-01-code-graph-release-fidelity-design.md): Missing status
 - [docs/superpowers/specs/2026-12-01-muse-harness-parity-design.md](superpowers/specs/2026-12-01-muse-harness-parity-design.md): Missing status
 - [docs/superpowers/specs/2026-12-02-release-versioning-framework-design.md](superpowers/specs/2026-12-02-release-versioning-framework-design.md): Missing status
@@ -802,6 +833,7 @@
 - [docs/superpowers/specs/2026-12-03-managed-execution-nodes-decision.md](superpowers/specs/2026-12-03-managed-execution-nodes-decision.md): Missing status
 - [docs/superpowers/specs/2026-12-03-superagents-pipeline-design.md](superpowers/specs/2026-12-03-superagents-pipeline-design.md): Missing status
 - [docs/superpowers/specs/2026-12-04-release-tracks-candidate-selection-design.md](superpowers/specs/2026-12-04-release-tracks-candidate-selection-design.md): Missing status
+- [docs/superpowers/specs/2026-12-04-structured-receipt-evidence-design.md](superpowers/specs/2026-12-04-structured-receipt-evidence-design.md): Missing status
 - [docs/superpowers/specs/2026-12-05-pm-session-cost-pricing-design.md](superpowers/specs/2026-12-05-pm-session-cost-pricing-design.md): Missing status
 - [docs/superpowers/specs/2026-12-06-native-skill-modular-providers-addendum-design.md](superpowers/specs/2026-12-06-native-skill-modular-providers-addendum-design.md): Missing status
 - [docs/superpowers/specs/2026-12-07-maintainer-charter-node-health-design.md](superpowers/specs/2026-12-07-maintainer-charter-node-health-design.md): Missing status
@@ -825,6 +857,11 @@
 - [docs/superpowers/specs/2026-12-19-dispatch-complexity-and-quota-exclusion-design.md](superpowers/specs/2026-12-19-dispatch-complexity-and-quota-exclusion-design.md): Missing status
 - [docs/superpowers/specs/2026-12-19-goals-v2-design.md](superpowers/specs/2026-12-19-goals-v2-design.md): Missing status
 - [docs/superpowers/specs/2026-12-22-doc-status-index-design.md](superpowers/specs/2026-12-22-doc-status-index-design.md): Missing status
+- [docs/superpowers/specs/2026-12-23-maintainer-generalisation-design.md](superpowers/specs/2026-12-23-maintainer-generalisation-design.md): Missing status
+- [docs/superpowers/specs/2026-12-24-roadmap-drop-and-post-launch-design.md](superpowers/specs/2026-12-24-roadmap-drop-and-post-launch-design.md): Missing status
+- [docs/superpowers/specs/2026-12-25-sweeps-operational-design.md](superpowers/specs/2026-12-25-sweeps-operational-design.md): Missing status
+- [docs/superpowers/specs/2026-12-26-ga-autonomy-ladder-design.md](superpowers/specs/2026-12-26-ga-autonomy-ladder-design.md): Missing status
+- [docs/superpowers/specs/2026-12-29-quota-aware-scheduler-design.md](superpowers/specs/2026-12-29-quota-aware-scheduler-design.md): Missing status
 - [docs/superpowers/specs/bs6-project-intelligence-okf-viz-agenda.md](superpowers/specs/bs6-project-intelligence-okf-viz-agenda.md): Missing status
 - [project-docs/decisions/2026-08-02-fleet-operability-deep-survey.md](../project-docs/decisions/2026-08-02-fleet-operability-deep-survey.md): Malformed front matter on line 5
 - [project-docs/decisions/2026-08-03-local-agent-ab-test-summary.md](../project-docs/decisions/2026-08-03-local-agent-ab-test-summary.md): Missing status
@@ -945,8 +982,18 @@
 - [project-docs/decisions/2026-12-19-should-native-skill-and-domain-pack-crea.md](../project-docs/decisions/2026-12-19-should-native-skill-and-domain-pack-crea.md): Missing status
 - [project-docs/decisions/2026-12-19-should-synlynk-adopt-the-dispatch-routin.md](../project-docs/decisions/2026-12-19-should-synlynk-adopt-the-dispatch-routin.md): Missing status
 - [project-docs/decisions/2026-12-22-where-should-goal-483f99a3-gh-5371-nativ.md](../project-docs/decisions/2026-12-22-where-should-goal-483f99a3-gh-5371-nativ.md): Missing status
+- [project-docs/decisions/2026-12-24-owner-direction-arc-25-charter-v3-must-b.md](../project-docs/decisions/2026-12-24-owner-direction-arc-25-charter-v3-must-b.md): Missing status
+- [project-docs/decisions/2026-12-24-should-arc-20-core-personal-ga-and-task.md](../project-docs/decisions/2026-12-24-should-arc-20-core-personal-ga-and-task.md): Missing status
+- [project-docs/decisions/2026-12-24-should-v0-41-2-release-hardening-and-pac.md](../project-docs/decisions/2026-12-24-should-v0-41-2-release-hardening-and-pac.md): Missing status
+- [project-docs/decisions/2026-12-24-should-v0-43-0-goals-v2-foundation-proce.md](../project-docs/decisions/2026-12-24-should-v0-43-0-goals-v2-foundation-proce.md): Missing status
+- [project-docs/decisions/2026-12-24-should-v0-45-0-autonomous-delivery-pipel.md](../project-docs/decisions/2026-12-24-should-v0-45-0-autonomous-delivery-pipel.md): Missing status
+- [project-docs/decisions/2026-12-24-should-v0-46-0-devex-v2-studios-proceed.md](../project-docs/decisions/2026-12-24-should-v0-46-0-devex-v2-studios-proceed.md): Missing status
+- [project-docs/decisions/2026-12-24-should-v1-0-0-general-availability-proce.md](../project-docs/decisions/2026-12-24-should-v1-0-0-general-availability-proce.md): Missing status
+- [project-docs/decisions/2026-12-25-place-goal-e262d406-job-status-truth-sin.md](../project-docs/decisions/2026-12-25-place-goal-e262d406-job-status-truth-sin.md): Missing status
+- [project-docs/decisions/2026-12-26-review-the-roadmap-proposal-in-gh-6197-a.md](../project-docs/decisions/2026-12-26-review-the-roadmap-proposal-in-gh-6197-a.md): Missing status
+- [project-docs/decisions/2027-01-01-review-ga-t19-design-issue-6477-codex-ga.md](../project-docs/decisions/2027-01-01-review-ga-t19-design-issue-6477-codex-ga.md): Missing status
 
-## Unknown keys (73 documents)
+## Unknown keys (75 documents)
 
 - [docs/superpowers/plans/2026-10-24-calibration-output-diffbase-fix.md](superpowers/plans/2026-10-24-calibration-output-diffbase-fix.md): arc, date, epic, issue, milestone, title
 - [docs/superpowers/plans/2026-10-24-calibration-results-quality-verified-migration-gap.md](superpowers/plans/2026-10-24-calibration-results-quality-verified-migration-gap.md): arc, date, epic, issue, milestone, title
@@ -955,8 +1002,10 @@
 - [docs/superpowers/plans/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock.md](superpowers/plans/2026-10-25-v0.25.6-stability-closeout-and-ticket-lock.md): arc, author, date, epic, issue, milestone, title
 - [docs/superpowers/plans/2026-10-27-supervised-mode-execute-gate.md](superpowers/plans/2026-10-27-supervised-mode-execute-gate.md): arc, author, date, epic, issue, milestone, title
 - [docs/superpowers/plans/2026-10-28-v0.26.0-daemon-reliability.md](superpowers/plans/2026-10-28-v0.26.0-daemon-reliability.md): arc, author, date, epic, milestone, title
+- [docs/superpowers/plans/2026-10-28-v0265-graphify-mesh.md](superpowers/plans/2026-10-28-v0265-graphify-mesh.md): arc, epic, milestone
 - [docs/superpowers/plans/2026-10-28-vizor-always-on.md](superpowers/plans/2026-10-28-vizor-always-on.md): arc, author, date, epic, issue, milestone, title
 - [docs/superpowers/plans/2026-10-28-workspace-ceremonies-canon-and-skill-synthesis.md](superpowers/plans/2026-10-28-workspace-ceremonies-canon-and-skill-synthesis.md): arc, epic, milestone
+- [docs/superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md](superpowers/plans/2026-10-29-roadmap-state-db-github-authority.md): arc, epic, milestone
 - [docs/superpowers/plans/2026-10-29-v0.26.1-workspace-agent-operations.md](superpowers/plans/2026-10-29-v0.26.1-workspace-agent-operations.md): arc, author, date, epic, milestone, parent_epic, title
 - [docs/superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md](superpowers/plans/2026-10-29-vizor-platform-review-and-sentinel-monitoring.md): arc, epic, milestone
 - [docs/superpowers/specs/2026-07-11-vizor-architect-map-v2-design.md](superpowers/specs/2026-07-11-vizor-architect-map-v2-design.md): date, title
