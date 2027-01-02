@@ -46,9 +46,11 @@ def record(
             return
 
         from synlynk.logs import _redact_secret_patterns
+        from synlynk.report_bundle import normalize_path
         from synlynk.report_scan import find_secrets
 
-        error_line = _redact_secret_patterns(error.splitlines()[0] if error else "")
+        error_line = normalize_path(error.splitlines()[0] if error else "")
+        error_line = _redact_secret_patterns(error_line)
         if find_secrets(error_line):
             error_line = "[redacted]"
         payload = {

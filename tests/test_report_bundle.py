@@ -287,3 +287,49 @@ def test_doctor_collection_does_not_run_mutating_or_network_checks(monkeypatch):
 
     assert called == []
     assert all(row["status"] == "unavailable" for row in rows)
+
+
+def test_collect_bundle_uninitialized_dir_and_empty_db(tmp_path, monkeypatch):
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    empty_db = tmp_path / "empty.db"
+    empty_db.write_bytes(b"")
+    monkeypatch.chdir(bare)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("SYNLYNK_STATE_DB_PATH", str(empty_db))
+
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+
+    assert not (bare / ".synlynk").exists()
+    assert bundle["schema"] == rb.BUNDLE_SCHEMA_VERSION
+    assert set(bundle) == set(rb.ALLOWED_FIELDS)
+    assert bundle["db_shape"] == "unavailable"
+    assert bundle["config_schema"] == "unavailable"
+    assert bundle["policy_schema"] == "unavailable"
+
+
+def test_render_body_normalizes_embedded_home_paths_and_redacts_secrets(
+    monkeypatch, tmp_path
+):
+    from synlynk.report_scan import find_secrets
+
+    monkeypatch.setenv("HOME", "/Users/alice")
+    bundle = rb.collect_bundle(salt_path=tmp_path / "salt")
+    secret = "github_pat_" + "A" * 40
+
+    body = rb.render_body(
+        bundle,
+        description=(
+            f"failed at /Users/alice/dev/app and /home/bob/proj "
+            f"with {secret} and password=hunter2hunter2"
+        ),
+    )
+
+    assert "/Users/alice" not in body
+    assert "/home/bob" not in body
+    assert secret not in body
+    assert "hunter2hunter2" not in body
+    assert "~/dev/app" in body
+    assert "~/proj" in body
+    assert "[redacted]" in body
+    assert find_secrets(body) == []

@@ -261,3 +261,117 @@ def test_last_without_failed_record_returns_one(tmp_path, monkeypatch, capsys):
 
     assert rc.cmd_report(SimpleNamespace(last=True, clear_flight=False)) == 1
     assert "No failed command recorded" in capsys.readouterr().out
+
+
+def test_last_redacts_home_paths_and_secrets_from_flight_log(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+    from types import SimpleNamespace
+
+    (tmp_path / ".synlynk").mkdir()
+    secret = "github_pat_" + "A" * 40
+    (tmp_path / ".synlynk" / "flight.jsonl").write_text(
+        json.dumps(
+            {
+                "ts": 1,
+                "command": "doctor",
+                "flags": [],
+                "exit_code": 1,
+                "duration": 0.1,
+                "error": f"boom in /Users/alice/private/repo and /home/bob/work/app.py {secret}",
+                "failed": True,
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", "/Users/alice")
+    monkeypatch.setattr(rc.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(rc.sys.stdout, "isatty", lambda: False)
+    monkeypatch.setattr(
+        rc,
+        "_gh_issue_create",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("must not file")),
+    )
+
+    assert rc.cmd_report(SimpleNamespace(last=True, clear_flight=False)) == 0
+    out = capsys.readouterr().out
+    assert rc.PUBLIC_NOTICE in out
+    assert "/Users/alice" not in out
+    assert "/home/bob" not in out
+    assert secret not in out
+    assert "~/private/repo" in out
+    assert "~/work/app.py" in out
+    assert "Withheld:" in out
+
+
+def test_noninteractive_last_in_bare_dir_withholds_remote_and_saves_to_temp(
+    tmp_path, monkeypatch, capsys
+):
+    import subprocess
+    from types import SimpleNamespace
+
+    repo = tmp_path / "bare_repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(
+        ["git", "remote", "add", "origin", "https://tok:pw@github.com/acme/demo.git"],
+        cwd=repo,
+        check=True,
+    )
+    temp_dir = tmp_path / "tmp"
+    temp_dir.mkdir()
+    home_dir = tmp_path / "home"
+    home_dir.mkdir()
+
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("HOME", str(home_dir))
+    monkeypatch.setattr(rc.tempfile, "gettempdir", lambda: str(temp_dir))
+    monkeypatch.setattr(rc.sys.stdin, "isatty", lambda: False)
+    monkeypatch.setattr(rc.sys.stdout, "isatty", lambda: False)
+    calls = []
+    monkeypatch.setattr(
+        rc, "_gh_issue_create", lambda *args, **kwargs: calls.append(args) or "url"
+    )
+    monkeypatch.setattr(
+        "synlynk.flight_recorder.last_failed",
+        lambda _root: {
+            "command": "doctor",
+            "exit_code": 2,
+            "error": "failed at /Users/alice/repo",
+        },
+    )
+
+    assert rc.cmd_report(SimpleNamespace(last=True, clear_flight=False)) == 0
+    assert calls == []
+    assert not (repo / ".synlynk").exists()
+    out = capsys.readouterr().out
+    assert rc.PUBLIC_NOTICE in out
+    assert "Withheld: remote." in out
+    assert "github.com/acme/demo" not in out
+    assert "db_shape: unavailable" in out
+    assert "config_schema: unavailable" in out
+    assert "policy_schema: unavailable" in out
+    assert str(temp_dir) in out
+    assert len(list(temp_dir.glob("synlynk-report-*.md"))) == 1
+
+
+def test_report_last_no_record_cli_exits_one_without_nested_hint(
+    tmp_path, monkeypatch, capsys
+):
+    import pytest
+    import synlynk.cli as cli
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+
+    with pytest.raises(SystemExit) as raised:
+        cli.main(["report", "--last"])
+
+    assert raised.value.code == 1
+    captured = capsys.readouterr()
+    assert "No failed command recorded" in captured.out
+    assert "report --last" not in captured.err
+    assert not (tmp_path / ".synlynk").exists()
