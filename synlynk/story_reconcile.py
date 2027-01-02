@@ -34,7 +34,7 @@ _PR_LIST_LIMIT = 50
 _PR_FIELDS = (
     "number,state,title,body,url,headRefName,headRefOid,"
     "headRepository,headRepositoryOwner,isCrossRepository,"
-    "baseRefName,mergedAt,closingIssuesReferences"
+    "baseRefName,mergedAt,closingIssuesReferences,files"
 )
 _PROTECTED_BRANCHES = frozenset({"main", "master", "develop", "staging", "head"})
 _LIVE_JOB_STATUSES = frozenset({"running", "queued", "pending_verification", "verifying"})
@@ -47,7 +47,6 @@ _CLOSING_ISSUE_RE = re.compile(
     r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s+#(\d+)\b",
     re.IGNORECASE,
 )
-_CHECKED_BOX_RE = re.compile(r"^\s*[-*]\s*\[[xX]\]\s*(.+?)\s*$", re.MULTILINE)
 _UNCHECKED_BOX_RE = re.compile(r"^\s*[-*]\s*\[\s\]\s*(.+?)\s*$", re.MULTILINE)
 
 
@@ -597,11 +596,20 @@ def _observe_branch(
     local_exists = rc_local == 0 and bool(local_sha)
     local_head_sha = local_sha if local_exists else None
 
-    rc_remote, remote_sha = _git_stdout(repo_root, "rev-parse", "--verify", f"refs/remotes/origin/{branch}")
-    remote_exists = rc_remote == 0 and bool(remote_sha)
-    remote_head_sha = remote_sha if remote_exists else None
+    remote_ref = f"refs/heads/{branch}"
+    try:
+        rc_remote, remote_out = _git_stdout(
+            repo_root, "ls-remote", "--exit-code", "--refs", "origin", remote_ref,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        rc_remote, remote_out = -1, ""
+    remote_sha, _, observed_ref = remote_out.partition("\t")
+    remote_head_sha = remote_sha if rc_remote == 0 and observed_ref == remote_ref and remote_sha else None
+    remote_exists = True if remote_head_sha else False if rc_remote == 2 else None
+    remote_error = "remote_branch_unavailable" if remote_exists is None else None
 
-    if not local_exists and not remote_exists:
+    if not local_exists and remote_exists is not True:
+        has_work = bool(dirty) or (worktree_commits_ahead or 0) > 0
         return BranchObservation(
             branch=branch,
             attributable=attributable,
@@ -609,10 +617,11 @@ def _observe_branch(
             local_exists=False,
             dirty=bool(dirty),
             commits_ahead=worktree_commits_ahead if worktree_commits_ahead is not None else 0,
-            remote_exists=False,
-            remote_commits_ahead=0,
-            recoverable_work=bool(dirty) or (worktree_commits_ahead or 0) > 0,
+            remote_exists=remote_exists,
+            remote_commits_ahead=0 if remote_exists is False else None,
+            recoverable_work=has_work if has_work or remote_exists is False else None,
             history_missing=False,
+            error=remote_error,
         )
 
     base_commit, recorded_base_missing = _resolve_git_base_commit(repo_root, base_sha)
@@ -628,13 +637,13 @@ def _observe_branch(
             remote_head_sha=remote_head_sha,
             recoverable_work=None,
             history_missing=True,
-            error="missing_base_history" if recorded_base_missing else "missing_base_ref",
+            error=remote_error or ("missing_base_history" if recorded_base_missing else "missing_base_ref"),
         )
 
     commits_ahead = worktree_commits_ahead
     head_merged_into_base: Optional[bool] = None
     history_missing = False
-    error: Optional[str] = None
+    error = remote_error
 
     if local_exists and local_head_sha:
         rc_cnt, cnt_out = _git_stdout(repo_root, "rev-list", "--count", f"{base_commit}..{local_head_sha}")
@@ -644,7 +653,7 @@ def _observe_branch(
             head_merged_into_base = jobs_mod._git_is_ancestor(repo_root, local_head_sha, base_commit)
         else:
             history_missing = True
-            error = "rev_list_failed"
+            error = error or "rev_list_failed"
 
     remote_commits_ahead: Optional[int] = None
     if remote_exists and remote_head_sha:
@@ -663,6 +672,8 @@ def _observe_branch(
             or (commits_ahead or 0) > 0
             or (remote_commits_ahead or 0) > 0
         )
+        if not recoverable_work and remote_exists is None:
+            recoverable_work = None
 
     return BranchObservation(
         branch=branch,
@@ -675,7 +686,7 @@ def _observe_branch(
         head_merged_into_base=head_merged_into_base,
         remote_exists=remote_exists,
         remote_head_sha=remote_head_sha,
-        remote_commits_ahead=remote_commits_ahead if remote_commits_ahead is not None else 0,
+        remote_commits_ahead=0 if remote_exists is False else remote_commits_ahead,
         recoverable_work=recoverable_work,
         history_missing=history_missing,
         error=error,
@@ -850,14 +861,12 @@ def _evaluate_pr_scope(
                     conflicts.append(f"closes_other_story_issue:{other_sid}")
 
     unchecked_items = tuple(sorted({_normalize_text(m) for m in _UNCHECKED_BOX_RE.findall(body) if m.strip()}))
-    checked_raw = _CHECKED_BOX_RE.findall(body)
-    checked_norm = {_normalize_text(item) for item in checked_raw if _normalize_text(item)}
-    structured_covered = {
-        _normalize_text(str(item))
-        for item in (raw_pr.get("covered_criteria") or ())
-        if _normalize_text(str(item))
+    structured_covered = set(raw_pr.get("covered_criteria") or ())
+    changed_paths = {
+        entry["path"]
+        for entry in (raw_pr.get("files") or ())
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
     }
-    covered_pool = checked_norm | structured_covered
 
     covered: list[str] = []
     missing: list[str] = []
@@ -865,8 +874,11 @@ def _evaluate_pr_scope(
         norm_c = _normalize_text(criterion)
         if not norm_c:
             continue
-        matched = norm_c in covered_pool or (
-            len(norm_c) >= 3 and any(norm_c in item for item in covered_pool)
+        criterion_paths = set(re.findall(r"`([^`]+)`", criterion))
+        matched = (
+            criterion in structured_covered
+            or criterion in changed_paths
+            or (criterion_paths and criterion_paths <= changed_paths)
         )
         if matched:
             covered.append(criterion)

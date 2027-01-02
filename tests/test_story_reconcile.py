@@ -632,7 +632,8 @@ def _init_local_git_repo(tmp_path: Path) -> tuple[Path, Path, str]:
     return repo, origin, base_sha
 
 
-def test_collect_and_classify_full_scope_merged_from_db_and_git(tmp_path, monkeypatch):
+@pytest.mark.parametrize("verified", [True, False])
+def test_collect_and_classify_full_scope_merged_from_db_and_git(tmp_path, monkeypatch, verified):
     repo, _, base_sha = _init_local_git_repo(tmp_path)
     conn = _init_reconcile_db(repo / ".synlynk" / "state.db")
     conn.execute(
@@ -642,7 +643,7 @@ def test_collect_and_classify_full_scope_merged_from_db_and_git(tmp_path, monkey
     conn.execute(
         "INSERT INTO backlog_items (item_id, title, issue_number, acceptance_criteria, story_id) "
         "VALUES ('item-1', 'Collect evidence', 101, ?, 'story-full')",
-        (json.dumps(["Implement collector", "Add unit tests"]),),
+        (json.dumps(["Implement collector in `synlynk/story_reconcile.py`", "Add unit tests"]),),
     )
     conn.execute(
         "INSERT INTO daemon_jobs (job_id, agent, task, story_id, status, worktree_branch, base_sha, purpose) "
@@ -657,7 +658,14 @@ def test_collect_and_classify_full_scope_merged_from_db_and_git(tmp_path, monkey
                 "number": 201,
                 "state": "MERGED",
                 "title": "Collect evidence",
-                "body": "Closes #101\n\n- [x] Implement collector\n- [x] Add unit tests\n",
+                "body": (
+                    "Closes #101\n- [x] Implement collector in `synlynk/story_reconcile.py`\n- [x] Add unit tests\n"
+                    if verified else
+                    "Closes #101\n- [x] Document that we did not implement Implement collector in `synlynk/story_reconcile.py`\n"
+                    "- [x] Explain why we did not Add unit tests\n"
+                ),
+                "files": [{"path": "synlynk/story_reconcile.py"}] if verified else [{"path": "README.md"}],
+                "covered_criteria": ["Add unit tests"] if verified else [],
                 "url": "https://github.com/owner/repo/pull/201",
                 "headRefName": "dispatch/codex/job-full",
                 "headRefOid": "deadbeef",
@@ -676,6 +684,11 @@ def test_collect_and_classify_full_scope_merged_from_db_and_git(tmp_path, monkey
     evidence = collect_story_evidence("story-full", conn=conn, repo_root=str(repo))
     decision = classify_story(evidence)
     conn.close()
+
+    if not verified:
+        assert decision.classification == CLASS_UNKNOWN
+        assert decision.proposed_status is None
+        return
 
     assert decision.classification == CLASS_DELIVERED
     assert decision.proposed_status == "done"
@@ -864,8 +877,11 @@ def test_collect_protects_recoverable_branch_work_from_requeue(tmp_path, monkeyp
     assert decision.needs_human_review is True
 
 
-def test_collect_confirmed_failed_with_dead_pid_and_clean_branch(tmp_path, monkeypatch):
-    repo, _, base_sha = _init_local_git_repo(tmp_path)
+@pytest.mark.parametrize("remote_available", [True, False])
+def test_collect_confirmed_failed_with_dead_pid_and_clean_branch(tmp_path, monkeypatch, remote_available):
+    repo, origin, base_sha = _init_local_git_repo(tmp_path)
+    if not remote_available:
+        origin.rename(tmp_path / "unavailable.git")
     conn = _init_reconcile_db(repo / ".synlynk" / "state.db")
     conn.execute(
         "INSERT INTO stories (story_id, title, status, readiness) "
@@ -891,6 +907,13 @@ def test_collect_confirmed_failed_with_dead_pid_and_clean_branch(tmp_path, monke
     evidence = collect_story_evidence("story-stranded", conn=conn, repo_root=str(repo))
     decision = classify_story(evidence)
     conn.close()
+
+    if not remote_available:
+        assert evidence.branches[0].remote_exists is None
+        assert evidence.branches[0].error == "remote_branch_unavailable"
+        assert decision.classification == CLASS_UNKNOWN
+        assert decision.proposed_status is None
+        return
 
     assert decision.classification == CLASS_FAILED_OR_STRANDED
     assert decision.proposed_status == "ready"
@@ -944,6 +967,7 @@ def test_collect_sorts_evidence_and_decisions_by_stable_identifiers(tmp_path, mo
                     "state": "MERGED",
                     "title": "Sorted evidence",
                     "body": "Closes #109\n- [x] Criterion Z\n- [x] Criterion A",
+                    "covered_criteria": ["Criterion Z", "Criterion A"],
                     "url": "https://github.com/owner/repo/pull/301",
                     "headRefName": "dispatch/codex/job-a",
                     "headRefOid": "bbb",
@@ -1060,6 +1084,10 @@ def test_collect_remote_branch_work_and_open_pr_protect_from_requeue(tmp_path, m
     subprocess.run(["git", "-C", str(repo), "push", "origin", "dispatch/codex/job-remote"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "checkout", "main"], check=True, capture_output=True)
     subprocess.run(["git", "-C", str(repo), "branch", "-D", "dispatch/codex/job-remote"], check=True, capture_output=True)
+    subprocess.run(
+        ["git", "-C", str(repo), "update-ref", "-d", "refs/remotes/origin/dispatch/codex/job-remote"],
+        check=True, capture_output=True,
+    )
 
     conn = _init_reconcile_db(repo / ".synlynk" / "state.db")
     conn.execute(
@@ -1103,10 +1131,12 @@ def test_collect_remote_branch_work_and_open_pr_protect_from_requeue(tmp_path, m
 
     monkeypatch.setattr("synlynk.story_reconcile._gh_runner", fake_gh)
 
-    remote_decision = classify_story(collect_story_evidence("story-remote", conn=conn, repo_root=str(repo)))
+    remote_evidence = collect_story_evidence("story-remote", conn=conn, repo_root=str(repo))
+    remote_decision = classify_story(remote_evidence)
     open_decision = classify_story(collect_story_evidence("story-openpr", conn=conn, repo_root=str(repo)))
     conn.close()
 
+    assert remote_evidence.branches[0].remote_exists is True
     assert remote_decision.classification == CLASS_UNKNOWN
     assert remote_decision.proposed_status is None
     assert remote_decision.reason_code == "recoverable_branch_work"
