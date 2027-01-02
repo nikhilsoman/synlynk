@@ -240,6 +240,61 @@ def test_restore_reapplies_large_page_wal_snapshot(tmp_path):
         assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 2
 
 
+def test_restore_large_page_wal_snapshot_over_closed_wal_target(tmp_path):
+    target = _make_target(tmp_path)
+    db = target / ".synlynk" / "state.db"
+    _make_8k_wal_db(db)
+    backup_dir = tmp_path / "backups"
+    create_backup(target, backup_dir)
+
+    # Recreate target as a 4096-byte-page WAL database and close its only connection.
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA page_size=4096")
+        conn.execute("VACUUM")
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 4096
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("DELETE FROM stories")
+        conn.commit()
+
+    restore_backup(backup_dir, target, apply=True)
+
+    with closing(
+        sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True)
+    ) as conn:
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 8192
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        rows = conn.execute(
+            "SELECT story_id, title FROM stories ORDER BY story_id"
+        ).fetchall()
+        assert rows == [("s-0", "story 0"), ("s-1", "story 1")]
+
+
+def test_restore_large_page_wal_snapshot_refuses_open_wal_target(tmp_path):
+    target = _make_target(tmp_path)
+    db = target / ".synlynk" / "state.db"
+    _make_8k_wal_db(db)
+    backup_dir = tmp_path / "backups"
+    create_backup(target, backup_dir)
+
+    config = target / ".synlynk" / "config.json"
+    config.write_text("{}\n", encoding="utf-8")
+
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("PRAGMA page_size=4096")
+        conn.execute("VACUUM")
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        conn.execute("DELETE FROM stories")
+        conn.commit()
+        with pytest.raises(sqlite3.OperationalError, match="locked"):
+            restore_backup(backup_dir, target, apply=True)
+        assert conn.execute("PRAGMA page_size").fetchone()[0] == 4096
+        assert conn.execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+        assert conn.execute("SELECT COUNT(*) FROM stories").fetchone()[0] == 0
+    assert config.read_text(encoding="utf-8") == "{}\n"
+
+
 def test_inventory_quiescent_wal_writes_nothing(tmp_path):
     target = _make_target(tmp_path)
     db = target / ".synlynk" / "state.db"

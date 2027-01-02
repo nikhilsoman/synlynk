@@ -379,9 +379,16 @@ def restore_backup(
                         mode = src_conn.execute("PRAGMA journal_mode").fetchone()[0]
                     if mode not in {"delete", "wal", "truncate", "persist", "memory", "off"}:
                         raise ValueError(f"unsupported SQLite journal mode: {mode}")
-                    # Copy before enabling WAL: setting the journal mode first
-                    # pins the destination page size, which breaks restores
-                    # from snapshots with a different page size.
+                    # Copy while the destination is in DELETE mode: SQLite
+                    # pins the page size of an already-WAL destination and
+                    # raises OperationalError on backup() when page sizes differ.
+                    if (
+                        dst_conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0]
+                        != "delete"
+                    ):
+                        raise sqlite3.OperationalError(
+                            f"could not switch {dest} to DELETE journal mode before restore"
+                        )
                     src_conn.backup(dst_conn)
                     dst_conn.commit()
                     actual_mode = dst_conn.execute(
