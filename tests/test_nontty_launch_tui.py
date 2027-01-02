@@ -98,6 +98,8 @@ def test_launch_reads_key_when_terminal_raw_mode_is_unavailable(monkeypatch):
 
 def test_cmd_launch_ftue_returns_false_on_eof_mid_session(monkeypatch):
     dispatched = []
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(synlynk, "_select_launch_tasks", lambda scan: [{"id": "t1", "agent": "codex", "cycle": "build", "title": "T1", "description": "D1"}])
     monkeypatch.setattr(synlynk, "_returning_launch_summary", lambda scan: None)
     monkeypatch.setattr(synlynk, "resolve_fleet", lambda: {"codex": {"availability": "installed"}})
@@ -111,6 +113,27 @@ def test_cmd_launch_ftue_returns_false_on_eof_mid_session(monkeypatch):
     monkeypatch.setattr(wizard, "_launch_screen_preview", lambda task, scan: (_ for _ in ()).throw(EOFError()))
     assert wizard.cmd_launch_ftue(workspace={"workspace_name": "ws"}) is False
     assert dispatched == []
+
+
+def test_cmd_launch_ftue_direct_nontty_skips_workspace_scan_and_returns_false(monkeypatch, capsys):
+    scans = []
+    dispatched = []
+
+    def scan_workspace(**options):
+        scans.append(options)
+        return {"workspace_name": "test"}
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO())
+    monkeypatch.setattr(synlynk, "run_workspace_scan", scan_workspace)
+    monkeypatch.setattr(synlynk, "dispatch_agent", lambda **kw: dispatched.append(kw))
+
+    assert wizard.cmd_launch_ftue() is False
+    assert scans == []
+    assert dispatched == []
+    err = capsys.readouterr().err.lower()
+    assert "terminal" in err
+    assert "dry-run" in err
+    assert "dispatch" in err
 
 
 def test_tui_needs_a_terminal_and_exits_nonzero():

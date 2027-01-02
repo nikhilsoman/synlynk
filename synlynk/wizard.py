@@ -224,6 +224,18 @@ def guard_dirty_worktree(repo_dir: str = ".", backup_dir: str = None) -> Optiona
     return BackupResult(tar_path, stash_created=stash_created, dirty=True)
 
 
+def _require_launch_tty() -> bool:
+    """Return True when stdin and stdout are TTYs; otherwise print plain-shell guidance to stderr."""
+    if getattr(sys.stdin, "isatty", lambda: False)() and getattr(sys.stdout, "isatty", lambda: False)():
+        return True
+    print(
+        'synlynk launch needs an interactive terminal. '
+        'Run `synlynk launch --dry-run` or `synlynk dispatch auto --task "..." --dry-run` in a plain shell.',
+        file=sys.stderr,
+    )
+    return False
+
+
 def cmd_launch_ftue(
     dry_run: bool = False,
     list_mode: bool = False,
@@ -244,6 +256,9 @@ def cmd_launch_ftue(
             print(f"  {marker} {t['id']:<24}  {t['cycle']:<8}  {t['agent']:<8}  {cond_str}")
         print()
         return True
+
+    if not dry_run and not _require_launch_tty():
+        return False
 
     if workspace is None:
         try:

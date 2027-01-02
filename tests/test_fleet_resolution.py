@@ -60,6 +60,8 @@ def test_first_run_commands_agree_on_shared_path(monkeypatch, tmp_path, capsys):
         return {"id": "test-job"}
 
     monkeypatch.setattr(synlynk, "dispatch_agent", dispatch)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
     for agent, expected in (("codex", True), ("claude", False)):
         monkeypatch.setattr(wizard, "_launch_screen_tasks", lambda tasks, scan: {"agent": agent})
         assert wizard.cmd_launch_ftue(workspace={}) is expected

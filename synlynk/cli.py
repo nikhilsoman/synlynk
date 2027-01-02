@@ -4246,12 +4246,9 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "open":
         cmd_launch(args.agent, story_id=getattr(args, "story_id", None))
     elif args.command == "launch":
-        if not (args.dry_run or args.list_mode) and not (sys.stdin.isatty() and sys.stdout.isatty()):
-            print(
-                'synlynk launch needs an interactive terminal. '
-                'Run `synlynk launch --dry-run` or `synlynk dispatch auto --task "..." --dry-run` in a plain shell.',
-                file=sys.stderr,
-            )
+        from synlynk.wizard import _require_launch_tty
+
+        if not (args.dry_run or args.list_mode) and not _require_launch_tty():
             return 1
         cmd_launch_ftue(
             dry_run=getattr(args, "dry_run", False),
