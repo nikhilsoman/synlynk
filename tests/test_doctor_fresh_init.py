@@ -199,6 +199,7 @@ def _configure_host_prerequisites(tmp_path, monkeypatch, graphify_bin_dir):
     """
     from synlynk import doctor, session_hooks
 
+    synlynk._update_config({"workgroup_agents": ["claude"]})
     home = tmp_path / "home"
     claude_dir = home / ".claude"
     claude_dir.mkdir(parents=True, exist_ok=True)
@@ -301,6 +302,7 @@ def test_plain_doctor_on_fresh_workspace_without_optional_tools(tmp_path, monkey
     from synlynk import doctor
 
     _fresh_init(tmp_path, monkeypatch)
+    synlynk._update_config({"workgroup_agents": ["claude"]})
     monkeypatch.setattr(doctor, "_CLAUDE_SETTINGS_PATH", tmp_path / "missing-settings.json")
     monkeypatch.setattr("synlynk.tool_installer.is_tool_available", lambda name: False)
     checks = [
