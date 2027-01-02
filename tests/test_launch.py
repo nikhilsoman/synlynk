@@ -191,6 +191,8 @@ def test_cmd_launch_uses_pkg_summary_and_picker_renders_welcome_card_after_clear
                "next_template": {"title": "Architecture review"}}
     monkeypatch.setattr(wizard, "_wiz_clear", lambda: None)
     monkeypatch.setattr(wizard, "_wiz_read_key", lambda: "q")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys.stdout, "isatty", lambda: True)
     monkeypatch.setattr(wizard, "_pkg", lambda name: {
         "run_workspace_scan": lambda **kwargs: {"workspace_name": "demo", "repos": [], "harnesses": []},
         "_select_launch_tasks": lambda scan: [],

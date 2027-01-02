@@ -1602,6 +1602,8 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
     dispatch_parser.add_argument("--static-baseline", action="store_true", dest="static_baseline",
         help="Bypass learned capability-score routing for this dispatch — use the "
              "deterministic static baseline pick instead (Phase 2, #914-adjacent)")
+    dispatch_parser.add_argument("--pass-env", action="append", default=[], metavar="NAME",
+                                 help="Pass an allowlisted environment variable to this job only (repeatable)")
     dispatch_parser.add_argument("--requires-gh-write", action="store_true", dest="requires_gh_write",
         help="Task needs gh write (PR review/merge/comment). Requires a role GitHub App token "
              "(synlynk identity init --role); fails closed if none (#569). "
@@ -3793,6 +3795,7 @@ def _dispatch_command(argv=None) -> None:
         known_agents = sorted(HARNESS_CAPABILITY_BASELINES)
         requested_harness = args.agent
         dispatch_model = args.model
+        pass_env = getattr(args, "pass_env", ())
         try:
             resolved_agent_id = None
             if getattr(args, "as_agent", None):
@@ -3801,9 +3804,11 @@ def _dispatch_command(argv=None) -> None:
             from synlynk.dispatch import (
                 _infer_dispatch_defaults,
                 _infer_task_type,
+                _resolve_pass_env,
                 _task_opens_pr,
                 _task_requires_gh_write,
             )
+            _resolve_pass_env(pass_env, task=args.task)
             defaults = _infer_dispatch_defaults(
                 args.task,
                 story_id=getattr(args, "story_id", None),
@@ -3908,7 +3913,23 @@ def _dispatch_command(argv=None) -> None:
                 if args.story_id is not None and (
                     not args.create_story or args.story_id.startswith("gh:#")
                 ):
-                    validate_explicit_story_id(args.story_id)
+                    from synlynk.dispatch import _open_read_only_db
+
+                    dry_db = None
+                    should_close = False
+                    try:
+                        dry_db, should_close = _open_read_only_db()
+                    except Exception:
+                        import sqlite3 as _sqlite3
+
+                        dry_db = _sqlite3.connect(":memory:")
+                        dry_db.execute("CREATE TABLE stories (story_id TEXT PRIMARY KEY)")
+                        should_close = True
+                    try:
+                        validate_explicit_story_id(args.story_id, db_conn=dry_db)
+                    finally:
+                        if should_close and dry_db is not None:
+                            dry_db.close()
 
                 context_mode = getattr(args, "context_mode", "task")
                 preview = _render_dispatch_preview(
@@ -3939,11 +3960,16 @@ def _dispatch_command(argv=None) -> None:
                 requires_gh_write = preview["requires_gh_write"]
                 print(f"capabilities: requires_gh_write={'true' if requires_gh_write else 'false'}")
                 print(f"capabilities: gh_write_target_kind={_resolved_gh_write_target_kind}")
+                if preview.get("governed_prerequisite") == "required":
+                    print("governance:   GOVERNS requires --story <id> before live execution (off in --dry-run)")
+                elif getattr(args, "story_id", None):
+                    print(f"governance:   GOVERNS satisfied by --story {args.story_id}")
                 print()
                 print("(dry run — no job, worktree, or cost entry created)")
                 return
 
             job = dispatch_agent(args.agent or known_agents[0], args.task, story_id=args.story_id,
+                                 **({"pass_env": pass_env} if pass_env else {}),
                                  create_story=args.create_story,
                                  agent_id=resolved_agent_id,
                                  force_agent=(
@@ -4226,8 +4252,10 @@ def _dispatch_command(argv=None) -> None:
     elif args.command == "open":
         cmd_launch(args.agent, story_id=getattr(args, "story_id", None))
     elif args.command == "launch":
-        if not (args.dry_run or args.list_mode) and not sys.stdin.isatty():
-            return 0
+        from synlynk.wizard import _require_launch_tty
+
+        if not (args.dry_run or args.list_mode) and not _require_launch_tty():
+            return 1
         cmd_launch_ftue(
             dry_run=getattr(args, "dry_run", False),
             list_mode=getattr(args, "list_mode", False),
@@ -5646,26 +5674,37 @@ def run_with_recorder(argv=None) -> int:
     finally:
         if stderr_capture.first_line:
             error = stderr_capture.first_line
-        try:
-            from synlynk import flight_recorder
+        if not (selected_command == "dispatch" and "--dry-run" in cli_tokens):
+            try:
+                from synlynk import flight_recorder
 
-            flight_recorder.record(
-                os.getcwd(),
-                command=selected_command or "",
-                flags=cli_tokens,
-                exit_code=exit_code,
-                duration=time.monotonic() - started,
-                error=error,
-            )
-        except Exception:
-            pass
+                flight_recorder.record(
+                    os.getcwd(),
+                    command=selected_command or "",
+                    flags=cli_tokens,
+                    exit_code=exit_code,
+                    duration=time.monotonic() - started,
+                    error=error,
+                )
+            except Exception:
+                pass
         usage_mistake = exit_code == 2 and (
             error.startswith("usage:")
             or "invalid choice" in error
             or "unrecognized arguments" in error
         )
         benign_empty = stdout_capture.first_line == "no captured session"
-        if exit_code != 0 and not usage_mistake and not benign_empty and not prerequisite_failure:
+        non_tty_prerequisite = (
+            selected_command == "launch"
+            and error.startswith("synlynk launch needs an interactive terminal.")
+        )
+        if (
+            exit_code != 0
+            and not usage_mistake
+            and not benign_empty
+            and not prerequisite_failure
+            and not non_tty_prerequisite
+        ):
             from synlynk.report_cmd import report_hint
 
             print(report_hint(), file=sys.stderr)

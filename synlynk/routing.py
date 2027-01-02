@@ -224,26 +224,27 @@ class LiveQueryRouter:
         ).fetchone()
         cursor = row[0] if row else 0
         picked = eligible_harnesses[cursor % len(eligible_harnesses)]
-        spend = self._exploration_spend(conn, picked, task_type)
-        state_cols = {row[1] for row in conn.execute("PRAGMA table_info(routing_rotation_state)")}
-        if "exploration_spend_usd" in state_cols:
-            conn.execute(
-                "INSERT INTO routing_rotation_state "
-                "(task_type, cursor, exploration_spend_usd, updated_at) "
-                "VALUES (?, ?, ?, datetime('now')) "
-                "ON CONFLICT(task_type) DO UPDATE SET cursor=excluded.cursor, "
-                "exploration_spend_usd=excluded.exploration_spend_usd, "
-                "updated_at=excluded.updated_at",
-                (task_type, cursor + 1, spend),
-            )
-        else:
-            conn.execute(
-                "INSERT INTO routing_rotation_state (task_type, cursor, updated_at) "
-                "VALUES (?, ?, datetime('now')) "
-                "ON CONFLICT(task_type) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at",
-                (task_type, cursor + 1),
-            )
-        conn.commit()
+        if getattr(self, "_persist_rotation", True):
+            spend = self._exploration_spend(conn, picked, task_type)
+            state_cols = {row[1] for row in conn.execute("PRAGMA table_info(routing_rotation_state)")}
+            if "exploration_spend_usd" in state_cols:
+                conn.execute(
+                    "INSERT INTO routing_rotation_state "
+                    "(task_type, cursor, exploration_spend_usd, updated_at) "
+                    "VALUES (?, ?, ?, datetime('now')) "
+                    "ON CONFLICT(task_type) DO UPDATE SET cursor=excluded.cursor, "
+                    "exploration_spend_usd=excluded.exploration_spend_usd, "
+                    "updated_at=excluded.updated_at",
+                    (task_type, cursor + 1, spend),
+                )
+            else:
+                conn.execute(
+                    "INSERT INTO routing_rotation_state (task_type, cursor, updated_at) "
+                    "VALUES (?, ?, datetime('now')) "
+                    "ON CONFLICT(task_type) DO UPDATE SET cursor=excluded.cursor, updated_at=excluded.updated_at",
+                    (task_type, cursor + 1),
+                )
+            conn.commit()
         return picked
 
     @staticmethod
