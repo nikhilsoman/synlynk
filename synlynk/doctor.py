@@ -2372,12 +2372,13 @@ def cmd_doctor(args=None, checks: _List = None) -> int:
         config = _pkg("load_config")()
         fleet = _pkg("resolve_fleet")(config)
         configured = _configured_harnesses(config)
-        agents = [
-            name for name, entry in fleet.items()
-            if name in configured and entry["availability"] != "unavailable"
-        ]
+        if not configured and not os.path.isfile(".synlynk/workspace.json"):
+            # Legacy workspaces without a fleet selection use the default baselines.
+            configured = set(baselines)
+        agents = [name for name in baselines if name in configured]
         missing = sorted(
-            name for name, entry in fleet.items() if entry["availability"] == "unavailable"
+            name for name, entry in fleet.items()
+            if name not in configured and entry["availability"] == "unavailable"
         )
         if missing:
             print(f"  ⚠  Harnesses unavailable; checks skipped: {', '.join(missing)}")
