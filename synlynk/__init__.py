@@ -21,10 +21,14 @@ from synlynk._constants import (
 __version__ = VERSION
 
 _IS_TESTING = "pytest" in sys.modules or any("pytest" in str(arg) for arg in sys.argv)
+_ORIGINAL_ARGS = getattr(sys, "orig_argv", ())
 _FAST_CLI = not _IS_TESTING and (
     os.environ.get("SYNLYNK_CLI_ENTRYPOINT") == "1" or (
         os.path.basename(sys.argv[0]) in {"synlynk", "synlynk.py", "cli.py"}
         or (os.path.basename(sys.argv[0]) == "__main__.py" and "synlynk" in str(sys.argv[0]))
+        or (sys.argv[0] == "-m" and any(
+            pair == ("-m", "synlynk") for pair in zip(_ORIGINAL_ARGS, _ORIGINAL_ARGS[1:])
+        ))
     ) or any(flag in sys.argv[1:] for flag in ("-h", "--help", "--version"))
 )
 
@@ -2016,6 +2020,8 @@ def _check_agent_functional(cli: str) -> Optional[str]:
 
     Returns version string (stdout stripped) on success, None otherwise.
     """
+    import subprocess
+
     try:
         result = subprocess.run(
             [cli, "--version"],
@@ -3925,7 +3931,9 @@ def init(force: bool = False, agents: list = None,
             json.dump(config_data, f, indent=2)
 
     _update_config({
-        "workgroup_agents": [a["name"] for a in functional],
+        "workgroup_agents": list(dict.fromkeys(agents)) if agents is not None else [
+            a["name"] for a in functional
+        ],
         "workgroup_invite_email": email or None,
         "industry": industry,
     })

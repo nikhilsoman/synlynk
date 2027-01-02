@@ -14,6 +14,14 @@ def run_fast_command(cli_tokens: list[str]) -> bool | None:
         if any(token not in {"status", "--json"} for token in cli_tokens):
             return None
         import json
+        import subprocess
+
+        repo = subprocess.run(
+            ["git", "rev-parse", "--show-toplevel"], capture_output=True, check=False
+        )
+        if repo.returncode:
+            # Let the regular CLI report its repository prerequisite.
+            return None
 
         package = sys.modules["synlynk"]
         package.json = json

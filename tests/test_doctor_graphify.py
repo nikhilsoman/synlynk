@@ -2,6 +2,8 @@
 
 from types import SimpleNamespace
 
+import pytest
+
 from synlynk import doctor
 from synlynk.doctor import HEALTH_CHECKS, _hc_task_leases_integrity, cmd_doctor
 
@@ -51,7 +53,9 @@ def test_graphify_check_passes_when_version_exits_zero(monkeypatch):
     assert "0.4.0" in check.message
 
 
-def test_graphify_check_fails_when_version_exits_nonzero(monkeypatch):
+@pytest.mark.parametrize("fresh,status", [(False, "fail"), (True, "warn")])
+def test_graphify_check_when_version_exits_nonzero(monkeypatch, fresh, status):
+    monkeypatch.setattr(doctor, "_workspace_is_fresh", lambda: fresh)
     monkeypatch.setattr("synlynk.tool_installer.is_tool_available", lambda name: True)
 
     def fake_run(cmd, capture_output, text, timeout):
@@ -63,7 +67,7 @@ def test_graphify_check_fails_when_version_exits_nonzero(monkeypatch):
 
     monkeypatch.setattr("synlynk.doctor.subprocess.run", fake_run)
     check = _hc_graphify_dependency()
-    assert check.status == "fail"
+    assert check.status == status
     assert "synlynk doctor --fix graphify" in check.fix
 
 

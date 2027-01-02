@@ -190,10 +190,14 @@ def test_status_does_not_open_reconciliation_lock(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("planned", [False, True])
-def test_zero_job_status_leads_with_onboarding(tmp_path, monkeypatch, planned):
+@pytest.mark.parametrize("initialized", [False, True])
+def test_zero_job_status_leads_with_onboarding(tmp_path, monkeypatch, planned, initialized):
     from synlynk.taxonomy import CAPABILITY_INTRODUCTIONS
 
     monkeypatch.chdir(tmp_path)
+    if initialized:
+        (tmp_path / ".synlynk").mkdir()
+        (tmp_path / ".synlynk" / "config.json").write_text("{}")
     with sqlite3.connect(":memory:") as conn:
         _migrate_db(conn)
         if planned:
@@ -210,13 +214,16 @@ def test_zero_job_status_leads_with_onboarding(tmp_path, monkeypatch, planned):
     assert "Goals" in lead
     assert "Stories" in lead
     next_action = next(line for line in lead.splitlines() if line.startswith("Next action:"))
-    action, readme_sequence = next_action.split("README sequence:", 1)
-    assert action.startswith("Next action: `synlynk scan`")
-    assert "`synlynk init --wizard`" not in action
-    assert "`synlynk init --wizard`" in readme_sequence
-    assert "`synlynk scan`" in readme_sequence
-    assert 'synlynk dispatch auto --task "..." --dry-run' in readme_sequence
-    assert "synlynk quickstart" in action
+    if initialized:
+        action, readme_sequence = next_action.split("README sequence:", 1)
+        assert action.startswith("Next action: `synlynk scan`")
+        assert "`synlynk init --wizard`" not in action
+        assert "`synlynk init --wizard`" in readme_sequence
+        assert "`synlynk scan`" in readme_sequence
+        assert 'synlynk dispatch auto --task "..." --dry-run' in readme_sequence
+        assert "synlynk quickstart" in action
+    else:
+        assert next_action == "Next action: run `synlynk init`."
     assert "Capabilities:" in lead
     for cap in CAPABILITY_INTRODUCTIONS:
         assert cap["name"] in lead
