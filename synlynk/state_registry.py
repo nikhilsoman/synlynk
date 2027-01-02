@@ -35,7 +35,7 @@ def _temp_workspace_roots() -> list[Path]:
     return roots
 
 
-def _unsafe_workspace_diagnostic(repo: Path) -> Optional[str]:
+def _unsafe_workspace_diagnostic(repo: Path, *, allow_temp: bool = False) -> Optional[str]:
     """Return one actionable diagnostic line when ``repo`` is excluded from registration."""
     if repo == Path("/"):
         return (
@@ -47,7 +47,7 @@ def _unsafe_workspace_diagnostic(repo: Path) -> Optional[str]:
             f"Registry registration skipped for {repo} (linked git worktree): "
             "linked worktrees share the main repository ledger; run from the main repository checkout to register."
         )
-    if any(repo.is_relative_to(root) for root in _temp_workspace_roots()):
+    if not allow_temp and any(repo.is_relative_to(root) for root in _temp_workspace_roots()):
         return (
             f"Registry registration skipped for {repo} (temporary directory): "
             "move the repository outside temp storage or set SYNLYNK_ALLOW_TEMP_WORKSPACE=1 to register it."
@@ -57,6 +57,10 @@ def _unsafe_workspace_diagnostic(repo: Path) -> Optional[str]:
 
 class StateRegistryError(RuntimeError):
     """Raised when canonical product identity cannot be established safely."""
+
+
+class MissingStateRegistration(StateRegistryError):
+    """An existing state database needs explicit registry enrollment."""
 
 
 def registry_path() -> Path:
@@ -199,7 +203,7 @@ def canonical_path(
             return fallback.expanduser().resolve()
         if not fallback.expanduser().resolve().exists():
             return fallback
-        raise StateRegistryError(f"no canonical registry entry for product {slug!r}")
+        raise MissingStateRegistration(f"no canonical registry entry for product {slug!r}")
     registered = Path(str(entry["canonical_path"])).expanduser().resolve()
     return registered
 
@@ -225,11 +229,12 @@ def ensure_registered_product(
     product_id: Optional[str] = None,
     *,
     repo_path: Optional[Path] = None,
+    allow_temp: bool = False,
 ) -> Optional[dict]:
     """Idempotently register a canonical product path and return its entry."""
     if repo_path is not None and os.environ.get("SYNLYNK_ALLOW_TEMP_WORKSPACE") != "1":
         repo = Path(repo_path).expanduser().resolve()
-        diagnostic = _unsafe_workspace_diagnostic(repo)
+        diagnostic = _unsafe_workspace_diagnostic(repo, allow_temp=allow_temp)
         if diagnostic is not None:
             with _SKIPPED_NOTICE_LOCK:
                 # One diagnostic per process, not per excluded path.
@@ -273,6 +278,22 @@ def ensure_registered_product(
         products[slug] = entry
         _write_unlocked(registry, payload)
         return entry
+
+
+def maybe_register_fresh_init_product(root: Path, slug: str, path: Path) -> None:
+    """Enroll a fresh-init database when this checkout is its canonical repo."""
+    # Enroll only new databases. Existing unregistered ledgers require
+    # explicit recovery, even when this checkout has no workspace config.
+    if (
+        Path.cwd() == root.resolve()
+        and (root / ".git").is_dir()
+        and not path.exists()
+        and registered_canonical_path(slug) is None
+    ):
+        ensure_registered_product(
+            slug, path, product_identity(slug, str(root)),
+            repo_path=root, allow_temp=True,
+        )
 
 
 def update_registered_product(slug: str, **updates: object) -> dict:
