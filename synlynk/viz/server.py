@@ -49,6 +49,97 @@ def capture_vizor_intent(payload: dict, conn=None) -> dict:
         context=(payload or {}).get("context"), conn=conn,
     )
 
+def _pilot_page(view, query, workspace):
+    from html import escape
+    from urllib.parse import urlencode
+
+    from synlynk.hud import CYCLES
+    from synlynk.viz import data
+
+    def cell(value):
+        return "&mdash;" if value is None else escape(str(value))
+
+    def link(field, value):
+        if value is None:
+            return cell(value)
+        return f'<a href="jobs.html?{urlencode({field: value})}">{cell(value)}</a>'
+
+    def table(title, headers, rows, empty):
+        if not rows:
+            return f"<section><h2>{title}</h2><p>{empty}</p></section>"
+        headings = "".join(f"<th scope='col'>{cell(label)}</th>" for label in headers)
+        body = "".join("<tr>" + "".join(f"<td>{item}</td>" for item in row) + "</tr>" for row in rows)
+        return f"<section><h2>{title}</h2><table><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table></section>"
+
+    if view == "status":
+        title = "Fleet Status &amp; Resident Lanes"
+        fleet = data.status_view(workspace=workspace)
+        attached, total, mode, sentinels, local, stale = fleet.summary
+        metrics = (("Attached", f"{cell(attached)} / {cell(total)}"), ("Dispatch mode", cell(mode)),
+                   ("Active sentinels", cell(sentinels)), ("Local worktrees", cell(local)),
+                   ("Potentially stale", cell(stale)))
+        content = '<dl class="summary">' + "".join(
+            f"<div><dt>{label}</dt><dd>{value}</dd></div>" for label, value in metrics
+        ) + "</dl>"
+        content += table(
+            "Resident Lane Sessions",
+            ("Lane", "Session", "State", "Access Route", "Harness", "Role", "Heartbeat", "Weekly Spend / Cap"),
+            [(link("lane", lane), *map(cell, (session, state, route, harness, role)),
+              f"{age}s ago" if age is not None else cell(None), f"{cell(spend)} / {cell(cap)}")
+             for lane, session, state, route, harness, role, age, spend, cap in fleet.sessions],
+            "No resident sessions from lane_registry and sessions. Start a resident session with "
+            "<code>synlynk lane run</code> when lane support is available.",
+        )
+        content += table(
+            "Harnesses &amp; GOVERNS Cycle Capability",
+            ("Harness", "Availability", "Tier", "Version", "Attach 24h", "Complete 24h", "Adherence",
+             *(cycle.title() for cycle in CYCLES)),
+            [(link("harness", row[0]), *map(cell, row[1:])) for row in fleet.harnesses],
+            "No harness data from <code>synlynk status --json</code>. "
+            "Run <code>synlynk status --json</code> to check fleet status.",
+        )
+    else:
+        title = "Jobs &amp; Lane Execution"
+        fields = ("lane", "harness", "agent", "status")
+        filters = {name: query.get(name, [""])[0] for name in fields}
+        jobs = data.jobs_view(**filters, workspace=workspace)
+        content = '<form method="get">' + "".join(
+            f'<label>{name.title()} <input name="{name}" value="{cell(data._pilot_label(value) or "")}"></label>'
+            for name, value in filters.items()
+        ) + '<button>Filter</button> <a href="jobs.html">Clear</a></form>'
+        content += table(
+            "Recent Dispatch &amp; Lane Jobs",
+            ("Job ID", "Status", "Lane / Session", "Harness / Role", "Agent", "Type / Purpose",
+             "Story", "Enqueued → Completed", "Exit", "Handoffs"),
+            [(cell(job), link("status", status), f'{link("lane", lane)}<br>{cell(session)}',
+              f'{link("harness", harness)} / {cell(role)}', link("agent", agent),
+              f"{cell(kind)} / {cell(purpose)}", cell(story),
+              f"{cell(enqueued)} → {cell(completed)}", cell(exit_code), cell(handoffs))
+             for job, status, lane, session, harness, role, agent, kind, purpose, story,
+             enqueued, completed, exit_code, handoffs in jobs.rows],
+            "No jobs match these filters." if jobs.has_jobs else
+            "No jobs in daemon_jobs. Queue a job with <code>synlynk dispatch</code>.",
+        )
+    return f"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{title} · Vizor</title>
+<style>
+body {{ margin:0;background:#f6f8fa;color:#1f2328;font:14px/1.5 system-ui,sans-serif }}
+nav,section,form,dl div {{ background:white;border:1px solid #d8dee4;padding:1rem }}
+nav {{ display:flex;gap:1.5rem }}
+main {{ max-width:1440px;margin:auto;padding:1.5rem }}
+a {{ color:#087462 }} section,dl div,form {{ border-radius:8px }}
+section {{ margin:1rem 0;overflow:auto }} h2 {{ margin-top:0;font-size:1rem }}
+.summary,form {{ display:flex;gap:1rem;flex-wrap:wrap }} dd {{ margin:0;font-size:1.35rem }}
+table {{ width:100%;border-collapse:collapse;text-align:left }}
+th,td {{ padding:.6rem;border-bottom:1px solid #eaeef2;white-space:nowrap }}
+th {{ background:#f1f5f9 }}
+</style>
+<nav aria-label="Vizor"><strong>synlynk Vizor</strong>
+<a href="status.html">Status</a><a href="jobs.html">Jobs</a></nav>
+<main><h1>{title}</h1>{content}</main></html>"""
+
+
 class VizorHandler(http.server.SimpleHTTPRequestHandler):
     """Serves viz-cache/ and handles Vizor POST routes."""
 
@@ -130,6 +221,25 @@ class VizorHandler(http.server.SimpleHTTPRequestHandler):
 
         parsed = urlparse(self.path)
         path = parsed.path
+
+        pilot = re.fullmatch(r"/(?:(?:w/)?([a-zA-Z0-9_-]+)/)?(status|jobs)\.html", path)
+        if pilot:
+            slug, view = pilot.groups()
+            workspace = None
+            if slug:
+                from synlynk.vizor_daemon import resolve_workspace_context
+
+                workspace = resolve_workspace_context(slug)
+                if workspace is None:
+                    self.send_error(404, "Workspace unavailable")
+                    return
+            html = _pilot_page(view, parse_qs(parsed.query), workspace)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(html.encode("utf-8"))
+            return
 
         release_scope = re.fullmatch(r"/(?:w/)?([^/]+)/api/release_studio", path)
         if path == "/api/release_studio" or release_scope:
