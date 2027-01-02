@@ -606,6 +606,14 @@ def build_parser(selected_command=None) -> argparse.ArgumentParser:
         "--yes", action="store_true", dest="yes",
         help="With --all, apply the upgrade plan (default is dry-run)",
     )
+    upgrade_parser.add_argument(
+        "--observe", action="store_true", dest="observe",
+        help="Rung 1 observe-only workspace upgrade report (changes nothing, offline)",
+    )
+    upgrade_parser.add_argument(
+        "--repo", default=".", dest="repo",
+        help="Workspace path for --observe (default: .)",
+    )
 
     uninstall_parser = subparsers.add_parser("uninstall", help="Clean teardown, daemon shutdown, and shim removal")
     uninstall_parser.add_argument("--force", action="store_true", help="Force complete uninstall")
@@ -3502,6 +3510,12 @@ def _dispatch_command(argv=None) -> None:
             sys.exit(0)
         sys.exit(cmd_gh(args.role, gh_args))
     elif args.command == "upgrade":
+        if getattr(args, "observe", False):
+            from synlynk.upgrade_observe import observe_workspace_upgrade
+
+            report = observe_workspace_upgrade(getattr(args, "repo", "."))
+            print(report["report_text"])
+            sys.exit(0)
         if getattr(args, "all_workspaces", False):
             from synlynk.upgrade import upgrade_all
 
