@@ -42,9 +42,139 @@ ALLOWED_FIELDS = (
 _DEFAULT_SALT_PATH = Path.home() / ".synlynk" / "report_salt"
 
 
+_HOME_PATH_RE = re.compile(
+    r"(?:(?<=^)|(?<=[\s'\"(\[:=,])|(?<=file://))/(?:Users|home)/[^/\s'\"\)\]:;,]+"
+)
+_FILE_URL_RE = re.compile(
+    r"file://[^\s'\"<>()\[\];,]*(?:[^\s'\"<>()\[\];,.:!?]|(?<=file://)/)"
+)
+_EMAIL_RE = re.compile(
+    r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b"
+)
+_USER_AT_HOST_RE = re.compile(
+    r"(?i)(\b(?:for|as|from|user|ssh|scp|sftp)\s+)"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9][A-Za-z0-9.-]*"
+)
+_HOST_VALUE_RE = re.compile(
+    r"(?i)\b(host(?:name)?\s*(?:[:=]\s*|\s+))(['\"`]?)"
+    r"(\[[0-9a-f:]+\]|[A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)"
+    r"(\2)"
+)
+_HOST_NON_NAMES = frozenset(
+    {
+        "a",
+        "an",
+        "and",
+        "arch",
+        "architecture",
+        "are",
+        "at",
+        "by",
+        "check",
+        "dir",
+        "directory",
+        "down",
+        "env",
+        "environment",
+        "error",
+        "failed",
+        "file",
+        "for",
+        "from",
+        "in",
+        "is",
+        "key",
+        "keys",
+        "machine",
+        "mismatch",
+        "name",
+        "network",
+        "not",
+        "of",
+        "on",
+        "or",
+        "os",
+        "path",
+        "platform",
+        "port",
+        "resolution",
+        "system",
+        "the",
+        "to",
+        "unavailable",
+        "unknown",
+        "unreachable",
+        "up",
+        "user",
+        "was",
+        "were",
+        "with",
+    }
+)
+
+
+_EXPLICIT_SSH_HOST_CONTEXT_RE = re.compile(
+    r"(?i)\b(?:connect\s+to|could\s+not\s+resolve)\s+$"
+)
+
+
+def _redact_host_label(match: re.Match[str]) -> str:
+    prefix, quote, candidate = match.group(1), match.group(2), match.group(3)
+    if (
+        not quote
+        and "." not in candidate
+        and candidate.lower() in _HOST_NON_NAMES
+        and not _EXPLICIT_SSH_HOST_CONTEXT_RE.search(match.string[: match.start()])
+    ):
+        return match.group(0)
+    return f"{prefix}{quote}[redacted]{quote}"
+
+
 def normalize_path(path: str) -> str:
-    home = os.environ.get("HOME") or str(Path.home())
-    return "~" + path[len(home) :] if home and path.startswith(home) else path
+    if not path:
+        return path
+    candidates: list[str] = []
+    for raw in (os.environ.get("HOME"), str(Path.home())):
+        if not raw:
+            continue
+        cleaned = raw.rstrip("/")
+        if cleaned and cleaned != "/" and cleaned not in candidates:
+            candidates.append(cleaned)
+        try:
+            resolved = str(Path(raw).resolve()).rstrip("/")
+            if resolved and resolved != "/" and resolved not in candidates:
+                candidates.append(resolved)
+        except OSError:
+            pass
+    result = path
+    for home in sorted(candidates, key=len, reverse=True):
+        result = re.sub(
+            re.escape(home) + r"(?=$|[/\\:\s,'\"\)\];])",
+            "~",
+            result,
+        )
+    return _HOME_PATH_RE.sub("~", result)
+
+
+def sanitize_report_text(text: str) -> str:
+    """Normalize local paths and redact secret-like patterns in report text."""
+    if not text:
+        return text
+    from synlynk.logs import _redact_secret_patterns
+    from synlynk.report_scan import find_secrets
+
+    sanitized = _redact_secret_patterns(normalize_path(text))
+    sanitized = _FILE_URL_RE.sub("[redacted]", sanitized)
+    sanitized = _EMAIL_RE.sub("[redacted]", sanitized)
+    sanitized = _USER_AT_HOST_RE.sub(r"\1[redacted]", sanitized)
+    sanitized = _HOST_VALUE_RE.sub(_redact_host_label, sanitized)
+    for _ in range(3):
+        hits = find_secrets(sanitized)
+        if not hits:
+            break
+        for hit in sorted(set(hits), key=len, reverse=True):
+            sanitized = sanitized.replace(hit, "[redacted]")
+    return sanitized
 
 
 def _salt(salt_path: Path) -> bytes:
@@ -201,7 +331,7 @@ def _collect_config_schema(root: Path = Path(".")) -> dict[str, int | str] | str
     for name in ("billing", "config", "workspace"):
         path = config_dir / f"{name}.json"
         if path.is_file():
-            versions[name] = _schema_version(path)
+            versions[name] = _safe(lambda p=path: _schema_version(p))
     return versions or "unavailable"
 
 
@@ -242,6 +372,8 @@ def _collect_db_shape(db_path: Path | str | None = None) -> dict[str, int]:
                 "WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
             )
         ]
+        if user_version == 0 and not table_names:
+            raise ValueError("uninitialized state db")
         row_count = sum(
             int(conn.execute(f"SELECT COUNT(*) FROM {_quote_identifier(name)}").fetchone()[0])
             for name in table_names
@@ -323,20 +455,31 @@ PUBLIC_NOTICE = (
 )
 
 
+def _sanitize_bundle_value(value):
+    if isinstance(value, str):
+        return sanitize_report_text(value)
+    if isinstance(value, list):
+        return [_sanitize_bundle_value(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_bundle_value(v) for k, v in value.items()}
+    return value
+
+
 def render_body(
     bundle: dict[str, object],
     description: str,
     withheld: list[str] | None = None,
 ) -> str:
+    clean_description = sanitize_report_text(description) if description else ""
     lines = [
         "## What happened",
-        description or "(no description)",
+        clean_description or "(no description)",
         "",
         "## Bundle (generated)",
     ]
     for key in ALLOWED_FIELDS:
         if key in bundle and key != "fingerprint":
-            lines.append(f"- {key}: {bundle[key]}")
+            lines.append(f"- {key}: {_sanitize_bundle_value(bundle[key])}")
     lines += ["", f"fingerprint: {bundle['fingerprint']}", ""]
     lines.append(
         "Withheld: "

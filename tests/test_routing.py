@@ -10,8 +10,8 @@ from synlynk.routing import (
 )
 
 
-def _make_db():
-    conn = sqlite3.connect(":memory:")
+def _make_db(db_path: str = ":memory:"):
+    conn = sqlite3.connect(db_path)
     conn.execute("""
         CREATE TABLE capability_ratings (
             story_id TEXT, agent TEXT, discipline TEXT, task_type TEXT, signal_source TEXT,
@@ -407,3 +407,33 @@ def test_score_components_filters_by_task_type_not_discipline():
     # grok had only discipline='implement' (task_type=NULL), so its missing stats impute to codex's median.
     assert components["raw"]["rework"] == {"codex": 1.0, "grok": 1.0}
     assert components["success_ratio"] == {"codex": 1.0, "grok": 1.0}
+
+
+def test_round_robin_persists_cursor_raises_on_readonly_db_in_live_mode(tmp_path):
+    db_file = tmp_path / "routing.db"
+    rw_conn = _make_db(str(db_file))
+    rw_conn.commit()
+    rw_conn.close()
+
+    ro_conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            LiveQueryRouter().select(["codex", "grok"], "implement", ro_conn)
+    finally:
+        ro_conn.close()
+
+
+def test_round_robin_skips_write_on_readonly_db_when_persist_rotation_disabled(tmp_path):
+    db_file = tmp_path / "routing.db"
+    rw_conn = _make_db(str(db_file))
+    rw_conn.commit()
+    rw_conn.close()
+
+    ro_conn = sqlite3.connect(f"file:{db_file}?mode=ro", uri=True)
+    try:
+        router = LiveQueryRouter()
+        router._persist_rotation = False
+        assert router.select(["codex", "grok"], "implement", ro_conn) == "codex"
+        assert ro_conn.execute("SELECT COUNT(*) FROM routing_rotation_state").fetchone()[0] == 0
+    finally:
+        ro_conn.close()

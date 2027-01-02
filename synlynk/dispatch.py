@@ -3,6 +3,7 @@
 import hashlib
 import glob
 import hmac
+import inspect
 import json
 import logging
 import math
@@ -28,6 +29,7 @@ from synlynk.providers import HarnessEnvResolution, resolve_gateway_profile
 
 from synlynk import _constants as _synlynk_constants
 from synlynk._constants import (
+    DISPATCH_PASS_ENV_ALLOWLIST,
     GH_WRITE_HARNESS_PRIORITY as _GH_WRITE_HARNESS_PRIORITY,
     HARNESS_CAPABILITY_BASELINES,
     _CODEX_NETWORK_PERMISSION,
@@ -638,6 +640,8 @@ def _resolve_dispatch_agent(
     if len(eligible) > 1:
         from synlynk.routing import LiveQueryRouter, SUB_FLOOR_GUARDED_TASK_TYPES
         router = LiveQueryRouter()
+        if not review_fallback_enabled:
+            router._persist_rotation = False
         fallback = router.select(eligible, task_type, db)
         if (
             router.last_selection.get("sub_floor")
@@ -657,7 +661,7 @@ def _resolve_dispatch_agent(
 
     def _return_resolved(target: str) -> str:
         """Log the harness dispatch actually returns, never a rejected attempt."""
-        if len(eligible) > 1:
+        if len(eligible) > 1 and review_fallback_enabled:
             try:
                 from synlynk.target_selector import record_observe_decision
 
@@ -668,6 +672,10 @@ def _resolve_dispatch_agent(
                 )
         return target
 
+    def _record_fallback(message: str, *, actual: str) -> None:
+        if review_fallback_enabled:
+            _log_routing_fallback(message, requested="local", actual=actual)
+
     # Preserve established auto-routing for callers that have not explicitly
     # opted a task into the graduated pilot. The Local Pilot is an additive,
     # narrow cohort; it must not redefine the legacy `auto` contract.
@@ -676,7 +684,7 @@ def _resolve_dispatch_agent(
         if not _preflight_local_silent():
             message = f"Routing to: {fallback} (local oMLX unreachable)"
             print(message)
-            _log_routing_fallback(message, requested="local", actual=fallback)
+            _record_fallback(message, actual=fallback)
             return _return_resolved(fallback)
         score = _get_local_capability_score(task_type, db)
         if score >= threshold:
@@ -687,7 +695,7 @@ def _resolve_dispatch_agent(
             f"< threshold {threshold:.2f})"
         )
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
 
     from synlynk.local_pilot import (
@@ -726,12 +734,12 @@ def _resolve_dispatch_agent(
     except Exception as exc:
         message = f"Routing to: {fallback} (local pilot: rebaseline ledger unavailable: {exc})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if not decision.route_local:
         message = f"Routing to: {fallback} (local pilot: {decision.reason})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     try:
         from synlynk.local_agent import resolve_effective_local_model
@@ -747,12 +755,12 @@ def _resolve_dispatch_agent(
         # route, not a host-side local attempt.
         message = f"Routing to: {fallback} (local model preflight failed: {exc})"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if model_resolution["effective_model"] not in runtime["qualified_models"]:
         message = f"Routing to: {fallback} (resolved local model is not pilot-qualified)"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     if not active_resume_authorization_matches_runtime(
         db,
@@ -762,7 +770,7 @@ def _resolve_dispatch_agent(
     ):
         message = f"Routing to: {fallback} (local pilot: active resume authorization required)"
         print(message)
-        _log_routing_fallback(message, requested="local", actual=fallback)
+        _record_fallback(message, actual=fallback)
         return _return_resolved(fallback)
     score = _get_local_capability_score(task_type, db)
     _pending_local_pilot_receipt = _seal_local_pilot_receipt({
@@ -1959,6 +1967,21 @@ def _isolated_gh_config_dir(kind: str = "dispatch") -> str:
     return path
 
 
+def _resolve_pass_env(names, *, task: str = "") -> dict[str, str]:
+    values = {}
+    for name in names:
+        if name not in DISPATCH_PASS_ENV_ALLOWLIST:
+            allowed = ", ".join(sorted(DISPATCH_PASS_ENV_ALLOWLIST))
+            raise ValueError(f"--pass-env name not allowlisted. Allowed names: {allowed}")
+        value = os.environ.get(name)
+        if not value:
+            raise ValueError(f"--pass-env {name} is not set or is empty")
+        if value in (task or ""):
+            raise ValueError("--pass-env credentials must be supplied through the environment only")
+        values[name] = value
+    return values
+
+
 def _build_subprocess_env(
     agent: str,
     overrides: dict,
@@ -1966,6 +1989,7 @@ def _build_subprocess_env(
     story_id: str,
     agent_role: str = None,
     worktree_path: str = None,
+    pass_env: tuple[str, ...] = (),
 ) -> Tuple[dict, tempfile.TemporaryDirectory]:
     """Build a minimal, allowlisted environment for a dispatched subprocess.
 
@@ -1980,6 +2004,7 @@ def _build_subprocess_env(
     - Token missing → **fail closed** (raise RuntimeError) unless
       SYNLYNK_GH_WRITE_ALLOW_HOST_AUTH is truthy.
     """
+    explicit_env = _resolve_pass_env(pass_env)
     baseline = HARNESS_CAPABILITY_BASELINES.get(agent, {})
     allowed = set(_ENV_ALLOWLIST_BASE) | set(baseline.get("env_passthrough", []))
     proc_env = {k: v for k, v in os.environ.items() if k in allowed}
@@ -2051,6 +2076,7 @@ def _build_subprocess_env(
     )
     if pythonpath:
         proc_env["PYTHONPATH"] = pythonpath
+    proc_env.update(explicit_env)
     return proc_env, shim_dir
 
 
@@ -2634,7 +2660,7 @@ def _render_dispatch_preview(agent: str, task: str, context_mode: str,
     agent = resolve_dispatch_harness(
         agent, agent_id=agent_id, story_id=story_id,
         force_agent=force_agent, requires_gh_write=requires_gh_write,
-        static_baseline=static_baseline,
+        static_baseline=static_baseline, read_only=True,
     )
     task_sha256 = hashlib.sha256(task.encode("utf-8")).hexdigest()
     context_digest = None
@@ -2658,6 +2684,7 @@ def _render_dispatch_preview(agent: str, task: str, context_mode: str,
         "context_digest": context_digest,
         "context_bytes": context_bytes,
         "requires_gh_write": requires_gh_write,
+        "governed_prerequisite": "present" if story_id else "required",
     }
 
 
@@ -5245,14 +5272,37 @@ def _story_routing_capabilities(task, task_type, requires, requires_gh_write):
     )
 
 
-def _call_best_agent(best_agent, story_id, required_capabilities):
-    """Call the story router, tolerating test doubles that take only story_id."""
+def _call_best_agent(
+    best_agent, story_id, required_capabilities, *, read_only: bool = False
+):
+    """Call the story router, tolerating test doubles with narrower signatures."""
+    kwargs = {}
     if required_capabilities:
-        try:
-            return best_agent(story_id, required_capabilities=required_capabilities)
-        except TypeError:
-            return best_agent(story_id)
-    return best_agent(story_id)
+        kwargs["required_capabilities"] = required_capabilities
+    if read_only:
+        kwargs["read_only"] = True
+    if not kwargs:
+        return best_agent(story_id)
+    try:
+        sig = inspect.signature(best_agent)
+        accepts_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        if not accepts_varkw:
+            kwargs = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    except (TypeError, ValueError):
+        pass
+    return best_agent(story_id, **kwargs)
+
+
+def _open_read_only_db():
+    """Open state.db read-only, returning ``(conn, should_close)``."""
+    from synlynk import _get_db
+
+    try:
+        return _get_db(read_only=True), True
+    except TypeError:
+        return _get_db(), False
 
 
 def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = None,
@@ -5260,7 +5310,8 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
                               static_baseline: bool = False, task_domain: str = None,
                               criticality: float = 1.0, lambda_: float = 1.0,
                               task: str = None, task_type: str = None,
-                              requires: list = None, grants: list = None, revokes: list = None) -> str:
+                              requires: list = None, grants: list = None, revokes: list = None,
+                              read_only: bool = False) -> str:
     """Resolve which harness a dispatch will actually run on.
 
     Side-effect-free (no subprocess spawn, no DB write) so both the live
@@ -5308,23 +5359,28 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     picked = None
     if task_domain and not static_baseline:
         try:
-            from synlynk import _get_db
-            conn = _get_db()
-            has_evidence = conn.execute(
-                "SELECT 1 FROM capability_ledger WHERE task_domain=? LIMIT 1", (task_domain,)
-            ).fetchone()
-            if has_evidence:
-                from synlynk._constants import CORE_FLEET
-                candidates = [name for name in baselines_map if name in CORE_FLEET]
-                choice = route_expected_value(candidates, task_domain, criticality,
-                                               conn=conn, lambda_=lambda_)
-                picked = choice["harness"] if choice else None
+            conn, should_close = _open_read_only_db()
+            try:
+                has_evidence = conn.execute(
+                    "SELECT 1 FROM capability_ledger WHERE task_domain=? LIMIT 1", (task_domain,)
+                ).fetchone()
+                if has_evidence:
+                    from synlynk._constants import CORE_FLEET
+                    candidates = [name for name in baselines_map if name in CORE_FLEET]
+                    choice = route_expected_value(candidates, task_domain, criticality,
+                                                   conn=conn, lambda_=lambda_)
+                    picked = choice["harness"] if choice else None
+            finally:
+                if should_close:
+                    conn.close()
         except Exception:
             picked = None
     if story_id and not static_baseline and picked is None:
         best_agent = _pkg("_best_agent_for_story")
         if best_agent:
-            best = _call_best_agent(best_agent, story_id, required_capabilities)
+            best = _call_best_agent(
+                best_agent, story_id, required_capabilities, read_only=read_only
+            )
             if best and best in baselines_map:
                 picked = best
     if picked is None and resolved_agent_role and not static_baseline:
@@ -5333,7 +5389,9 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
         synthetic_story_id = _role_dispatch_story_id(resolved_agent_role)
         best_agent = _pkg("_best_agent_for_story")
         if best_agent:
-            best = _call_best_agent(best_agent, synthetic_story_id, required_capabilities)
+            best = _call_best_agent(
+                best_agent, synthetic_story_id, required_capabilities, read_only=read_only
+            )
             if best and best in baselines_map:
                 picked = best
     if picked is None and resolved_agent_role:
@@ -5345,18 +5403,21 @@ def resolve_dispatch_harness(agent: str, agent_id: str = None, story_id: str = N
     excluded_harnesses = set()
     if task_type in {"review", "pr_review"} and task:
         try:
-            from synlynk import _get_db
             from synlynk.db import _implementation_job_from_branch
-            conn = _get_db()
-            for pr_num in _explicit_pr_numbers(task):
-                job_id = _implementation_job_from_branch(conn, pr_num)
-                if job_id:
-                    row = conn.execute(
-                        "SELECT lower(COALESCE(NULLIF(harness, ''), agent, '')) FROM daemon_jobs WHERE job_id=?",
-                        (job_id,),
-                    ).fetchone()
-                    if row and row[0]:
-                        excluded_harnesses.add(row[0].strip().lower())
+            conn, should_close = _open_read_only_db()
+            try:
+                for pr_num in _explicit_pr_numbers(task):
+                    job_id = _implementation_job_from_branch(conn, pr_num)
+                    if job_id:
+                        row = conn.execute(
+                            "SELECT lower(COALESCE(NULLIF(harness, ''), agent, '')) FROM daemon_jobs WHERE job_id=?",
+                            (job_id,),
+                        ).fetchone()
+                        if row and row[0]:
+                            excluded_harnesses.add(row[0].strip().lower())
+            finally:
+                if should_close:
+                    conn.close()
         except Exception:
             pass
 
@@ -5462,7 +5523,11 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                    review_head: Optional[str] = None,
                    override_wip: Optional[str] = None,
                    admission: Optional[dict] = None,
-                   create_story: bool = False) -> dict:
+                   create_story: bool = False,
+                   pass_env: tuple[str, ...] = ()) -> dict:
+    pass_env = tuple(_resolve_pass_env(pass_env, task=task))
+    if pass_env and (container_image is not None or local_pilot_requested or local_pilot_receipt):
+        raise ValueError("--pass-env requires a direct host dispatch")
     if task_type == "shadow-review":
         from synlynk.dispatch_pipeline import (
             refuse_unisolated_shadow_worker,
@@ -5776,6 +5841,8 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
 
     if agent not in baselines_map:
         raise ValueError(f"Unknown agent: '{agent}'. Known: {list(baselines_map)}")
+    if pass_env and (agent == "local" or resolve_container_image(container_image, baselines_map[agent])):
+        raise ValueError("--pass-env requires a direct, non-queued host dispatch")
 
     requested_model_input = model if agent == initial_agent else None
     load_config = _pkg("load_config")
@@ -5996,6 +6063,10 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
             raise
 
         if qstatus.get("status") == "exhausted":
+            if pass_env:
+                if owns_dconn:
+                    dconn.close()
+                raise RuntimeError("--pass-env dispatch cannot be queued when harness quota is exhausted")
             reset_at = None
             rows_fn = _pkg("_read_agent_quota_rows")
             if rows_fn:
@@ -6472,6 +6543,9 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
     os.makedirs(contexts_dir, exist_ok=True)
 
     log_file = os.path.abspath(os.path.join(logs_dir, f"{job_id}.log"))
+    if pass_env:
+        with open(log_file, "w", encoding="utf-8") as log:
+            log.write("Dispatch environment passthrough: " + ", ".join(pass_env) + "\n")
     prompt_file = os.path.abspath(os.path.join(prompts_dir, f"{job_id}.md"))
     context_file = os.path.abspath(os.path.join(contexts_dir, f"{job_id}.md"))
 
@@ -6700,7 +6774,12 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         marker = exit_marker
         if gateway and not coordination_token:
             marker = f"; code=$?; echo \"$code\" > {_shlex.quote(log_file)}.exit; exit \"$code\""
-        return f"{prefix}{_shlex.join(command)}{prompt_input} > {output} 2>&1{marker}"
+        if pass_env:
+            from synlynk import dispatch_secret_output
+
+            command = [sys.executable, dispatch_secret_output.__file__, *pass_env, "--", *command]
+        redirect = ">>" if pass_env else ">"
+        return f"{prefix}{_shlex.join(command)}{prompt_input} {redirect} {output} 2>&1{marker}"
 
     shell_cmd = launch_shell(flags, gateway=gateway_resolution is not None)
     native_gateway_retry = False
@@ -6717,6 +6796,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         story_id,
         agent_role=resolved_agent_role,
         worktree_path=worktree_path,
+        **({"pass_env": pass_env} if pass_env else {}),
     )
     if task_type == "review":
         # Review children run in a read-only sandbox.  Their own synlynk CLI
@@ -7147,7 +7227,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
                 f"(exit {startup_exit}); a forced harness is binding and will "
                 f"not be substituted. requested={agent} exit={startup_exit}"
             )
-        secondary = _secondary_harness(agent, baselines_map) if _startup_failover else None
+        secondary = _secondary_harness(agent, baselines_map) if _startup_failover and not pass_env else None
         touched = (
             _worktree_files_touched(worktree_path)
             if (_startup_failover and worktree_path)
@@ -7223,6 +7303,7 @@ def dispatch_agent(agent: str, task: str, story_id: str = None,
         "story_id": story_id or "",
         "task": task,
         "cycle": cycle,
+        **({"pass_env": list(pass_env)} if pass_env else {}),
         "pid": proc.pid,
         "pid_identity": pid_identity,
         "termination_domain": termination_domain,

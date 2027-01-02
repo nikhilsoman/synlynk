@@ -489,6 +489,7 @@ COMMAND_TAXONOMY = [
      "options": {
          "--story <id>": "Use an existing story. An unrecognized ID stops dispatch and lists nearby IDs when available.",
          "--create-story": "Allow dispatch to create the explicit story ID supplied with `--story`.",
+         "--pass-env NAME": "Pass an allowlisted environment variable to this host job only. Repeat for multiple names.",
      },
      "trigger_phrases": ["let's build X", "can you implement...", "hand this to codex"], "hook_event": None},
     {"command": "backfill-capability-ratings", "governs_stage": "execute", "maturity_tier": 2, "prominence": "secondary",

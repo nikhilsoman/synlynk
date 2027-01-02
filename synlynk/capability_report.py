@@ -330,7 +330,8 @@ def cmd_capability_report(
     try:
         policy = _load_policy(policy_path)
     except FileNotFoundError:
-        print("No workspace policy found. Run synlynk init first.")
+        message = "No workspace policy found. Run synlynk init first."
+        print(json.dumps({"message": message}) if as_json else message)
         return
     min_sample_size = policy.get("capability_policy", {}).get("min_sample_size", 5)
     current_task_allocation = (
