@@ -329,7 +329,9 @@ def cmd_capability_report(
 
     policy = _load_policy(policy_path)
     min_sample_size = policy["capability_policy"]["min_sample_size"]
-    current_task_allocation = policy["overrides"]["dev_authority"]["task_allocation"]
+    current_task_allocation = (
+        policy.get("overrides", {}).get("dev_authority", {}).get("task_allocation", {})
+    )
 
     conn = _get_db(read_only=True)
     try:
